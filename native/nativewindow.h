@@ -72,9 +72,16 @@ int32_t apksim_window_format(ANativeWindow *win);
 // 0, or a negative errno.
 int apksim_window_set_geometry(ANativeWindow *win, int32_t width, int32_t height, int32_t format);
 
+// The format alone, for the next dequeue, leaving the size the app set (setBuffersGeometry) as it is: what EGL sets
+// from its config when it makes a window surface, as a device's does. Format 0 goes back to the consumer's. 0, or a
+// negative errno.
+int apksim_window_set_format(ANativeWindow *win, int32_t format);
+
 // A free buffer of the window's current size and format, or a negative errno: -ENODEV once the Surface is gone (its
-// view left the window, the app released it), which a producer reports as a lost surface (EGL_BAD_NATIVE_WINDOW).
-// The contents are whatever was last drawn into that buffer.
+// view left the window, the app released it), which a producer reports as a lost surface (EGL_BAD_NATIVE_WINDOW);
+// -EBUSY when no buffer came free within 100 ms (every one is dequeued by producers, or on the Mac still read by the
+// window server), which a producer may retry or report as a failed swap. The contents are whatever was last drawn into
+// that buffer.
 int apksim_window_dequeue(ANativeWindow *win, apksim_buffer **out);
 
 // Hands a dequeued buffer to the consumer. `timestamp_ns` is when it should be shown, in the CLOCK_MONOTONIC that the
@@ -84,6 +91,13 @@ int apksim_window_queue(ANativeWindow *win, apksim_buffer *buf, int64_t timestam
 
 // Gives a dequeued buffer back without showing it. 0, or a negative errno.
 int apksim_window_cancel(ANativeWindow *win, apksim_buffer *buf);
+
+// An AHardwareBuffer of ours (`ahb`, an AHardwareBuffer *) as a texture source: on the Mac its IOSurface (`iosurface`
+// an IOSurfaceRef the buffer owns, valid while the buffer lives; take a CFRetain to keep it longer), whose `format` is
+// APKSIM_FORMAT_BGRA_8888 whatever the buffer's own format, kept up to date with what the CPU writes on each unlock. On
+// Linux `iosurface` is NULL and `format` the buffer's own. 0, or a negative errno: -EINVAL for a pointer that is not a
+// live buffer of ours, or a BLOB (no pixels).
+int apksim_hardware_buffer_describe(const void *ahb, void **iosurface, int32_t *width, int32_t *height, int32_t *format);
 
 #ifdef __cplusplus
 }
