@@ -58,6 +58,8 @@ public class ShadowSimSurface extends ShadowNativeSurface {
   public void release() {
     if (dev.apksim.WindowLayers.nativeWindows()) dev.apksim.surface.Surfaces.released(real);
     reflector(SurfaceReleaseReflector.class, real).release();
+    // Robolectric's own release (an ImageReader's Surface closes its reader) is a filter that this override replaces.
+    super.release();
   }
 
   @Implementation

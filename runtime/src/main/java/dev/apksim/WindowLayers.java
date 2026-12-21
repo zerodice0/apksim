@@ -38,8 +38,19 @@ public final class WindowLayers {
     return SimWindow.surfacePresenter();
   }
 
-  /** Whether a recording, a stream or the flight recorder takes the screen's frames: those compose SurfaceViews. */
+  /**
+   * Whether a recording, a stream or the flight recorder takes the screen's frames: those compose SurfaceViews. A window
+   * recording does not: the window composes its own (simwindow.m).
+   */
   public static boolean capturing() {
-    return MjpegRecorder.recording() || FrameStream.active() || SharedSurface.active() || FlightRecorder.screen || SimWindow.recording();
+    return MjpegRecorder.recording() || FrameStream.active() || SharedSurface.active() || FlightRecorder.screen;
+  }
+
+  /**
+   * A native producer queued a frame into a SurfaceView: the captures take the screen again, from the app's latest frame
+   * and the producer's new one. The app does not draw for them, so what it counts (frames, fps) does not depend on them.
+   */
+  public static void recapture() {
+    HwRenderer.recapture();
   }
 }

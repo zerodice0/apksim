@@ -12,19 +12,37 @@ import java.nio.ByteBuffer;
 public final class NativeWindows {
   static {
     System.load(dev.apksim.HostOs.runtimeLib("libelfloader").toString());
-    bind(dev.apksim.WindowLayers.presenter());
+    bindPresenter();
   }
 
   private NativeWindows() {}
 
+  /** The presenter is bound once the host window exists, which may be after the first window is asked for (a standby's warm-up). */
+  private static volatile boolean presenterBound;
+
+  private static void bindPresenter() {
+    if (presenterBound) return;
+    long presenter = dev.apksim.WindowLayers.presenter();
+    if (presenter == 0) return;
+    bind(presenter);
+    presenterBound = true;
+  }
+
   // Called from native/nativewindow.c.
 
   static int register(Surface surface, int[] out) {
+    bindPresenter();
     return Surfaces.register(surface, out);
   }
 
   static void queued(int id) {
+    bindPresenter();
     Surfaces.queued(id);
+  }
+
+  /** The native window of this id was freed: nothing is asked of it any more. */
+  static void closed(int id) {
+    Surfaces.windowClosed(id);
   }
 
   static void textureFrame(int id, ByteBuffer pixels, int width, int height) {

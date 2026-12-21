@@ -335,16 +335,14 @@ public class ShadowSimImageReader extends ShadowNativeImageReader {
   /** An app that asks for the reader's Surface may hand it to native code, which asks for a window of it (Surfaces). */
   @Implementation
   protected Surface getSurface() {
-    Surface surface = reflector(ImageReaderReflector.class, reader).getSurface();
+    // Robolectric's own getSurface tells the Surface its reader, which is what makes releasing the Surface close the reader.
+    Surface surface = super.getSurface();
     if (surface != null) SURFACES.put(surface, new java.lang.ref.WeakReference<>(reader));
     return surface;
   }
 
   @ForType(ImageReader.class)
   interface ImageReaderReflector {
-    @Direct
-    Surface getSurface();
-
     @Direct
     Image acquireNextImage();
 

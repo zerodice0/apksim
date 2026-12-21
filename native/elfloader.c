@@ -998,7 +998,12 @@ static int is_system_lib(const char *n) {
 // Those nothing here implements a function of: dlopen answers as on a device without them (bionic_common.c).
 int elf_system_lib(const char *n) {
   static const char *none[] = {"libvulkan.so", "libaaudio.so", "libOpenSLES.so", "libOpenMAXAL.so", "libmediandk.so", "libcamera2ndk.so",
-                               "libneuralnetworks.so", "libbinder_ndk.so", "libamidi.so", "libicu.so", "libsync.so"};
+                               "libneuralnetworks.so", "libbinder_ndk.so", "libamidi.so", "libicu.so", "libsync.so"
+#ifndef __APPLE__
+                               // The Linux image does not link nativewindow.c: its handle would have no working function.
+                               , "libnativewindow.so"
+#endif
+  };
   if (!is_system_lib(n)) return 0;
   for (size_t i = 0; i < sizeof none / sizeof none[0]; i++) {
     if (!strcmp(n, none[i])) return ELF_SYSTEM_UNIMPLEMENTED;

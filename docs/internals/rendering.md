@@ -192,7 +192,13 @@ the one Flutter's software rasterizer needs: it draws only 565 and RGBA_8888 and
   recorder take the app's frame over the views' latest buffers (`Surfaces.compose` over `nativewindow_compose`: the views below, then
   the frame, then the views above; nearest-neighbour when a buffer is not the view's size) as the frame is rasterized or read;
   with no native producer `WindowLayers.composing()` is false and nothing of it runs. The window's own `record` blends the layers
-  in `recordFrame` (simwindow.m). `shot --display` and `wshot` read the window's layers, where the views are layers of their own;
+  in `recordFrame` (simwindow.m; a producer's present asks for it through the presenter's RECORD call, made after the window's
+  lock is let go: copying and encoding a frame must not hold up the main thread's layout). A producer's frame after the first
+  never redraws the app: the first one has the view punch its hole, and later ones reach `MjpegRecorder`, `FrameStream`,
+  `SharedSurface` and the flight recorder through `HwRenderer.recapture` (thread `apksim-recapture`), which composes the app's
+  latest frame (`current`, under `frameLock`) with the new one. Frames that arrive while one is composed are taken together. The
+  app's frames, `frames` and `fps` do not change with a capture on (the Flutter fixture's `/animation`, which queues a frame
+  every 16 ms into a still SurfaceView: 0 app frames in 5 s with and without a headless `record`). `shot --display` and `wshot` read the window's layers, where the views are layers of their own;
   `shot --display`'s sublayers are ordered as well as given a zPosition, since `renderInContext` follows the order.
 - `video` ends its first block with `nativewindows windows=N buffers=M [id=.. kind=.. WxH format=.. buffers=.. refs=.. frames=..
   placed ..]` (then ` hardwarebuffers=K` while AHardwareBuffers live, which `buffers` does not count); a window is freed when its view lets go of the Surface (`onDetachedFromWindow`, `releaseSurfaceTexture`) and the app

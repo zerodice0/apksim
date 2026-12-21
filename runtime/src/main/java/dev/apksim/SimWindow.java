@@ -148,13 +148,13 @@ final class SimWindow {
   }
 
   static void present(ByteBuffer rgba) {
-    present(rgba, rgba);
+    show(rgba);
+    if (MjpegRecorder.recording()) MjpegRecorder.frame(rgba);
   }
 
-  /** `captured` is what a recording sees: the frame, or the frame with a SurfaceView's pixels in its hole. */
-  static void present(ByteBuffer rgba, ByteBuffer captured) {
+  /** Shows the frame in the window, if there is one. */
+  static void show(ByteBuffer rgba) {
     if (!headless) nativePresent(rgba);
-    if (MjpegRecorder.recording()) MjpegRecorder.frame(captured);
   }
 
   static Event poll() {

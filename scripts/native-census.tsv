@@ -12,6 +12,7 @@ symbol	library	mac	linux	differs	note
 *	icu	missing	missing		macOS and Robolectric have ICUs of other versions, with the version in their names
 *	mediandk	missing	missing		native codecs are not implemented (the Java MediaCodec is)
 *	nativehelper	missing	missing		JNI_GetCreatedJavaVMs would give HotSpot's own, without the JNI bridge
+*	nativewindow	shim	missing		Mac: native/nativewindow.c has the functions listed below; Linux: dlopen answers NULL (elf_system_lib), until the image links nativewindow.c
 *	neuralnetworks	missing	missing		no accelerator here
 *	sync	missing	missing		no sync fences here
 *	vulkan	missing	missing		no Vulkan here; dlopen answers NULL

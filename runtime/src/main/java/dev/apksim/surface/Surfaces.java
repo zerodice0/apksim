@@ -48,6 +48,11 @@ public final class Surfaces {
     boolean placed;
     final Bitmap[] pictures = new Bitmap[3];
     int nextPicture;
+    /** The picture the view shows (the one of {@code pictures} that is not written to), and whether the entry is over. */
+    Bitmap shown;
+    boolean retired;
+    /** Native code has had this entry's size (a later change is for {@link NativeWindows#configure}). */
+    boolean registered;
     int width, height, format;
 
     Entry(int id, SurfaceTexture texture, View view, ImageReader reader) {
@@ -79,20 +84,34 @@ public final class Surfaces {
         e = texture == null ? null : BY_TEXTURE.get(texture);
         if (e == null) {
           e = new Entry(++nextId, texture, VideoSurfaces.viewOf(texture), texture == null ? ShadowSimImageReader.readerOf(surface) : null);
-          BY_ID.put(e.id, e);
           if (texture != null) BY_TEXTURE.put(texture, e);
         }
         BY_SURFACE.put(surface, e);
       }
+      BY_ID.put(e.id, e);  // again for a Surface whose last window was freed (windowClosed)
     }
     dev.apksim.WindowLayers.nativeWindows(true);
     if (e.reader != null) ShadowSimImageReader.windowAttached(e.reader);
-    int[] size = sizeOf(e);
-    e.width = out[1] = size[0];
-    e.height = out[2] = size[1];
-    e.format = out[3] = formatOf(e);
+    // Native code takes the size for a window it makes now. For one it already has, whatever it had is kept and a change
+    // goes through configure here: a layout's own configure could otherwise be overwritten by this older size.
+    synchronized (e) {
+      int[] size = sizeOf(e);
+      int format = formatOf(e);
+      boolean changed = e.registered && (size[0] != e.width || size[1] != e.height || format != e.format);
+      e.registered = true;
+      e.width = out[1] = size[0];
+      e.height = out[2] = size[1];
+      e.format = out[3] = format;
+      if (changed) NativeWindows.configure(e.id, size[0], size[1], format);
+    }
     out[0] = e.kind;
     return e.id;
+  }
+
+  /** The native window of this id is freed: a Surface nothing consumes has no use for its entry until it is asked for again. */
+  static void windowClosed(int id) {
+    Entry e = BY_ID.get(id);
+    if (e != null && e.kind == NONE) BY_ID.remove(id);
   }
 
   /**
@@ -126,14 +145,14 @@ public final class Surfaces {
   static void queued(int id) {
     Entry e = BY_ID.get(id);
     if (e == null || e.view == null) return;
-    // The first frame has the view punch its hole and say where it is; later ones redraw the view only for a capture to
-    // compose them (the window shows each frame as it is queued).
+    // The first frame has the view punch its hole and say where it is. Later ones leave the app alone: the window shows
+    // each frame as it is queued, and a capture takes the screen again with it (the app's last frame is not redrawn).
     if (!e.produced) {
       e.produced = true;
       dev.apksim.WindowLayers.composing(true);
       e.view.postInvalidate();
     } else if (dev.apksim.WindowLayers.capturing()) {
-      e.view.postInvalidate();
+      dev.apksim.WindowLayers.recapture();
     }
   }
 
@@ -141,23 +160,30 @@ public final class Surfaces {
   static void textureFrame(int id, ByteBuffer pixels, int width, int height) {
     Entry e = BY_ID.get(id);
     if (e == null || e.texture == null) return;
-    Bitmap b = e.pictures[e.nextPicture];
-    if (b == null || b.getWidth() != width || b.getHeight() != height) {
-      b = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-      e.pictures[e.nextPicture] = b;
-    }
-    e.nextPicture = (e.nextPicture + 1) % e.pictures.length;
-    pixels.rewind();
-    if (dev.apksim.HostOs.MAC) {
-      b.copyPixelsFromBuffer(pixels);  // Skia's order here is the window's: B, G, R, A
-    } else {
-      ByteBuffer swapped = ByteBuffer.allocateDirect(width * height * 4).order(ByteOrder.nativeOrder());
-      for (int i = 0; i + 3 < width * height * 4; i += 4) {
-        swapped.put(i, pixels.get(i + 2)).put(i + 1, pixels.get(i + 1)).put(i + 2, pixels.get(i)).put(i + 3, pixels.get(i + 3));
+    synchronized (e) {
+      if (e.retired) return;
+      // The next picture of the ring that the view is not showing: what it shows is never written to.
+      if (e.pictures[e.nextPicture] != null && e.pictures[e.nextPicture] == e.shown) e.nextPicture = (e.nextPicture + 1) % e.pictures.length;
+      Bitmap b = e.pictures[e.nextPicture];
+      if (b == null || b.getWidth() != width || b.getHeight() != height) {
+        if (b != null) b.recycle();
+        b = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        e.pictures[e.nextPicture] = b;
       }
-      b.copyPixelsFromBuffer(swapped);
+      e.nextPicture = (e.nextPicture + 1) % e.pictures.length;
+      pixels.rewind();
+      if (dev.apksim.HostOs.MAC) {
+        b.copyPixelsFromBuffer(pixels);  // Skia's order here is the window's: B, G, R, A
+      } else {
+        ByteBuffer swapped = ByteBuffer.allocateDirect(width * height * 4).order(ByteOrder.nativeOrder());
+        for (int i = 0; i + 3 < width * height * 4; i += 4) {
+          swapped.put(i, pixels.get(i + 2)).put(i + 1, pixels.get(i + 1)).put(i + 2, pixels.get(i)).put(i + 3, pixels.get(i + 3));
+        }
+        b.copyPixelsFromBuffer(swapped);
+      }
+      e.shown = b;
+      VideoSurfaces.publish(e.texture, b);
     }
-    VideoSurfaces.publish(e.texture, b);
   }
 
   /** A frame was queued into an ImageReader's window: RGBA pixels, tightly packed, valid only during the call. */
@@ -209,13 +235,15 @@ public final class Surfaces {
       e = BY_TEXTURE.get(texture);
     }
     if (e == null) return;
-    int[] size = sizeOf(e);
-    int format = formatOf(e);
-    if (size[0] == e.width && size[1] == e.height && format == e.format) return;
-    e.width = size[0];
-    e.height = size[1];
-    e.format = format;
-    NativeWindows.configure(e.id, size[0], size[1], format);
+    synchronized (e) {
+      int[] size = sizeOf(e);
+      int format = formatOf(e);
+      if (size[0] == e.width && size[1] == e.height && format == e.format) return;
+      e.width = size[0];
+      e.height = size[1];
+      e.format = format;
+      NativeWindows.configure(e.id, size[0], size[1], format);
+    }
   }
 
   /** The view that owned this SurfaceTexture let it go (a SurfaceView left its window, a TextureView released it). */
@@ -246,6 +274,15 @@ public final class Surfaces {
       BY_SURFACE.values().removeIf(v -> v == e);
     }
     NativeWindows.abandon(e.id);
+    // The pictures are native memory: freed with the view, not when HotSpot gets to them. A frame queued meanwhile is dropped.
+    synchronized (e) {
+      e.retired = true;
+      e.shown = null;
+      for (int i = 0; i < e.pictures.length; i++) {
+        if (e.pictures[i] != null) e.pictures[i].recycle();
+        e.pictures[i] = null;
+      }
+    }
   }
 
   // ---------------------------------------------------------------- captures
