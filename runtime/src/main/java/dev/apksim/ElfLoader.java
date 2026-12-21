@@ -18,13 +18,21 @@ final class ElfLoader {
 
   private ElfLoader() {}
 
-  // Called by the JNI bridges. ART looks up loaded types by descriptor, so native callers also
-  // pass slashed names and array descriptors. Leave a custom loader's dispatch and arguments alone.
+  // Called by the JNI bridges. ART looks up loaded types by descriptor, so native callers also pass slashed names and
+  // array descriptors. A custom loader is asked first, with the name as given (it may answer a name of its own); when
+  // it does not know it, the class is looked up as ART would find it from there: ART answers an array type ("[B") from
+  // its loaded classes, and its loaders, which a custom one ends up asking, take a slashed name as the same class.
+  // Cronet's jni_zero asks a custom loader for both in its JNI_OnLoad, and the JDK's loaders refuse them
+  // (NoClassDefFoundError: IllegalName, ClassNotFoundException), which ended the app.
   private static Class<?> loadFromNative(ClassLoader loader, String name) throws ClassNotFoundException {
-    if (loader == ElfLoader.class.getClassLoader() && name != null && (name.startsWith("[") || name.indexOf('/') >= 0)) {
+    boolean descriptor = name != null && (name.startsWith("[") || name.indexOf('/') >= 0);
+    if (descriptor && loader == ElfLoader.class.getClassLoader()) return Class.forName(name.replace('/', '.'), false, loader);
+    try {
+      return loader.loadClass(name);
+    } catch (ClassNotFoundException | NoClassDefFoundError e) {
+      if (!descriptor) throw e;
       return Class.forName(name.replace('/', '.'), false, loader);
     }
-    return loader.loadClass(name);
   }
 
   // FindClass in the JNI_OnLoad of a library loaded for a class loader the app made: by JNI name, in that loader.

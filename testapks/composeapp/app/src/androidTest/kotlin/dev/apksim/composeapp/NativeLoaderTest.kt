@@ -89,6 +89,10 @@ class NativeLoaderTest {
         if (name == "my/alias") app else super.loadClass(name, resolve)
     }
     assertEquals(app, LoaderFixture.load(custom, "my/alias"))
+    // What the custom loader leaves to its parent is found by slashed name and array descriptor too (Cronet's jni_zero).
+    assertEquals(app, LoaderFixture.load(custom, app.name.replace('.', '/')))
+    assertEquals(ByteArray::class.java, LoaderFixture.load(custom, "[B"))
+    assertThrows(ClassNotFoundException::class.java) { LoaderFixture.load(custom, "missing/NoSuchClass") }
     assertEquals(String::class.java, LoaderFixture.load(loader, "java/lang/String"))
     assertEquals(ByteArray::class.java, LoaderFixture.load(loader, "[B"))
     assertEquals(Array<String>::class.java, LoaderFixture.load(loader, "[Ljava/lang/String;"))
@@ -267,6 +271,9 @@ class NativeLoaderTest {
 
   // /proc/self/exe is a link, as Dart's Platform.resolvedExecutable reads it (a Flutter app's VM crashed without it).
   @Test fun procSelfExeIsALink() = assertEquals("ok", libc("procExe"))
+
+  // prctl names the calling thread and reads the name back (Cronet's jni_zero reads it).
+  @Test fun prctlSetsAndGetsTheThreadName() = assertEquals("ok", libc("prctlName"))
 
   // A copy of an epoll fd (F_DUPFD_CLOEXEC, dup) is the same instance, as tokio's runtime needs as it starts.
   @Test fun aCopyOfAnEpollFdIsTheSameInstance() = assertEquals("ok", libc("epollDup"))

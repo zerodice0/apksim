@@ -85,7 +85,12 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   (issue 814, SIGBUS in VtableBlob). The 16,384 entry stubs are shared by target and stack layout across repeated
   registrations. As before, signatures with more than 48 stack arguments bypass adaptation. For the app loader's
   `ClassLoader.loadClass(String)`, ELF `CallObjectMethod` and its V form use `ElfLoader.loadFromNative` to accept
-  slash-separated names and array descriptors without initializing the class. Custom loaders keep their own lookup.
+  slash-separated names and array descriptors without initializing the class. A custom loader is asked first with
+  the name as given; when it does not know a slashed name or an array descriptor, the class is looked up by binary
+  name from that loader (`Class.forName`), as ART's class table and loaders answer them: Cronet's jni_zero asks a
+  custom loader for `internal/J/N` and `[B` in its JNI_OnLoad, and the JDK's IllegalName and ClassNotFoundException
+  ended the owner's Flutter app. `prctl` PR_SET_NAME and PR_GET_NAME name the calling thread and read its name back (15
+  bytes; jni_zero reads it; other options EINVAL), `libcfixture.c` `prctlName`.
   `jnibridge_linux.c` does the same with those two slots of HotSpot's JNI table (libwebrtc asks for `[I` before it calls
   any Java `VideoEncoder`, and aborts without it); the A form uses the JDK's naming rules. `NativeLoaderTest.tailCallFromNativeToClassLoader` (the arm64
   fixture ends in `br x4`) and `nativeEntryRebuildsStackArguments` cover both entry paths.
