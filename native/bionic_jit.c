@@ -14,8 +14,9 @@
 // the handler's decision to turn a page (it re-reads the table under the lock). A page is entered in the table before
 // it is made read-write, so a thread that runs on it in between faults into the handler with the page already there.
 // A fault on a page that is not (or no longer) in the table is let through to the instruction or store again, without
-// reaching HotSpot's handler, when the page's protection already allows it or the table changed since the handler
-// started: another thread has turned or released the page since it faulted.
+// reaching HotSpot's handler, when the table changed since the handler started, or once when the page's protection
+// already allows it: another thread has turned, released or reprotected the page since it faulted. The same fault
+// again with nothing changed is HotSpot's (a write past the end of a file cut shorter, SIGBUS).
 //
 // Also here: `mrs Xt, CTR_EL0`, which macOS refuses at EL0 (SIGILL). compiler-rt's __clear_cache reads it to find
 // the cache line sizes, and every library has its own copy, hidden (elfloader.c redirects only an exported one): a
@@ -274,7 +275,6 @@ int jit_mapped(void *p, size_t len, int prot) {
   return r < 0 ? -1 : 0;
 }
 
-// A mapping with MAP_FIXED has replaced [p, p + len): whatever of it was under this is not any more.
 // mmap's with MAP_FIXED (and without PROT_WRITE | PROT_EXEC): whatever of [addr, addr + len) was in the table is not
 // any more, in one step with the host call for the handler, as for munmap.
 void *jit_map_fixed(void *addr, size_t len, int prot, int flags, int fd, off_t off) {
