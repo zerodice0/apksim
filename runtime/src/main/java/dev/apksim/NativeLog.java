@@ -10,7 +10,7 @@ import java.nio.charset.StandardCharsets;
  * threads (Dart's own, an engine's) log, so none of them is attached to the JVM: nativelog.c keeps their lines in a
  * ring, and one daemon thread here takes them out and adds them to AdbLog. The ring takes nothing until both the log
  * is kept (AdbLog.install) and the native library is loaded (ElfLoader), in either order; an instance nobody reads the
- * log of pays one flag test per line. Mac only: the Linux image's shim has its own log functions.
+ * log of pays one flag test per line. Both hosts: native/linux/bionic_linux.c hands its lines on as bionic.c does.
  */
 final class NativeLog {
   private static boolean logKept;

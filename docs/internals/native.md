@@ -247,22 +247,23 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   until it is empty; Linux takes them again as soon as there is room). The raw system calls 26 to 28 (Go's
   x/sys/unix) reach the same functions (`rawsyscalls.c`).
   `libcfixture.c` `inotify` / `NativeLoaderTest.inotifyReportsAFoldersChanges`.
-- `nativelog.c` and `NativeLog.java` (Mac only): the liblog functions (`__android_log_print`, `_write`, `_vprint`,
+- `nativelog.c` and `NativeLog.java` (Mac and Linux): the liblog functions (`__android_log_print`, `_write`, `_vprint`,
   `_buf_*`, `__android_log_assert`'s message) and `syslog` write their stderr line as before and also hand it to `adb
   logcat`'s ring (`AdbLog`), as a device's logd keeps what native code logs; a Flutter engine's `The Dart VM service is
   listening on ...` line is how `flutter attach` finds the VM without `--debug-url`. A native thread (Dart's own
   pthreads) may log, and none is attached to the JVM for it: a line goes into a 1 MB byte ring in `nativelog.c`,
   written there piece by piece under a mutex (no buffer on the caller's stack), and the Java daemon `apksim-native-log` takes the lines out through one JNI call that blocks
   until there are some and adds them to `AdbLog`, a line each for a message of several lines (the thread is the
-  native one's `gettid`, a Mac thread id, so a thread that logs from Java too shows two ids; the time is taken where
+  native one's `gettid`, a Mac thread id there and the kernel's on Linux, so a thread that logs from Java too shows two ids; the time is taken where
   the line is written; a message is cut at 4,096 bytes, and a UTF-8 character cut there reads U+FFFD). The ring takes nothing until both `AdbLog.install`
   and libelfloader's load have happened, in either order (`NativeLog`); before that a log call costs one flag test.
   A writer never waits for the reader: a full ring drops the line (stderr still has it). The reader acknowledges each
   drain once its lines are in `AdbLog`, and `native_log_flush` waits for that: `__android_log_assert` up to 100 ms
   before `abort`, a test's failure bundle (`Bundles`) and `Host.exit` up to 200 ms (`NativeLog.flush`). The mutex is
   not recursive, unlike stdio's lock the stderr line takes: a signal handler that logs while its thread is inside
-  `native_log_emit`, or a child forked while another thread held it, would wait forever (neither was seen). Not done: the Linux image's shim (`bionic_linux.c`, track D) logs
-  to stderr only, so `flutter attach` without `--debug-url` still waits there; `NativeLog` is not called on Linux.
+  `native_log_emit`, or a child forked while another thread held it, would wait forever (neither was seen).
+  The Linux image's shim does the same since track D (flutter.md "D"); its `__android_log_assert` now writes the
+  message, or "Assertion failed: COND", as the Mac's does.
   `libcfixture.c` `nativeLog` / `NativeLoaderTest.nativeLogLinesReachLogcat` (every entry point, from the calling
   thread and a thread of the library's own, multi-line; passes on a device).
 - `bionic_jit.c` (Mac only; glibc grants it): read-write-execute memory, as a JIT maps its code on Linux (Dart's VM in

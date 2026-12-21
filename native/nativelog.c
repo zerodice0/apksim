@@ -6,6 +6,10 @@
 // the line. The stderr copy bionic.c writes stays as it was.
 #include <jni.h>
 #include <pthread.h>
+#ifndef __APPLE__
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -40,8 +44,12 @@ static void ring_put(const void *src, uint32_t n) {
 // log call adds no buffer of its own to the caller's stack (a handler on a small signal stack may log).
 void native_log_emit(int prio, const char *tag, const char *msg) {
   if (!log_on) return;
+#ifdef __APPLE__
   uint64_t tid;
   pthread_threadid_np(NULL, &tid);
+#else
+  uint64_t tid = (uint64_t)syscall(SYS_gettid);
+#endif
   if (!tag) tag = "";
   if (!msg) msg = "";
   size_t tl = strnlen(tag, 255), ml = strnlen(msg, MAX_MSG);

@@ -376,9 +376,9 @@ flowchart LR
   reloads: `Reloaded 1 of 733 libraries in 404ms`, and a string changed in `main.dart` (the `fixture: route` line) is
   the one the running instance logs for the next route. With and without DDS. Checked: the debug-sw build with
   `APKSIM_SPIKE_FLUTTER_EGL=1`, `flutter attach` without `--debug-url` connected, a changed string showed in `adb
-  logcat -s flutter` after `open flutterfixture://open/list`; `observer-gate.py` and `adb-check.py` pass. Not done: on
-  the Linux image (`bionic_linux.c` still logs to stderr only, track D), `flutter attach` without `--debug-url` still
-  waits. Seen once and not apksim's: SIGUSR1 to the `flutter` tool (its documented hot reload signal) ended its
+  logcat -s flutter` after `open flutterfixture://open/list`; `observer-gate.py` and `adb-check.py` pass. The Linux
+  image's shim puts its native log lines in the same ring since track D; `flutter attach` against the image is not
+  tried. Seen once and not apksim's: SIGUSR1 to the `flutter` tool (its documented hot reload signal) ended its
   frontend server here; feed `r` through its stdin instead (a fifo).
 - **Hot reload in a large Flutter app (2026-12-22).** A debug build of a flavored app (3,963 Dart libraries, Impeller
   on GLES, Flutter 3.50.0, built from a copy of its source) ran with `--adb`; `flutter attach -d localhost:PORT
@@ -442,8 +442,9 @@ flowchart LR
     (amd64, interval p50 4.6-5.6 ms, p95 9-11 ms) and 1,386 in about 10 s (arm64, p50 6.4 ms, p95 10.5 ms). A swap there,
     the `glFinish`, a `glReadPixels` of the whole pbuffer (5.9 MB at 822x1782) and the row flip, took 2.28 ms on
     average (arm64, over 1,300 swaps; timed in `swap_window` for the measurement, not kept).
-  - *Not done.* Native log lines in `adb logcat` on Linux (C's Mac change is not merged; `bionic_linux.c` writes them to
-    stderr); the profile and debug builds are not in CI (the fixture's profile build is diagnostic, Skia software
+  - *Native log lines in `adb logcat` on Linux too*: `bionic_linux.c` hands them to `nativelog.c` as `bionic.c` does,
+    and `NativeLoaderTest.nativeLogLinesReachLogcat` runs in both images.
+  - *Not done.* The profile and debug builds are not in CI (the fixture's profile build is diagnostic, Skia software
     rendering); platform views in the image are E's.
 
 ### E. Platform views, WebView and Google Maps
