@@ -394,6 +394,22 @@ SurfaceTexture's Surface (an app drawing a SurfaceView with a Java Canvas) is no
   `screenreader on` then `nodes` shows the typed text in the semantics tree: `[32,192,790,304] field ... text="hell" hint="Type here"
   role="EditText"` and `desc="Echo: hell"`.
 
+## Surfaces: the checks track B was to pass (2026-12-21)
+
+- `scripts/nativewindow-check.py` (issue 899's halves, again after `recreate` and `rotate`, every buffer freed on
+  leaving; the TextureView, issue 900's TextureView and GLSurfaceView with `--gles on`, the ImageReader and
+  `AHardwareBuffer` cases) passes; `NativeLoaderTest`, `GlesTest`, `CameraTest` and `NativeBitmapTest`: 77 passed, 16
+  skipped.
+- The diagnostic profile build draws in a headless `shot` (`/animation`: the turning square and the progress bar; the
+  home screen's text is missing, the font list is track C's), and a 2 s `record` of `/animation` has the engine's frames,
+  moving: 60 frames headless (AVI) and 112 in the window (QuickTime), frame 5 and frame 40 differing where the square is.
+- `scripts/observer-gate.py` with CI's classes plus `NativeLoaderTest`, `GlesTest` and `CameraTest`: 168 tests, the same
+  outcome for each with every observer on, wall time x1.11.
+- The test app's launch times, `bench.py` against the base commit interleaved (5 rounds of 5 cold and warm, then 3 of 10
+  warm) on a machine at load 35-85: cold medians 1216 ms (base) and 1231 ms, warm 514 ms and 541 ms, with rounds going
+  either way by up to 60 ms; nothing beyond the noise there, so CI's `startup-gate` decides. The Shader tab's `fps` in
+  the window: 117.9 and 119.3 (base), 118.4 and 119.8.
+
 ## Order and estimates
 
 A, B and C's release half start at once. With one session per track: the diagnostic profile build draws its home
