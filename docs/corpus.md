@@ -220,6 +220,11 @@ syncup `frame+exit` and five `fail`. The four Flutter apps stop in FlutterLoader
 for: [armeabi-v7a], but only found: [arm64-v8a]`), another failure than the Mac's; wireguard and syncup in Go's runtime
 (`runtime/cgo: inittls: failed to dlopen main program`; both run since 2026-12-20, below).
 
+The four Flutter apps are `ok` since 2026-12-21 (track D's branch, the linux/arm64 image, `--only` the four): first frames at 1.3-1.5 s,
+each running its 15 s with Impeller on Mesa's GLES, after the native EGL and windows of flutter.md's tracks A and B and the
+Linux image's fixes of track D (flutter.md "D"). The baseline has them `ok`. Each called the framework's
+`libcore.io.Linux.chown` and `setxattr`, which nothing answers (robolectric-overrides.md).
+
 ### Result (apksim 194bdb33, macOS, 2026-12-13, `--seconds 15`)
 
 | APK | stack | result | what happened |

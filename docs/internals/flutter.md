@@ -411,6 +411,40 @@ flowchart LR
 - **Depends on:** C's ABI fix to start; A and B for frames. The x86_64 debug check can run as soon as the image is
   built.
 - **Estimate:** 1 week, after A and B.
+- **Status (2026-12-21): done in CI.** The fixture's release builds reach `fixture: frame 1` in both images and `shot`
+  shows the home screen's Scaffold drawn by Impeller on Mesa (llvmpipe): ci.yml's `flutter` (x86_64) and `flutter-arm64`
+  jobs, ci-smoke.sh's `flutter` part, `scripts/flutter-fixture-check.py`; the corpus's four Flutter apps are `ok` in the
+  arm64 image (corpus.md). What it took:
+  - *B's windows on Linux.* The image builds `nativewindow.c` into `libelfloader.so`, `bionic_linux.c` asks
+    `nativewindow_lookup` first, `jnibridge_linux.c` has `elf_loader_class`; the guards that kept Linux out (`GlWindows.open`,
+    `HardwareBuffers.argb`, `libnativewindow.so` among `elf_system_lib`'s none, the census's `LINUX_WHOLE`, `NativeLoaderTest`'s
+    hardware buffer test) are gone. The androidTest suite, `NativeLoaderTest` with it, passes in both images (ci.yml's
+    `tests` and `serve-tests` legs).
+  - *The crashes C saw* (a profile build's SIGSEGV at `libflutter.so+0x996330`, a debug build's "Unexpected tag 0" while the
+    VM service isolate compiled, each at a different function a run): the engine gives back the pages of a Dart snapshot once
+    the VM has read it, `madvise(MADV_DONTNEED)` on libapp.so's isolate snapshot data (profile, 2.8 MB) or on the snapshot
+    inside libflutter.so (debug, 10.9 MB), and the VM reads them again later. The Linux loader had copied every segment
+    into anonymous memory, which comes back as zeros: the crash site is `ReversePc`'s binary search of an instructions
+    table whose length read 0 (its upper bound 0xffffffff, a read 16 GB past the table). The loader now maps every
+    segment that is not writable from the file, as a device's linker does (native.md). Found by logging the shim's
+    `madvise` on the Mac, where the call lands but changes nothing. Checked in the arm64 image, three runs each: with the
+    segments copied as before, the debug build aborted every time (once "unreachable code" in kernel reading) and the
+    profile build crashed at `libflutter.so+0x996330` every time; mapped from the file, both logged frames 1-3 and ran to
+    the 20 s timeout.
+  - *Mesa's multisampled pbuffers.* Impeller asks for a 4-sample config; A's swap copies the pbuffer in a context of its
+    own, and on Mesa that read all zeros (every frame transparent black) and `glDiscardFramebufferEXT` on it crashed in
+    libgallium. On Linux a config for windows is chosen without samples (`w_eglChooseConfig`); single-sampled, the copy
+    reads what Impeller drew and the discards work (both checked in the amd64 image). Edges are drawn without
+    multisampling there, unlike a device's; not compared.
+  - *The x86_64 debug build runs in the image as it is* (C's hypothesis): `fixture: main() mode=debug`, its frames and
+    `/animation`, with glibc's read-write-execute pages; no JIT handling is needed there.
+  - *Pace headless, and the swap's read-back.* `/animation` on GitHub's runners queued 445-483 frames in about 3.3 s
+    (amd64, interval p50 4.6-5.6 ms, p95 9-11 ms) and 1,386 in about 10 s (arm64, p50 6.4 ms, p95 10.5 ms). A swap there,
+    the `glFinish`, a `glReadPixels` of the whole pbuffer (5.9 MB at 822x1782) and the row flip, took 2.28 ms on
+    average (arm64, over 1,300 swaps; timed in `swap_window` for the measurement, not kept).
+  - *Not done.* Native log lines in `adb logcat` on Linux (C's Mac change is not merged; `bionic_linux.c` writes them to
+    stderr); the profile and debug builds are not in CI (the fixture's profile build is diagnostic, Skia software
+    rendering); platform views in the image are E's.
 
 ### E. Platform views, WebView and Google Maps
 
