@@ -481,6 +481,8 @@ public class SimRunner extends RobolectricTestRunner {
       if (isLoaded(loader, "dev.apksim.Gaps")) Gaps.reset();
       if (isLoaded(loader, "dev.apksim.net.NetFailures")) dev.apksim.net.NetFailures.reset();
       if (isLoaded(loader, "dev.apksim.camera.FakeCamera")) dev.apksim.camera.FakeCamera.reset();
+      if (isLoaded(loader, "dev.apksim.VirtualDisplays")) VirtualDisplays.reset();
+      if (isLoaded(loader, "dev.apksim.video.CanvasFrames")) dev.apksim.video.CanvasFrames.reset();
       if (mediaCodecInstalled) {
         mediaCodecInstalled = false;
         dev.apksim.video.ShadowSimMediaCodec.resetInstalled();

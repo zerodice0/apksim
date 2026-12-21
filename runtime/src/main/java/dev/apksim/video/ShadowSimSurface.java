@@ -56,19 +56,26 @@ public class ShadowSimSurface extends ShadowNativeSurface {
   /** A Canvas for the next frame of a consumer apksim implements (CanvasFrames), else what the framework does. */
   @Implementation
   public Canvas lockCanvas(Rect inOutDirty) {
-    Canvas c = CanvasFrames.lock(real, inOutDirty);
+    Canvas c = CanvasFrames.lock(real, inOutDirty, false);
     return c != null ? c : reflector(SurfaceCanvasReflector.class, real).lockCanvas(inOutDirty);
   }
 
   @Implementation
   public Canvas lockHardwareCanvas() {
-    Canvas c = CanvasFrames.lock(real, null);
+    Canvas c = CanvasFrames.lock(real, null, true);
     return c != null ? c : reflector(SurfaceCanvasReflector.class, real).lockHardwareCanvas();
   }
 
+  /**
+   * A frame CanvasFrames took is the consumer's already (its reader's listener is told then). Any other goes the
+   * framework's way, and then through Robolectric's filter of the same name, which this override replaces: it tells an
+   * ImageReader's listener of the frame.
+   */
   @Implementation
   public void unlockCanvasAndPost(Canvas canvas) {
-    if (!CanvasFrames.post(real, canvas)) reflector(SurfaceCanvasReflector.class, real).unlockCanvasAndPost(canvas);
+    if (CanvasFrames.post(real, canvas)) return;
+    reflector(SurfaceCanvasReflector.class, real).unlockCanvasAndPost(canvas);
+    super.unlockCanvasAndPost(canvas);
   }
 
   /** A Surface native code made a window for is done with once it is released (a view's stays until the view lets go). */

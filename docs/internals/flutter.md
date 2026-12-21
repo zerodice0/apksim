@@ -630,8 +630,8 @@ the Presentation's window at the top of the screen, over the app bar, and it too
   checks in `shot` a red band over a green band of the same height below the first text line (232-532 and 532-832 on the phone), a
   tap in each half reaching the view at its own coordinates (150 and 450 from its top) and the instance alive 3 s later. Passes with
   the release build headless and with `--window` (`wshot` has the same bands), and with the profile build. Before the change it
-  failed at `/texture` (exit 11) and, with the Texture Layer fixed, at `/virtual` ("the view starts at y=0"). `SurfaceCanvasTest` (3
-  tests, rendering.md) passes. `scripts/observer-gate.py` with CI's classes plus `SurfaceCanvasTest`, `CameraTest`,
+  failed at `/texture` (exit 11) and, with the Texture Layer fixed, at `/virtual` ("the view starts at y=0"). `SurfaceCanvasTest` (5
+  tests, rendering.md; the HardwareBuffer one on the Mac only) passes. `scripts/observer-gate.py` with CI's classes plus `SurfaceCanvasTest`, `CameraTest`,
   `NativeLoaderTest` and `GlesTest`: 176 tests, the same outcome for each with every observer on, wall time x1.10. The test app's
   launch times, `bench.py 5` against the base commit interleaved, 3 rounds each at load 22-80: cold first-frame medians 1093-1172
   ms (base) and 1024-1448 ms (the 1448 the first round), warm 435-514 ms and 446-518 ms, rounds going either way: nothing
