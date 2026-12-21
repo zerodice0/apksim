@@ -21,6 +21,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -63,8 +64,44 @@ class SurfaceCanvasTest {
     }
   }
 
+  /**
+   * A reader of a format apksim leaves to Robolectric still hears of each frame drawn into it (through Robolectric's HWUI:
+   * its runtime has no software lockCanvas).
+   */
+  @Test
+  fun aReaderOfAnotherFormatHearsOfTheFrame() {
+    val reader = ImageReader.newInstance(64, 48, PixelFormat.RGB_565, 2)
+    val heard = CountDownLatch(1)
+    reader.setOnImageAvailableListener({ heard.countDown() }, android.os.Handler(android.os.Looper.getMainLooper()))
+    try {
+      halves(reader.surface, true, 64, 48)
+      repeat(50) { if (heard.count > 0) { InstrumentationRegistry.getInstrumentation().waitForIdleSync(); Thread.sleep(10) } }
+      assertTrue("onImageAvailable", heard.await(1, TimeUnit.SECONDS))
+    } finally {
+      reader.close()
+    }
+  }
+
+  /** As on a device: a released Surface gives no canvas, and a second lockHardwareCanvas is refused. */
+  @Test
+  fun aReleasedOrLockedSurfaceIsRefused() {
+    val reader = ImageReader.newInstance(64, 48, PixelFormat.RGBA_8888, 2)
+    try {
+      val surface = reader.surface
+      val canvas = surface.lockHardwareCanvas()
+      assertTrue(runCatching { surface.lockHardwareCanvas() }.exceptionOrNull() is IllegalStateException)
+      surface.unlockCanvasAndPost(canvas)
+      surface.release()
+      assertTrue(runCatching { surface.lockCanvas(null) }.exceptionOrNull() is IllegalStateException)
+    } finally {
+      reader.close()
+    }
+  }
+
+  /** The Mac only: apksim on Linux has no hardware buffers with pixels (no native windows). */
   @Test
   fun lockHardwareCanvasIntoAPrivateReaderGivesAHardwareBuffer() {
+    assumeTrue(System.getProperty("os.name").orEmpty().startsWith("Mac"))
     val reader = ImageReader.newInstance(64, 48, ImageFormat.PRIVATE, 2, HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE)
     try {
       halves(reader.surface, true, 64, 48)

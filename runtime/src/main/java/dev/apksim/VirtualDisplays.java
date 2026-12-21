@@ -43,6 +43,8 @@ public final class VirtualDisplays {
     /** What the last frame drew: the windows, bottom to top, and the Surface it went to. */
     List<View> drawn = List.of();
     Surface surface;
+    /** That Surface's consumer is not one CanvasFrames draws for: nothing is tried again until the Surface changes. */
+    boolean unconsumed;
 
     Entry(VirtualDisplay display) {
       this.display = display;
@@ -61,8 +63,18 @@ public final class VirtualDisplays {
     if (d != null) BY_ID.remove(d.getDisplayId());
   }
 
-  /** The display a window is on: its view's, once attached. The screen's (0) before. */
+  /** Between tests: the displays a test left unreleased are not the next one's. */
+  static void reset() {
+    BY_ID.clear();
+    any = false;
+  }
+
+  /**
+   * The display a window is on: its ViewRootImpl's, which has it from the window's adding (the view itself has a display
+   * only from its first traversal on).
+   */
   private static int displayOf(View root) {
+    if (root.getParent() instanceof android.view.ViewRootImpl vri) return vri.getDisplayId();
     Display d = root.getDisplay();
     return d == null ? Display.DEFAULT_DISPLAY : d.getDisplayId();
   }
@@ -86,6 +98,7 @@ public final class VirtualDisplays {
       Entry e = m.getValue();
       Surface surface = e.display.getSurface();
       if (surface == null || !surface.isValid()) continue;
+      if (surface == e.surface && e.unconsumed) continue;
       List<View> windows = new ArrayList<>();
       boolean dirty = surface != e.surface;
       for (View v : added) {
@@ -96,7 +109,9 @@ public final class VirtualDisplays {
         dirty |= v.isDirty();
       }
       if (!dirty && windows.equals(e.drawn)) continue;
-      Canvas canvas = CanvasFrames.lock(surface, null);
+      Canvas canvas = CanvasFrames.lock(surface, null, false);
+      e.surface = surface;
+      e.unconsumed = canvas == null;
       if (canvas == null) continue;
       canvas.drawColor(0, PorterDuff.Mode.CLEAR);
       for (View v : windows) {
@@ -109,7 +124,6 @@ public final class VirtualDisplays {
       }
       CanvasFrames.post(surface, canvas);
       e.drawn = windows;
-      e.surface = surface;
     }
   }
 

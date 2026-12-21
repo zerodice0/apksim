@@ -234,10 +234,16 @@ the one Flutter's software rasterizer needs: it draws only 565 and RGBA_8888 and
   (`VideoSurfaces.publish`, the one it shows never drawn into). Before, Robolectric's own HWUI drew such a frame into its own reader,
   whose `acquireLatestImage` then handed out Images without end on the main thread (Flutter's Texture Layer platform views hung there,
   exit 11), and a SurfaceTexture's Surface refused both calls. Any other Surface (a SurfaceView's holder, a MediaCodec or
-  MediaRecorder input, HWUI's own reader) is as before, and so is a SurfaceTexture no TextureView shows (still refused).
-  `SurfaceCanvasTest` (an RGBA reader's planes and an empty queue after `acquireLatestImage`, a PRIVATE reader's HardwareBuffer, a
-  TextureView's `getBitmap()`) checks it. Not done: `isHardwareAccelerated()` is false on the canvas, so what needs a hardware canvas
-  (a TextureView or a hardware layer inside the drawn view) draws nothing there.
+  MediaRecorder input, HWUI's own reader) is as before, and so is a SurfaceTexture no TextureView shows (still refused); its
+  `unlockCanvasAndPost` still goes through Robolectric's filter of that name, which the override would hide and which tells an
+  ImageReader's listener of the frame. As a device's: the canvas has no density (`DENSITY_NONE`), a second `lockHardwareCanvas`
+  throws `IllegalStateException` and a second `lockCanvas` `IllegalArgumentException`, and a released Surface gives no canvas (the
+  framework's `IllegalStateException`); releasing it while locked leaves the Bitmap drawn into to the collector, and the unlock
+  throws. The registry holds Surfaces and readers weakly (a reader holds its Surface), and a test run empties it between tests.
+  `SurfaceCanvasTest` (an RGBA reader's planes and an empty queue after `acquireLatestImage`, a PRIVATE reader's HardwareBuffer on the
+  Mac, a TextureView's `getBitmap()`, an RGB_565 reader's listener, the locked and released cases) checks it. Not done:
+  `isHardwareAccelerated()` is false on the canvas, so what needs a hardware canvas (a TextureView, a hardware layer or a HARDWARE
+  Bitmap inside the drawn view) draws nothing there or throws.
 - **Windows on a virtual display** (`dev.apksim.VirtualDisplays`, host.md) are drawn into the display's Surface the same way.
 - **Java EGL into a window (issue 900).** `ShadowSimEGL14.eglCreateWindowSurface` (EGL10 and GLSurfaceView go through it) asks
   `dev.apksim.surface.GlWindows` for the consumer's window when the real GLES is on: a SurfaceView's holder, a TextureView's
