@@ -232,10 +232,16 @@ flowchart LR
     window. Not done: a device's EGL gives the window its config's format (RGBA_8888, RGBX_8888 or RGB_565); the contract
     has no setter for the format alone (`apksim_window_set_geometry` with sizes 0 also drops a size the app set), so a
     window keeps its consumer's format, which matters on Linux only (a SurfaceView's RGB_565 memory buffer fails the swap).
-  - *ELF callers' stack arguments.* The GLES wrappers are Apple functions called by AAPCS64 code, which gives each stack
-    argument an 8-byte slot and need not extend 8- and 16-bit ones: on the Mac the generator takes those (74 wrappers:
-    `glBlitFramebuffer`'s `mask` and `filter`, `glTexSubImage3D`, `glColorMask`, every `transpose` ...) as 64-bit or
-    32-bit values and narrows them. Before, `glBlitFramebuffer` read its `filter` from the wrong half of a slot.
+  - *ELF callers' stack arguments.* The GLES wrappers are Apple functions; ELF code calls them per AAPCS64, which gives
+    each stack argument an 8-byte slot and need not extend 8- and 16-bit ones, while Java's FFM downcalls use Apple's
+    ABI. So 74 functions (`glBlitFramebuffer`'s `mask` and `filter`, `glTexSubImage3D`, `glColorMask`, every
+    `transpose` ...) have an adapter `e_` for ELF code (the tables `gles_lookup` and `gles_ext_proc`, and
+    `eglGetProcAddress`) that takes those as 64- or 32-bit values and calls the plain `w_`, which Java gets
+    (`gles_host_proc`). `GlesTest.nativeGlStackArgumentsArrive` (`loaderfixture.c` `glStackArgs`: a `GL_LINEAR`
+    blit, `glTexSubImage3D`, `glColorMask`) failed with `GL_INVALID_ENUM` without the adapters;
+    `javaGlStackArgumentsArrive` makes the same calls from Java. Of the other shims' and host-same functions, none has
+    an argument on the stack; narrow ones: `c16rtomb` (the shim takes a `uint16_t` that an ELF caller need not have
+    extended) and `htons`/`ntohs` (host-same); `mode_t` is 16 bits on macOS, but a mode fits in them.
   - *ANGLE's Metal display corrected.* A pbuffer there has its storage, but `eglQuerySurface` says 0x0 and a context's
     first `GL_VIEWPORT` is 0x0 (a 64x48 one cleared green reads back green at (63,47)). egl_angle.c remembers the
     sizes of the pbuffers it made and answers them where the library says 0, and sets the viewport and scissor box at a

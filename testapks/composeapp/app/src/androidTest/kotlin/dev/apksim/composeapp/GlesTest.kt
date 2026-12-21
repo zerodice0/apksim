@@ -3,6 +3,7 @@ package dev.apksim.composeapp
 import android.opengl.EGL14
 import android.opengl.EGLConfig
 import android.opengl.GLES20
+import android.opengl.GLES30
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.nio.ByteBuffer
 import javax.microedition.khronos.egl.EGL10
@@ -196,6 +197,102 @@ class GlesTest {
     } finally {
       reader.close()
     }
+  }
+
+  /** GLES calls with stack or 8-bit arguments (blit, 3D sub-image, colour mask) made from ELF code reach the driver intact. */
+  @Test
+  fun nativeGlStackArgumentsArrive() = assertEquals("ok", LoaderFixture.check("glStackArgs"))
+
+  /**
+   * The same calls through android.opengl in an ES 3 context: glBlitFramebuffer, glTexSubImage3D and glColorMask take
+   * stack arguments or booleans, which Java's downcalls pass by the Mac's convention rather than Android's.
+   */
+  @Test
+  fun javaGlStackArgumentsArrive() {
+    val dpy = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+    assertNotEquals(EGL14.EGL_NO_DISPLAY, dpy)
+    val version = IntArray(2)
+    assertTrue("eglInitialize: ${EGL14.eglGetError()}", EGL14.eglInitialize(dpy, version, 0, version, 1))
+    try {
+      val configs = arrayOfNulls<EGLConfig>(1)
+      val count = IntArray(1)
+      val attribs = intArrayOf(
+        EGL14.EGL_RENDERABLE_TYPE, 0x40 /* EGL_OPENGL_ES3_BIT */, EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
+        EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8, EGL14.EGL_NONE)
+      assertTrue(EGL14.eglChooseConfig(dpy, attribs, 0, configs, 0, 1, count, 0))
+      assertEquals("configs", 1, count[0])
+      val ctx = EGL14.eglCreateContext(dpy, configs[0], EGL14.EGL_NO_CONTEXT,
+        intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE), 0)
+      assertNotEquals("eglCreateContext: ${EGL14.eglGetError()}", EGL14.EGL_NO_CONTEXT, ctx)
+      val surface = EGL14.eglCreatePbufferSurface(dpy, configs[0],
+        intArrayOf(EGL14.EGL_WIDTH, 16, EGL14.EGL_HEIGHT, 16, EGL14.EGL_NONE), 0)
+      assertNotEquals("eglCreatePbufferSurface: ${EGL14.eglGetError()}", EGL14.EGL_NO_SURFACE, surface)
+      assertTrue(EGL14.eglMakeCurrent(dpy, surface, surface, ctx))
+      try {
+        stackArguments()
+      } finally {
+        EGL14.eglMakeCurrent(dpy, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+        EGL14.eglDestroySurface(dpy, surface)
+        EGL14.eglDestroyContext(dpy, ctx)
+      }
+    } finally {
+      EGL14.eglTerminate(dpy)
+    }
+  }
+
+  private fun stackArguments() {
+    val tex = IntArray(2)
+    val fbo = IntArray(2)
+    GLES20.glGenTextures(2, tex, 0)
+    GLES30.glGenFramebuffers(2, fbo, 0)
+    for (i in 0..1) {
+      GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex[i])
+      GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8, 16, 16, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
+      GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fbo[i])
+      GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, tex[i], 0)
+    }
+    assertEquals(GLES20.GL_FRAMEBUFFER_COMPLETE, GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER))
+    val pixel = ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder())
+    fun readPixel(x: Int, y: Int): List<Int> {
+      GLES20.glReadPixels(x, y, 1, 1, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, pixel)
+      return (0 until 4).map { pixel.get(it).toInt() and 0xff }
+    }
+
+    // glBlitFramebuffer: the last two of its ten arguments are on the stack.
+    GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fbo[0])
+    GLES20.glClearColor(0f, 1f, 0f, 1f)
+    GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+    GLES20.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, fbo[0])
+    GLES20.glBindFramebuffer(GLES30.GL_DRAW_FRAMEBUFFER, fbo[1])
+    GLES30.glBlitFramebuffer(0, 0, 16, 16, 0, 0, 16, 16, GLES20.GL_COLOR_BUFFER_BIT, GLES20.GL_LINEAR)
+    assertEquals("glBlitFramebuffer", GLES20.GL_NO_ERROR, GLES20.glGetError())
+    GLES20.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, fbo[1])
+    assertEquals("blitted pixel", listOf(0, 255, 0, 255), readPixel(8, 8))
+
+    // glTexSubImage3D: one 4x4 layer written at depth 1 of a 4x4x2 texture.
+    val layer = ByteBuffer.allocateDirect(4 * 4 * 4).order(ByteOrder.nativeOrder())
+    repeat(16) { layer.put(byteArrayOf(200.toByte(), 100, 50, 255.toByte())) }
+    layer.position(0)
+    val tex3d = IntArray(1)
+    GLES20.glGenTextures(1, tex3d, 0)
+    GLES20.glBindTexture(GLES30.GL_TEXTURE_3D, tex3d[0])
+    GLES30.glTexImage3D(GLES30.GL_TEXTURE_3D, 0, GLES30.GL_RGBA8, 4, 4, 2, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
+    GLES30.glTexSubImage3D(GLES30.GL_TEXTURE_3D, 0, 0, 0, 1, 4, 4, 1, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, layer)
+    assertEquals("glTexSubImage3D", GLES20.GL_NO_ERROR, GLES20.glGetError())
+    val layerFbo = IntArray(1)
+    GLES30.glGenFramebuffers(1, layerFbo, 0)
+    GLES20.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, layerFbo[0])
+    GLES30.glFramebufferTextureLayer(GLES30.GL_READ_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, tex3d[0], 0, 1)
+    assertEquals("layer 1", listOf(200, 100, 50, 255), readPixel(2, 2))
+    assertEquals("reading layer 1", GLES20.GL_NO_ERROR, GLES20.glGetError())
+
+    // glColorMask: four booleans.
+    GLES20.glColorMask(true, false, true, true)
+    val mask = BooleanArray(4)
+    GLES20.glGetBooleanv(GLES20.GL_COLOR_WRITEMASK, mask, 0)
+    GLES20.glColorMask(true, true, true, true)
+    assertEquals("color write mask", listOf(true, false, true, true), mask.toList())
+    assertEquals("glColorMask", GLES20.GL_NO_ERROR, GLES20.glGetError())
   }
 
   private fun drawAndCheck() {
