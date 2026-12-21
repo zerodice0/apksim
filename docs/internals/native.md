@@ -189,10 +189,20 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `maxevents` knotes read per wait so no edge-triggered event is dropped; a pipe with no writer is EPOLLHUP, with no
   reader EPOLLERR, a socket's end of stream EPOLLIN | EPOLLRDHUP; EEXIST, ENOENT, EBADF, EINVAL (the epoll fd itself)
   and EPERM (regular files and folders) as Linux. `net_close` (every close of ELF code) frees an eventfd or epoll
-  instance and forgets a closed fd in every instance, and so does `dup2` or `dup3` over one. Not done: an eventfd or watched fd `dup`ed (the copy is a plain
-  socket, and epoll does not follow it), EPOLLPRI, EPOLLEXCLUSIVE and EPOLLWAKEUP (ignored), the signal mask of
+  instance and forgets a closed fd in every instance, and so does `dup2` or `dup3` over one. A copy of an epoll fd
+  (`dup`, `dup2`, `dup3`, `fcntl` F_DUPFD and F_DUPFD_CLOEXEC; up to 8 fds an instance) is the same instance, which
+  lives until its last fd is closed: mio's `Registry::try_clone` takes F_DUPFD_CLOEXEC of it as tokio's runtime starts,
+  and `epoll_ctl` refused the copy (EINVAL), so a Flutter app's Rust library (flutter_rust_bridge's runtime, in the
+  corpus's LocalSend) panicked. `libcfixture.c` `epollDup` / `NativeLoaderTest.aCopyOfAnEpollFdIsTheSameInstance`.
+  Not done: an eventfd or watched fd `dup`ed (the copy is a plain socket, and epoll does not follow it), EPOLLPRI, EPOLLEXCLUSIVE and EPOLLWAKEUP (ignored), the signal mask of
   `epoll_pwait` (the JVM's), EPOLLHUP for an fd registered without EPOLLIN. `loaderfixture.c` `pipe2`,
   `eventfd`, `epoll` / `NativeLoaderTest.pipe2TakesLinuxFlags`, `eventfdCountsLikeLinux`, `epollLevelEdgeAndOneShot`.
+- `/proc/self/exe` (and `/proc/PID/exe` of the process; Mac only, Linux has its own): `lstat`, `fstatat` with
+  AT_SYMLINK_NOFOLLOW, `readlink`, `readlinkat` and `__readlink_chk` answer a link to `/system/bin/app_process64`, the
+  zygote's binary a device's app process runs (`bionic_sys.c` `proc_exe`). Dart's `Platform.resolvedExecutable` reads it:
+  where lstat failed, a Flutter release build's VM copied a length of -1 from the main thread's stack (`memmove` until
+  the stack's end, SIGBUS; the corpus's LocalSend). `stat` and `open` of it still fail (macOS has no such binary).
+  `libcfixture.c` `procExe` / `NativeLoaderTest.procSelfExeIsALink`.
 - `bionic_inotify.c` (Mac only; Linux has glibc's): `inotify_init`/`init1` (IN_NONBLOCK, IN_CLOEXEC; other flags
   EINVAL), `inotify_add_watch`, `inotify_rm_watch` over kqueue's EVFILT_VNODE, for Dart's `FileSystemEntity.watch`
   (every Flutter engine imports them, and one missing import was one of the four the release fixture still lacked

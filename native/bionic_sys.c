@@ -10,6 +10,7 @@
 #include <sys/mount.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <sys/sysctl.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -153,7 +154,39 @@ static int s_linkat(int fd, const char *p, int fd2, const char *p2, int flags) {
 }
 static int s_symlinkat(const char *target, int fd, const char *p) { return result(symlinkat(target, at_fd(fd), p)); }
 static int s_renameat(int fd, const char *p, int fd2, const char *p2) { return result(renameat(at_fd(fd), p, at_fd(fd2), p2)); }
+// A device's /proc/self/exe is a link to the zygote's binary, which code reads for its own executable (Dart's
+// Platform.resolvedExecutable). macOS has no /proc: lstat failed there, and a Flutter release build's Dart VM went on
+// to copy a length of -1 from the main thread's stack (memmove until the stack's end, SIGBUS).
+static const char PROC_EXE_TARGET[] = "/system/bin/app_process64";
+int proc_exe(int dirfd, const char *p) {
+  if (!p || strncmp(p, "/proc/", 6)) return 0;  // absolute, so the directory does not matter
+  (void)dirfd;
+  p += 6;
+  if (!strncmp(p, "self/", 5)) return !strcmp(p + 5, "exe");
+  char pid[32];
+  snprintf(pid, sizeof pid, "%d/exe", (int)getpid());
+  return !strcmp(p, pid);
+}
+ssize_t proc_exe_link(char *b, size_t n) {
+  size_t len = sizeof PROC_EXE_TARGET - 1;
+  if (n > len) n = len;
+  memcpy(b, PROC_EXE_TARGET, n);
+  return (ssize_t)n;
+}
+void proc_exe_lstat(struct stat *s) {
+  memset(s, 0, sizeof *s);
+  s->st_mode = S_IFLNK | 0777;
+  s->st_nlink = 1;
+  s->st_size = sizeof PROC_EXE_TARGET - 1;
+  s->st_uid = getuid();
+  s->st_gid = getgid();
+  s->st_blksize = 4096;
+  struct timespec now;
+  clock_gettime(CLOCK_REALTIME, &now);
+  s->st_atimespec = s->st_mtimespec = s->st_ctimespec = now;
+}
 static ssize_t s_readlinkat(int fd, const char *p, char *b, size_t n) {
+  if (proc_exe(fd, p)) return proc_exe_link(b, n);
   ssize_t r = readlinkat(at_fd(fd), p, b, n);
   if (r < 0) bionic_set_errno(errno);
   return r;
