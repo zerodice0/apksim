@@ -183,8 +183,9 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   (`emitSplit`). It also rewrites app calls: `System.loadLibrary` → `Natives`, `new RuntimeShader` →
   `TrackedRuntimeShader`, `Canvas.draw*(…Paint)` of shapes and paths → `GpuCanvas`, `RenderEffect.create*` → `GpuEffects`,
   `new RenderNode` → `GpuRenderNode`, wall-clock reads (`System.currentTimeMillis`, java.time `X.now()`,
-  `Clock.system*`, `new Date()`, `Calendar.getInstance`) → `SimClock`, and Compose's `CursorAnimationState(animate)`
-  through `Snapshot.cursorBlink`. `Peephole` then shrinks each method (not with `--debug`): a parameter copy
+  `Clock.system*`, `new Date()`, `Calendar.getInstance`) → `SimClock`, Compose's `CursorAnimationState(animate)`
+  through `Snapshot.cursorBlink`, and the delay argument of Flutter's `FlutterJNI.nativeOnVsync` through
+  `VsyncClock.delay` (it is the app's `System.nanoTime()` minus a Choreographer frame time, two clocks here; flutter.md "Vsync"). `Peephole` then shrinks each method (not with `--debug`): a parameter copy
   is read from the parameter, and an adjacent `xstore n; xload n` with n dead after (liveness, handlers included)
   goes, so a getter is `aload_0 getfield ireturn` rather than 7 bytecodes. ~15% fewer bytecodes, ~4% off a warm
   launch; `-Dapksim.peephole=false` for A/B (its own class cache). The translator runs on every class a launch

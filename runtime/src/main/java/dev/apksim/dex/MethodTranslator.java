@@ -2805,7 +2805,16 @@ final class MethodTranslator implements Opcodes {
         mv.visitMethodInsn(INVOKESTATIC, "dev/apksim/dex/ArtAccess", helper,
             "(L" + ownerName + ";Ljava/lang/Object;Ljava/lang/Class;)L" + ownerName + ";", false);
       }
-      loadArgs(s, rs, 1, m.params());
+      if ("nativeOnVsync".equals(m.name()) && "(JJJ)V".equals(m.descriptor()) && "io/flutter/embedding/engine/FlutterJNI".equals(ownerName)) {
+        // Flutter's frame delay (the app's System.nanoTime minus the Choreographer's frame time) is on two clocks here:
+        // it goes to the engine on the frame time's (dev.apksim.VsyncClock). The native's name is the one JNI keeps.
+        load(s, rs[1], kindOf("J"));
+        mv.visitMethodInsn(INVOKESTATIC, "dev/apksim/VsyncClock", "delay", "(J)J", false);
+        load(s, rs[3], kindOf("J"));
+        load(s, rs[5], kindOf("J"));
+      } else {
+        loadArgs(s, rs, 1, m.params());
+      }
       switch (kind) {
         case 0 -> call(INVOKEVIRTUAL, ownerName, m, false);
         case 4 -> call(INVOKEINTERFACE, ownerName, m, true);

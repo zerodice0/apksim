@@ -155,6 +155,19 @@ def log_line(log, needle, seconds=30):
     fail(f"no log line with {needle!r} after {seconds} s")
 
 
+def canvas_line(log, needle):
+    """The log line of a Java canvas draw: a full-window canvas, the dirty rectangle widened to it, a second lock refused."""
+    line = log_line(log, "nativewindow: " + needle).split("nativewindow: ", 1)[1]
+    m = re.search(r"canvas \S+ (\d+)x(\d+) dirty=(\S+) second=(\S+)", line)
+    if not m:
+        fail(f"a canvas draw the check cannot read: {line!r}")
+    w, h = m[1], m[2]
+    if m[3] != f"[0,0][{w},{h}]" or m[4] != "IllegalArgumentException":
+        fail(f"wanted the dirty rectangle widened to {w}x{h} and a second lock refused: {line!r}")
+    print(f"  {line}")
+    return line
+
+
 def windows(ctl):
     """(windows, buffers, [window lines]) of the `video` report's native window part."""
     report = ctl("video")
@@ -277,6 +290,46 @@ def main():
         check_green(ctl, str(shots / "glsurface.png"), "surface view")
         ctl("back")
         until(ctl, "the GLSurfaceView's window and buffers were not freed", lambda n, b, l: n == 0 and b == 0)
+        print("  no window, no buffer")
+
+        print("a SurfaceView drawn into with a Java Canvas (SurfaceHolder.lockCanvas):")
+        answer = ctl("open apksim://nativewindow?draw=canvas")
+        if answer.startswith("error"):
+            fail(f"open: {answer}")
+        line = canvas_line(log, "canvas surfaceChanged")
+        _, _, lines = until(ctl, "no native window for the canvas SurfaceView", lambda n, b, l: n == 1 and l and "frames=0" not in l[0])
+        if "kind=SurfaceView" not in lines[0]:
+            fail(f"the window is not the SurfaceView's: {lines}")
+        ctl("settle")
+        check_shot(ctl, str(shots / "canvas-surface.png"), "canvas surface view", marker=True)
+        ctl("back")
+        until(ctl, "the canvas SurfaceView's window and buffers were not freed", lambda n, b, l: n == 0 and b == 0)
+        print("  no window, no buffer")
+
+        print("a TextureView drawn into with a Java Canvas (Surface.lockCanvas):")
+        answer = ctl("open apksim://nativewindow?view=texture&draw=canvas")
+        if answer.startswith("error"):
+            fail(f"open: {answer}")
+        canvas_line(log, "canvas textureAvailable")
+        _, _, lines = until(ctl, "no native window for the canvas TextureView", lambda n, b, l: n == 1 and l and "frames=0" not in l[0])
+        if "kind=TextureView" not in lines[0]:
+            fail(f"the window is not the TextureView's: {lines}")
+        ctl("settle")
+        check_shot(ctl, str(shots / "canvas-texture.png"), "canvas texture view", marker=True)
+        ctl("back")
+        until(ctl, "the canvas TextureView's window and buffers were not freed", lambda n, b, l: n == 0 and b == 0)
+        print("  no window, no buffer")
+
+        print("an ImageReader drawn into with a Java Canvas:")
+        answer = ctl("open apksim://nativewindow?view=imagereader&draw=canvas")
+        if answer.startswith("error"):
+            fail(f"open: {answer}")
+        log_line(log, "nativewindow: canvas imagereader done")
+        line = log_line(log, "nativewindow: canvas imagereader 64x48").split("nativewindow: ", 1)[1]
+        if "second=IllegalArgumentException top=255,0,0,255 bottom=0,255,0,255" not in line:
+            fail(f"the reader's Image after a canvas: {line!r}")
+        print(f"  {line}")
+        until(ctl, "the closed ImageReader's window and buffers were not freed", lambda n, b, l: n == 0 and b == 0)
         print("  no window, no buffer")
 
         print("an ImageReader:")

@@ -2,7 +2,9 @@ package dev.apksim.composeapp
 
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.media.Image
 import android.media.ImageReader
@@ -30,21 +32,28 @@ import kotlin.concurrent.thread
  * `?view=imagereader` has the native code draw into an ImageReader's Surface instead (no view), and logs what the reader
  * hands out: "imagereader halves ...", "imagereader latest ...", "imagereader held ...", "imagereader hardwarebuffer ...",
  * "hardwarebuffer wrap ...", and "imagereader done".
+ * `&draw=canvas` has the app draw with Java instead (SurfaceHolder.lockCanvas for the SurfaceView, Surface.lockCanvas for the
+ * TextureView's and the ImageReader's Surface): the same red top and green bottom, and a line "canvas <event> ..." with the
+ * canvas size, the dirty rectangle after the lock and what a second lock of the same Surface does ("canvas imagereader ..."
+ * has the first Image's pixels).
  */
 class NativeWindowActivity : android.app.Activity(), SurfaceHolder.Callback {
+  private var canvasDraw = false
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    canvasDraw = intent?.data?.getQueryParameter("draw") == "canvas"
     val root = FrameLayout(this)
     root.setBackgroundColor(Color.BLACK)
     val shown: View
     if (intent?.data?.getQueryParameter("view") == "imagereader") {
       shown = TextView(this).apply { text = "ImageReader" }
-      imageReaderChecks()
+      if (canvasDraw) imageReaderCanvas() else imageReaderChecks()
     } else if (intent?.data?.getQueryParameter("view") == "texture") {
       val texture = TextureView(this)
       texture.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-        override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) = paint("textureAvailable", Surface(st))
-        override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) = paint("textureSizeChanged", Surface(st))
+        override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) = paintTexture("textureAvailable", st)
+        override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) = paintTexture("textureSizeChanged", st)
         override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
           Log.i("nativewindow", "textureDestroyed")
           return true
@@ -64,16 +73,58 @@ class NativeWindowActivity : android.app.Activity(), SurfaceHolder.Callback {
     setContentView(root)
   }
 
-  override fun surfaceCreated(holder: SurfaceHolder) = paint("surfaceCreated", holder.surface)
+  override fun surfaceCreated(holder: SurfaceHolder) = paint("surfaceCreated", holder.surface, holder)
 
-  override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = paint("surfaceChanged", holder.surface)
+  override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = paint("surfaceChanged", holder.surface, holder)
 
   override fun surfaceDestroyed(holder: SurfaceHolder) {
     Log.i("nativewindow", "surfaceDestroyed")
   }
 
-  private fun paint(event: String, surface: Surface) {
-    Log.i("nativewindow", "$event ${NativeWindowFixture.paint(surface)}")
+  private fun paint(event: String, surface: Surface, holder: SurfaceHolder? = null) {
+    if (canvasDraw) Log.i("nativewindow", "canvas $event ${canvasPaint(surface, holder)}")
+    else Log.i("nativewindow", "$event ${NativeWindowFixture.paint(surface)}")
+  }
+
+  private fun paintTexture(event: String, st: SurfaceTexture) {
+    val surface = Surface(st)
+    paint(event, surface)
+    if (canvasDraw) surface.release()  // the Canvas path keeps a window for the Surface until it is released
+  }
+
+  /** Red above and green below, drawn with a Canvas; what the lock gave, and what a second lock of the Surface did. */
+  private fun canvasPaint(surface: Surface, holder: SurfaceHolder?): String {
+    val dirty = Rect(10, 10, 20, 20)
+    val canvas = (if (holder != null) holder.lockCanvas(dirty) else surface.lockCanvas(dirty)) ?: return "no canvas"
+    val w = canvas.width.toFloat()
+    val h = canvas.height.toFloat()
+    canvas.drawRect(0f, 0f, w, h / 2, Paint().apply { color = Color.RED })
+    canvas.drawRect(0f, h / 2, w, h, Paint().apply { color = Color.GREEN })
+    val second = try {
+      surface.lockCanvas(null)
+      "no exception"
+    } catch (e: IllegalArgumentException) {
+      "IllegalArgumentException"
+    }
+    if (holder != null) holder.unlockCanvasAndPost(canvas) else surface.unlockCanvasAndPost(canvas)
+    return "${w.toInt()}x${h.toInt()} dirty=${dirty.toShortString()} second=$second"
+  }
+
+  /** The Image an ImageReader hands out after a Canvas drew into its Surface (no view): red above and green below. */
+  private fun imageReaderCanvas() {
+    val reader = ImageReader.newInstance(64, 48, PixelFormat.RGBA_8888, 2)
+    thread(name = "imagereader-canvas-fixture") {
+      try {
+        val drawn = canvasPaint(reader.surface, null)
+        val image = reader.acquireLatestImage()
+        Log.i("nativewindow", "canvas imagereader $drawn top=${image?.let { pixel(it, 32, 12) }} bottom=${image?.let { pixel(it, 32, 36) }}")
+        image?.close()
+        reader.close()
+        Log.i("nativewindow", "canvas imagereader done")
+      } catch (t: Throwable) {
+        Log.i("nativewindow", "canvas imagereader failed: $t")
+      }
+    }
   }
 
   private fun pixel(image: Image, x: Int, y: Int): String {

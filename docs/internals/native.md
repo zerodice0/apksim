@@ -150,7 +150,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   sleep and slew: it was 6.2 s behind `System.nanoTime` on a machine up for ten days (and changes with each sleep), so
   Flutter's engine, which takes its frame time as "now minus how long ago the Choreographer's frame was" (now on its
   clock, the delay on the app's), got a frame time that sat that far behind the Choreographer's; see flutter.md
-  "Vsync". Timed waits, `timerfd` and absolute sleeps take the same mapping through `clock_a2d`. `SystemClock`'s uptime
+  "Vsync" (the engine's frame time is now `Now()` minus a delay that `VsyncClock` puts on the Choreographer's clock). Timed waits, `timerfd` and absolute sleeps take the same mapping through `clock_a2d`. `SystemClock`'s uptime
   is not one of these clocks here: it is Host's simulated clock, from 0 at the start.
 - Unnamed POSIX semaphores (issue 848): `sem_init`, `sem_destroy`, `sem_post`, `sem_wait`, `sem_trywait`,
   `sem_timedwait` (a CLOCK_REALTIME deadline), `sem_timedwait_monotonic_np`, `sem_clockwait` (realtime or monotonic)
