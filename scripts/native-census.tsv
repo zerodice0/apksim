@@ -438,7 +438,7 @@ __FD_ISSET_chk	c	shim	shim
 __FD_SET_chk	c	shim	shim
 __android_log_assert	log	shim	shim
 __android_log_buf_print	log	shim	shim
-__android_log_buf_vprint	-	shim	missing
+__android_log_buf_vprint	-	shim	shim
 __android_log_buf_write	log	shim	shim
 __android_log_call_aborter	log	host-differs	host-differs	mac: declared nowhere; arm64: declared nowhere; x86_64: declared nowhere	Robolectric's copy of liblog, which apksim's own log functions do not go through
 __android_log_default_aborter	log	host-differs	host-differs	mac: declared nowhere; arm64: declared nowhere; x86_64: declared nowhere	Robolectric's copy of liblog, which apksim's own log functions do not go through

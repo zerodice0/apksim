@@ -233,9 +233,9 @@ flowchart LR
     `-ENODEV` from the window is `EGL_BAD_NATIVE_WINDOW`. Windows are reference-counted, so a swap on one thread and a
     destroy on another do not free one in use. One GPU copy per frame (0.2-0.6 ms a swap at 64x48 with the wait, not
     measured at phone size); the thread that swaps waits for the GPU there, where a device hands the compositor a fence.
-    On Linux the copy is a `glReadPixels` into the buffer's memory, flipped (run on the Mac with ANGLE only,
-    `-DEGL_ANGLE_MEMORY_BUFFERS`). Until B's `nativewindow.c` is linked in, weak stand-ins in egl_angle.c answer no
-    window. The surface sets the window's format from its config (`apksim_window_set_format`: RGBA_8888 with alpha,
+    On Linux the copy is a `glReadPixels` into the buffer's memory, flipped (first run on the Mac with ANGLE,
+    `-DEGL_ANGLE_MEMORY_BUFFERS`; in the image since track D, "D" below). Where `nativewindow.c` is not linked in, weak
+    stand-ins in egl_angle.c answer no window. The surface sets the window's format from its config (`apksim_window_set_format`: RGBA_8888 with alpha,
     RGBX_8888 without, RGB_565), as a device's EGL does, leaving a size the app set. A multisampled config is resolved
     into a texture of its own colour format (a blit between formats is an error). `-EBUSY` from dequeue (no buffer free
     in 100 ms) drops that frame and its presentation time, says so once on stderr, and the swap succeeds. A swap's copy
@@ -275,10 +275,10 @@ flowchart LR
     `EGL_ANDROID_image_native_buffer` only when this can work (the library has `EGL_ANGLE_metal_texture_client_buffer`
     and B's function is linked, not the weak stand-in). `GlesTest.hardwareBufferImportsAsAnExternalTexture` fills a
     buffer red on the CPU and samples it through an external texture whose filters it never set (black before the
-    defaults); it runs on the Mac only, as apksim on Linux has no hardware buffers. All of `GlesTest` (9) passes, the
+    defaults); it runs on the Mac only: the Linux image has hardware buffers since track D, but no import of them. All of `GlesTest` (9) passes, the
     window test over B's ImageReader. Linux: refused (Mesa would need a dma-buf). GL and EGL
     callbacks the library calls synchronously (`glDebugMessageCallback`, blob cache) run under the lock: one that calls GL
-    would deadlock (Impeller's only log). Linux: compiled for syntax with the NDK's clang only; track D runs it.
+    would deadlock (Impeller's only log). Linux: run in the image by track D ("D" below).
 
 ### B. Surfaces: `ANativeWindow_*`, SurfaceView, TextureView and ImageReader composition, vsync, input (issues 899, 900)
 
@@ -444,7 +444,11 @@ flowchart LR
     average (arm64, over 1,300 swaps; timed in `swap_window` for the measurement, not kept).
   - *Native log lines in `adb logcat` on Linux too*: `bionic_linux.c` hands them to `nativelog.c` as `bionic.c` does,
     and `NativeLoaderTest.nativeLogLinesReachLogcat` runs in both images.
-  - *Not done.* The profile and debug builds are not in CI (the fixture's profile build is diagnostic, Skia software
+  - *Not done.* Java EGL into a window (`--gles on`: `GlWindows`, `apksim://gltexture`) is on in the image now too,
+    as `GlWindows.open` no longer leaves Linux out, but is not checked there, and `ShadowSimEGL14.pbufferConfig` still
+    passes a window config's `EGL_SAMPLES` to Mesa: a GLSurfaceView that asks for 4 samples may meet the problem
+    above (its read-back runs in the app's own context, unlike the native swap's copy; not tried). The partial pages
+    at a segment's ends are still copied, unlike a device's linker (native.md). The profile and debug builds are not in CI (the fixture's profile build is diagnostic, Skia software
     rendering); platform views in the image are E's.
 
 ### E. Platform views, WebView and Google Maps
@@ -540,8 +544,7 @@ SurfaceTexture's Surface came with the platform views (below), for a TextureView
 - **Still open for B**: the hole and the layer follow a view only when it draws (a view that scrolls with its parent, or turns
   INVISIBLE, keeps its last place or frame); a `setZOrderOnTop` view's layer is above all of `appLayer` (z 5), which also holds
   dialogs, the home screen and the keyboard, so it can show over them where a device would not (the window's layers are one
-  flat list here; a view's own window level would need those windows as layers of their own); the Linux image: `nativewindow.c` is written for it (memory buffers) but `bionic_linux.c` does not link it, and it needs an
-  `elf_loader_class()` in `jnibridge_linux.c`; `observer-gate.py` and `bench.py` have not been run on this.
+  flat list here; a view's own window level would need those windows as layers of their own); the Linux image links `nativewindow.c` since track D ("D" above); `observer-gate.py` and `bench.py` have not been run on this.
 
 ## Surfaces: phase 2, the consumers (2026-12-21)
 
@@ -560,7 +563,7 @@ SurfaceTexture's Surface came with the platform views (below), for a TextureView
   (RGBA, RGBX, RGB 888, RGB 565 or BLOB), rows of 16-pixel stride, and unlock after a write converts it into an IOSurface of the same size
   (the buffer a consumer of the GPU's copy is given). `NativeLoaderTest.hardwareBuffersAreAllocatedLockedAndDescribed` (by `dlsym`) and
   the `imagereader` page (JNI: a buffer native code wrote becomes a `HardwareBuffer` that `Bitmap.wrapHardwareBuffer` draws) check it.
-  Not done: `getNativeHandle`, `readFromParcel`, `writeToParcel` and the unix socket calls; the Linux image; layers above 1; GPU use of
+  Not done: `getNativeHandle`, `readFromParcel`, `writeToParcel` and the unix socket calls; layers above 1; GPU use of
   the IOSurface (track A).
 - **The Flutter profile build's platform views** no longer hang the main thread (`/hybrid`, `/texture`, 8 s each, `--anr-timeout 5`).
   The `nativewindows` report shows the engine's SurfaceView window and the ImageReader's (`kind=ImageReader`) with frames queued.
@@ -692,8 +695,8 @@ SurfaceTexture's Surface came with the platform views (below), for a TextureView
   it (the producer's next frame or the view's end could release the last two references in between); a window recording reads
   the surface `nativePresent` wrote last (`lastWritten`, under `recLock`), not the one it is writing; the recorder blends a copy of
   the views' layers, so a producer's present does not wait for a frame to be blended.
-- **Smaller.** The Linux image's `dlopen("libnativewindow.so")` answers NULL again (`elf_system_lib`, with `LINUX_WHOLE` and a `*`
-  census row; the Mac's symbols keep their rows). The presenter is bound at the first window or frame after the host window
+- **Smaller.** The Linux image's `dlopen("libnativewindow.so")` answered NULL until track D linked `nativewindow.c` there ("D"
+  above); it loads on both hosts now. The presenter is bound at the first window or frame after the host window
   exists (a standby's warm-up asked for a window first). `ANativeWindow_fromSurface` on a window that exists keeps the size and
   format the consumer's `configure` gave it; the registry sends a changed size through `configure` itself. `SurfaceHolder.setFormat`
   maps the alpha formats (`RGBA_F16`, `RGBA_1010102`, `RGBA_4444`, `RGBA_5551`) to RGBA instead of 565. A dequeue's 100 ms wait is

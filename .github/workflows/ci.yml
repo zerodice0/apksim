@@ -75,7 +75,7 @@ jobs:
           fi
           docs='(\.md|\.txt)$|^docs/|^\.claude/|^website/|^scripts/docs-site\.py$|^\.github/workflows/docs\.yml$|^(LICENSE|NOTICE)(\.md|\.txt)?$'
           linux_only='^(testapks/|docker/|native/linux/|packaging/|\.github/actions/|\.github/workflows/(release|corpus|retry-hosted-runner|throughput)\.yml$|scripts/hooks/|scripts/jdi/)|^scripts/[^/]+\.(py|java|json)$|^scripts/(ci-smoke|docker-build|check-[a-z0-9-]+|[a-z0-9-]+-check)\.sh$'
-          arm='^(native/|docker/|build\.gradle\.kts$|settings\.gradle|gradle/|\.github/actions/linux-build/|testapks/[a-z0-9-]+-fixture/|scripts/(ci-smoke|docker-build)\.sh$)'
+          arm='^(native/|docker/|build\.gradle\.kts$|settings\.gradle|gradle/|\.github/actions/linux-build/|testapks/[a-z0-9-]+-fixture/|testapks/flutterapp/|scripts/(ci-smoke|docker-build)\.sh$|scripts/flutter-fixture-check\.py$)'
           loader_re='^(apksim$|native/[^/]+$|scripts/((build-native|prepare-runtime|setup|native-loader-check|native-overflow-check)\.sh|(instrument|canvas-check|ctl|native-census|native-stubs-check|so-imports)\.py|gen-cacerts\.java)$|runtime/src/main/java/dev/apksim/(AppLoader|DexLoading|ElfLoader|FastNativeLoader|Native[A-Za-z]*|ReplacedClasses|SystemLoader|DevicePaths|Crashes|SimWindow|Restarts|Main)\.java$|testapks/(loader|bitmap)-fixture/|testapks/composeapp/plugin/src/main/jniLibs/|testapks/composeapp/app/src/main/(jniLibs/|assets/loader-fixture/|kotlin/.*/(Loader|OnLoad|Page|Bitmap)Fixtures?\.kt$)|testapks/composeapp/app/src/androidTest/kotlin/.*/(Native[A-Za-z]*|DexLoading)Test\.kt$|\.github/workflows/ci\.yml$)'
           if [ -n "$files" ]; then
             printf '%s\n' "$files" | grep -qvE "$docs" || code=false
@@ -200,7 +200,9 @@ jobs:
 
   # The Flutter fixture's release APKs (testapks/flutterapp; not committed) for the `flutter` jobs, beside `build`. Cached
   # by the SDK's pinned version and checksum and the fixture's files (build.sh among them): the SDK is downloaded,
-  # checked against FLUTTER_SHA256 and run only when one of them changes. A failure here fails the `flutter` jobs only.
+  # checked against FLUTTER_SHA256 and run only when one of them changes. A failure here fails the `flutter` jobs only:
+  # neither they nor this job are among what `linux-smoke` and `linux-smoke-arm64` require, so a download that fails
+  # (the SDK, Gradle, Maven, pub.dev) does not hold back a pull request that has nothing to do with Flutter.
   flutter-apks:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
@@ -703,7 +705,7 @@ jobs:
           path: test-cpu-gate.json
 
   # The Flutter fixture's release build (x86_64) in the image: its first frame and a shot of its home screen
-  # (ci-smoke.sh's `flutter` part). A job of its own, so that `flutter-apks` failing fails it alone.
+  # (ci-smoke.sh's `flutter` part). A job of its own, not required: its failure (or `flutter-apks`') shows here alone.
   flutter:
     needs: [changes, build, flutter-apks]
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && needs.build.result == 'success' }}
@@ -743,10 +745,10 @@ jobs:
             smoke/flutter/*.png
 
   # The required check (the ruleset names it): passes when `changes` (with the privacy check) passed and, for a code
-  # change, the build, quick-checks, every leg and the Flutter fixture's job did. A docs-only change needs only the
-  # privacy check.
+  # change, the build, quick-checks and every leg did. A docs-only change needs only the privacy check. The Flutter
+  # fixture's jobs are not part of it (see `flutter-apks`).
   linux-smoke:
-    needs: [changes, build, quick-checks, linux, flutter]
+    needs: [changes, build, quick-checks, linux]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -758,11 +760,10 @@ jobs:
           BUILD: ${{ needs.build.result }}
           QUICK: ${{ needs.quick-checks.result }}
           LEGS: ${{ needs.linux.result }}
-          FLUTTER: ${{ needs.flutter.result }}
         run: |
-          echo "changes and privacy: $CHANGES, code change: ${CODE:-unknown}, build: $BUILD, quick-checks: $QUICK, legs: $LEGS, flutter: $FLUTTER"
+          echo "changes and privacy: $CHANGES, code change: ${CODE:-unknown}, build: $BUILD, quick-checks: $QUICK, legs: $LEGS"
           test "$CHANGES" = success
-          [ "$CODE" = false ] || { test "$BUILD" = success && test "$QUICK" = success && test "$LEGS" = success && test "$FLUTTER" = success; }
+          [ "$CODE" = false ] || { test "$BUILD" = success && test "$QUICK" = success && test "$LEGS" = success; }
 
   # The arm64 image (linux/arm64: the APK's arm64-v8a libraries, no Rosetta on Apple Silicon) built on an arm64 runner
   # in parallel with `build` (waiting only for `build`'s testapp artifact), then checked in four parallel legs.
@@ -910,7 +911,7 @@ jobs:
             smoke/flutter/*.png
 
   linux-smoke-arm64:
-    needs: [changes, build-arm64, linux-arm64, flutter-arm64]
+    needs: [changes, build-arm64, linux-arm64]
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && needs.changes.outputs.arm64 != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -919,10 +920,9 @@ jobs:
         env:
           BUILD: ${{ needs.build-arm64.result }}
           LEGS: ${{ needs.linux-arm64.result }}
-          FLUTTER: ${{ needs.flutter-arm64.result }}
         run: |
-          echo "build-arm64: $BUILD, linux-arm64: $LEGS, flutter-arm64: $FLUTTER"
-          test "$BUILD" = success && test "$LEGS" = success && test "$FLUTTER" = success
+          echo "build-arm64: $BUILD, linux-arm64: $LEGS"
+          test "$BUILD" = success && test "$LEGS" = success
 
   # The Mac's ELF loader and bionic shim (native/) on the fixture libraries of the test app: NativeLoaderTest and
   # NativeBitmapTest, which the `tests` leg runs on Linux's shim only, and a native stack overflow's report

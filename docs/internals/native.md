@@ -619,8 +619,9 @@ rewriting a particular reference will succeed or whether a missing import will b
 - A `.so`'s code and read-only data pages are mapped from the extracted file (`elfloader.c` `load_segment`), not
   copied, so pages nothing patches stay clean (a large app's WebRTC library: 6.1 of 10.9 MB). macOS refuses
   `mmap(PROT_EXEC)` of a file but allows `mprotect` to read+execute of a private file mapping; if refused, the range is
-  copied as before. Both hosts, as a device's linker: `madvise(MADV_DONTNEED)` on a file's pages gives its bytes back
-  at the next read, on anonymous memory zeros (Linux; macOS's leaves them). Flutter's engine gives back a Dart
+  copied as before. Both hosts, as a device's linker for whole pages: `madvise(MADV_DONTNEED)` on a file's pages gives its bytes back
+  at the next read, on anonymous memory zeros (Linux; macOS's leaves them). The partial pages at a segment's two ends
+  are still copied (a device maps them too), so a range given back over one of them reads zeros there; no case was found. Flutter's engine gives back a Dart
   snapshot's pages once the VM has read it (libapp.so's isolate snapshot data; in a debug build the snapshot inside
   libflutter.so) and the VM reads them again later: with the pages copied, the Linux image read zeros there (a profile
   build's SIGSEGV in a binary search of an empty instructions table, a debug build's "Unexpected tag 0" in kernel
