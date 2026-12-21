@@ -331,6 +331,16 @@ flowchart LR
   but A's and B's.
 - **Depends on:** nothing for release and JIT; hot reload needs a debug build that draws (A and B) to be useful.
 - **Estimate:** release half 3-4 days; debug JIT 1-2 weeks; hot reload 3-5 days after.
+- **Status, release half (2026-12-21): done.** `inotify_*` (`native/bionic_inotify.c`), `__poll_chk` with `ppoll` and
+  the rest of its family (native.md), `/system/etc/fonts.xml` and `/system/fonts` (storage-and-device.md, `DevicePaths`),
+  and the ABIs (`DeviceIdentity.abis`: `Build.SUPPORTED_ABIS`, `CPU_ABI` and `ro.product.cpu.abi*` are `HostOs.apkAbi()`
+  alone; mac-window.md). The fixture's builds and the corpus's four Flutter apps now lack only A's and B's names in
+  `libflutter.so` (131: 19 EGL, 105 GLES, 7 `ANativeWindow_*`; corpus.md). Without the local bypass the release
+  fixture's error is the loader's EGL refusal itself, no longer FlutterLoader's `Looked for: [armeabi-v7a]`. Checked:
+  `NativeLoaderTest.inotifyReportsAFoldersChanges` and `systemFontListAndFontsAreThere` (fails with
+  `APKSIM_DEVICE_PATHS=0`), `DeviceIdentityTest.theAbisAreA64BitDevicesOfTheHostsArchitecture`, the profile fixture with the bypass to
+  frame 3 as before. Not checked: the Linux image (glibc has inotify and the poll family; the fonts mapping is the same
+  library's there), and text on screen (it needs B).
 
 ### D. The Linux image, headless (x86_64 and arm64)
 

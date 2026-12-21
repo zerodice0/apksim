@@ -38,6 +38,8 @@
 void *net_lookup(const char *name);
 void *events_lookup(const char *name);
 ssize_t events_read(int fd, void *buf, size_t n);
+int inotify_available(int fd);   // bionic_inotify.c
+void *inotify_lookup(const char *name);
 ssize_t events_write(int fd, const void *buf, size_t n);
 int net_ioctl(int fd, unsigned long req, void *arg);
 
@@ -1245,7 +1247,12 @@ static int s_ioctl(int fd, int request, void *arg) {
   unsigned req = (unsigned)request;
   switch (req) {
     case 0x5421: return ioctl(fd, FIONBIO, arg);
-    case 0x541B: return ioctl(fd, FIONREAD, arg);
+    case 0x541B: {  // FIONREAD: an inotify instance's queued events, not its socket's bytes
+      int queued = inotify_available(fd);
+      if (queued < 0) return ioctl(fd, FIONREAD, arg);
+      *(int *)arg = queued;
+      return 0;
+    }
     case 0x5452: return ioctl(fd, FIOASYNC, arg);
     case 0x5450:    // FIONCLEX
     case 0x5451: {  // FIOCLEX
@@ -1880,6 +1887,8 @@ void *bionic_lookup(const char *name) {
   if (net) return net;
   void *events = events_lookup(name);
   if (events) return events;
+  void *inotify = inotify_lookup(name);
+  if (inotify) return inotify;
   void *common = common_lookup(name);
   if (common) return common;
   void *sys = sys_lookup(name);

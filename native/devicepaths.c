@@ -58,6 +58,11 @@ static size_t skel_len;
 static char skel_real[PATH_MAX];
 static size_t skel_real_len;
 static volatile int active;
+static char fonts[PATH_MAX];      // the runtime's fonts folder, which /system/fonts and /system/etc/fonts.xml name
+static size_t fonts_len;
+static char fonts_real[PATH_MAX]; // unused: realpath of a font answers its host path
+static size_t fonts_real_len;
+static volatile int fonts_on;
 
 /** Whether [p] is [root] or below it. */
 static int under(const char *p, const char *root) {
@@ -113,7 +118,21 @@ static int join(char *buf, const char *base, size_t base_len, const char *rest) 
  * in the slot's sdcard folder, the rest of /storage (its ancestors, /storage/self) in the skeleton folder, and a path
  * that climbed out of /storage is that host path, as on a device.
  */
+/**
+ * A system font's path ([p] under /system) on the host, in [buf], or [p] unchanged: /system/fonts is the runtime's fonts
+ * folder and /system/etc/fonts.xml the fonts.xml in it, which names those files, as on a device. Read by an app's native
+ * text engine (Flutter's, Skia's font manager), which has no other fonts.
+ */
+static const char *map_system(const char *p, char *buf) {
+  char f[PATH_MAX];
+  if (!fold(p, f)) return p;
+  if (under(f, "/system/fonts")) return join(buf, fonts, fonts_len, f + strlen("/system/fonts")) ? buf : p;
+  if (!strcmp(f, "/system/etc/fonts.xml")) return join(buf, fonts, fonts_len, "/fonts.xml") ? buf : p;
+  return p;
+}
+
 static const char *map(const char *p, char *buf) {
+  if (fonts_on && p && p[0] == '/' && p[1] == 's' && under(p, "/system")) return map_system(p, buf);
   if (!active || !device_path(p)) return p;
   char d[PATH_MAX], f[PATH_MAX];
   const char *src = p;
@@ -874,6 +893,20 @@ JNIEXPORT jboolean JNICALL Java_dev_apksim_DevicePaths_nativeMap(JNIEnv *env, jc
     ok = JNI_TRUE;
   }
   if (k) (*env)->ReleaseStringUTFChars(env, skeleton, k);
+  (*env)->ReleaseStringUTFChars(env, folder, f);
+  return ok;
+}
+
+/** Map /system/fonts and /system/etc/fonts.xml to [folder] (absolute, existing, holding fonts.xml). */
+JNIEXPORT jboolean JNICALL Java_dev_apksim_DevicePaths_nativeSystemFonts(JNIEnv *env, jclass c, jstring folder) {
+  (void)c;
+  const char *f = (*env)->GetStringUTFChars(env, folder, NULL);
+  if (!f) return JNI_FALSE;
+  fonts_on = 0;
+  __sync_synchronize();
+  jboolean ok = set_folder(f, fonts, &fonts_len, fonts_real, &fonts_real_len) ? JNI_TRUE : JNI_FALSE;
+  __sync_synchronize();
+  fonts_on = ok;
   (*env)->ReleaseStringUTFChars(env, folder, f);
   return ok;
 }

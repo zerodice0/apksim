@@ -54,6 +54,7 @@ public final class FastNativeLoader extends DefaultNativeRuntimeLoader {
     Timing.detail("native-static-init");
     setNativeSystemProperty("ro.hyphen.data.dir", dir.resolve("hyphen-data").toString());
     loadSystemFontMap(dir, dir.resolve("fonts"), libraryName());
+    DevicePaths.systemFonts(dir.resolve("fonts"));
     Timing.detail("native-fonts");
     android.text.Hyphenator.init();
     Timing.detail("native-loaded");

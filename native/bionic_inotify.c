@@ -1,0 +1,629 @@
+// Linux's inotify for ELF code on macOS, over kqueue's EVFILT_VNODE. Dart's FileSystemEntity.watch (every Flutter
+// engine imports inotify_init1, inotify_add_watch and inotify_rm_watch) and other file watchers use it. Linux's own
+// image has glibc's.
+//
+// An instance is the read end of a socket pair, as an eventfd is (bionic_events.c): the events wait in a queue here,
+// and the socket holds a byte per queued event, so poll, select, epoll (edge-triggered too) and ALooper see the fd
+// readable exactly while events wait. read (through events_read) and FIONREAD (through s_ioctl) answer from the queue,
+// whole events only, as Linux does. A thread per instance (apksim-inotify) waits on the instance's kqueue.
+//
+// A watched folder is opened with O_EVTONLY and so is each regular file in it (for IN_MODIFY and IN_ATTRIB of the
+// files, which a folder's knote does not report): a change to the folder's entries rescans it and compares the
+// entries by name and inode, which gives IN_CREATE, IN_DELETE, and IN_MOVED_FROM/IN_MOVED_TO pairs with one cookie
+// for a rename inside the folder. A watched file reports IN_MODIFY, IN_ATTRIB, IN_MOVE_SELF and IN_DELETE_SELF.
+// Not done: IN_ACCESS, IN_OPEN and IN_CLOSE_* (kqueue has no such notes), a rename between two folders (IN_DELETE in
+// one, IN_CREATE in the other), and IN_MODIFY of files past the first 4096 in a folder. The check is
+// testapks/loader-fixture's `inotify`.
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/event.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+void bionic_set_errno(int host);
+
+// Linux's numbers (the NDK's <sys/inotify.h>).
+#define IN_ACCESS 0x00000001
+#define IN_MODIFY 0x00000002
+#define IN_ATTRIB 0x00000004
+#define IN_CLOSE_WRITE 0x00000008
+#define IN_MOVED_FROM 0x00000040
+#define IN_MOVED_TO 0x00000080
+#define IN_CREATE 0x00000100
+#define IN_DELETE 0x00000200
+#define IN_DELETE_SELF 0x00000400
+#define IN_MOVE_SELF 0x00000800
+#define IN_ALL_EVENTS 0x00000fff
+#define IN_Q_OVERFLOW 0x00004000
+#define IN_IGNORED 0x00008000
+#define IN_ONLYDIR 0x01000000
+#define IN_DONT_FOLLOW 0x02000000
+#define IN_EXCL_UNLINK 0x04000000
+#define IN_MASK_CREATE 0x10000000
+#define IN_MASK_ADD 0x20000000
+#define IN_ISDIR 0x40000000
+#define IN_ONESHOT 0x80000000
+#define A_IN_NONBLOCK 04000
+#define A_IN_CLOEXEC 02000000
+
+typedef struct { int32_t wd; uint32_t mask, cookie, len; } AEvent;  // then len bytes of name, NUL-padded
+
+#define MAX_QUEUED 16384  // Linux's default max_queued_events
+#define MAX_CHILDREN 4096
+#define INO_FDS 65536
+
+typedef struct { char *name; ino_t ino; int isdir, fd; } Ent;  // fd: O_EVTONLY on a regular file, else -1
+typedef struct Watch {
+  int wd, fd, isdir;
+  uint32_t mask;
+  dev_t dev;
+  ino_t ino;
+  Ent *ents;  // a folder's entries, by name
+  int nents, children;
+  struct Watch *next;
+} Watch;
+typedef struct Inotify {
+  int rd, wr, kq, waiters, dead, next_wd;
+  uint32_t cookie;
+  unsigned char *q;  // queued events, from q + head to q + len
+  size_t head, len, cap;
+  int queued, overflowed;
+  Watch *watches;
+  pthread_mutex_t mu;
+  pthread_cond_t cv;
+  struct Inotify *next;
+} Inotify;
+static unsigned char ino_mark[INO_FDS];
+static Inotify *instances;
+static pthread_mutex_t ino_mu = PTHREAD_MUTEX_INITIALIZER;
+
+// ---------------------------------------------------------------- the queue (under in->mu)
+
+static void push_raw(Inotify *in, int wd, uint32_t mask, uint32_t cookie, const char *name) {
+  size_t nl = name ? strlen(name) : 0, len = name ? (nl + 1 + sizeof(AEvent) - 1) / sizeof(AEvent) * sizeof(AEvent) : 0;
+  size_t size = sizeof(AEvent) + len;
+  // Linux drops an event identical to the last one still unread.
+  if (in->len > in->head) {
+    size_t at = in->head;
+    AEvent last;
+    for (;;) {
+      memcpy(&last, in->q + at, sizeof last);
+      if (at + sizeof last + last.len >= in->len) break;
+      at += sizeof last + last.len;
+    }
+    if (last.wd == wd && last.mask == mask && last.cookie == cookie && last.len == len
+        && (!len || !strcmp((const char *)in->q + at + sizeof last, name)))
+      return;
+  }
+  if (in->head == in->len) in->head = in->len = 0;
+  if (in->len + size > in->cap) {
+    if (in->head) {
+      memmove(in->q, in->q + in->head, in->len - in->head);
+      in->len -= in->head;
+      in->head = 0;
+    }
+    size_t cap = in->cap ? in->cap : 4096;
+    while (in->len + size > cap) cap *= 2;
+    if (cap != in->cap) {
+      unsigned char *q = realloc(in->q, cap);
+      if (!q) return;
+      in->q = q;
+      in->cap = cap;
+    }
+  }
+  AEvent e = {wd, mask, cookie, (uint32_t)len};
+  memcpy(in->q + in->len, &e, sizeof e);
+  memset(in->q + in->len + sizeof e, 0, len);
+  if (nl) memcpy(in->q + in->len + sizeof e, name, nl);
+  in->len += size;
+  in->queued++;
+  ssize_t w = send(in->wr, "", 1, MSG_DONTWAIT);  // a full buffer is still readable
+  (void)w;
+  pthread_cond_broadcast(&in->cv);
+}
+
+static void push(Inotify *in, int wd, uint32_t mask, uint32_t cookie, const char *name) {
+  if (in->overflowed) return;
+  if (in->queued >= MAX_QUEUED - 1) {
+    push_raw(in, -1, IN_Q_OVERFLOW, 0, NULL);
+    in->overflowed = 1;
+    return;
+  }
+  push_raw(in, wd, mask, cookie, name);
+}
+
+// ---------------------------------------------------------------- watches (under in->mu)
+
+static void ents_free(Ent *e, int n) {
+  for (int i = 0; i < n; i++) {
+    if (e[i].fd >= 0) close(e[i].fd);
+    free(e[i].name);
+  }
+  free(e);
+}
+
+static void watch_unlink(Inotify *in, Watch *w) {
+  for (Watch **p = &in->watches; *p; p = &(*p)->next)
+    if (*p == w) {
+      *p = w->next;
+      break;
+    }
+  close(w->fd);  // takes its knote, and each child's with it
+  ents_free(w->ents, w->nents);
+  free(w);
+}
+
+// The event for w, if its mask asks for it. IN_ONESHOT ends the watch after one: whether w is still there.
+static int emit(Inotify *in, Watch *w, uint32_t mask, uint32_t cookie, const char *name) {
+  if (!(w->mask & mask & IN_ALL_EVENTS)) return 1;
+  push(in, w->wd, mask, cookie, name);
+  if (!(w->mask & IN_ONESHOT)) return 1;
+  push(in, w->wd, IN_IGNORED, 0, NULL);
+  watch_unlink(in, w);
+  return 0;
+}
+
+static int ent_cmp(const void *a, const void *b) { return strcmp(((const Ent *)a)->name, ((const Ent *)b)->name); }
+
+static void child_open(Inotify *in, Watch *w, Ent *e) {
+  e->fd = -1;
+  if (e->isdir || w->children >= MAX_CHILDREN || !(w->mask & (IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE))) return;
+  int fd = openat(w->fd, e->name, O_EVTONLY | O_NOFOLLOW | O_CLOEXEC);
+  if (fd < 0) return;
+  struct stat st;
+  if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_ino != e->ino) {
+    close(fd);
+    return;
+  }
+  struct kevent k;
+  EV_SET(&k, fd, EVFILT_VNODE, EV_ADD | EV_CLEAR, NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB, 0, (void *)(intptr_t)w->wd);
+  if (kevent(in->kq, &k, 1, NULL, 0, NULL)) {
+    close(fd);
+    return;
+  }
+  e->fd = fd;
+  w->children++;
+}
+
+// A folder's entries now, sorted by name; -1 if it cannot be read.
+static int scan(Watch *w, Ent **out) {
+  int dfd = openat(w->fd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (dfd < 0) return -1;
+  DIR *d = fdopendir(dfd);
+  if (!d) {
+    close(dfd);
+    return -1;
+  }
+  int n = 0, cap = 16;
+  Ent *e = malloc(cap * sizeof *e);
+  struct dirent *de;
+  while (e && (de = readdir(d))) {
+    if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
+    if (n == cap) {
+      Ent *g = realloc(e, (cap *= 2) * sizeof *e);
+      if (!g) break;
+      e = g;
+    }
+    e[n++] = (Ent){strdup(de->d_name), de->d_ino, de->d_type == DT_DIR, -1};
+  }
+  closedir(d);
+  if (!e) return -1;
+  qsort(e, n, sizeof *e, ent_cmp);
+  *out = e;
+  return n;
+}
+
+// The folder's entries changed: what was removed, added or renamed, as Linux reports it.
+static void rescan(Inotify *in, Watch *w) {
+  Ent *now;
+  int n = scan(w, &now);
+  if (n < 0) return;
+  Ent *was = w->ents;
+  int m = w->nents;
+  // Removed (in was only, or another inode under the name) and added (the other way round), by index.
+  int *gone = malloc((m + 1) * sizeof *gone), *came = malloc((n + 1) * sizeof *came), *pair = malloc((n + 1) * sizeof *pair);
+  int ng = 0, nc = 0;
+  if (!gone || !came || !pair) {
+    free(gone), free(came), free(pair);
+    ents_free(now, n);
+    return;
+  }
+  for (int i = 0, j = 0; i < m || j < n;) {
+    int c = i == m ? 1 : j == n ? -1 : strcmp(was[i].name, now[j].name);
+    if (c == 0 && was[i].ino == now[j].ino) {
+      now[j].fd = was[i].fd;
+      was[i].fd = -1;
+      i++, j++;
+    } else if (c == 0) {
+      gone[ng++] = i++;
+      came[nc++] = j++;
+    } else if (c < 0) {
+      gone[ng++] = i++;
+    } else {
+      came[nc++] = j++;
+    }
+  }
+  // An inode that left one name and arrived under another was renamed.
+  for (int k = 0; k < nc; k++) {
+    pair[k] = -1;
+    for (int g = 0; g < ng; g++) {
+      if (gone[g] >= 0 && was[gone[g]].ino == now[came[k]].ino) {
+        pair[k] = gone[g];
+        gone[g] = -1 - gone[g];  // taken
+        break;
+      }
+    }
+  }
+  int alive = 1;
+  // Deletions first, so a name deleted and made again reads in that order; not a name another entry was renamed over.
+  for (int g = 0; alive && g < ng; g++) {
+    if (gone[g] < 0) continue;
+    const Ent *e = &was[gone[g]];
+    int replaced = 0;
+    for (int k = 0; k < nc; k++)
+      if (pair[k] >= 0 && !strcmp(now[came[k]].name, e->name)) replaced = 1;
+    if (!replaced) alive = emit(in, w, IN_DELETE | (e->isdir ? IN_ISDIR : 0), 0, e->name);
+  }
+  for (int k = 0; alive && k < nc; k++) {
+    Ent *e = &now[came[k]];
+    if (pair[k] < 0) {
+      child_open(in, w, e);
+      alive = emit(in, w, IN_CREATE | (e->isdir ? IN_ISDIR : 0), 0, e->name);
+      continue;
+    }
+    Ent *from = &was[pair[k]];
+    e->fd = from->fd;
+    from->fd = -1;
+    uint32_t cookie = ++in->cookie ? in->cookie : ++in->cookie;
+    uint32_t dir = e->isdir ? IN_ISDIR : 0;
+    // Both halves of a rename go out, as Linux queues both, before IN_ONESHOT ends the watch.
+    uint32_t one = w->mask & IN_ONESHOT;
+    w->mask &= ~IN_ONESHOT;
+    emit(in, w, IN_MOVED_FROM | dir, cookie, from->name);
+    emit(in, w, IN_MOVED_TO | dir, cookie, e->name);
+    w->mask |= one;
+    if (one && (w->mask & (IN_MOVED_FROM | IN_MOVED_TO))) {
+      push(in, w->wd, IN_IGNORED, 0, NULL);
+      watch_unlink(in, w);
+      alive = 0;
+    }
+  }
+  free(gone), free(came), free(pair);
+  if (!alive) {  // IN_ONESHOT ended the watch, and freed its old entries: the new ones hold the files moved over
+    ents_free(now, n);
+    return;
+  }
+  int children = 0;
+  for (int k = 0; k < n; k++) children += now[k].fd >= 0;
+  w->children = children;
+  ents_free(was, m);
+  w->ents = now;
+  w->nents = n;
+}
+
+static Watch *watch_by_wd(Inotify *in, int wd) {
+  for (Watch *w = in->watches; w; w = w->next)
+    if (w->wd == wd) return w;
+  return NULL;
+}
+
+static void on_note(Inotify *in, Watch *w, int fd, uint32_t notes) {
+  if (fd != w->fd) {  // a file in a watched folder; its removal and renames come from the folder's rescan
+    const char *name = NULL;
+    for (int i = 0; i < w->nents && !name; i++)
+      if (w->ents[i].fd == fd) name = w->ents[i].name;
+    if (!name) return;
+    if ((notes & (NOTE_WRITE | NOTE_EXTEND)) && !emit(in, w, IN_MODIFY, 0, name)) return;
+    if (notes & NOTE_ATTRIB) emit(in, w, IN_ATTRIB, 0, name);
+    return;
+  }
+  int wd = w->wd;
+  if (w->isdir && (notes & (NOTE_WRITE | NOTE_LINK))) rescan(in, w);
+  if (!(w = watch_by_wd(in, wd))) return;
+  if (!w->isdir && (notes & (NOTE_WRITE | NOTE_EXTEND)) && !emit(in, w, IN_MODIFY, 0, NULL)) return;
+  if ((notes & NOTE_ATTRIB) && !emit(in, w, IN_ATTRIB | (w->isdir ? IN_ISDIR : 0), 0, NULL)) return;
+  if ((notes & NOTE_RENAME) && !emit(in, w, IN_MOVE_SELF, 0, NULL)) return;
+  if (notes & (NOTE_DELETE | NOTE_REVOKE)) {
+    if ((notes & NOTE_DELETE) && !emit(in, w, IN_DELETE_SELF, 0, NULL)) return;
+    push(in, wd, IN_IGNORED, 0, NULL);
+    watch_unlink(in, w);
+  }
+}
+
+// ---------------------------------------------------------------- the instance
+
+static void instance_free(Inotify *in) {
+  while (in->watches) watch_unlink(in, in->watches);
+  close(in->kq);
+  close(in->wr);
+  pthread_mutex_destroy(&in->mu);
+  pthread_cond_destroy(&in->cv);
+  free(in->q);
+  free(in);
+}
+
+// The instance behind fd, locked and with its waiters count raised (put lowers it); NULL if fd is not one.
+static Inotify *get(int fd) {
+  if ((unsigned)fd >= INO_FDS || !ino_mark[fd]) return NULL;
+  pthread_mutex_lock(&ino_mu);
+  Inotify *in = instances;
+  while (in && in->rd != fd) in = in->next;
+  if (in) {
+    pthread_mutex_lock(&in->mu);
+    in->waiters++;
+  }
+  pthread_mutex_unlock(&ino_mu);
+  return in;
+}
+static void put(Inotify *in) {
+  int last = --in->waiters == 0 && in->dead;
+  pthread_mutex_unlock(&in->mu);
+  if (last) instance_free(in);
+}
+
+static void *watcher(void *arg) {
+  Inotify *in = arg;
+  pthread_setname_np("apksim-inotify");
+  pthread_mutex_lock(&in->mu);
+  in->waiters++;
+  pthread_mutex_unlock(&in->mu);
+  for (;;) {
+    struct kevent ev[32];
+    int n = kevent(in->kq, NULL, 0, ev, 32, NULL);
+    pthread_mutex_lock(&in->mu);
+    if (in->dead || (n < 0 && errno != EINTR)) break;
+    for (int i = 0; i < n; i++) {
+      if (ev[i].filter != EVFILT_VNODE) continue;
+      Watch *w = watch_by_wd(in, (int)(intptr_t)ev[i].udata);
+      if (w) on_note(in, w, (int)ev[i].ident, ev[i].fflags);
+    }
+    pthread_mutex_unlock(&in->mu);
+  }
+  put(in);
+  return NULL;
+}
+
+static int s_inotify_init1(int flags) {
+  if (flags & ~(A_IN_NONBLOCK | A_IN_CLOEXEC)) { bionic_set_errno(EINVAL); return -1; }
+  int p[2];
+  if (socketpair(AF_UNIX, SOCK_STREAM, 0, p)) { bionic_set_errno(errno); return -1; }
+  int kq = kqueue();
+  if (kq < 0 || p[0] >= INO_FDS) {
+    int e = kq < 0 ? errno : EMFILE;
+    if (kq >= 0) close(kq);
+    close(p[0]);
+    close(p[1]);
+    bionic_set_errno(e);
+    return -1;
+  }
+  fcntl(kq, F_SETFD, FD_CLOEXEC);
+  fcntl(p[1], F_SETFD, FD_CLOEXEC);
+  if (flags & A_IN_CLOEXEC) fcntl(p[0], F_SETFD, FD_CLOEXEC);
+  if (flags & A_IN_NONBLOCK) fcntl(p[0], F_SETFL, fcntl(p[0], F_GETFL) | O_NONBLOCK);
+  struct kevent wake;
+  EV_SET(&wake, 0, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, NULL);
+  Inotify *in = calloc(1, sizeof *in);
+  if (!in || kevent(kq, &wake, 1, NULL, 0, NULL)) {
+    free(in);
+    close(kq);
+    close(p[0]);
+    close(p[1]);
+    bionic_set_errno(ENOMEM);
+    return -1;
+  }
+  in->rd = p[0];
+  in->wr = p[1];
+  in->kq = kq;
+  in->next_wd = 1;
+  pthread_mutex_init(&in->mu, NULL);
+  pthread_cond_init(&in->cv, NULL);
+  pthread_t t;
+  pthread_attr_t a;
+  pthread_attr_init(&a);
+  pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+  int r = pthread_create(&t, &a, watcher, in);
+  pthread_attr_destroy(&a);
+  if (r) {
+    pthread_mutex_destroy(&in->mu);
+    pthread_cond_destroy(&in->cv);
+    free(in);
+    close(kq);
+    close(p[0]);
+    close(p[1]);
+    bionic_set_errno(r);
+    return -1;
+  }
+  pthread_mutex_lock(&ino_mu);
+  in->next = instances;
+  instances = in;
+  ino_mark[in->rd] = 1;
+  pthread_mutex_unlock(&ino_mu);
+  return in->rd;
+}
+static int s_inotify_init(void) { return s_inotify_init1(0); }
+
+static int s_inotify_add_watch(int fd, const char *path, uint32_t mask) {
+  if (!path) { bionic_set_errno(EFAULT); return -1; }
+  if (!(mask & IN_ALL_EVENTS) || (mask & IN_MASK_ADD && mask & IN_MASK_CREATE)) { bionic_set_errno(EINVAL); return -1; }
+  struct stat st;
+  if (fstat(fd, &st)) { bionic_set_errno(EBADF); return -1; }
+  Inotify *in = get(fd);
+  if (!in) { bionic_set_errno(EINVAL); return -1; }
+  int wfd = open(path, O_EVTONLY | O_CLOEXEC | (mask & IN_DONT_FOLLOW ? O_SYMLINK : 0));
+  if (wfd < 0 || fstat(wfd, &st)) {
+    int e = errno;
+    if (wfd >= 0) close(wfd);
+    put(in);
+    bionic_set_errno(e);
+    return -1;
+  }
+  if ((mask & IN_ONLYDIR) && !S_ISDIR(st.st_mode)) {
+    close(wfd);
+    put(in);
+    bionic_set_errno(ENOTDIR);
+    return -1;
+  }
+  uint32_t keep = mask & (IN_ALL_EVENTS | IN_ONESHOT | IN_EXCL_UNLINK | IN_DONT_FOLLOW | IN_ONLYDIR);
+  for (Watch *w = in->watches; w; w = w->next) {
+    if (w->dev != st.st_dev || w->ino != st.st_ino) continue;
+    close(wfd);
+    if (mask & IN_MASK_CREATE) {
+      put(in);
+      bionic_set_errno(EEXIST);
+      return -1;
+    }
+    uint32_t before = w->mask;
+    w->mask = mask & IN_MASK_ADD ? w->mask | keep : keep;
+    // Files in the folder are opened only while their events are asked for.
+    if (w->isdir && !(before & (IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE)))
+      for (int i = 0; i < w->nents; i++)
+        if (w->ents[i].fd < 0) child_open(in, w, &w->ents[i]);
+    int wd = w->wd;
+    put(in);
+    return wd;
+  }
+  Watch *w = calloc(1, sizeof *w);
+  struct kevent k;
+  EV_SET(&k, wfd, EVFILT_VNODE, EV_ADD | EV_CLEAR,
+         NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB | NOTE_LINK | NOTE_RENAME | NOTE_DELETE | NOTE_REVOKE, 0, NULL);
+  if (!w) {
+    close(wfd);
+    put(in);
+    bionic_set_errno(ENOMEM);
+    return -1;
+  }
+  w->wd = in->next_wd++;
+  w->fd = wfd;
+  w->isdir = S_ISDIR(st.st_mode);
+  w->mask = keep;
+  w->dev = st.st_dev;
+  w->ino = st.st_ino;
+  k.udata = (void *)(intptr_t)w->wd;
+  if (w->isdir) {
+    int n = scan(w, &w->ents);
+    w->nents = n < 0 ? 0 : n;
+    if (n < 0) w->ents = NULL;
+    for (int i = 0; i < w->nents; i++) child_open(in, w, &w->ents[i]);
+  }
+  if (kevent(in->kq, &k, 1, NULL, 0, NULL)) {
+    int e = errno;
+    ents_free(w->ents, w->nents);
+    free(w);
+    close(wfd);
+    put(in);
+    bionic_set_errno(e);
+    return -1;
+  }
+  w->next = in->watches;
+  in->watches = w;
+  int wd = w->wd;
+  put(in);
+  return wd;
+}
+
+static int s_inotify_rm_watch(int fd, int wd) {
+  struct stat st;
+  if (fstat(fd, &st)) { bionic_set_errno(EBADF); return -1; }
+  Inotify *in = get(fd);
+  if (!in) { bionic_set_errno(EINVAL); return -1; }
+  Watch *w = watch_by_wd(in, wd);
+  if (!w) {
+    put(in);
+    bionic_set_errno(EINVAL);
+    return -1;
+  }
+  watch_unlink(in, w);
+  push(in, wd, IN_IGNORED, 0, NULL);
+  put(in);
+  return 0;
+}
+
+// ---------------------------------------------------------------- hooks of bionic_events.c and bionic.c
+
+// read of an instance: whole events, as many as fit; -2 when fd is not an instance.
+ssize_t inotify_read(int fd, void *buf, size_t n) {
+  Inotify *in = get(fd);
+  if (!in) return -2;
+  while (in->head == in->len) {
+    if (in->dead) { put(in); bionic_set_errno(EBADF); return -1; }
+    if (fcntl(in->rd, F_GETFL) & O_NONBLOCK) { put(in); bionic_set_errno(EAGAIN); return -1; }
+    pthread_cond_wait(&in->cv, &in->mu);
+  }
+  size_t got = 0;
+  int events = 0;
+  while (in->head < in->len) {
+    AEvent e;
+    memcpy(&e, in->q + in->head, sizeof e);
+    size_t size = sizeof e + e.len;
+    if (got + size > n) break;
+    memcpy((char *)buf + got, in->q + in->head, size);
+    got += size;
+    in->head += size;
+    events++;
+  }
+  if (!got) { put(in); bionic_set_errno(EINVAL); return -1; }  // the next event does not fit
+  in->queued -= events;
+  if (!in->queued) in->overflowed = 0;
+  char drain[256];
+  for (int left = events; left > 0;) {
+    ssize_t r = recv(in->rd, drain, left < (int)sizeof drain ? (size_t)left : sizeof drain, MSG_DONTWAIT);
+    if (r <= 0) break;
+    left -= (int)r;
+  }
+  if (in->head == in->len) {  // bytes past the count (a send that raced a full buffer) go too
+    while (recv(in->rd, drain, sizeof drain, MSG_DONTWAIT) > 0) {
+    }
+  }
+  put(in);
+  return (ssize_t)got;
+}
+
+// FIONREAD of an instance: the bytes of its queued events; -1 when fd is not an instance.
+int inotify_available(int fd) {
+  Inotify *in = get(fd);
+  if (!in) return -1;
+  int n = (int)(in->len - in->head);
+  put(in);
+  return n;
+}
+
+void inotify_closing(int fd) {
+  if ((unsigned)fd >= INO_FDS || !ino_mark[fd]) return;
+  pthread_mutex_lock(&ino_mu);
+  Inotify **p = &instances, *in = NULL;
+  while (*p && (*p)->rd != fd) p = &(*p)->next;
+  if (*p) {
+    in = *p;
+    *p = in->next;
+    ino_mark[fd] = 0;
+    pthread_mutex_lock(&in->mu);
+    in->waiters++;
+  }
+  pthread_mutex_unlock(&ino_mu);
+  if (!in) return;
+  in->dead = 1;
+  struct kevent wake;
+  EV_SET(&wake, 0, EVFILT_USER, 0, NOTE_TRIGGER, 0, NULL);
+  kevent(in->kq, &wake, 1, NULL, 0, NULL);
+  pthread_cond_broadcast(&in->cv);
+  put(in);
+}
+
+typedef struct { const char *name; void *fn; } Entry;
+#define E(a, b) {a, (void *)b}
+static const Entry table[] = {
+    E("inotify_init", s_inotify_init), E("inotify_init1", s_inotify_init1),
+    E("inotify_add_watch", s_inotify_add_watch), E("inotify_rm_watch", s_inotify_rm_watch),
+};
+
+void *inotify_lookup(const char *name) {
+  for (size_t i = 0; i < sizeof table / sizeof table[0]; i++)
+    if (!strcmp(table[i].name, name)) return table[i].fn;
+  return NULL;
+}

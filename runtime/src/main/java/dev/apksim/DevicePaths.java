@@ -26,6 +26,26 @@ public final class DevicePaths {
 
   private static native boolean nativeMap(String folder, String skeleton);
 
+  private static native boolean nativeSystemFonts(String folder);
+
+  /**
+   * /system/fonts and /system/etc/fonts.xml, for every file call of this process, are [fonts] (the runtime's fonts
+   * folder) and the fonts.xml in it, which names its files, as a device's does. An app's native text engine reads
+   * them (Flutter's, through Skia's Android font manager) and has no other fonts. Nothing without the library in front
+   * of libc, or with {@code -Dapksim.devicePaths=false} or {@code APKSIM_DEVICE_PATHS=0}.
+   */
+  static synchronized void systemFonts(Path fonts) {
+    if ("false".equals(System.getProperty("apksim.devicePaths")) || "0".equals(System.getenv("APKSIM_DEVICE_PATHS"))) {
+      return;
+    }
+    try {
+      System.load(HostOs.runtimeLib("libdevicepaths").toString());
+      if (nativePreloaded()) nativeSystemFonts(fonts.toAbsolutePath().toString());
+    } catch (Throwable e) {
+      // no library: native code finds no system fonts, as before
+    }
+  }
+
   /**
    * Maps the device prefixes to [sdcard] (the slot's sdcard folder, which exists) for this process, and the rest of
    * /storage to a skeleton in the scratch folder (storage/emulated/0 and storage/self/primary, empty), so its ancestors

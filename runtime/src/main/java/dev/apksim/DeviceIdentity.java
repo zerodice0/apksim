@@ -12,6 +12,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 import org.robolectric.shadows.ShadowBuild;
+import org.robolectric.shadows.ShadowSystemProperties;
 import org.robolectric.util.ReflectionHelpers;
 
 /**
@@ -42,6 +43,7 @@ final class DeviceIdentity {
   static void beforeApplicationOnCreate(Application app) {
     try {
       ReflectionHelpers.setStaticField(Build.class, "TIME", BUILD_TIME);  // before --build TIME=...
+      abis();  // before --build SUPPORTED_ABIS=...
       buildFields();
       String serial = serial();
       ShadowBuild.setSerial(serial);
@@ -78,6 +80,27 @@ final class DeviceIdentity {
         System.err.println("[apksim] health connect: " + e);
       }
     }
+  }
+
+  /**
+   * The CPU's ABIs as a 64-bit-only device of the host's architecture answers them: the ABI of the APK libraries the
+   * loader runs (HostOs.apkAbi), in Build.CPU_ABI, Build.SUPPORTED_ABIS, Build.SUPPORTED_64_BIT_ABIS and the
+   * ro.product.cpu.abi* properties they come from, as adb's getprop answers. Robolectric's build.prop says armeabi-v7a
+   * (ARM 32-bit), which FlutterLoader printed as the ABI it looked for when libflutter.so would not load, and which an
+   * app that picks its libraries by Build.SUPPORTED_ABIS took for the device's.
+   */
+  private static void abis() {
+    String abi = HostOs.apkAbi();
+    ShadowSystemProperties.override("ro.product.cpu.abi", abi);
+    ShadowSystemProperties.override("ro.product.cpu.abi2", "");
+    ShadowSystemProperties.override("ro.product.cpu.abilist", abi);
+    ShadowSystemProperties.override("ro.product.cpu.abilist64", abi);
+    ShadowSystemProperties.override("ro.product.cpu.abilist32", "");
+    ReflectionHelpers.setStaticField(Build.class, "CPU_ABI", abi);
+    ReflectionHelpers.setStaticField(Build.class, "CPU_ABI2", "");
+    ReflectionHelpers.setStaticField(Build.class, "SUPPORTED_ABIS", new String[] {abi});
+    ReflectionHelpers.setStaticField(Build.class, "SUPPORTED_64_BIT_ABIS", new String[] {abi});
+    ReflectionHelpers.setStaticField(Build.class, "SUPPORTED_32_BIT_ABIS", new String[0]);
   }
 
   /** The serial: --serial, else one derived from the data slot this instance holds. */

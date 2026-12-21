@@ -71,6 +71,18 @@ class DeviceIdentityTest {
     assertEquals(false, ComposeApp.bluetoothOnAtCreate)
   }
 
+  // A 64-bit-only device of the host's architecture, whose ABI is the one the app's libraries are loaded for, as
+  // os.arch says. Robolectric's build.prop said armeabi-v7a, which FlutterLoader printed as the ABI it looked for.
+  @Test
+  fun theAbisAreA64BitDevicesOfTheHostsArchitecture() {
+    val abi = Build.SUPPORTED_ABIS.joinToString(",")
+    assertTrue(abi, abi == "arm64-v8a" || abi == "x86_64")
+    assertEquals(abi, Build.CPU_ABI)
+    assertEquals(abi, Build.SUPPORTED_64_BIT_ABIS.joinToString(","))
+    assertEquals(0, Build.SUPPORTED_32_BIT_ABIS.size)
+    assertEquals(if (abi == "x86_64") "x86_64" else "aarch64", System.getProperty("os.arch"))
+  }
+
   @Test
   fun aBuildFieldGivenAtLaunchIsThereBeforeTheApplicationStarts() {
     val model = args.getString("model")

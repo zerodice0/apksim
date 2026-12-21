@@ -496,6 +496,28 @@ static int net_poll(struct pollfd *fds, nfds_t n, int timeout) {
   for (nfds_t i = 0; i < n; i++) fds[i].events &= ~0x2000;  // POLLRDHUP
   return poll(fds, n, timeout);
 }
+// macOS has no ppoll: the timeout in whole ms, rounded up. The signal mask is the JVM's (see sigaction): waiting with
+// another one would change nothing a library expects, as epoll_pwait.
+static int net_ppoll(struct pollfd *fds, nfds_t n, const struct timespec *ts, const void *sigmask) {
+  (void)sigmask;
+  if (ts && (ts->tv_sec < 0 || ts->tv_nsec < 0 || ts->tv_nsec >= 1000000000)) { errno = EINVAL; return -1; }
+  long long ms = ts ? (long long)ts->tv_sec * 1000 + (ts->tv_nsec + 999999) / 1000000 : -1;
+  return net_poll(fds, n, ms > INT32_MAX ? INT32_MAX : (int)ms);
+}
+// FORTIFY's (Dart 3.11 and later import __poll_chk): bionic aborts when n pollfds would not fit in the caller's array.
+static void poll_fits(const char *fn, nfds_t n, size_t size) {
+  if (size / sizeof(struct pollfd) >= n) return;
+  fprintf(stderr, "[apksim] %s: %u pollfds past a %zu-byte array\n", fn, (unsigned)n, size);
+  abort();
+}
+static int net_poll_chk(struct pollfd *fds, nfds_t n, int timeout, size_t size) {
+  poll_fits("__poll_chk", n, size);
+  return net_poll(fds, n, timeout);
+}
+static int net_ppoll_chk(struct pollfd *fds, nfds_t n, const struct timespec *ts, const void *sigmask, size_t size) {
+  poll_fits("__ppoll_chk", n, size);
+  return net_ppoll(fds, n, ts, sigmask);
+}
 
 static int net_inet_pton(int af, const char *src, void *dst) { return inet_pton(af_a2m(af), src, dst); }
 static const char *net_inet_ntop(int af, const void *src, char *dst, socklen_t size) {
@@ -647,7 +669,8 @@ static const NetEntry net_table[] = {
     {"connect", net_connect}, {"accept", net_accept}, {"accept4", net_accept4}, {"getsockname", net_getsockname},
     {"getpeername", net_getpeername}, {"send", net_send}, {"sendto", net_sendto}, {"sendmsg", net_sendmsg},
     {"recv", net_recv}, {"recvfrom", net_recvfrom}, {"recvmsg", net_recvmsg}, {"setsockopt", net_setsockopt},
-    {"getsockopt", net_getsockopt}, {"poll", net_poll}, {"inet_pton", net_inet_pton},
+    {"getsockopt", net_getsockopt}, {"poll", net_poll}, {"__poll_chk", net_poll_chk}, {"ppoll", net_ppoll}, {"ppoll64", net_ppoll},
+    {"__ppoll_chk", net_ppoll_chk}, {"__ppoll64_chk", net_ppoll_chk}, {"inet_pton", net_inet_pton},
     {"inet_ntop", net_inet_ntop}, {"getaddrinfo", net_getaddrinfo}, {"freeaddrinfo", net_freeaddrinfo},
     {"getnameinfo", net_getnameinfo}, {"getifaddrs", net_getifaddrs}, {"freeifaddrs", net_freeifaddrs},
 };
