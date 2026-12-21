@@ -122,6 +122,9 @@ so a failure on a newer runtime is either the platform's change (look it up in t
   `abort` (a missing function, then `abort()`), `no-library` (an UnsatisfiedLinkError), `throw`, `processes`. `gaps-fixture-quiet.apk` is the same code with nothing declared. Built by its `build.sh`, the APKs
   committed. `scripts/known-gaps-check.py` (robolectric-overrides.md "Known gaps").
 - `testapks/loader-fixture`: a native library of loader and bionic checks inside the test app (see "Instrumentation tests").
+- `testapks/flutterapp`: a Flutter app (a list, a text field, an animation, two platform views, one route each,
+  `flutterfixture://open/ROUTE`), built by its `build.sh` with a Flutter SDK; the APKs are not committed. Its profile
+  build asks for Skia's software rasterizer, a diagnostic only (flutter.md).
 
 ## Comparing with the emulator
 `ApksimCmp36` is an API 36 AVD (Pixel 2 profile, so no cutout) set with `adb shell wm size 822x1782` and
