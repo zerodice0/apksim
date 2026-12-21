@@ -250,15 +250,16 @@ flowchart LR
     `eglGetDisplay(EGL_DEFAULT_DISPLAY)` before `eglInitialize` gives the platform display the default backend's
     attributes (desktop OpenGL through CGL), so egl_angle.c never does.
   - *Not done.* Display extensions are the library's: ANGLE's Metal display has `EGL_KHR_image_base`, not
-    `EGL_ANDROID_get_native_client_buffer`/`EGL_ANDROID_image_native_buffer` (E's texture import needs B's
-    `AHardwareBuffer`s first). EGL's stream, `eglLockSurfaceKHR`, `eglSetDamageRegionKHR` and the NV time functions are
+    `EGL_ANDROID_get_native_client_buffer`/`EGL_ANDROID_image_native_buffer` (made here: below). EGL's stream, `eglLockSurfaceKHR`, `eglSetDamageRegionKHR` and the NV time functions are
     missing (ANGLE lacks them). ANGLE's Metal contexts lack `GL_OES_EGL_image_external(_essl3)`, which Impeller's
     `TiledTextureFillExternal` pipeline and imported images need: where the library lacks it, gles_procs.c emulates it
     with 2D textures (a shader's `#extension` line dropped and `samplerExternalOES` made `sampler2D`,
     `GL_TEXTURE_EXTERNAL_OES` and its binding query made 2D's, the names added to the extension strings); a unit with a
-    2D and an external texture bound at once sees only the last. `GlesTest.externalTexturesCompileAndSample` (failed
-    before: not in `GL_EXTENSIONS`) compiles ESSL 1 and 3 external shaders and samples one; Impeller's pipeline now
-    compiles. ANGLE's Metal display cannot make an EGLImage of a GL texture (`EGL_GL_TEXTURE_2D_KHR`).
+    2D and an external texture bound at once sees only the last. A texture first bound as external gets the extension's
+    defaults (linear filtering, edge clamping), and `GL_REQUIRED_TEXTURE_IMAGE_UNITS_OES` answers 1 from
+    `glGetTexParameter*`. `GlesTest.externalTexturesCompileAndSample` (failed before: not in `GL_EXTENSIONS`; then the
+    defaults) compiles ESSL 1 and 3 external shaders and checks the defaults; it samples only where a GL texture's
+    EGLImage can be made, which here it cannot, so the sampling is the next test's. Impeller's pipeline now compiles. ANGLE's Metal display cannot make an EGLImage of a GL texture (`EGL_GL_TEXTURE_2D_KHR`).
   - *Hardware buffers as images* (E's texture import). `eglGetNativeClientBufferANDROID` gives the buffer itself, and an
     `EGL_NATIVE_BUFFER_ANDROID` image is the library's `EGL_METAL_TEXTURE_ANGLE` image of a Metal texture made over the
     buffer's IOSurface (B's `apksim_hardware_buffer_describe`) on ANGLE's own Metal device (`eglQueryDisplayAttribEXT`,
@@ -266,8 +267,9 @@ flowchart LR
     so no process maps it otherwise. The display names `EGL_ANDROID_get_native_client_buffer` and
     `EGL_ANDROID_image_native_buffer` only when this can work (the library has `EGL_ANGLE_metal_texture_client_buffer`
     and B's function is linked, not the weak stand-in). `GlesTest.hardwareBufferImportsAsAnExternalTexture` fills a
-    buffer red on the CPU and samples it through an external texture; with B merged locally (e8be05cd) it and the rest
-    of `GlesTest` pass (9), the window test now over B's ImageReader. Linux: refused (Mesa would need a dma-buf). GL and EGL
+    buffer red on the CPU and samples it through an external texture whose filters it never set (black before the
+    defaults); it runs on the Mac only, as apksim on Linux has no hardware buffers. All of `GlesTest` (9) passes, the
+    window test over B's ImageReader. Linux: refused (Mesa would need a dma-buf). GL and EGL
     callbacks the library calls synchronously (`glDebugMessageCallback`, blob cache) run under the lock: one that calls GL
     would deadlock (Impeller's only log). Linux: compiled for syntax with the NDK's clang only; track D runs it.
 
