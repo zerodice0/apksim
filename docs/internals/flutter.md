@@ -778,15 +778,23 @@ the main thread ran at 100% CPU (16.7 s of CPU in 17 s) in `ActivityController.v
   *Measured:* the fixture's `/timed` launch returns after 190-245 ms (it did not return in 100 s); `FlutterRenderer.isDisplayingFlutterUi`
   is true afterwards; `scripts/nativewindow-check.py` and `MainActivityTest`, `ComposeClockStepTest`, `ImageReaderCanvasTest`,
   `RealTimeClockTest` (with `--realtime-clock`) pass.
-- **Still open: the animation does not advance after the launch.** With the launch returned, a test that sleeps 40 s (the test thread
-  is the main thread, `TestActivities.pumpFor` runs its queue) sees no `fixture: timed done` and no `fixture: frame 120` (the fixture
-  logs frames 1-3 and every 120th); a self-posting `Choreographer.FrameCallback` in the same test ran 150,000 frames a second (15 ms of
-  simulated clock each, 4.4 million ms in 2 s) without a Flutter frame among them being counted, and with `--realtime-clock` (simulated
-  clock at real pace, Choreographer paused) no animation end in 8 s either. A `sample` of the JVM at that time: the engine's raster
-  and IO threads idle in their message loops (`a_poll_once`), no thread in Java but the main one; so the engine is waiting for a vsync it
-  asked for or did not ask for, in both clock modes, and not for a surface or a raster. Not found whether the request or its delivery
-  is missing: the `VsyncWaiter` path from the engine's platform task (`apksim-alooper` posting to the main looper) to
-  `Choreographer.postFrameCallback` is the place to look next. A test that waits for an animation to end waits on that.
+- **The animation advances after the launch.** This was first recorded as open (no `timed done` and no `frame 120` in a test that
+  sleeps 40 s); an APK built before the fixture had `/timed` shows exactly that, because the link then opens a static screen and the
+  engine has nothing to ask a frame for. The APKs under `work/flutter/` are not rebuilt by anything, so rebuild them after
+  `testapks/flutterapp/lib` changes (`strings lib/arm64-v8a/libapp.so | grep 'timed done'` finds the screen in a release or profile
+  build). *Checked* (the profile build, arm64, a throwaway androidTest that launches `/timed` and sleeps 8 x 1 s), counting the
+  engine's `FlutterJNI.asyncWaitForVsync` calls that reached `Choreographer.postFrameCallback` and the `nativeOnVsync` calls:
+
+  | run | `/timed` in the APK | requests | deliveries | `fixture: timed done` |
+  |---|---|---|---|---|
+  | test run | no | 2 | 2 | none (static screen) |
+  | running instance (route changed from `/`) | no | 58 | 58 | none |
+  | test run | yes | 324 | 324 | `dart=5009 ms`, wall 1.4-2.0 s |
+  | running instance (route changed from `/`) | yes | 739 | 739 | `dart=4988 ms`, wall 5.0 s |
+
+  Every request is answered in both kinds of run. In a test run the animation ends in simulated time: each frame the engine asks for
+  runs at once and moves the clock 15 ms (the test's `Thread.sleep` itself does not move it), so the five seconds pass in under two.
+  With `--realtime-clock` the same test logs `dart=5018 ms wall=5046 ms`. No code changed for this.
 - **The collector crash is not reproduced.** No run without a debugger agent crashed (about ten). Two runs with `--jvm -agentlib:jdwp` died at
   0.6 s with SIGSEGV in `JvmtiTagMapTable::add` called from `libjdwp`'s `addPreparedClass` (a class being prepared in
   `FlutterView.attachToFlutterEngine`): a JDWP agent artifact, not the app's or apksim's; attach the debugger after start-up (or use
