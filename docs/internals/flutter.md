@@ -208,24 +208,23 @@ flowchart LR
     `eglClientWaitSync` too, flush under the lock, wait without it); `scripts/check-gles-race.sh` passes (0 of 150).
     The GL functions do nothing before the library is loaded (an app that only calls `glGetError` does not map ANGLE);
     `eglTerminate` keeps the shared display.
-  - *Window surfaces.* An `ANativeWindow`'s surface is a pbuffer of its size whose handle is the EGLSurface (so
-    `eglMakeCurrent` and the queries are the library's). `eglSwapBuffers` dequeues a buffer from the window
-    (`apksim_window_dequeue`), copies the pbuffer into it in a private context that shares the app's (an IOSurface bound
-    to a texture of a framebuffer, a blit that flips it: ANGLE puts GL's row 0 in the IOSurface's row 0, and a window
-    buffer's row 0 is the top), waits for a fence outside the lock and queues it with `eglPresentationTimeANDROID`'s
-    time. One GPU copy per frame (0.2-0.6 ms a swap at 64x48 with the wait, not measured at phone size); the thread that
-    swaps waits for the GPU there, where a device hands the compositor a fence. Only BGRA IOSurfaces (format 5): ANGLE
-    refuses `GL_RGBA` for one and would swap red and blue on an 'RGBA' IOSurface, so another format cancels the buffer
-    and fails with `EGL_BAD_ALLOC`. On Linux the copy is a `glReadPixels` into the buffer's memory, flipped (run on the
-    Mac with ANGLE only, `-DEGL_ANGLE_MEMORY_BUFFERS`). Until B links the window functions, weak stand-ins in
-    egl_angle.c answer no window. A window that changes size keeps its first pbuffer: not done.
-  - *The window functions A calls* (B's, in the same `libelfloader`; strong definitions replace egl_angle.c's weak
-    ones; each returns 0 on success): `int apksim_window_geometry(ANativeWindow *, int *width, int *height, int
-    *format)`, `int apksim_window_dequeue(ANativeWindow *, ApksimWindowBuffer *)`, `int apksim_window_queue(ANativeWindow
-    *, ApksimWindowBuffer *, int64_t timestamp_ns)`, `void apksim_window_cancel(ANativeWindow *, ApksimWindowBuffer *)`,
-    with `typedef struct { void *iosurface; void *pixels; int width, height, stride, format; } ApksimWindowBuffer`
-    (`iosurface` an `IOSurfaceRef` on the Mac, `pixels` and `stride` in bytes on Linux; `format` the HAL's, 1
-    RGBA_8888 or 5 BGRA_8888). When B's header lands, egl_angle.c includes it instead.
+  - *Window surfaces*, over B's `native/nativewindow.h`. `eglCreateWindowSurface` takes a window `apksim_window_is`
+    knows, of a nonzero size, and holds a reference to it while the surface lives. The surface is a pbuffer of the
+    window's size whose handle is the EGLSurface (so `eglMakeCurrent` and the queries are the library's).
+    `eglSwapBuffers` dequeues a buffer, copies the pbuffer into it in a private context that shares the app's, waits for
+    a fence outside the lock, and queues it with `eglPresentationTimeANDROID`'s time (`APKSIM_TIMESTAMP_AUTO` without
+    one). The copy flips the picture: ANGLE puts GL's row 0 in an IOSurface's row 0, and a window buffer's row 0 is the
+    top. A BGRA IOSurface takes a blit into a framebuffer of it. ANGLE takes an IOSurface only as `GL_BGRA_EXT`, so an
+    RGBA or RGBX one is drawn with a shader that swaps red and blue, from a copy of the pbuffer. A SurfaceView's RGBX
+    window is switched to BGRA when the surface is made: its buffers go to the screen, and Core Animation takes BGRA as
+    it is. A dequeued buffer of another size or format drops what was made for the old ones; a buffer of another size
+    than the pbuffer is scaled into (Flutter makes a new surface when its view is resized). `-ENODEV` from the window
+    is `EGL_BAD_NATIVE_WINDOW`. One GPU copy per frame (0.2-0.6 ms a swap at 64x48 with the wait, not measured at phone
+    size); the thread that swaps waits for the GPU there, where a device hands the compositor a fence. On Linux the
+    copy is a `glReadPixels` into the buffer's memory, flipped (run on the Mac with ANGLE only,
+    `-DEGL_ANGLE_MEMORY_BUFFERS`). Until B's `nativewindow.c` is linked in, weak stand-ins in egl_angle.c answer no
+    window; checked with strong ones in a test program (formats 1, 2 and 5, IOSurfaces and memory, a resize, the
+    references, `-ENODEV`).
   - *ANGLE's Metal display corrected.* A pbuffer there has its storage, but `eglQuerySurface` says 0x0 and a context's
     first `GL_VIEWPORT` is 0x0 (a 64x48 one cleared green reads back green at (63,47)). egl_angle.c remembers the
     sizes of the pbuffers it made and answers them where the library says 0, and sets the viewport and scissor box at a
