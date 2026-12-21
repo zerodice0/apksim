@@ -1323,18 +1323,27 @@ static void *s_mmap(void *addr, size_t len, int prot, int flags, int fd, off_t o
     }
     pthread_mutex_unlock(&g_dual_mu);
   }
-  if (d & MAP_FIXED) jit_unmapped(addr, len);
   if ((flags & 0x20) && (prot & PROT_WRITE) && (prot & PROT_EXEC)) {
     // Read-write-execute, as a JIT maps its code on Linux (bionic_jit.c): read-write now, read-execute while it runs.
     void *p = mmap(addr, len, prot & ~PROT_EXEC, d, -1, 0);
     if (p == MAP_FAILED) return MAP_FAILED;
     if (!jit_mapped(p, len, prot)) return p;
-    if (!(d & MAP_FIXED)) munmap(p, len);
-    // As Linux with SELinux refuses it: libffi then falls back to dual-mapped (RX + RW) closures.
-    set_errno(EACCES);
+    // Not possible to track it. A mapping of its own is simply taken back, and libffi then falls back to dual-mapped
+    // (RX + RW) closures, as on Linux with SELinux, which refuses such a mapping.
+    if (!(d & MAP_FIXED)) {
+      munmap(p, len);
+      set_errno(EACCES);
+      return MAP_FAILED;
+    }
+    // MAP_FIXED has replaced what was mapped there already, which cannot be given back: leave nothing read-write
+    // that the caller believes executable, and say the memory ran out.
+    jit_munmap(p, len);
+    set_errno(ENOMEM);
     return MAP_FAILED;
   }
   void *p = mmap(addr, len, prot, d, flags & 0x20 ? -1 : fd, off);
+  // What this mapping replaced is not read-write-execute memory any more (only once it did replace it).
+  if (p != MAP_FAILED && (d & MAP_FIXED)) jit_unmapped(p, len);
   if (p == MAP_FAILED && !(flags & 0x20) && (d & MAP_SHARED) && fd >= 0
       && (prot & PROT_EXEC) && !(prot & PROT_WRITE) && len > 0) {
     void *rw = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);

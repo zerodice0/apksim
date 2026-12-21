@@ -176,7 +176,9 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   EINVAL); `eventfd` (EFD_SEMAPHORE, EFD_NONBLOCK, EFD_CLOEXEC), a counter kept here behind one end of a socket pair
   that is sent a byte at every write adding to it (an edge for edge-triggered epoll each time, as on Linux: mio's
   waker writes without reading) and drained when it goes back to zero, so poll, epoll and ALooper see it readable
-  exactly while it is not, and always writable (a pipe's read end never polls writable); ELF code's `read`, `write`, `__read_chk` and `__write_chk` check
+  exactly while it is not, and always writable (a pipe's read end never polls writable); the byte end is non-blocking
+  (macOS's `send` ignores MSG_DONTWAIT on a full AF_UNIX stream, 8 KB here: 8,192 writes nobody read left the writer
+  waiting with the eventfd's lock held); ELF code's `read`, `write`, `__read_chk` and `__write_chk` check
   a byte per fd (`efd_mark`) and, for an eventfd, read or add to the counter (8 bytes or EINVAL, 2^64-1 EINVAL,
   overflow EAGAIN or a wait); `epoll_create`/`create1`/`ctl`/`wait`/`pwait` on a kqueue: EVFILT_READ for EPOLLIN or a
   socket's EPOLLRDHUP (EPOLLRDHUP alone: NOTE_LOWAT at INT32_MAX, so only end of stream fires; events no filter
@@ -195,7 +197,10 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   (every Flutter engine imports them, and one missing import was one of the four the release fixture still lacked
   beside EGL, GLES and ANativeWindow). An instance is one end of a socket pair, as an eventfd is: events wait in a
   queue here, the socket holds a byte per queued event (edge-triggered epoll sees each; past a full socket buffer,
-  8 KB here, a read that leaves events queued puts a byte back so the fd stays readable), and ELF code's `read` gives
+  8 KB here; the write end is O_NONBLOCK and SO_NOSIGPIPE, because a full AF_UNIX stream buffer blocks even a
+  MSG_DONTWAIT `send` on macOS, which held the instance's lock and deadlocked read, FIONREAD, close and add_watch, and
+  a send after the app closed its end must not raise SIGPIPE; a read that leaves events queued puts a byte back so
+  the fd stays readable), and ELF code's `read` gives
   whole events only (EINVAL when the next does not fit), `ioctl(FIONREAD)` the queued bytes (Dart's watcher reads while
   it is not 0). A thread per instance (`apksim-inotify`) waits on its kqueue. A watched folder and each regular file in
   it are opened with O_EVTONLY (a folder's knote says nothing of its files' contents); a change to the folder's entries
@@ -203,14 +208,19 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   IN_MOVED_FROM and IN_MOVED_TO with one cookie (a name renamed over is not also deleted). Deletions go out first,
   then renames, then what is new, so a log rotated between two rescans (`app.log` renamed to `app.log.1` and made
   again) reads as Linux's order; a new file the rescan finds already written is IN_CREATE then IN_MODIFY (its own note
-  is set only then). A file's own writes are IN_MODIFY, attributes and link counts IN_ATTRIB; the watched path itself
-  IN_MOVE_SELF, IN_DELETE_SELF then IN_IGNORED, but only once no name is left (macOS notes a deletion for each name
-  removed). Files held open for their notes are at most a quarter of the process's descriptors, 4,096, for every
+  is set only then; the note is set before the file's size is read, so a write in between is not missed). A file's
+  own writes are IN_MODIFY and its attributes IN_ATTRIB (a file in a watched folder has no link-count note, so its
+  removal is IN_DELETE alone, as on Linux); the watched path itself reports IN_ATTRIB for a link count, IN_MOVE_SELF,
+  IN_DELETE_SELF then IN_IGNORED, but a watched file only once no name is left (macOS notes a deletion for each name
+  removed), while a watched folder's removal always is one (macOS answers a link count of 2 for a removed folder
+  something holds open, so `rm -rf` of a watched folder would otherwise get neither). Files held open for their notes
+  are at most a quarter of the process's descriptors, 4,096, for every
   instance together (Linux's inotify holds none). IN_ONESHOT,
   IN_ONLYDIR, IN_DONT_FOLLOW, IN_MASK_ADD and IN_MASK_CREATE as Linux; the same path watched twice is one wd; an event
   identical to the last unread one is dropped, and past 16,384 queued events one IN_Q_OVERFLOW stands for the rest.
   Not done: IN_ACCESS, IN_OPEN and IN_CLOSE_* (kqueue has no such notes), a rename between two folders (IN_DELETE in
-  one, IN_CREATE in the other), IN_MODIFY of files past the descriptors' share, `recv`, `readv` and `pread` of an
+  one, IN_CREATE in the other; a file moved in from another folder with content reads IN_CREATE then IN_MODIFY),
+  IN_MODIFY of files past the descriptors' share, `recv`, `readv` and `pread` of an
   instance (they read the socket's bytes), an instance `dup`ed, and the queue after IN_Q_OVERFLOW (events are dropped
   until it is empty; Linux takes them again as soon as there is room). The raw system calls 26 to 28 (Go's
   x/sys/unix) reach the same functions (`rawsyscalls.c`).
@@ -222,8 +232,22 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   instruction fetch from it makes it read-execute, a write to it while read-execute makes it read-write again. Each
   turn is one fault taken by a SIGSEGV/SIGBUS handler in front of HotSpot's (the exception syndrome register tells a
   fetch from a write; any other fault goes on to HotSpot's); the pages are the host's 16 KB ones, in a table of 2 GB
-  at most read without a lock. `mprotect` without both, `munmap` and a `MAP_FIXED` mapping take pages out, so a
-  write to a page the app made read-execute still faults as on Linux. MAP_JIT was tried first and is not used: a
+  at most. `mprotect` without both, `munmap` and a `MAP_FIXED` mapping take pages out (once the host call has
+  succeeded: a failing call leaves the table as it was), so a write to a page the app made read-execute still faults as
+  on Linux. Other threads run while pages change hands (a harness with two threads running a page while a third
+  switched it between read-execute and read-write-execute failed every time before this): a table change
+  and its host `mprotect`/`munmap` are one step under a spinlock, a page enters the table before it is made read-write,
+  the handler takes the same lock to re-read the table and turn the page (so a turn that began before an app
+  `mprotect` cannot undo it), and a fault on a page that is not in the table goes again, without reaching HotSpot's
+  handler, when `mach_vm_region` says the page allows the access by now or a counter of table changes moved since the
+  handler started; otherwise (and when the host refuses the turn) it is HotSpot's. A call that needs more table
+  entries than are free fails (`ENOMEM`, or `EACCES` for an anonymous `mmap`, which makes libffi fall back; a
+  `MAP_FIXED` one that already replaced a mapping is unmapped and fails with `ENOMEM`) before it changes anything.
+  The table is only looked at while its page count is above 0, and when it drops to 0 every key is cleared (removed
+  keys are tombstones that otherwise stay for good and lengthen each lookup); a lookup under way then finds nothing,
+  which is right as nothing is in the table. Checked with a host harness (the file linked against two threads that
+  call a page and one that switches it between read-execute and read-write-execute while writing it: one run of
+  20,000 and four of 200,000 switches, none lost). MAP_JIT was tried first and is not used: a
   thread's write or execute state is per thread there, switching it back to execute inside a signal handler does not
   last past the handler (a standalone test faulted again at once), and switching a thread HotSpot also runs Java
   code on behind HotSpot's own switching would break it (the Dart VM starts on the main thread). Measured on the
@@ -233,8 +257,11 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   only exported ones), so a SIGILL at that instruction in ELF code sets Xt to a cache type an Apple CPU satisfies
   (64-byte lines; IDC and DIC clear) and goes on; installed with the first such mapping. `loaderfixture.c` `jitRwx` /
   `NativeLoaderTest.readWriteExecuteMemoryRunsWhatIsWrittenThere` (written, run, rewritten on another thread,
-  `mprotect` read-execute and back). Not done: a page two threads keep writing and running at once turns at each
-  access, and a `mremap` of such memory (it fails, as every `mremap` does here).
+  `mprotect` read-execute and back, then 20,000 times while another thread runs it). Not done: a page two threads
+  keep writing and running at once turns at each access, a `mremap` of such memory (it fails, as every `mremap` does
+  here), and the order of the handlers: the Go runtime's own SIGSEGV handler (`rawsyscalls.c`), when it is installed
+  after this one, is in front of it, so a Go module that writes to a page of this memory (or runs on one) while
+  it is read-execute (or read-write) reaches Go's handler first.
 - `poll`'s family (Mac): `ppoll` and `ppoll64` (macOS has none: `poll` with the timeout in whole ms, rounded up, and
   the signal mask ignored as `epoll_pwait`'s), and FORTIFY's `__poll_chk` (Dart 3.11 and later import it),
   `__ppoll_chk` and `__ppoll64_chk`, which abort as bionic does when the pollfds would not fit in the caller's array.

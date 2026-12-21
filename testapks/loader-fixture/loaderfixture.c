@@ -1503,6 +1503,21 @@ static void *jit_rewrite(void *code) {
   jit_put(code, 43);
   return NULL;
 }
+// A thread that calls the function at the start of a page until told to stop; a result other than `want` is counted.
+typedef struct {
+  void *code;
+  int want;
+  atomic_int stop;
+  atomic_long calls, wrong;
+} JitRunner;
+static void *jit_run(void *arg) {
+  JitRunner *r = arg;
+  while (!atomic_load(&r->stop)) {
+    if (((int (*)(void))r->code)() != r->want) atomic_fetch_add(&r->wrong, 1);
+    atomic_fetch_add(&r->calls, 1);
+  }
+  return NULL;
+}
 static const char *check_jit_rwx(void) {
   size_t len = 65536;
   void *code = mmap(NULL, len, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -1524,6 +1539,21 @@ static const char *check_jit_rwx(void) {
   jit_put(code, 45);
   r = fn() + ((int (*)(void))((char *)code + 32768))();
   if (r != 89) { munmap(code, len); FAIL("after mprotect back to read-write-execute the functions returned %d, not 45 + 44", r); }
+  // Another thread runs the function the whole time this one makes its page read-execute and read-write-execute and
+  // writes it (the same instructions): the page changes hands under the running thread, which must never be killed.
+  JitRunner runner = {.code = code, .want = 45};
+  if (pthread_create(&t, NULL, jit_run, &runner)) { munmap(code, len); FAIL("pthread_create: errno %d", errno); }
+  const char *bad = NULL;
+  for (int i = 0; i < 20000 && !bad; i++) {
+    if (mprotect(code, len, PROT_READ | PROT_EXEC)) { bad = "mprotect(PROT_READ | PROT_EXEC) while another thread runs it"; break; }
+    if (mprotect(code, len, PROT_READ | PROT_WRITE | PROT_EXEC)) { bad = "mprotect(PROT_READ | PROT_WRITE | PROT_EXEC) while another thread runs it"; break; }
+    jit_put(code, 45);
+  }
+  atomic_store(&runner.stop, 1);
+  pthread_join(t, NULL);
+  if (bad) { int e = errno; munmap(code, len); FAIL("%s: errno %d", bad, e); }
+  if (runner.wrong) { long w = runner.wrong; munmap(code, len); FAIL("the function run during the switches returned a wrong value %ld times", w); }
+  if (!runner.calls) { munmap(code, len); FAIL("the other thread never ran the function"); }
   if (munmap(code, len)) FAIL("munmap: errno %d", errno);
   return "ok";
 }
