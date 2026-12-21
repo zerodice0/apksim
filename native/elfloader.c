@@ -543,7 +543,9 @@ static int make_anonymous(uintptr_t from, size_t len) {
 // thread-pointer reads get patched). It also keeps what a device's library sees after madvise(MADV_DONTNEED) on
 // them: Linux drops the pages, and a file's come back with its bytes where anonymous memory comes back as zeros
 // (Flutter's engine gives back the pages of a Dart snapshot once the VM has read it, libapp.so's or, in a debug build,
-// the one in libflutter.so, and the VM reads parts of it again later). The file must not be rewritten in place while
+// the one in libflutter.so, and the VM reads parts of it again later). Unlike a device's linker, the partial pages at
+// a segment's two ends are still copied into anonymous memory (they may share a page with a neighbouring segment), so
+// a range given back that takes in one of them reads zeros there. The file must not be rewritten in place while
 // loaded: ElfLoader replaces libraries by renaming a new file over them.
 static void load_segment(uintptr_t base, const Phdr *p, const uint8_t *file, int fd, size_t page) {
   uintptr_t seg = base + p->vaddr, end = seg + p->filesz;
@@ -1307,8 +1309,9 @@ static Module *load_in(uint64_t space, const char *path, char *err, size_t errle
   }
   m->next = modules;
   modules = m;
-  // For the crash summary (apksim --crash-summary): a library's addresses are anonymous mappings to the JVM's report, so
-  // each load adds `BASE SIZE APK-ENTRY` to a file in the process's scratch folder (the launcher names it).
+  // For the crash summary (apksim --crash-summary): the JVM's report names no library for a library's addresses
+  // (anonymous memory, and private mappings of the extracted file), so each load adds `BASE SIZE APK-ENTRY` to a file
+  // in the process's scratch folder (the launcher names it).
   {
     const char *dir = getenv("APKSIM_SCRATCH");
     char path[1100], line[400];

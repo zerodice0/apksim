@@ -94,6 +94,7 @@ static int s_log_write(int prio, const char *tag, const char *msg) {
 }
 // Android's log buffers (main, crash, ...) are all one here.
 static int s_log_buf_write(int buf, int prio, const char *tag, const char *msg) { return s_log_write(prio, tag, msg); }
+static int s_log_buf_vprint(int buf, int prio, const char *tag, const char *f, va_list v) { return s_log_vprint(prio, tag, f, v); }
 static int s_log_buf_print(int buf, int prio, const char *tag, const char *f, ...) {
   va_list v;
   va_start(v, f);
@@ -681,7 +682,8 @@ static const Entry table[] = {
     E("android_get_device_api_level", s_api_level), E("android_set_abort_message", s_set_abort_message),
     E("android_fdsan_exchange_owner_tag", s_noop), E("android_fdsan_close_with_tag", close), E("android_fdsan_get_owner_tag", s_zero),
     E("__android_log_print", s_log_print), E("__android_log_vprint", s_log_vprint), E("__android_log_write", s_log_write),
-    E("__android_log_buf_write", s_log_buf_write), E("__android_log_buf_print", s_log_buf_print), E("__android_log_assert", s_log_assert),
+    E("__android_log_buf_write", s_log_buf_write), E("__android_log_buf_print", s_log_buf_print),
+    E("__android_log_buf_vprint", s_log_buf_vprint), E("__android_log_assert", s_log_assert),
     E("tcgetattr", s_no_terminal), E("tcsetattr", s_no_terminal),
     E("sysconf", s_sysconf), E("getaddrinfo", s_getaddrinfo), E("freeaddrinfo", s_freeaddrinfo), E("gai_strerror", s_gai_strerror),
     E("getnameinfo", s_getnameinfo),
