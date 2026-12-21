@@ -79,6 +79,9 @@ static CALayer *frameLayer;
 static CALayer *appLayer;
 static CALayer *contentLayer(void) { return appLayer ?: frameLayer; }
 static long commits;
+// Frames a producer's SurfaceView layer took (applySurfaceLayer, main thread only): a screen update the vsync counters count
+// with HWUI's `commits`, which they are not part of: the fold animation waits for those alone.
+static long layerCommits;
 // A skin (Skinning.java): the frame drawn around the screen. Sizes in device pixels; the screen is devW x devH at
 // skinScreen in a frame of skinOuterW x skinOuterH. The window's content is then the frame, the screen view inside it.
 static BOOL skinOn;
@@ -94,7 +97,7 @@ static int outerH(void) { return skinOn ? skinOuterH : devH; }
 // a frame the screen showed twice, and two frames before one vsync means the first was never seen.
 static CADisplayLink *vsyncLink;
 static double vsyncTarget, vsyncPeriod, vsyncSeen, lastFrameVsync;  // seconds, CACurrentMediaTime's clock
-static long vsyncCommits;
+static long vsyncCommits, vsyncLayerCommits;
 static long vsShown, vsRepeated, vsReplaced, vsPendingRepeats;
 static volatile int closeHides;  // SimWindow.closeHides: the close button hides the window (a viewer is attached)
 static AVAssetWriter *recWriter;  // screen recording, below
@@ -441,8 +444,9 @@ static void buildMenus(NSMenu *bar) {
 
 @implementation SimView
 - (void)vsync:(CADisplayLink *)link {
-  long n = commits - vsyncCommits;
+  long n = commits - vsyncCommits + layerCommits - vsyncLayerCommits;
   vsyncCommits = commits;
+  vsyncLayerCommits = layerCommits;
   @synchronized([SimView class]) {
     vsyncSeen = link.timestamp;
     vsyncTarget = link.targetTimestamp;
@@ -860,7 +864,10 @@ static void surfaceOp(int op, int id, void *surface, int x, int y, int w, int h,
   pthread_mutex_unlock(&svLock);
   if (old) CFRelease(old);
   if (!at) return;
-  onMain(^{ applySurfaceLayer(id); });
+  onMain(^{
+    applySurfaceLayer(id);
+    if (op == SV_PRESENT) layerCommits++;
+  });
 }
 
 JNIEXPORT jlong JNICALL Java_dev_apksim_SimWindow_nativeSurfacePresenter(JNIEnv *env, jclass c) { return (jlong)(intptr_t)&surfaceOp; }

@@ -3276,7 +3276,8 @@ public class Host {
       case "frames" -> {
         String held = " | off-vsync frames=" + offVsyncFrames + " held for their vsync=" + heldForVsync;
         offVsyncFrames = heldForVsync = 0;
-        return hw.frameIntervals() + " | " + SimWindow.vsyncStats() + held + " | " + GpuFallbacks.report(true);
+        String producers = WindowLayers.nativeWindows() ? " | " + dev.apksim.surface.Surfaces.pacing(1) : "";
+        return hw.frameIntervals() + " | " + SimWindow.vsyncStats() + held + producers + " | " + GpuFallbacks.report(true);
       }
       case "display" -> {
         return SimWindow.displayInfo();
@@ -3306,7 +3307,8 @@ public class Host {
         TrackedRuntimeShader.renderNanos = 0;
         TrackedRuntimeShader.collectNanos = 0;
         TrackedRuntimeShader.publishNanos = 0;
-        return r;
+        // Frames a native producer queued for a SurfaceView or TextureView are HWUI's no more than the hole they leave is.
+        return WindowLayers.nativeWindows() ? r + " | " + dev.apksim.surface.Surfaces.pacing(0) : r;
       }
       case "stats" -> {
         Runtime rt = Runtime.getRuntime();
