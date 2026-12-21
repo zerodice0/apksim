@@ -1378,13 +1378,19 @@ static long s_sysconf(int name) {
   }
 }
 static unsigned long s_getauxval(unsigned long t) { return t == 6 ? 16384 : 0; }
+// Android's CLOCK_MONOTONIC (also _RAW and _COARSE) does not count time asleep and is the clock System.nanoTime and
+// SystemClock.uptimeMillis read, as on this JVM, whose System.nanoTime is the Mac's uptime clock (CLOCK_UPTIME_RAW).
+// So the loaded code's monotonic time and the app's differ by nothing: an engine that is handed "how long ago" in
+// System.nanoTime terms (Flutter's frame time: now minus the delay since the Choreographer's frame time) gets a time
+// on its own clock. The Mac's CLOCK_MONOTONIC counts sleep, differs from the uptime clock by the machine's whole
+// sleep and slew history, and is Android's CLOCK_BOOTTIME.
 static clockid_t clock_a2d(int id) {
   switch (id) {
     case 0: case 5: return CLOCK_REALTIME;
     case 2: return CLOCK_PROCESS_CPUTIME_ID;
     case 3: return CLOCK_THREAD_CPUTIME_ID;
-    case 4: return CLOCK_MONOTONIC_RAW;
-    default: return CLOCK_MONOTONIC;
+    case 7: return CLOCK_MONOTONIC;
+    default: return CLOCK_UPTIME_RAW;
   }
 }
 static int s_clock_getres(int id, struct timespec *t) { return clock_getres(clock_a2d(id), t); }
@@ -1486,7 +1492,7 @@ static pthread_mutex_t tfd_mu = PTHREAD_MUTEX_INITIALIZER;
 // The fds below TFD_MARKS that are timers: what a read that found nothing asks first, so that no other fd's takes tfd_mu.
 #define TFD_MARKS 65536
 static _Atomic unsigned char tfd_mark[TFD_MARKS];
-static clockid_t tfd_clock(int c) { return c == 0 ? CLOCK_REALTIME : CLOCK_MONOTONIC; }
+static clockid_t tfd_clock(int c) { return clock_a2d(c); }
 static int ts_cmp(struct timespec a, struct timespec b) {
   return a.tv_sec != b.tv_sec ? (a.tv_sec < b.tv_sec ? -1 : 1) : (a.tv_nsec < b.tv_nsec ? -1 : a.tv_nsec > b.tv_nsec);
 }

@@ -1,5 +1,6 @@
 package dev.apksim.surface;
 
+import android.hardware.HardwareBuffer;
 import android.view.Surface;
 import java.nio.ByteBuffer;
 
@@ -30,6 +31,10 @@ public final class NativeWindows {
     Surfaces.textureFrame(id, pixels, width, height);
   }
 
+  static void imageFrame(int id, ByteBuffer pixels, int width, int height, long timestamp) {
+    Surfaces.imageFrame(id, pixels, width, height, timestamp);
+  }
+
   // Calls into native/nativewindow.c.
 
   /** simwindow.m's function that shows a window's frames, or 0 (no window to show them in). */
@@ -47,4 +52,24 @@ public final class NativeWindows {
   static native int compose(ByteBuffer frame, ByteBuffer out, int width, int height);
 
   static native String report();
+
+  /** A window for a Surface that Java code renders into (GlWindows), with one reference to close; its size into size. 0: not valid. */
+  static native long openWindow(Surface surface, int[] size);
+
+  static native void closeWindow(long window);
+
+  /** The size of the window's next buffers. 0, or a negative errno. */
+  static native int setWindowSize(long window, int width, int height);
+
+  /** Queues a frame of w x h pixels (R, G, B, A, the bottom row first) as the window's next. 0, or a negative errno. */
+  static native int post(long window, ByteBuffer rgba, int width, int height);
+
+  /** Makes a HardwareBuffer's pixels (w x h of R, G, B, A, tightly packed) what native code reads from its AHardwareBuffer. */
+  static native void setHardwareBufferPixels(HardwareBuffer buffer, ByteBuffer rgba, int width, int height);
+
+  /** A HardwareBuffer with this native handle (its mNativeObject) was closed: its AHardwareBuffer, if any, is let go. */
+  static native void closeHardwareBuffer(long handle);
+
+  /** What native code wrote into a HardwareBuffer's AHardwareBuffer, as R, G, B, A. False when it has no pixels. */
+  static native boolean getHardwareBufferPixels(HardwareBuffer buffer, ByteBuffer rgba);
 }

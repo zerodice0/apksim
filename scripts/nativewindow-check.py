@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Native code drawing into a SurfaceView through ANativeWindow reaches the screen (issue 899).
+"""Native code drawing into a SurfaceView through ANativeWindow reaches the screen (issue 899), and Java EGL into a
+TextureView (issue 900), and what native code queues into an ImageReader's Surface is its next Image.
 
 On the test app's apksim://nativewindow page (NativeWindowActivity: one SurfaceView that libnativewindowfixture.so draws
 into with ANativeWindow_lock, its top half red and its bottom half green, and a blue square of ordinary Views above it)
@@ -11,7 +12,16 @@ this starts a headless instance of its own and checks, in `shot`:
     window has, never more than three);
   - after the page is left, no window and no buffer is left;
   - the same page with `?view=texture`, a TextureView drawn into through its SurfaceTexture's Surface: the same pixels
-    (its frames reach the view as pictures, drawn with the app's frame), and again no window left.
+    (its frames reach the view as pictures, drawn with the app's frame), and again no window left;
+  - with `--gles on` (the instance here has it), apksim://gltexture (GltextureActivity: a thread of the app's own draws
+    into a TextureView with EGL14, clears to green and swaps): the view is green in `shot` and the app's getBitmap() centre
+    pixel, 60 frames in, is #ff00cc00 in the log; `?view=surface`, a GLSurfaceView drawn the same way (EGL10 underneath):
+    green in `shot`; no window left after either page;
+  - `?view=imagereader` on the nativewindow page: native code draws into an ImageReader's Surface (a window with no
+    view), and the log says what Java got: the first Image's RGBA pixels (red over green), the last of three solid frames as
+    the latest Image with every frame heard by the listener, five posts into a reader whose two Images the app holds that do
+    not wait, the Image's HardwareBuffer read by native code, an AHardwareBuffer native code filled wrapped into a Bitmap;
+    and the closed reader leaves no window and no buffer.
 The instance is quit at the end (its own control port only).
 
   scripts/nativewindow-check.py [--port 7420] [--apk APK] [--keep-shots DIR]
@@ -120,6 +130,31 @@ def check_shot(ctl, path, when, marker):
     print(f"  {when}: {w}x{h}: top {got['top']}, bottom {got['bottom']}" + (f", marker {got['marker']}" if marker else ""))
 
 
+def check_green(ctl, path, when):
+    """The view fills the screen with (0, 204, 0): what a thread clearing to (0, 0.8, 0) shows."""
+    answer = ctl(f"shot {path}")
+    if answer != "ok":
+        fail(f"{when}: shot: {answer}")
+    w, h, rows, bpp = read_png(path)
+    got = {name: pixel(rows, bpp, int(w * fx), int(h * fy)) for name, (fx, fy) in
+           {"center": (0.5, 0.5), "top left": (0.1, 0.1), "bottom right": (0.9, 0.9)}.items()}
+    bad = {k: v for k, v in got.items() if v != (0, 204, 0)}
+    if bad:
+        fail(f"{when}: pixels {bad}, wanted (0, 204, 0), in {path} ({w}x{h})")
+    print(f"  {when}: {w}x{h}: {got['center']} at the centre and the corners")
+
+
+def log_line(log, needle, seconds=30):
+    """The first line of the instance's log with `needle`, once it is there."""
+    end = time.time() + seconds
+    while time.time() < end:
+        for line in log.read_text(errors="replace").splitlines():
+            if needle in line:
+                return line
+        time.sleep(0.25)
+    fail(f"no log line with {needle!r} after {seconds} s")
+
+
 def windows(ctl):
     """(windows, buffers, [window lines]) of the `video` report's native window part."""
     report = ctl("video")
@@ -158,7 +193,7 @@ def main():
     log = shots / "instance.log"
     env = dict(os.environ, APKSIM_STANDBY="0", APKSIM_LOGCAT="1")
     with open(log, "w") as out:
-        proc = subprocess.Popen([str(ROOT / "apksim"), "--no-defaults", "--headless", "--control", str(args.port), "--fresh", args.apk],
+        proc = subprocess.Popen([str(ROOT / "apksim"), "--no-defaults", "--headless", "--gles", "on", "--control", str(args.port), "--fresh", args.apk],
                                 stdout=out, stderr=subprocess.STDOUT, env=env)
     ctl = None
     try:
@@ -213,6 +248,59 @@ def main():
         check_shot(ctl, str(shots / "texture.png"), "texture view", marker=True)
         ctl("back")
         until(ctl, "the TextureView's window and buffers were not freed", lambda n, b, l: n == 0 and b == 0)
+        print("  no window, no buffer")
+
+        print("a TextureView drawn into by the app's own EGL14 thread:")
+        answer = ctl("open apksim://gltexture")
+        if answer.startswith("error"):
+            fail(f"open: {answer}")
+        center = log_line(log, "gltexture: center")
+        if not center.endswith("center #ff00cc00"):
+            fail(f"getBitmap's centre pixel is not #ff00cc00: {center}")
+        print(f"  {center.split('I/')[-1]}")
+        _, _, lines = until(ctl, "no native window for the GL TextureView", lambda n, b, l: n == 1 and l and "frames=0" not in l[0])
+        if "kind=TextureView" not in lines[0]:
+            fail(f"the window is not the TextureView's: {lines}")
+        check_green(ctl, str(shots / "gltexture.png"), "texture view")
+        ctl("back")
+        until(ctl, "the GL TextureView's window and buffers were not freed", lambda n, b, l: n == 0 and b == 0)
+        print("  no window, no buffer")
+
+        print("a GLSurfaceView:")
+        answer = ctl("open apksim://gltexture?view=surface")
+        if answer.startswith("error"):
+            fail(f"open: {answer}")
+        log_line(log, "gltexture: surface 60 frames drawn")
+        _, _, lines = until(ctl, "no native window for the GLSurfaceView", lambda n, b, l: n == 1 and l and "frames=0" not in l[0])
+        if "kind=SurfaceView" not in lines[0]:
+            fail(f"the window is not the SurfaceView's: {lines}")
+        check_green(ctl, str(shots / "glsurface.png"), "surface view")
+        ctl("back")
+        until(ctl, "the GLSurfaceView's window and buffers were not freed", lambda n, b, l: n == 0 and b == 0)
+        print("  no window, no buffer")
+
+        print("an ImageReader:")
+        answer = ctl("open apksim://nativewindow?view=imagereader")
+        if answer.startswith("error"):
+            fail(f"open: {answer}")
+        log_line(log, "nativewindow: imagereader done")
+        lines = log.read_text(errors="replace").splitlines()
+        wanted = {
+            "halves": ("imagereader halves", "64x48 format 1 planes 1 rowStride 256 pixelStride 4 top=255,0,0,255 bottom=0,255,0,255"),
+            "latest": ("imagereader latest", "0,255,0,255 listener=4 again=null"),
+            "held": ("imagereader held", "1,1,1,255 2,2,2,255: 5 of 5 posts ok"),
+            "hardware buffer": ("imagereader hardwarebuffer", "64x48 image=1,2,3,255 native=#ff030201"),
+            "wrapped": ("hardwarebuffer wrap", "8x4 pixel=#ff0a141e"),
+        }
+        for name, (what, rest) in wanted.items():
+            line = next((l.split("nativewindow: ", 1)[1] for l in lines if "nativewindow: " + what in l), None)
+            if line is None or rest not in line:
+                fail(f"{name}: wanted {what} {rest!r}, the log has {line!r}")
+            print(f"  {name}: {line}")
+        waited = int(re.search(r" in (\d+) ms", next(l for l in lines if "imagereader held" in l))[1])
+        if waited > 1000:
+            fail(f"five posts into a reader whose Images the app holds took {waited} ms: the producer waited for the app")
+        until(ctl, "the closed ImageReader's window and buffers were not freed", lambda n, b, l: n == 0 and b == 0)
         print("  no window, no buffer")
         print("nativewindow check ok")
     finally:

@@ -10,7 +10,11 @@
 // and ANGLE take as they are (B, G, R, A, premultiplied). A producer that locks the window (ANativeWindow_lock) gets
 // memory in the window's own format (RGBA, RGBX or 565, as on a device) and unlockAndPost converts it into a buffer.
 // A SurfaceView's latest buffer is what the window shows (simwindow.m, through the presenter below) and what captures
-// compose over the app's frame (nativewindow_compose); a TextureView's goes to Java as a picture on each queue.
+// compose over the app's frame (nativewindow_compose); a TextureView's goes to Java as a picture on each queue, and an
+// ImageReader's as the next Image (RGBA pixels).
+//
+// AHardwareBuffer_* (below the NDK's window names) is over the same kind of buffer: an IOSurface that CPU writes are
+// converted into at unlock, so that a consumer that wants the GPU's copy has one, and the memory the app locks.
 #include <errno.h>
 #include <jni.h>
 #include <pthread.h>
@@ -31,8 +35,8 @@
 
 enum { SLOTS = 3 };
 enum { FREE, DEQUEUED, QUEUED, FRONT };
-// The consumer of a window (dev.apksim.surface.Surfaces.NONE, SURFACE_VIEW, TEXTURE_VIEW).
-enum { KIND_NONE, KIND_SURFACE_VIEW, KIND_TEXTURE_VIEW };
+// The consumer of a window (dev.apksim.surface.Surfaces.NONE, SURFACE_VIEW, TEXTURE_VIEW, IMAGE_READER).
+enum { KIND_NONE, KIND_SURFACE_VIEW, KIND_TEXTURE_VIEW, KIND_IMAGE_READER };
 // The NDK's WINDOW_FORMAT_*, which are AHARDWAREBUFFER_FORMAT_*, as nativewindow.h's APKSIM_FORMAT_*.
 // How long a dequeue waits for a free buffer, and for the window server to let go of one.
 enum { DEQUEUE_WAIT_MS = 100 };
@@ -84,7 +88,7 @@ static _Atomic(void *) g_presenter;
 
 static JavaVM *vm;
 static jclass nw_class;
-static jmethodID m_register, m_queued, m_texture_frame;
+static jmethodID m_register, m_queued, m_texture_frame, m_image_frame;
 static pthread_once_t key_once = PTHREAD_ONCE_INIT;
 static pthread_key_t attached_key;
 
@@ -115,36 +119,53 @@ static int threw(JNIEnv *env, const char *fn) {
   return 1;
 }
 
-// Loads dev.apksim.surface.NativeWindows through the loader of the runtime's own classes (the calling thread's may be one
-// the app made), once, on the first window asked for.
-static int java_ready(JNIEnv *env) {
+// A class of the runtime or the framework by name (dotted), through the loader of the runtime's own classes: the calling
+// thread's may be one the app made, or none. A local reference, or NULL with no exception pending.
+static jclass runtime_class(JNIEnv *env, const char *dotted) {
+  jclass elf = elf_loader_class();
+  jclass cls = elf ? (*env)->FindClass(env, "java/lang/Class") : NULL;
+  jclass cl = cls ? (*env)->FindClass(env, "java/lang/ClassLoader") : NULL;
+  jmethodID get_loader = cls ? (*env)->GetMethodID(env, cls, "getClassLoader", "()Ljava/lang/ClassLoader;") : NULL;
+  jmethodID load = cl ? (*env)->GetMethodID(env, cl, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;") : NULL;
+  jobject loader = get_loader ? (*env)->CallObjectMethodA(env, elf, get_loader, NULL) : NULL;
+  jstring name = loader ? (*env)->NewStringUTF(env, dotted) : NULL;
+  jvalue by_name[1] = {{.l = name}};
+  jclass found = name && load ? (jclass)(*env)->CallObjectMethodA(env, loader, load, by_name) : NULL;
+  if ((*env)->ExceptionCheck(env)) {
+    (*env)->ExceptionClear(env);
+    return NULL;
+  }
+  return found;
+}
+
+// Binds NativeWindows' methods that native code calls into Java by: once, from whichever comes first, the class's own
+// natives (Java code asking for a window) or the first ANativeWindow_fromSurface.
+static int nativewindows_bind(JNIEnv *env, jclass nw) {
   static pthread_mutex_t once = PTHREAD_MUTEX_INITIALIZER;
-  static int tried;
   pthread_mutex_lock(&once);
-  if (!tried) {
-    tried = 1;
-    jclass elf = elf_loader_class();
-    jclass cls = elf ? (*env)->FindClass(env, "java/lang/Class") : NULL;
-    jclass cl = cls ? (*env)->FindClass(env, "java/lang/ClassLoader") : NULL;
-    jmethodID get_loader = cls ? (*env)->GetMethodID(env, cls, "getClassLoader", "()Ljava/lang/ClassLoader;") : NULL;
-    jmethodID load = cl ? (*env)->GetMethodID(env, cl, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;") : NULL;
-    jobject loader = get_loader ? (*env)->CallObjectMethodA(env, elf, get_loader, NULL) : NULL;
-    jstring name = loader ? (*env)->NewStringUTF(env, "dev.apksim.surface.NativeWindows") : NULL;
-    jvalue by_name[1] = {{.l = name}};
-    jclass nw = name && load ? (jclass)(*env)->CallObjectMethodA(env, loader, load, by_name) : NULL;
-    if (nw && !(*env)->ExceptionCheck(env)) {
-      m_register = (*env)->GetStaticMethodID(env, nw, "register", "(Landroid/view/Surface;[I)I");
-      m_queued = (*env)->GetStaticMethodID(env, nw, "queued", "(I)V");
-      m_texture_frame = (*env)->GetStaticMethodID(env, nw, "textureFrame", "(ILjava/nio/ByteBuffer;II)V");
-      if (!(*env)->ExceptionCheck(env)) nw_class = (*env)->NewGlobalRef(env, nw);
-    }
+  if (!nw_class && nw) {
+    (*env)->GetJavaVM(env, &vm);
+    m_register = (*env)->GetStaticMethodID(env, nw, "register", "(Landroid/view/Surface;[I)I");
+    m_queued = (*env)->GetStaticMethodID(env, nw, "queued", "(I)V");
+    m_texture_frame = (*env)->GetStaticMethodID(env, nw, "textureFrame", "(ILjava/nio/ByteBuffer;II)V");
+    m_image_frame = (*env)->GetStaticMethodID(env, nw, "imageFrame", "(ILjava/nio/ByteBuffer;IIJ)V");
+    if (!(*env)->ExceptionCheck(env)) nw_class = (*env)->NewGlobalRef(env, nw);
     if ((*env)->ExceptionCheck(env)) {
       (*env)->ExceptionDescribe(env);
       (*env)->ExceptionClear(env);
     }
-    if (!nw_class) fprintf(stderr, "[apksim] no dev.apksim.surface.NativeWindows: ANativeWindow_fromSurface will fail\n");
   }
   pthread_mutex_unlock(&once);
+  return nw_class != NULL;
+}
+
+// Loads dev.apksim.surface.NativeWindows (the runtime's own, through the loader of the classes of the loader), on the
+// first window asked for by native code.
+static int java_ready(JNIEnv *env) {
+  if (!nw_class) {
+    jclass nw = runtime_class(env, "dev.apksim.surface.NativeWindows");
+    if (!nativewindows_bind(env, nw)) fprintf(stderr, "[apksim] no dev.apksim.surface.NativeWindows: ANativeWindow_fromSurface will fail\n");
+  }
   return nw_class != NULL;
 }
 
@@ -503,8 +524,57 @@ static void texture_frame(ANativeWindow *win, int w, int h) {
   }
 }
 
+// Copies the frame an ImageReader gets into memory of ours as RGBA, tightly packed, the order of an Image's plane. With
+// mu and tex_mu held.
+static int image_copy(ANativeWindow *win, const Slot *front) {
+  int w = front->pub.width, h = front->pub.height;
+  size_t need = (size_t)w * h * 4, row;
+  if (win->tex_size < need) {
+    free(win->tex);
+    win->tex = malloc(need);
+    win->tex_size = win->tex ? need : 0;
+  }
+  if (!win->tex) return 0;
+  const uint8_t *src = buffer_map(front, &row, 0);
+  if (!src) return 0;
+  for (int y = 0; y < h; y++) {
+    const uint32_t *s = (const uint32_t *)(src + y * row);
+    uint32_t *d = (uint32_t *)(win->tex + (size_t)y * w * 4);
+    for (int x = 0; x < w; x++) {
+      uint32_t p = s[x];
+      d[x] = (p & 0xff00ff00u) | (p & 0xff) << 16 | (p >> 16 & 0xff);
+    }
+  }
+  buffer_unmap(front, 0);
+  return 1;
+}
+
+// A queued frame of an ImageReader's window becomes its next Image: the buffer goes straight back to the free ones (the
+// reader keeps its own copy, as many as its maxImages), so a producer never waits on an app that holds its Images. Called
+// with mu held, which it releases.
+static int image_queue(ANativeWindow *win, Slot *s, int64_t timestamp_ns) {
+  pthread_mutex_lock(&win->tex_mu);
+  int w = s->pub.width, h = s->pub.height;
+  int copied = image_copy(win, s);
+  s->state = FREE;
+  pthread_cond_broadcast(&win->cv);
+  pthread_mutex_unlock(&win->mu);
+  if (copied) {
+    JNIEnv *env = env_here();
+    jobject buf = env ? (*env)->NewDirectByteBuffer(env, win->tex, (jlong)w * h * 4) : NULL;
+    if (buf) {
+      jvalue args[5] = {{.i = win->id}, {.l = buf}, {.i = w}, {.i = h}, {.j = timestamp_ns == APKSIM_TIMESTAMP_AUTO ? 0 : timestamp_ns}};
+      (*env)->CallStaticVoidMethodA(env, nw_class, m_image_frame, args);
+      threw(env, "an ImageReader's frame");
+      (*env)->DeleteLocalRef(env, buf);
+    }
+  }
+  pthread_mutex_unlock(&win->tex_mu);
+  return 0;
+}
+
 int apksim_window_queue(ANativeWindow *win, apksim_buffer *buf, int64_t timestamp_ns) {
-  (void)timestamp_ns;  // frames are shown as they come
+  // Frames are shown as they come: a view's timestamp is not waited for. An ImageReader's Image carries it.
   if (!win || !buf) return -EINVAL;
   pthread_mutex_lock(&win->mu);
   Slot *s = slot_of(win, buf);
@@ -520,6 +590,7 @@ int apksim_window_queue(ANativeWindow *win, apksim_buffer *buf, int64_t timestam
     return -ENODEV;
   }
   win->frames++;
+  if (win->kind == KIND_IMAGE_READER) return image_queue(win, s, timestamp_ns);
   // Only the latest is kept: a buffer nobody took yet goes back to the free ones, and a view shows the newest at once.
   int keep = win->kind == KIND_NONE ? QUEUED : FRONT;
   for (int i = 0; i < SLOTS; i++) {
@@ -582,11 +653,14 @@ static int32_t a_accepted(ANativeWindow *win) { return apksim_window_is(win) ? 0
 static int32_t a_data_space(ANativeWindow *win) { return apksim_window_is(win) ? 0 : -EINVAL; }  // HAL_DATASPACE_UNKNOWN
 static void a_try_allocate(ANativeWindow *win) { (void)win; }
 
-// RGBA, RGBX or 565 into a BGRA buffer's rows.
+// RGBA, RGBX, RGB 888 or 565 into a BGRA buffer's rows.
 static void convert_rows(const uint8_t *src, size_t src_row, int format, uint8_t *dst, size_t dst_row, int w, int h) {
   for (int y = 0; y < h; y++) {
     uint32_t *d = (uint32_t *)(dst + y * dst_row);
-    if (format == APKSIM_FORMAT_RGB_565) {
+    if (format == 3 /* AHARDWAREBUFFER_FORMAT_R8G8B8_UNORM */) {
+      const uint8_t *s = src + y * src_row;
+      for (int x = 0; x < w; x++) d[x] = 0xff000000u | (uint32_t)s[x * 3] << 16 | (uint32_t)s[x * 3 + 1] << 8 | s[x * 3 + 2];
+    } else if (format == APKSIM_FORMAT_RGB_565) {
       const uint16_t *s = (const uint16_t *)(src + y * src_row);
       for (int x = 0; x < w; x++) {
         uint32_t p = s[x], r = (p >> 11) & 31, g = (p >> 5) & 63, b = p & 31;
@@ -664,8 +738,10 @@ static int a_unlock_and_post(ANativeWindow *win) {
   return apksim_window_queue(win, &s->pub, APKSIM_TIMESTAMP_AUTO);
 }
 
+static void *ahb_lookup(const char *name);
+
 void *nativewindow_lookup(const char *name) {
-  if (strncmp(name, "ANativeWindow_", 14)) return NULL;
+  if (strncmp(name, "ANativeWindow_", 14)) return ahb_lookup(name);
   static const struct {
     const char *name;
     void *fn;
@@ -680,6 +756,388 @@ void *nativewindow_lookup(const char *name) {
   };
   for (size_t i = 0; i < sizeof table / sizeof table[0]; i++) {
     if (!strcmp(name + 14, table[i].name)) return table[i].fn;
+  }
+  return NULL;
+}
+
+// ---------------------------------------------------------------- AHardwareBuffer
+
+typedef struct {
+  uint32_t width, height, layers, format;
+  uint64_t usage;
+  uint32_t stride, rfu0;
+  uint64_t rfu1;
+} HardwareBufferDesc;  // AHardwareBuffer_Desc
+typedef struct {
+  void *data;
+  uint32_t pixelStride, rowStride;
+} HardwarePlane;
+typedef struct {
+  uint32_t planeCount;
+  HardwarePlane planes[4];
+} HardwarePlanes;  // AHardwareBuffer_Planes
+
+// AHARDWAREBUFFER_FORMAT_*: the ones with a layout of one plane that an app writes with the CPU.
+enum { AHB_RGBA_8888 = 1, AHB_RGBX_8888 = 2, AHB_RGB_888 = 3, AHB_RGB_565 = 4, AHB_BLOB = 0x21 };
+// AHARDWAREBUFFER_USAGE_CPU_READ_MASK and _CPU_WRITE_MASK.
+#define AHB_CPU_READ 0xfull
+#define AHB_CPU_WRITE 0xf0ull
+
+// A buffer an app allocates for itself or gets from a Java HardwareBuffer. `mem` is what the app locks: the buffer's
+// own format, rows of `stride` pixels, the only copy of the CPU's contents. `store` is the same size in the order the
+// window server and ANGLE take (B, G, R, A), which unlock brings up to date after a write: what a consumer that wants
+// an IOSurface of the buffer is given. A BLOB has no store.
+struct AHardwareBuffer {
+  uint32_t magic;
+  int refs;  // under g_lock
+  struct AHardwareBuffer *next;
+  uint64_t id;
+  HardwareBufferDesc desc;  // stride in pixels
+  size_t bytes_per_pixel;
+  Slot store;
+  uint8_t *mem;
+  size_t mem_size;
+  int locked;  // 0, 1 for reading, 2 for writing
+  pthread_mutex_t mu;
+  // The Java HardwareBuffer of this buffer (its mNativeObject, and the object itself, weakly), when there is one.
+  jlong java_key;
+  jweak java_ref;
+  int java_owned;  // a reference of the buffer's is held for that object
+};
+typedef struct AHardwareBuffer AHardwareBuffer;
+
+#define AHB_MAGIC 0x42684841u
+static AHardwareBuffer *g_ahbs;
+static _Atomic uint64_t g_next_ahb = 1;
+
+static int ahb_format_ok(uint32_t format) {
+  return format == AHB_RGBA_8888 || format == AHB_RGBX_8888 || format == AHB_RGB_888 || format == AHB_RGB_565 || format == AHB_BLOB;
+}
+
+static size_t ahb_bytes_per_pixel(uint32_t format) {
+  return format == AHB_RGBA_8888 || format == AHB_RGBX_8888 ? 4 : format == AHB_RGB_888 ? 3 : format == AHB_RGB_565 ? 2 : 1;
+}
+
+// Whether the description can be allocated: sizes a bitmap can have, one layer, a format above.
+static int ahb_desc_ok(const HardwareBufferDesc *d) {
+  if (!d || !d->width || !d->height || d->width > 16384 || d->height > 16384 || d->layers > 1 || !ahb_format_ok(d->format)) return 0;
+  return d->format != AHB_BLOB || d->height == 1;
+}
+
+// Whether `p` is a live buffer; with g_lock held.
+static int ahb_is_locked(const void *p) {
+  for (AHardwareBuffer *b = g_ahbs; b; b = b->next) {
+    if (b == p) return b->magic == AHB_MAGIC;
+  }
+  return 0;
+}
+
+static AHardwareBuffer *ahb_new(const HardwareBufferDesc *d) {
+  if (!ahb_desc_ok(d)) return NULL;
+  AHardwareBuffer *b = calloc(1, sizeof *b);
+  if (!b) return NULL;
+  b->magic = AHB_MAGIC;
+  b->refs = 1;
+  b->desc = *d;
+  b->desc.layers = 1;
+  b->desc.rfu0 = 0;
+  b->desc.rfu1 = 0;
+  // Rows end on 16 pixels, as a device's usually end on a larger boundary: an app that takes the stride to be the width
+  // is wrong there, and wrong here.
+  b->desc.stride = d->format == AHB_BLOB ? d->width : (d->width + 15) & ~15u;
+  b->bytes_per_pixel = ahb_bytes_per_pixel(d->format);
+  b->mem_size = (size_t)b->desc.stride * d->height * b->bytes_per_pixel;
+  b->mem = calloc(1, b->mem_size);
+  pthread_mutex_init(&b->mu, NULL);
+  if (!b->mem || (d->format != AHB_BLOB && buffer_alloc(&b->store, (int)d->width, (int)d->height))) {
+    free(b->mem);
+    pthread_mutex_destroy(&b->mu);
+    free(b);
+    return NULL;
+  }
+  if (b->store.pub.id) atomic_fetch_sub(&g_buffers, 1);  // a hardware buffer's store is not one of a window's buffers
+
+  b->id = atomic_fetch_add(&g_next_ahb, 1);
+  pthread_mutex_lock(&g_lock);
+  b->next = g_ahbs;
+  g_ahbs = b;
+  pthread_mutex_unlock(&g_lock);
+  return b;
+}
+
+static void ahb_free(AHardwareBuffer *b) {
+  JNIEnv *env = b->java_ref ? env_here() : NULL;
+  if (env) (*env)->DeleteWeakGlobalRef(env, b->java_ref);
+  if (b->store.pub.id) atomic_fetch_add(&g_buffers, 1);  // buffer_free counts it as a window's
+  buffer_free(&b->store);
+  free(b->mem);
+  pthread_mutex_destroy(&b->mu);
+  b->magic = 0;
+  free(b);
+}
+
+static void ahb_acquire(AHardwareBuffer *b) {
+  pthread_mutex_lock(&g_lock);
+  if (ahb_is_locked(b)) b->refs++;
+  pthread_mutex_unlock(&g_lock);
+}
+
+static void ahb_release(AHardwareBuffer *b) {
+  pthread_mutex_lock(&g_lock);
+  if (!ahb_is_locked(b) || --b->refs > 0) {
+    pthread_mutex_unlock(&g_lock);
+    return;
+  }
+  for (AHardwareBuffer **p = &g_ahbs; *p; p = &(*p)->next) {
+    if (*p == b) {
+      *p = b->next;
+      break;
+    }
+  }
+  pthread_mutex_unlock(&g_lock);
+  ahb_free(b);
+}
+
+static int ahb_is(const void *p) {
+  if (!p) return 0;
+  pthread_mutex_lock(&g_lock);
+  int is = ahb_is_locked(p);
+  pthread_mutex_unlock(&g_lock);
+  return is;
+}
+
+static int ahb_allocate(const HardwareBufferDesc *desc, AHardwareBuffer **out) {
+  AHardwareBuffer *b = out ? ahb_new(desc) : NULL;
+  if (!b) return -EINVAL;
+  *out = b;
+  return 0;
+}
+
+static void ahb_describe(const AHardwareBuffer *b, HardwareBufferDesc *out) {
+  if (ahb_is(b) && out) *out = b->desc;
+}
+
+static int ahb_get_id(const AHardwareBuffer *b, uint64_t *out) {
+  if (!ahb_is(b) || !out) return -EINVAL;
+  *out = b->id;
+  return 0;
+}
+
+static int ahb_is_supported(const HardwareBufferDesc *d) { return ahb_desc_ok(d); }
+
+// What lock hands out: the buffer's memory, for the usage's CPU access. A usage the buffer was not allocated for, or a
+// buffer that is locked already, is an error, as on a device.
+static int ahb_lock_mem(AHardwareBuffer *b, uint64_t usage, void **out) {
+  if (!ahb_is(b) || !out) return -EINVAL;
+  int read = (usage & AHB_CPU_READ) != 0, write = (usage & AHB_CPU_WRITE) != 0;
+  if ((!read && !write) || (read && !(b->desc.usage & AHB_CPU_READ)) || (write && !(b->desc.usage & AHB_CPU_WRITE))) return -EINVAL;
+  pthread_mutex_lock(&b->mu);
+  if (b->locked) {
+    pthread_mutex_unlock(&b->mu);
+    return -EBUSY;
+  }
+  b->locked = write ? 2 : 1;
+  pthread_mutex_unlock(&b->mu);
+  *out = b->mem;
+  return 0;
+}
+
+// The store follows the memory: with the rows converted into B, G, R, A.
+static void ahb_sync_store(AHardwareBuffer *b) {
+  if (b->desc.format == AHB_BLOB || !b->store.pub.id) return;
+  size_t row;
+  uint8_t *dst = buffer_map(&b->store, &row, 1);
+  if (!dst) return;
+  convert_rows(b->mem, (size_t)b->desc.stride * b->bytes_per_pixel, (int)b->desc.format, dst, row, (int)b->desc.width, (int)b->desc.height);
+  buffer_unmap(&b->store, 1);
+}
+
+static int ahb_unlock(AHardwareBuffer *b, int32_t *fence) {
+  if (!ahb_is(b)) return -EINVAL;
+  pthread_mutex_lock(&b->mu);
+  int was = b->locked;
+  b->locked = 0;
+  if (was == 2) ahb_sync_store(b);
+  pthread_mutex_unlock(&b->mu);
+  if (fence) *fence = -1;  // the write is complete
+  return was ? 0 : -EINVAL;
+}
+
+static int ahb_lock(AHardwareBuffer *b, uint64_t usage, int32_t fence, const NativeRect *rect, void **out) {
+  (void)fence;
+  (void)rect;  // the whole buffer is mapped
+  return ahb_lock_mem(b, usage, out);
+}
+
+static int ahb_lock_and_get_info(AHardwareBuffer *b, uint64_t usage, int32_t fence, const NativeRect *rect, void **out, int32_t *bytes_per_pixel,
+                                 int32_t *bytes_per_stride) {
+  int r = ahb_lock(b, usage, fence, rect, out);
+  if (r) return r;
+  if (bytes_per_pixel) *bytes_per_pixel = (int32_t)b->bytes_per_pixel;
+  if (bytes_per_stride) *bytes_per_stride = (int32_t)(b->desc.stride * b->bytes_per_pixel);
+  return 0;
+}
+
+static int ahb_lock_planes(AHardwareBuffer *b, uint64_t usage, int32_t fence, const NativeRect *rect, HardwarePlanes *out) {
+  void *data;
+  if (!out) return -EINVAL;
+  int r = ahb_lock(b, usage, fence, rect, &data);
+  if (r) return r;
+  memset(out, 0, sizeof *out);
+  out->planeCount = 1;
+  out->planes[0].data = data;
+  out->planes[0].pixelStride = (uint32_t)b->bytes_per_pixel;
+  out->planes[0].rowStride = (uint32_t)(b->desc.stride * b->bytes_per_pixel);
+  return 0;
+}
+
+// ---- the Java HardwareBuffer of a buffer
+
+static jclass hb_class;
+static jfieldID hb_native;
+static jmethodID hb_create, hb_width, hb_height, hb_format, hb_layers, hb_usage;
+
+// android.hardware.HardwareBuffer's members, once. Robolectric's HardwareBuffer has no pixels or address of its own, only
+// the size, format and usage, so the two are tied here (mNativeObject, which names it) and the pixels follow the buffer.
+static int hb_ready(JNIEnv *env, jobject sample) {
+  static pthread_mutex_t once = PTHREAD_MUTEX_INITIALIZER;
+  static int tried;
+  pthread_mutex_lock(&once);
+  if (!tried) {
+    tried = 1;
+    (*env)->GetJavaVM(env, &vm);
+    jclass c = sample ? (*env)->GetObjectClass(env, sample) : runtime_class(env, "android.hardware.HardwareBuffer");
+    if (c) {
+      hb_native = (*env)->GetFieldID(env, c, "mNativeObject", "J");
+      hb_create = (*env)->GetStaticMethodID(env, c, "create", "(IIIIJ)Landroid/hardware/HardwareBuffer;");
+      hb_width = (*env)->GetMethodID(env, c, "getWidth", "()I");
+      hb_height = (*env)->GetMethodID(env, c, "getHeight", "()I");
+      hb_format = (*env)->GetMethodID(env, c, "getFormat", "()I");
+      hb_layers = (*env)->GetMethodID(env, c, "getLayers", "()I");
+      hb_usage = (*env)->GetMethodID(env, c, "getUsage", "()J");
+      if (!(*env)->ExceptionCheck(env)) hb_class = (*env)->NewGlobalRef(env, c);
+    }
+    if ((*env)->ExceptionCheck(env)) {
+      (*env)->ExceptionDescribe(env);
+      (*env)->ExceptionClear(env);
+    }
+    // Closing a HardwareBuffer lets go of its AHardwareBuffer only once the shadows know there can be one.
+    jclass layers = hb_class ? runtime_class(env, "dev.apksim.WindowLayers") : NULL;
+    jmethodID on = layers ? (*env)->GetStaticMethodID(env, layers, "nativeWindows", "(Z)V") : NULL;
+    if (on) (*env)->CallStaticVoidMethod(env, layers, on, JNI_TRUE);
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+  }
+  pthread_mutex_unlock(&once);
+  return hb_class != NULL;
+}
+
+// A buffer whose Java object is gone no longer holds the reference it took for it.
+static void ahb_sweep(JNIEnv *env) {
+  for (;;) {
+    AHardwareBuffer *dead = NULL;
+    jweak ref = NULL;
+    int owned = 0;
+    pthread_mutex_lock(&g_lock);
+    for (AHardwareBuffer *b = g_ahbs; b && !dead; b = b->next) {
+      if (b->java_ref && (*env)->IsSameObject(env, b->java_ref, NULL)) dead = b;
+    }
+    if (dead) {
+      ref = dead->java_ref;
+      owned = dead->java_owned;
+      dead->java_ref = NULL;
+      dead->java_key = 0;
+      dead->java_owned = 0;
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (!dead) return;
+    (*env)->DeleteWeakGlobalRef(env, ref);
+    if (owned) ahb_release(dead);
+  }
+}
+
+static void ahb_bind_java(JNIEnv *env, AHardwareBuffer *b, jobject jbuf, int owned) {
+  jlong key = (*env)->GetLongField(env, jbuf, hb_native);
+  jweak ref = (*env)->NewWeakGlobalRef(env, jbuf);
+  pthread_mutex_lock(&g_lock);
+  jweak old = b->java_ref;
+  b->java_ref = ref;
+  b->java_key = key;
+  if (owned && !b->java_owned) {
+    b->java_owned = 1;
+    b->refs++;
+  }
+  pthread_mutex_unlock(&g_lock);
+  if (old) (*env)->DeleteWeakGlobalRef(env, old);
+}
+
+// The buffer a Java HardwareBuffer stands for: the one tied to it, or a new one of its size, format and usage (its
+// pixels zero) that lives as long as the Java object does. NULL for a description that cannot be allocated.
+static AHardwareBuffer *ahb_of_java(JNIEnv *env, jobject jbuf) {
+  if (!env || !jbuf || !hb_ready(env, jbuf)) return NULL;
+  (*env)->GetJavaVM(env, &vm);
+  ahb_sweep(env);
+  jlong key = (*env)->GetLongField(env, jbuf, hb_native);
+  pthread_mutex_lock(&g_lock);
+  for (AHardwareBuffer *b = g_ahbs; b; b = b->next) {
+    if (b->java_ref && b->java_key == key) {
+      pthread_mutex_unlock(&g_lock);
+      return b;
+    }
+  }
+  pthread_mutex_unlock(&g_lock);
+  HardwareBufferDesc d = {0};
+  d.width = (uint32_t)(*env)->CallIntMethod(env, jbuf, hb_width);
+  d.height = (uint32_t)(*env)->CallIntMethod(env, jbuf, hb_height);
+  d.format = (uint32_t)(*env)->CallIntMethod(env, jbuf, hb_format);
+  d.layers = (uint32_t)(*env)->CallIntMethod(env, jbuf, hb_layers);
+  d.usage = (uint64_t)(*env)->CallLongMethod(env, jbuf, hb_usage);
+  if (threw(env, "AHardwareBuffer_fromHardwareBuffer")) return NULL;
+  AHardwareBuffer *b = ahb_new(&d);
+  if (b) {
+    ahb_bind_java(env, b, jbuf, 1);
+    ahb_release(b);  // the one ahb_new made is the caller's, who has none: the Java object's is the one that is left
+  }
+  return b;
+}
+
+// AHardwareBuffer_fromHardwareBuffer: no reference of the caller's, valid while the Java object is.
+static AHardwareBuffer *ahb_from_hardware_buffer(JNIEnv *env, jobject jbuf) { return ahb_of_java(env, jbuf); }
+
+// AHardwareBuffer_toHardwareBuffer: the Java object of the buffer, made on the first call and the same while it lives.
+static jobject ahb_to_hardware_buffer(JNIEnv *env, AHardwareBuffer *b) {
+  if (!env || !ahb_is(b) || !hb_ready(env, NULL)) return NULL;
+  (*env)->GetJavaVM(env, &vm);
+  ahb_sweep(env);
+  pthread_mutex_lock(&g_lock);
+  jweak existing = b->java_ref;
+  pthread_mutex_unlock(&g_lock);
+  if (existing) {
+    jobject live = (*env)->NewLocalRef(env, existing);
+    if (live) return live;
+  }
+  jobject jbuf = (*env)->CallStaticObjectMethod(env, hb_class, hb_create, (jint)b->desc.width, (jint)b->desc.height, (jint)b->desc.format,
+                                                (jint)b->desc.layers, (jlong)b->desc.usage);
+  if (threw(env, "AHardwareBuffer_toHardwareBuffer") || !jbuf) return NULL;
+  ahb_bind_java(env, b, jbuf, 1);
+  return jbuf;
+}
+
+// ---- the table
+
+static void *ahb_lookup(const char *name) {
+  if (strncmp(name, "AHardwareBuffer_", 16)) return NULL;
+  static const struct {
+    const char *name;
+    void *fn;
+  } table[] = {
+      {"allocate", (void *)ahb_allocate}, {"acquire", (void *)ahb_acquire}, {"release", (void *)ahb_release},
+      {"describe", (void *)ahb_describe}, {"getId", (void *)ahb_get_id}, {"isSupported", (void *)ahb_is_supported},
+      {"lock", (void *)ahb_lock}, {"lockAndGetInfo", (void *)ahb_lock_and_get_info}, {"lockPlanes", (void *)ahb_lock_planes},
+      {"unlock", (void *)ahb_unlock}, {"fromHardwareBuffer", (void *)ahb_from_hardware_buffer},
+      {"toHardwareBuffer", (void *)ahb_to_hardware_buffer},
+  };
+  for (size_t i = 0; i < sizeof table / sizeof table[0]; i++) {
+    if (!strcmp(name + 16, table[i].name)) return table[i].fn;
   }
   return NULL;
 }
@@ -856,11 +1314,14 @@ JNIEXPORT jstring JNICALL Java_dev_apksim_surface_NativeWindows_report(JNIEnv *e
     for (int i = 0; i < SLOTS; i++) held += w->slots[i].pub.id != 0;
     effective(w, &ew, &eh, &ef);
     at += (size_t)snprintf(text + at, sizeof text - at, " [id=%d kind=%s %dx%d format=%d buffers=%d refs=%d frames=%llu%s%s]", w->id,
-                           w->kind == KIND_SURFACE_VIEW ? "SurfaceView" : w->kind == KIND_TEXTURE_VIEW ? "TextureView" : "none", ew, eh,
+                           w->kind == KIND_SURFACE_VIEW ? "SurfaceView" : w->kind == KIND_TEXTURE_VIEW ? "TextureView" : w->kind == KIND_IMAGE_READER ? "ImageReader" : "none", ew, eh,
                            ef, held, w->refs, (unsigned long long)w->frames, w->abandoned ? " abandoned" : "",
                            w->placed ? (w->on_top ? " placed above" : " placed below") : " not placed");
     pthread_mutex_unlock(&w->mu);
   }
+  int ahbs = 0;
+  for (AHardwareBuffer *b = g_ahbs; b; b = b->next) ahbs++;
+  if (ahbs && at < sizeof text - 40) snprintf(text + at, sizeof text - at, " hardwarebuffers=%d", ahbs);
   pthread_mutex_unlock(&g_lock);
   return (*env)->NewStringUTF(env, text);
 }
@@ -871,4 +1332,152 @@ JNIEXPORT jint JNICALL Java_dev_apksim_surface_NativeWindows_compose(JNIEnv *env
   uint8_t *f = (*env)->GetDirectBufferAddress(env, frame), *o = (*env)->GetDirectBufferAddress(env, out);
   if (!f || !o || (*env)->GetDirectBufferCapacity(env, frame) < (jlong)w * h * 4 || (*env)->GetDirectBufferCapacity(env, out) < (jlong)w * h * 4) return 0;
   return nativewindow_compose(f, o, w, h);
+}
+
+// ---------------------------------------------------------------- dev.apksim.surface.NativeWindows: Java producers
+
+// A window for a Java Surface, for code that renders in Java (EGL14 over a pbuffer), with one reference the caller owns
+// (closeWindow); its size in `size`. 0 when the Surface is not valid.
+JNIEXPORT jlong JNICALL Java_dev_apksim_surface_NativeWindows_openWindow(JNIEnv *env, jclass c, jobject surface, jintArray size) {
+  if (!nativewindows_bind(env, c)) return 0;
+  ANativeWindow *win = apksim_window_from_surface(env, surface);
+  if (!win) return 0;
+  jint v[2] = {apksim_window_width(win), apksim_window_height(win)};
+  (*env)->SetIntArrayRegion(env, size, 0, 2, v);
+  return (jlong)(intptr_t)win;
+}
+
+JNIEXPORT void JNICALL Java_dev_apksim_surface_NativeWindows_closeWindow(JNIEnv *env, jclass c, jlong window) {
+  (void)env;
+  (void)c;
+  apksim_window_release((ANativeWindow *)(intptr_t)window);
+}
+
+// The size of the next buffers, as ANativeWindow_setBuffersGeometry asks it.
+JNIEXPORT jint JNICALL Java_dev_apksim_surface_NativeWindows_setWindowSize(JNIEnv *env, jclass c, jlong window, jint width, jint height) {
+  (void)env;
+  (void)c;
+  ANativeWindow *win = (ANativeWindow *)(intptr_t)window;
+  return apksim_window_is(win) ? apksim_window_set_geometry(win, width, height, 0) : -EINVAL;
+}
+
+// A frame a Java renderer read back (w x h pixels of R, G, B, A, the bottom row first, as glReadPixels answers) is
+// queued as the window's next one: 0, or a negative errno (-ENODEV once the consumer is gone, -EBUSY when no buffer was free).
+JNIEXPORT jint JNICALL Java_dev_apksim_surface_NativeWindows_post(JNIEnv *env, jclass c, jlong window, jobject rgba, jint w, jint h) {
+  (void)c;
+  ANativeWindow *win = (ANativeWindow *)(intptr_t)window;
+  const uint8_t *src = (*env)->GetDirectBufferAddress(env, rgba);
+  if (!apksim_window_is(win) || !src || w < 1 || h < 1 || (*env)->GetDirectBufferCapacity(env, rgba) < (jlong)w * h * 4) return -EINVAL;
+  apksim_buffer *buf;
+  int r = apksim_window_dequeue(win, &buf);
+  if (r < 0) return r;
+  pthread_mutex_lock(&win->mu);
+  Slot *s = slot_of(win, buf);
+  size_t row = 0;
+  uint8_t *dst = s ? buffer_map(s, &row, 1) : NULL;
+  if (dst) {
+    int cw = w < buf->width ? w : buf->width, ch = h < buf->height ? h : buf->height;
+    for (int y = 0; y < ch; y++) {
+      const uint32_t *from = (const uint32_t *)(src + (size_t)(h - 1 - y) * w * 4);
+      uint32_t *to = (uint32_t *)(dst + y * row);
+      for (int x = 0; x < cw; x++) {
+        uint32_t p = from[x];
+        to[x] = (p & 0xff00ff00u) | (p & 0xff) << 16 | (p >> 16 & 0xff);
+      }
+    }
+    buffer_unmap(s, 1);
+  }
+  pthread_mutex_unlock(&win->mu);
+  if (!dst) {
+    apksim_window_cancel(win, buf);
+    return -ENOMEM;
+  }
+  return apksim_window_queue(win, buf, APKSIM_TIMESTAMP_AUTO);
+}
+
+// The pixels of a Java HardwareBuffer (an Image's, from an ImageReader): w x h of R, G, B, A, tightly packed, become what
+// native code sees through AHardwareBuffer_fromHardwareBuffer and lock.
+JNIEXPORT void JNICALL Java_dev_apksim_surface_NativeWindows_setHardwareBufferPixels(JNIEnv *env, jclass c, jobject jbuf, jobject rgba, jint w,
+                                                                                      jint h) {
+  (void)c;
+  AHardwareBuffer *b = ahb_of_java(env, jbuf);
+  const uint8_t *src = (*env)->GetDirectBufferAddress(env, rgba);
+  if (!b || !src || b->desc.format == AHB_BLOB || (*env)->GetDirectBufferCapacity(env, rgba) < (jlong)w * h * 4) return;
+  pthread_mutex_lock(&b->mu);
+  int cw = w < (int)b->desc.width ? w : (int)b->desc.width, ch = h < (int)b->desc.height ? h : (int)b->desc.height;
+  size_t row = (size_t)b->desc.stride * b->bytes_per_pixel;
+  for (int y = 0; y < ch; y++) {
+    const uint8_t *from = src + (size_t)y * w * 4;
+    uint8_t *to = b->mem + y * row;
+    for (int x = 0; x < cw; x++) {
+      if (b->desc.format == AHB_RGB_565) {
+        ((uint16_t *)to)[x] = (uint16_t)((from[x * 4] >> 3) << 11 | (from[x * 4 + 1] >> 2) << 5 | from[x * 4 + 2] >> 3);
+      } else if (b->desc.format == AHB_RGB_888) {
+        memcpy(to + x * 3, from + x * 4, 3);
+      } else {
+        memcpy(to + x * 4, from + x * 4, 4);
+      }
+    }
+  }
+  ahb_sync_store(b);
+  pthread_mutex_unlock(&b->mu);
+}
+
+// The reverse: the pixels native code wrote into a Java HardwareBuffer's buffer (or the zeros of one it never wrote) as w x h
+// of R, G, B, A, tightly packed, into `rgba`, for Bitmap.wrapHardwareBuffer. False for a buffer with no pixels.
+JNIEXPORT jboolean JNICALL Java_dev_apksim_surface_NativeWindows_getHardwareBufferPixels(JNIEnv *env, jclass c, jobject jbuf, jobject rgba) {
+  (void)c;
+  AHardwareBuffer *b = ahb_of_java(env, jbuf);
+  uint8_t *dst = (*env)->GetDirectBufferAddress(env, rgba);
+  if (!b || !dst || b->desc.format == AHB_BLOB) return JNI_FALSE;
+  int w = (int)b->desc.width, h = (int)b->desc.height;
+  if ((*env)->GetDirectBufferCapacity(env, rgba) < (jlong)w * h * 4) return JNI_FALSE;
+  pthread_mutex_lock(&b->mu);
+  size_t row = (size_t)b->desc.stride * b->bytes_per_pixel;
+  for (int y = 0; y < h; y++) {
+    const uint8_t *from = b->mem + y * row;
+    uint8_t *to = dst + (size_t)y * w * 4;
+    for (int x = 0; x < w; x++) {
+      if (b->desc.format == AHB_RGB_565) {
+        uint32_t p = ((const uint16_t *)from)[x], r = (p >> 11) & 31, g = (p >> 5) & 63, bl = p & 31;
+        to[x * 4] = (uint8_t)(r << 3 | r >> 2);
+        to[x * 4 + 1] = (uint8_t)(g << 2 | g >> 4);
+        to[x * 4 + 2] = (uint8_t)(bl << 3 | bl >> 2);
+        to[x * 4 + 3] = 255;
+      } else if (b->desc.format == AHB_RGB_888) {
+        memcpy(to + x * 4, from + x * 3, 3);
+        to[x * 4 + 3] = 255;
+      } else {
+        memcpy(to + x * 4, from + x * 4, 4);
+        if (b->desc.format == AHB_RGBX_8888) to[x * 4 + 3] = 255;
+      }
+    }
+  }
+  pthread_mutex_unlock(&b->mu);
+  return JNI_TRUE;
+}
+
+// A Java HardwareBuffer was closed: the buffer let go of its reference for the object now, not when the object is collected
+// (a frame's buffer is megabytes, and a producer makes one per frame).
+JNIEXPORT void JNICALL Java_dev_apksim_surface_NativeWindows_closeHardwareBuffer(JNIEnv *env, jclass c, jlong key) {
+  (void)c;
+  if (!key) return;
+  AHardwareBuffer *found = NULL;
+  jweak ref = NULL;
+  int owned = 0;
+  pthread_mutex_lock(&g_lock);
+  for (AHardwareBuffer *b = g_ahbs; b && !found; b = b->next) {
+    if (b->java_ref && b->java_key == key) found = b;
+  }
+  if (found) {
+    ref = found->java_ref;
+    owned = found->java_owned;
+    found->java_ref = NULL;
+    found->java_key = 0;
+    found->java_owned = 0;
+  }
+  pthread_mutex_unlock(&g_lock);
+  if (!found) return;
+  (*env)->DeleteWeakGlobalRef(env, ref);
+  if (owned) ahb_release(found);
 }

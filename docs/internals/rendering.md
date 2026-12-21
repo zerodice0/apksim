@@ -154,8 +154,9 @@ default buffer size is not read). Not done: pixmap surfaces, `eglCopyBuffers`, `
 renders through it.
 GLSurfaceView (issue 898) runs its own code on `ShadowSimSurfaceView`'s surface in running instances: the GL thread makes
 its context when the surface comes up, and the renderer's three callbacks run, through onPause and onResume. Without
-`--gles on` that is Robolectric's stand-in GL: calls are accepted and nothing is drawn. With it, ANGLE or Mesa draws into
-a pbuffer. Either way **the view stays blank**: nothing reads a window surface back (issue 900). For it:
+`--gles on` that is Robolectric's stand-in GL: calls are accepted and nothing is drawn, and **the view stays blank**. With it,
+ANGLE or Mesa draws into a pbuffer of the window's size, and **each `eglSwapBuffers` of a window a view shows or an ImageReader
+reads is read back into that consumer's native window** (issue 900; "Java EGL into a window" below). For it:
 - `eglSwapBuffers` of a window a view shows (a SurfaceHolder, or the Surface or SurfaceTexture of a SurfaceView or
   TextureView) waits for the display (`awaitDisplay`, the instance's `--max-fps`): a pbuffer's returns at once, so a
   view in its default continuous mode would keep a core busy. A video encoder's, an ImageReader's or a lone
@@ -194,9 +195,33 @@ the one Flutter's software rasterizer needs: it draws only 565 and RGBA_8888 and
   in `recordFrame` (simwindow.m). `shot --display` and `wshot` read the window's layers, where the views are layers of their own;
   `shot --display`'s sublayers are ordered as well as given a zPosition, since `renderInContext` follows the order.
 - `video` ends its first block with `nativewindows windows=N buffers=M [id=.. kind=.. WxH format=.. buffers=.. refs=.. frames=..
-  placed ..]`; a window is freed when its view lets go of the Surface (`onDetachedFromWindow`, `releaseSurfaceTexture`) and the app
+  placed ..]` (then ` hardwarebuffers=K` while AHardwareBuffers live, which `buffers` does not count); a window is freed when its view lets go of the Surface (`onDetachedFromWindow`, `releaseSurfaceTexture`) and the app
   has dropped its references (`scripts/nativewindow-check.py`).
 - A producer that queues faster than the window server lets go of buffers waits up to 100 ms in dequeue (`IOSurfaceIsInUse`).
+- **An ImageReader's Surface** gets a window of kind `ImageReader` (`ShadowSimImageReader.getSurface` notes which reader a Surface
+  belongs to; `Surfaces.register` finds it there). Each queued buffer is copied as RGBA into the reader's next `Image`
+  (`ShadowSimImageReader.offerWindowFrame`: the plane's rows, pixel stride 4, the reader's `maxImages`, `OnImageAvailableListener` on
+  its handler); the window's buffer goes straight back to the free ones, so a producer never waits on an app that keeps its Images. When
+  every buffer is taken the oldest Image not yet acquired makes room, and if the app holds them all the frame is dropped.
+  RGBA_8888 and RGBX_8888 readers get planes, PRIVATE ones Images without (as the camera's), YUV and JPEG readers none from native
+  code. `Image.getHardwareBuffer()` is a `HardwareBuffer` that holds the Image's pixels (`dev.apksim.surface.HardwareBuffers`): the
+  AHardwareBuffer native code gets from `AHardwareBuffer_fromHardwareBuffer` reads them, and `Bitmap.wrapHardwareBuffer`
+  (`ShadowSimBitmap`) answers an ARGB_8888 copy of what a HardwareBuffer holds (not HARDWARE-config, and later writes to the buffer are not
+  seen). Closing a HardwareBuffer (`ShadowSimHardwareBuffer`) lets go of its AHardwareBuffer. A reader no native code asked a window of,
+  and the camera's, are as before. A Flutter platform view (Hybrid Composition, Texture Layer) no longer hangs the main thread: the profile
+  build's `/hybrid` and `/texture` ran 8 s each under `--anr-timeout 5`; what they draw is track E's.
+- **Java EGL into a window (issue 900).** `ShadowSimEGL14.eglCreateWindowSurface` (EGL10 and GLSurfaceView go through it) asks
+  `dev.apksim.surface.GlWindows` for the consumer's window when the real GLES is on: a SurfaceView's holder, a TextureView's
+  SurfaceTexture or the Surface made of it, an ImageReader's Surface. The pbuffer has the window's size (512 square for a view not laid
+  out) and the window's buffers are set to it; each `eglSwapBuffers` then does `glReadPixels` of the pbuffer (the default framebuffer
+  is bound for it and restored) into a direct buffer and `NativeWindows.post` queues it, rows turned over, as a native producer's frame:
+  the SurfaceView shows it as its layer, the TextureView as its picture (`getBitmap()` sees it), the reader as an Image. This stands in
+  for a native EGL on the window's own buffers (track A): a copy of every frame, held to the display's rate by `awaitDisplay`. Not
+  done: nothing reads when the context is not bound to the swapped surface, a window of a video encoder or a lone SurfaceTexture is
+  unseen, a bound pixel pack buffer or a separate read framebuffer is not restored, and a test run (`apksim.instrument`) reads nothing
+  back. Without `--gles on` (Robolectric's stand-in) nothing has pixels, so nothing is shown. `scripts/nativewindow-check.py` checks it on
+  `apksim://gltexture` (a TextureView and, with `?view=surface`, a GLSurfaceView, both cleared to (0, 204, 0)): the view is green in
+  `shot` and `getBitmap()`'s centre pixel is `#ff00cc00` in the log.
 
 ## Rules
 - **Native memory counts towards collection** (`NativeMemory`, running instances on macOS via `phys_footprint` and on

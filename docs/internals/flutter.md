@@ -82,8 +82,8 @@ Driven runs of the profile build with the bypass (`--control`):
 - **Links work.** `open flutterfixture://open/animation` reached `MainActivity.onNewIntent` and pushed the route.
 - **Vsync works, through Java.** On `/animation` the Dart side counted frame 360 about 3 s after the route opened:
   the engine's `VsyncWaiter` falls back to `Choreographer.postFrameCallback` (`AChoreographer_*` are looked up with
-  `dlsym` and are missing). Each run logs a few `Reported frame time is older than the last one; clamping` (2-6 ms):
-  the frame time comes from Host's clock, which the engine compares with `CLOCK_MONOTONIC` from the shim.
+  `dlsym` and are missing). Each run logged `Reported frame time is older than the last one; clamping` (the shim's
+  `CLOCK_MONOTONIC` was not the clock `System.nanoTime` reads; fixed, "vsync clock" below).
 - **apksim's own counters see nothing**: `frames` answers "no frames" and `fps` 0.3: HWUI draws only the
   `FlutterSurfaceView`'s hole. `nodes` is empty (Flutter's accessibility bridge sends nothing until accessibility is
   on).
@@ -212,8 +212,8 @@ flowchart LR
 - **Vsync:** the Choreographer's frame time and the shim's `CLOCK_MONOTONIC` agree (the clamping lines above), and
   nothing but Host's loop moves the clock (AGENTS.md). `AChoreographer_*` may stay missing: the engine's Java path
   works.
-- **Input:** already reaches the engine (above). Left: the IME path for `/text` (Flutter's `TextInputPlugin` over
-  `InputConnection`), `nodes` through Flutter's accessibility bridge (`screenreader on`).
+- **Input:** reaches the engine (above), and typed text reaches Flutter's `TextInputPlugin` over an `InputConnection`
+  ("vsync clock and text input" below); `nodes` shows Flutter's accessibility bridge once `screenreader on` is set.
 - **First failing fixtures:** issue 899's two-halves app as a `loader-fixture` case (red and green halves in a headless
   `shot`, again after the surface is recreated); issue 900's TextureView app (EGL with A, or the stand-in pbuffer
   until then); and the Flutter fixture's diagnostic profile build, which draws through `ANativeWindow_lock` and needs
@@ -322,7 +322,7 @@ Built: `native/nativewindow.c` (the window contract of `native/nativewindow.h`, 
 `toSurface`, `acquire`, `release`, `getWidth`, `getHeight`, `getFormat`, `setBuffersGeometry`, `lock`, `unlockAndPost`, and the
 transform, data space and frame rate calls, which accept), `dev.apksim.surface` (`Surfaces`: the registry of consumers;
 `NativeWindows`: the natives), a CALayer per SurfaceView in `simwindow.m` and compositing into captures; native.md,
-rendering.md "SurfaceViews' frames" say how. `AHardwareBuffer_*` and the ImageReader consumer are not done. `Surface.lockCanvas` on a
+rendering.md "SurfaceViews' frames" say how. `AHardwareBuffer_*` and the ImageReader consumer came in phase 2 (below). `Surface.lockCanvas` on a
 SurfaceTexture's Surface (an app drawing a SurfaceView with a Java Canvas) is not done either: `ShadowSimSurface` still refuses it.
 
 - **issue 899 as a fixture.** `libnativewindowfixture.so` and `apksim://nativewindow` (`?view=texture` for a TextureView):
@@ -340,9 +340,59 @@ SurfaceTexture's Surface (an app drawing a SurfaceView with a Java Canvas) is no
   (SurfaceView's `mRequestedFormat`), not RGBX_8888 as nativewindow.h's comment and the first version said; with RGBX the engine
   locked and posted each frame and drew nothing. `SurfaceHolder.setFormat` now sets the window's format.
 - **Still open for B**: the hole and the layer follow a view only when it draws (a view that scrolls with its parent, or turns
-  INVISIBLE, keeps its last place or frame); the ImageReader consumer and `AHardwareBuffer_*` (platform views, track E); the
-  Linux image: `nativewindow.c` is written for it (memory buffers) but `bionic_linux.c` does not link it, and it needs an
+  INVISIBLE, keeps its last place or frame); the Linux image: `nativewindow.c` is written for it (memory buffers) but `bionic_linux.c` does not link it, and it needs an
   `elf_loader_class()` in `jnibridge_linux.c`; `observer-gate.py` and `bench.py` have not been run on this.
+
+## Surfaces: phase 2, the consumers (2026-12-21)
+
+- **issue 900.** A window surface over a view's or an ImageReader's window is read back after each swap (rendering.md "Java EGL into a
+  window"). `apksim://gltexture` (`GlTextureActivity`: an app thread with EGL14 into a TextureView, `?view=surface` a GLSurfaceView) is
+  green in `shot` with `--gles on`, and the app's `getBitmap()` centre pixel is `#ff00cc00`. `dev.apksim.gl` changed only in
+  `ShadowSimEGL14`: `eglCreateWindowSurface` (asks `GlWindows` for the window and gives `windowPbuffer` its size), `eglSwapBuffers`
+  (`GlWindows.swapped` after a good swap) and `eglDestroySurface` (`GlWindows.destroyed`), each behind the flag `consumerWindows`
+  that no process sets before a consumer's window exists, and the class comment.
+- **ImageReader consumer.** `?view=imagereader` on `apksim://nativewindow`: native code draws into `reader.getSurface()` through
+  `ANativeWindow_lock`; the log shows the first Image's pixels (red above, green below), the last of three solid frames as
+  `acquireLatestImage` with the listener called for every frame, five posts into a reader whose two Images the app holds returning in a few
+  ms, and the Image's `HardwareBuffer` read by native code. `CameraTest` and the other readers are unchanged.
+- **AHardwareBuffer_\***: `allocate`, `acquire`, `release`, `describe`, `getId`, `isSupported`, `lock`, `lockAndGetInfo`, `lockPlanes`,
+  `unlock`, `fromHardwareBuffer`, `toHardwareBuffer` in `native/nativewindow.c` (native.md). The buffer's memory is in its own format
+  (RGBA, RGBX, RGB 888, RGB 565 or BLOB), rows of 16-pixel stride, and unlock after a write converts it into an IOSurface of the same size
+  (the buffer a consumer of the GPU's copy is given). `NativeLoaderTest.hardwareBuffersAreAllocatedLockedAndDescribed` (by `dlsym`) and
+  the `imagereader` page (JNI: a buffer native code wrote becomes a `HardwareBuffer` that `Bitmap.wrapHardwareBuffer` draws) check it.
+  Not done: `getNativeHandle`, `readFromParcel`, `writeToParcel` and the unix socket calls; the Linux image; layers above 1; GPU use of
+  the IOSurface (track A).
+- **The Flutter profile build's platform views** no longer hang the main thread (`/hybrid`, `/texture`, 8 s each, `--anr-timeout 5`).
+  The `nativewindows` report shows the engine's SurfaceView window and the ImageReader's (`kind=ImageReader`) with frames queued.
+  Drawing a platform view is E's.
+
+## Surfaces: vsync clock and text input (2026-12-21)
+
+- **The clamping lines were the shim's clock, not the frame times.** The engine's Java vsync path (`VsyncWaiter`) hands it
+  `delay = System.nanoTime() - frameTimeNanos` and the engine takes `frame_time = Now() - delay`. `System.nanoTime` is the
+  Mac's uptime clock, `frameTimeNanos` is Host's simulated clock (whole ms from 0 at start: 116 ms, 166 ms, ... in a
+  trace of `VsyncWaiter$FrameCallback.doFrame`), and `Now()` was the shim's `CLOCK_MONOTONIC`, the Mac's
+  `CLOCK_MONOTONIC`, which counts sleep and slew and read 6.18 s behind the uptime clock on the measuring machine (`clock_gettime`
+  of both, side by side). So `frame_time = frameTimeNanos - 6.18 s` was negative for the first 6.2 s of simulated time, and
+  the engine (`platform_configuration.cc`, which compares microseconds with the last frame's 0) clamped every frame in that
+  time: two at start-up when the route opens later (the messages' `-6049629 < 0` is that offset in microseconds), 542 in 10 s of
+  `/animation` opened right after launch. Never a frame time that went backwards.
+  The fix is `clock_a2d` in `bionic.c` (native.md "Clocks"): Android's `CLOCK_MONOTONIC` is the uptime clock, `CLOCK_BOOTTIME` the
+  Mac's `CLOCK_MONOTONIC`. After it, the same runs log 0 clamping lines, the Dart frame count is the same (frame 1440 in the
+  10 s run before and after) and the test app's Shader tab holds 120.0 fps.
+  The engine's frame time is still `frameTimeNanos` (seconds since the JVM started) while its `Now()` is the uptime clock
+  (days): every frame looks ten days old to the engine, which only matters for what it reports (frame timings, the
+  profile's jank counts). Proposal, not done (it changes what every app and test run reads): put the Choreographer's frame
+  time on `System.nanoTime`'s base (`nanoTime - simulatedClock` taken once and added to the frame time a
+  `FrameCallback` gets), the base a device's `Choreographer.getFrameTimeNanos` is on. Apps that mix it with
+  `SystemClock.uptimeMillis` (ValueAnimator's start times, `AnimationUtils.currentAnimationTimeMillis`) would then see two bases
+  and Host would need a matching offset on those, so it is a change to make with the clock's owner, not here.
+- **Typed text reaches Flutter's text field.** `type hello` on `/text` logs `fixture: text "h"` ... `"hello"`, `key DEL`
+  `"hell"`: `ShadowSimInputMethodManager` (robolectric-overrides.md) makes `restartInput` and `showSoftInput` create the focused
+  view's `InputConnection`, and `isAcceptingText()` true, so `TextInputPlugin.handleKeyEvent` takes the key events `Host.sendChar`
+  sends. FlutterView does not say it is a text editor (`onCheckIsTextEditor` is false), so the focused view qualifies too.
+  `screenreader on` then `nodes` shows the typed text in the semantics tree: `[32,192,790,304] field ... text="hell" hint="Type here"
+  role="EditText"` and `desc="Echo: hell"`.
 
 ## Order and estimates
 
