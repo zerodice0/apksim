@@ -567,6 +567,19 @@ static const char *check_inotify(const char *base) {
   return "ok";
 }
 
+// prctl(PR_SET_NAME) names the calling thread and PR_GET_NAME reads it back, cut to 15 bytes (Cronet's jni_zero reads
+// it; apksim answered EINVAL).
+#include <sys/prctl.h>
+static const char *check_prctl_name(void) {
+  char before[16] = {0}, got[16] = {0};
+  if (prctl(PR_GET_NAME, before)) FAIL("prctl(PR_GET_NAME): errno %d", errno);
+  if (prctl(PR_SET_NAME, "fixture-name-too-long")) FAIL("prctl(PR_SET_NAME): errno %d", errno);
+  if (prctl(PR_GET_NAME, got)) FAIL("prctl(PR_GET_NAME) after PR_SET_NAME: errno %d", errno);
+  prctl(PR_SET_NAME, before);
+  if (strcmp(got, "fixture-name-to")) FAIL("PR_GET_NAME gave \"%s\", not the 15 bytes PR_SET_NAME set", got);
+  return "ok";
+}
+
 // /proc/self/exe is a link to the process's binary, which code reads for its own executable (Dart's
 // Platform.resolvedExecutable): lstat says a link, readlink and readlinkat answer an absolute path of that length, and
 // /proc/PID/exe of this process is the same. A Flutter release build's Dart VM crashed where lstat failed.
@@ -724,6 +737,7 @@ JNIEXPORT jstring JNICALL Java_dev_apksim_composeapp_LoaderFixture_checkLibc(JNI
                   : !strcmp(name, "inotify")      ? check_inotify(dir)
                   : !strcmp(name, "systemFonts")  ? check_system_fonts()
                   : !strcmp(name, "procExe")      ? check_proc_exe()
+                  : !strcmp(name, "prctlName")    ? check_prctl_name()
                   : !strcmp(name, "epollDup")     ? check_epoll_dup()
                   : !strcmp(name, "nativeLog")    ? check_native_log(dir)
                   : !strcmp(name, "unimplemented") ? probe_unimplemented()

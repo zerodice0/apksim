@@ -1465,7 +1465,24 @@ static long s_syscall(long n, long a, long b, long c, long d, long e, long f) {
   set_errno(a2d_errno((int)-r));
   return -1;
 }
-static int s_prctl(int o, long a, long b, long c, long d) { return o == 15 ? 0 : (errno = EINVAL, -1); }
+// PR_SET_NAME and PR_GET_NAME: the calling thread's name, 15 bytes at most, as Linux keeps it (Cronet's jni_zero reads
+// it back). Anything else is EINVAL.
+static int s_prctl(int o, long a, long b, long c, long d) {
+  if (o == 15) {
+    char name[16];
+    strlcpy(name, a ? (const char *)a : "", sizeof name);
+    pthread_setname_np(name);
+    return 0;
+  }
+  if (o == 16 && a) {
+    char *out = (char *)a;
+    if (pthread_getname_np(pthread_self(), out, 16)) out[0] = 0;
+    out[15] = 0;
+    return 0;
+  }
+  set_errno(EINVAL);
+  return -1;
+}
 static int s_system_property_get(const char *n, char *v) {
   if (v) v[0] = 0;
   return 0;
