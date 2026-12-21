@@ -150,6 +150,20 @@ final class Storage {
    * {@code --data-slots NAME} (apksim serve), of NAME-0, NAME-1, ..., which an ordinary launch never takes, so a
    * served session's --fresh never empties the owner's own data.
    */
+  private static Path appSlot;
+
+  /**
+   * The data slot of the app this instance runs (-Dapksim.package), taken once: just before the app's Application is
+   * attached (AppCallbacks), so that the serial derived from it (DeviceIdentity) is the device's from attachBaseContext
+   * on, then used as the app's data (Host.usePersistentDataDir).
+   */
+  static synchronized Path appDataSlot() throws IOException {
+    if (appSlot == null) {
+      appSlot = dataDir(Path.of(System.getProperty("apksim.cacheRoot")), System.getProperty("apksim.package"));
+    }
+    return appSlot;
+  }
+
   static Path dataDir(Path root, String pkg) throws IOException {
     String name = System.getProperty("apksim.dataSlots");
     if (name != null && !name.matches("[a-z][a-z0-9]{0,15}")) throw new IOException("bad --data-slots name: " + name);

@@ -247,7 +247,7 @@ final class AppCallbacks {
 
   /**
    * Records who registers Application callbacks (test runs only; otherwise the framework's calls, unchanged), and names
-   * the process before the Application has its context.
+   * the process and sets the device's Build fields (DeviceIdentity) before the Application has its context.
    */
   @Implements(Application.class)
   public static class ShadowSimApplication extends ShadowApplication {
@@ -264,6 +264,18 @@ final class AppCallbacks {
       if (process != null && !"android".equals(context.getPackageName())) {
         ShadowApplication.setProcessName(process);
         org.robolectric.shadows.ShadowProcess.setProcessName(process);
+      }
+      // Not a standby's warm-up, which has no APK and whose launch reads its own options later.
+      boolean instance = !TestActivities.testRun() && System.getProperty("apksim.package") != null;
+      if ((TestActivities.testRun() || instance) && !"android".equals(context.getPackageName())) {
+        if (instance) {
+          try {
+            Storage.appDataSlot();  // the serial is the slot's; a failure is reported where the slot is used
+          } catch (java.io.IOException e) {
+            // Host.usePersistentDataDir tries again and stops the launch with the reason
+          }
+        }
+        DeviceIdentity.beforeAttach();
       }
       super.callAttach(context);
     }

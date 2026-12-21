@@ -1447,13 +1447,14 @@ public class Host {
 
   /**
    * Swaps the temp "pkg-dataDir" Robolectric made for a link to a directory that outlives the process. Once: the
-   * first call is from just before Application.onCreate (ShadowSimInstrumentation.callApplicationOnCreate), so the
-   * slot's serial (DeviceIdentity) is known and what onCreate writes lands in the slot; run's is then a no-op.
+   * first call is from just before Application.onCreate (ShadowSimInstrumentation.callApplicationOnCreate), so what
+   * onCreate writes lands in the slot; run's is then a no-op. The slot itself was taken before the Application was
+   * attached (Storage.appDataSlot), for the serial.
    */
   static synchronized void usePersistentDataDir(android.app.Application app) throws Exception {
     if (dataDir != null) return;
     String pkg = System.getProperty("apksim.package");
-    Path data = Storage.dataDir(Path.of(System.getProperty("apksim.cacheRoot")), pkg);
+    Path data = Storage.appDataSlot();
     // --fresh: start as a just-installed app (as `ctl.py erase` would, but for the slot this instance holds).
     // Not when the app restarted its process (Restarts): it comes back to the data it just wrote.
     boolean fresh = Boolean.getBoolean("apksim.fresh") && !Restarts.restarted();

@@ -16,8 +16,10 @@ import org.robolectric.shadows.ShadowSystemProperties;
 import org.robolectric.util.ReflectionHelpers;
 
 /**
- * Who the device says it is, set just before Application.onCreate in running instances and test runs alike
- * (ShadowSimInstrumentation.callApplicationOnCreate), so an app reads it from its first line of startup:
+ * Who the device says it is, set in running instances and test runs alike, so an app reads it from its first line of
+ * startup: the Build fields (ABIs, TIME, SERIAL, --build) before the Application is attached (AppCallbacks
+ * .ShadowSimApplication.callAttach), as a device's are fixed before any app code runs, and attachBaseContext reads
+ * them too; the rest just before Application.onCreate (ShadowSimInstrumentation.callApplicationOnCreate):
  * <ul>
  *   <li>its serial number, Build.getSerial() and Build.SERIAL ({@code --serial VALUE}, -Dapksim.serial). Robolectric
  *       answers "unknown", which a backend that checks a serial's format rejects, so by default it is 16 letters and
@@ -32,7 +34,7 @@ import org.robolectric.util.ReflectionHelpers;
  *       (String, int, long, boolean, String[] from a comma list).</li>
  * </ul>
  * Robolectric's ShadowBuild and package manager reset all of it between tests (Build's static initializer runs again),
- * and this runs again before the next test's Application.onCreate.
+ * and this runs again for the next test's Application.
  */
 final class DeviceIdentity {
   private DeviceIdentity() {}
@@ -40,7 +42,8 @@ final class DeviceIdentity {
   /** Build.TIME, Android 17's (the API 37 emulator's image, 2026-10-12). Robolectric leaves it at the one of a device without the property, -1 s. */
   private static final long BUILD_TIME = 1_791_779_392_000L;
 
-  static void beforeApplicationOnCreate(Application app) {
+  /** The Build fields, before the app's Application is attached. */
+  static void beforeAttach() {
     try {
       ReflectionHelpers.setStaticField(Build.class, "TIME", BUILD_TIME);  // before --build TIME=...
       abis();  // before --build SUPPORTED_ABIS=...
@@ -48,6 +51,13 @@ final class DeviceIdentity {
       String serial = serial();
       ShadowBuild.setSerial(serial);
       ReflectionHelpers.setStaticField(Build.class, "SERIAL", serial);
+    } catch (RuntimeException e) {
+      System.err.println("[apksim] device identity: " + e);
+    }
+  }
+
+  static void beforeApplicationOnCreate(Application app) {
+    try {
       try {
         Sensors.beforeApplicationOnCreate(app);  // before SystemFeatures, which lists its features; a failure here skips only the sensors
       } catch (RuntimeException e) {

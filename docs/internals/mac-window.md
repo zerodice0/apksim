@@ -76,8 +76,10 @@ every `--window` mode, so `background` then only puts it behind other floating w
 by the menu and `window float on|off|toggle`, kept when an app restarts its process, not across launches; sheets move
 with the window, alerts, menus and popovers have higher levels, the fold overlay takes the window's Spaces; while on,
 the window cannot go full-screen itself, and one already full-screen floats once it leaves (until then `window` does not say `floating`, though the menu is checked); windows of other processes
-(the browser's sign-in page, a share target's) can open behind it), and device identity (`DeviceIdentity`, set just before Application.onCreate in running instances,
-warm or cold, and in test runs): `--serial VALUE` (Build.getSerial() and Build.SERIAL; by default 16 letters and
+(the browser's sign-in page, a share target's) can open behind it), and device identity (`DeviceIdentity`, in running instances,
+warm or cold, and in test runs: the Build fields (ABIs, TIME, SERIAL, `--build`) before the Application is attached, as
+a device's are fixed before any app code, so attachBaseContext reads them too (`DeviceIdentityTest.theBuildFieldsAreThereInAttachBaseContext`;
+the slot the serial comes from is taken then, `Storage.appDataSlot`), the rest just before Application.onCreate): `--serial VALUE` (Build.getSerial() and Build.SERIAL; by default 16 letters and
 digits hashed from the data slot's name, so one slot keeps one serial and `instance-1` gets another, and test runs get
 the `default` slot's: Robolectric's `unknown` failed a backend's format check), system features (`SystemFeatures`:
 Robolectric's few (touchscreen, wifi*, telephony*), then what an emulator of the device's kind lists for what apksim
