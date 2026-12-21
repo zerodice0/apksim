@@ -1831,6 +1831,132 @@ static const char *check_hardware_buffer(void) {
   return "ok";
 }
 
+// GLES calls whose arguments go on the stack in Android's calling convention (AAPCS64 gives every stack argument its
+// own 8-byte slot and leaves 8-bit register arguments unextended). On a Mac the GLES functions an ELF library imports
+// are called with that convention, which passes stack arguments and narrow ones differently from the Mac's. Each call
+// here has arguments past the eighth or a GLboolean: a wrapper that read them the Mac's way would raise a GL error or
+// store wrong values. Made with a context of its own so it does not depend on one Java made current.
+static const char *check_gl_stack_args(void) {
+  EGLDisplay dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+  if (dpy == EGL_NO_DISPLAY) FAIL("eglGetDisplay: no display");
+  EGLint major = 0, minor = 0;
+  if (!eglInitialize(dpy, &major, &minor)) FAIL("eglInitialize: 0x%x", eglGetError());
+  const EGLint attribs[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RED_SIZE, 8,
+                            EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_NONE};
+  EGLConfig config;
+  EGLint count = 0;
+  if (!eglChooseConfig(dpy, attribs, &config, 1, &count) || count < 1) FAIL("eglChooseConfig: %d configs, 0x%x", count, eglGetError());
+  const EGLint size[] = {EGL_WIDTH, 16, EGL_HEIGHT, 16, EGL_NONE};
+  EGLSurface surface = eglCreatePbufferSurface(dpy, config, size);
+  if (surface == EGL_NO_SURFACE) FAIL("eglCreatePbufferSurface: 0x%x", eglGetError());
+  const EGLint version[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
+  EGLContext context = eglCreateContext(dpy, config, EGL_NO_CONTEXT, version);
+  if (context == EGL_NO_CONTEXT) {
+    snprintf(err, sizeof err, "eglCreateContext: 0x%x", eglGetError());
+    eglDestroySurface(dpy, surface);
+    return err;
+  }
+  if (!eglMakeCurrent(dpy, surface, surface, context)) {
+    snprintf(err, sizeof err, "eglMakeCurrent: 0x%x", eglGetError());
+    eglDestroyContext(dpy, context);
+    eglDestroySurface(dpy, surface);
+    return err;
+  }
+
+  const char *r = NULL;
+  GLuint tex[2] = {0, 0}, tex3d = 0, fbo[2] = {0, 0}, fbo3d = 0;
+  unsigned char px[4] = {0};
+  GLenum error;
+  GLboolean mask[4] = {0, 0, 0, 0};
+
+  // (a) glBlitFramebuffer: ten arguments, the last two on the stack.
+  glGenTextures(2, tex);
+  glGenFramebuffers(2, fbo);
+  for (int i = 0; i < 2; i++) {
+    glBindTexture(GL_TEXTURE_2D, tex[i]);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 16, 16, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo[i]);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex[i], 0);
+  }
+  if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+    snprintf(err, sizeof err, "framebuffer incomplete: 0x%x", glCheckFramebufferStatus(GL_FRAMEBUFFER));
+    r = err;
+    goto done;
+  }
+  glBindFramebuffer(GL_FRAMEBUFFER, fbo[0]);
+  glClearColor(0, 1, 0, 1);
+  glClear(GL_COLOR_BUFFER_BIT);
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo[0]);
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo[1]);
+  glBlitFramebuffer(0, 0, 16, 16, 0, 0, 16, 16, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+  if ((error = glGetError()) != GL_NO_ERROR) {
+    snprintf(err, sizeof err, "glBlitFramebuffer: GL error 0x%x", error);
+    r = err;
+    goto done;
+  }
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo[1]);
+  glReadPixels(8, 8, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+  if (px[0] != 0 || px[1] != 255 || px[2] != 0 || px[3] != 255) {
+    snprintf(err, sizeof err, "glBlitFramebuffer: the copy reads %d,%d,%d,%d, not 0,255,0,255", px[0], px[1], px[2], px[3]);
+    r = err;
+    goto done;
+  }
+
+  // (b) glTexSubImage3D: eleven arguments, the last four on the stack. A 4x4 layer written at depth 1 of two.
+  unsigned char layer[4 * 4 * 4];
+  for (int i = 0; i < 16; i++) {
+    layer[i * 4] = 200;
+    layer[i * 4 + 1] = 100;
+    layer[i * 4 + 2] = 50;
+    layer[i * 4 + 3] = 255;
+  }
+  glGenTextures(1, &tex3d);
+  glBindTexture(GL_TEXTURE_3D, tex3d);
+  glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA8, 4, 4, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+  glTexSubImage3D(GL_TEXTURE_3D, 0, 0, 0, 1, 4, 4, 1, GL_RGBA, GL_UNSIGNED_BYTE, layer);
+  if ((error = glGetError()) != GL_NO_ERROR) {
+    snprintf(err, sizeof err, "glTexImage3D/glTexSubImage3D: GL error 0x%x", error);
+    r = err;
+    goto done;
+  }
+  glGenFramebuffers(1, &fbo3d);
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo3d);
+  glFramebufferTextureLayer(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, tex3d, 0, 1);
+  glReadPixels(2, 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+  if ((error = glGetError()) != GL_NO_ERROR) {
+    snprintf(err, sizeof err, "reading layer 1: GL error 0x%x", error);
+    r = err;
+    goto done;
+  }
+  if (px[0] != 200 || px[1] != 100 || px[2] != 50 || px[3] != 255) {
+    snprintf(err, sizeof err, "layer 1 reads %d,%d,%d,%d, not 200,100,50,255", px[0], px[1], px[2], px[3]);
+    r = err;
+    goto done;
+  }
+
+  // (c) glColorMask: four GLboolean arguments, narrow registers the caller need not extend.
+  glColorMask(GL_TRUE, GL_FALSE, GL_TRUE, GL_TRUE);
+  glGetBooleanv(GL_COLOR_WRITEMASK, mask);
+  if (mask[0] != 1 || mask[1] != 0 || mask[2] != 1 || mask[3] != 1) {
+    snprintf(err, sizeof err, "glColorMask: the mask reads %d,%d,%d,%d, not 1,0,1,1", mask[0], mask[1], mask[2], mask[3]);
+    r = err;
+    goto done;
+  }
+  r = "ok";
+
+done:
+  glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  glDeleteFramebuffers(2, fbo);
+  if (fbo3d) glDeleteFramebuffers(1, &fbo3d);
+  glDeleteTextures(2, tex);
+  if (tex3d) glDeleteTextures(1, &tex3d);
+  eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+  eglDestroyContext(dpy, context);
+  eglDestroySurface(dpy, surface);
+  return r;
+}
+
 JNIEXPORT jstring JNICALL Java_dev_apksim_composeapp_LoaderFixture_check(JNIEnv *env, jobject self, jstring jname) {
   (void)self;
   const char *name = (*env)->GetStringUTFChars(env, jname, NULL);
@@ -1860,6 +1986,7 @@ JNIEXPORT jstring JNICALL Java_dev_apksim_composeapp_LoaderFixture_check(JNIEnv 
                   : !strcmp(name, "looperJavaHits") ? looper_java_hits()
                   : !strcmp(name, "looperJavaRemove") ? looper_java_remove()
                   : !strcmp(name, "hardwareBuffer") ? check_hardware_buffer()
+                  : !strcmp(name, "glStackArgs") ? check_gl_stack_args()
                                               : "no such check";
   (*env)->ReleaseStringUTFChars(env, jname, name);
   return (*env)->NewStringUTF(env, r);

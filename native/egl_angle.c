@@ -1213,7 +1213,14 @@ static void *our_proc(const char *n) {
   return p && egl_angle_real(n) ? p : NULL;
 }
 
-const void *egl_angle_proc(const char *n) { return our_proc(n); }
+// Java's downcalls (FFM) use the host's calling convention, ELF code AAPCS64: they differ for GLES functions with narrow
+// or stack-passed arguments on the Mac (gles_procs.c). So a GL name answers its host-ABI wrapper; the EGL wrappers take at
+// most 6 arguments, none narrow, so the same ones serve both.
+const void *egl_angle_proc(const char *n) {
+  if (!n || (strncmp(n, "egl", 3) && strncmp(n, "gl", 2))) return NULL;
+  void *p = n[0] == 'e' ? our_proc(n) : gles_host_proc(n);
+  return p && egl_angle_real(n) ? p : NULL;
+}
 
 static void *w_eglGetProcAddress(const char *n) {
   begin_call();
