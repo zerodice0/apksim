@@ -62,7 +62,10 @@ public final class Surfaces {
       this.texture = texture;
       this.view = view;
       this.reader = reader;
-      this.kind = view instanceof SurfaceView ? SURFACE_VIEW : view instanceof TextureView ? TEXTURE_VIEW : reader != null ? IMAGE_READER : NONE;
+      // A WebView's page frames are a layer of the window as a SurfaceView's are (dev.apksim.web).
+      // (WebView is asked last: a camera or video app's TextureView never loads the class.)
+      this.kind = view instanceof SurfaceView ? SURFACE_VIEW : view instanceof TextureView ? TEXTURE_VIEW
+          : view instanceof android.webkit.WebView ? SURFACE_VIEW : reader != null ? IMAGE_READER : NONE;
     }
   }
 
@@ -223,24 +226,53 @@ public final class Surfaces {
    * is (the window shows the producer's frames there, below the app's frame, or above it for setZOrderOnTop).
    */
   public static void drawn(Surface surface, View view, Canvas canvas) {
+    drawn(surface, view, canvas, 0, view.getHeight());
+  }
+
+  /**
+   * As {@link #drawn(Surface, View, Canvas)}, for a view of which only the slice from {@code top} down {@code height}
+   * pixels has a layer (a WebView's on-screen part: height 0 means none is on screen).
+   */
+  public static void drawn(Surface surface, View view, Canvas canvas, int top, int height) {
+    Entry e = producing(surface);
+    if (e == null) return;
+    boolean onTop = isOnTop(view);
+    if (!onTop) canvas.drawColor(0, PorterDuff.Mode.CLEAR);
+    place(e, view, top, height, onTop);
+  }
+
+  /** The layer follows its view's slice without a draw (a parent scrolled, which does not redraw the view). */
+  public static void placed(Surface surface, View view, int top, int height) {
+    Entry e = producing(surface);
+    // Not on top: a WebView has no sub-layer to read (the reflection that finds a SurfaceView's is not for every frame).
+    if (e != null) place(e, view, top, height, false);
+  }
+
+  private static Entry producing(Surface surface) {
     Entry e;
     synchronized (LOCK) {
       e = BY_SURFACE.get(surface);
     }
-    if (e == null || !e.produced || e.kind != SURFACE_VIEW) return;
-    boolean onTop = isOnTop(view);
-    if (!onTop) canvas.drawColor(0, PorterDuff.Mode.CLEAR);
+    return e == null || !e.produced || e.kind != SURFACE_VIEW ? null : e;
+  }
+
+  private static void place(Entry e, View view, int top, int height, boolean onTop) {
     int[] at = new int[2];
     view.getLocationOnScreen(at);
-    int w = view.getWidth(), h = view.getHeight();
-    if (e.placed && e.x == at[0] && e.y == at[1] && e.w == w && e.h == h && e.onTop == onTop) return;
+    int x = at[0], y = at[1] + top, w = view.getWidth(), h = height;
+    // Nothing of the view on screen: the layer is a pixel away from it.
+    if (w <= 0 || h <= 0) {
+      x = y = -100000;
+      w = h = 1;
+    }
+    if (e.placed && e.x == x && e.y == y && e.w == w && e.h == h && e.onTop == onTop) return;
     e.placed = true;
-    e.x = at[0];
-    e.y = at[1];
+    e.x = x;
+    e.y = y;
     e.w = w;
     e.h = h;
     e.onTop = onTop;
-    NativeWindows.place(e.id, at[0], at[1], w, h, onTop);
+    NativeWindows.place(e.id, x, y, w, h, onTop);
   }
 
   private static boolean isOnTop(View view) {

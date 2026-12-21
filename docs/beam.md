@@ -634,6 +634,13 @@ A beamed instance's JVM also keeps the JDK's random placement of its startup cac
 `-XX:ArchiveRelocationMode=0`, which ordinary launches use to save ~45 MB each, is left out for it): a site's native
 code runs in this process, and a fixed address for the JVM's class metadata would be one thing less for it to find.
 
+### WebView in a beamed instance
+
+A beamed instance has no WebKit: its `WebView` stays Robolectric's stand-in (`WebHost.enabled()` is false under
+`apksim.beamSandbox`; docs/internals/webview.md "The network"). WebKit's Networking and WebContent processes run outside
+this sandbox, so a page of an app a web site sent could reach the visitor's loopback services and files, which the
+sandbox denies to the app's own process.
+
 ## Review fixes (2026-11-08)
 
 Sixth review (its summary): the beam profile refuses signals beyond its own sandbox and the pasteboard service; the

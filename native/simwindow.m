@@ -2536,7 +2536,8 @@ JNIEXPORT void JNICALL Java_dev_apksim_SimWindow_nativeShare(JNIEnv *env, jclass
 @end
 @implementation WebAuthAnchor
 - (ASPresentationAnchor)presentationAnchorForWebAuthenticationSession:(ASWebAuthenticationSession *)session {
-  return NSApp.keyWindow ?: NSApp.windows.firstObject;
+  // Not any window: a WebView's page lives in an invisible window of its own (webview.m).
+  return NSApp.keyWindow ?: simWindow ?: NSApp.windows.firstObject;
 }
 @end
 

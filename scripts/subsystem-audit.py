@@ -45,7 +45,7 @@ STATUS = {
     'mediacodec': ('partial', '--video, --audio', 'MediaCodec: H.264, HEVC, AAC, MP3 decoders; no VP9/AV1/Opus/Vorbis; encoders get nothing'),
     'media-other': ('partial', '', 'MediaExtractor, MediaMuxer and MediaMetadataRetriever on MP4 files; MediaPlayer keeps time without sound or picture; no MediaDrm or MediaCrypto (ExoPlayer is the path that is checked)'),
     'mediastore': ('partial', '--sdcard-file', 'MediaStore over /sdcard: insert, query, update, delete, pending items, observers; no confirmation dialogs, albums or playlists'),
-    'webview': ('missing', '', 'pages do not load: a WebView stays blank (Robolectric stand-in)'),
+    'webview': ('partial', '', 'WKWebView on a Mac: pages load, render, run JavaScript, take input, share cookies (docs/internals/webview.md "Not done" lists the rest); Linux and test runs keep the Robolectric stand-in, whose pages stay blank'),
     'google-maps': ('missing', '--engine droidsim', 'the Maps SDK loads its renderer from Play services, so a map draws nothing '
                     '(apksim says so in `gaps`); apps that need real maps run with --engine droidsim'),
     'background-work': ('simulated', 'jobs, services, alarms', 'WorkManager, JobScheduler, AlarmManager and services run on the simulated clock'),
