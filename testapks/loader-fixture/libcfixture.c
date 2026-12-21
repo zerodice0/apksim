@@ -569,6 +569,50 @@ static const char *check_inotify(const char *base) {
 
 // The system's font list and its fonts, as an app's own text engine reads them (Flutter's, through Skia's Android
 // font manager): /system/etc/fonts.xml, and the first font file it names, in /system/fonts, a TrueType or OpenType one.
+// /proc/self/exe is a link to the process's binary, which code reads for its own executable (Dart's
+// Platform.resolvedExecutable): lstat says a link, readlink and readlinkat answer an absolute path of that length, and
+// /proc/PID/exe of this process is the same. A Flutter release build's Dart VM crashed where lstat failed.
+static const char *check_proc_exe(void) {
+  struct stat st;
+  if (lstat("/proc/self/exe", &st)) FAIL("lstat(/proc/self/exe): errno %d", errno);
+  if (!S_ISLNK(st.st_mode)) FAIL("/proc/self/exe is not a link (mode %o)", (unsigned)st.st_mode);
+  char a[4097], b[4097];
+  ssize_t n = readlink("/proc/self/exe", a, sizeof a - 1);
+  if (n <= 0 || a[0] != '/') FAIL("readlink(/proc/self/exe) gave %zd", n);
+  a[n] = 0;
+  if (n != (ssize_t)st.st_size && st.st_size) FAIL("readlink gave %zd bytes, lstat said %lld", n, (long long)st.st_size);
+  ssize_t m = readlinkat(AT_FDCWD, "/proc/self/exe", b, sizeof b - 1);
+  if (m != n || memcmp(a, b, (size_t)n)) FAIL("readlinkat(/proc/self/exe) gave %zd, not readlink's %s", m, a);
+  char pid[64];
+  snprintf(pid, sizeof pid, "/proc/%d/exe", (int)getpid());
+  m = readlink(pid, b, sizeof b - 1);
+  if (m != n || memcmp(a, b, (size_t)n)) FAIL("readlink(%s) gave %zd, not /proc/self/exe's %s", pid, m, a);
+  if (fstatat(AT_FDCWD, "/proc/self/exe", &st, AT_SYMLINK_NOFOLLOW) || !S_ISLNK(st.st_mode)) FAIL("fstatat(/proc/self/exe, AT_SYMLINK_NOFOLLOW) is not a link (errno %d)", errno);
+  return "ok";
+}
+
+// A copy of an epoll fd (F_DUPFD_CLOEXEC, as mio's Registry::try_clone takes when tokio's runtime starts, and dup) is
+// the same instance: what one registers, the other waits for, and it outlives the original's close. apksim refused
+// epoll_ctl on the copy (EINVAL), and a Rust library's tokio runtime panicked.
+static const char *check_epoll_dup(void) {
+  int ep = epoll_create1(EPOLL_CLOEXEC), p[2];
+  if (ep < 0 || pipe(p)) FAIL("epoll_create1 or pipe: errno %d", errno);
+  int copy = fcntl(ep, F_DUPFD_CLOEXEC, 3), other = dup(ep);
+  if (copy < 0 || other < 0) FAIL("F_DUPFD_CLOEXEC or dup of an epoll fd: errno %d", errno);
+  struct epoll_event ev = {.events = EPOLLIN, .data.u64 = 7}, out;
+  if (epoll_ctl(copy, EPOLL_CTL_ADD, p[0], &ev)) FAIL("epoll_ctl on F_DUPFD_CLOEXEC's copy: errno %d", errno);
+  if (write(p[1], "x", 1) != 1) FAIL("write: errno %d", errno);
+  if (epoll_wait(ep, &out, 1, 1000) != 1 || out.data.u64 != 7) FAIL("the original did not see what the copy registered");
+  close(ep);
+  if (epoll_ctl(other, EPOLL_CTL_ADD, p[0], &ev) != -1 || errno != EEXIST) FAIL("dup's copy after the original's close: ADD of a registered fd was not EEXIST (errno %d)", errno);
+  if (epoll_wait(other, &out, 1, 1000) != 1 || out.data.u64 != 7) FAIL("dup's copy did not wait for the registered fd after the original's close");
+  close(copy);
+  close(other);
+  close(p[0]);
+  close(p[1]);
+  return "ok";
+}
+
 static const char *check_system_fonts(void) {
   FILE *f = fopen("/system/etc/fonts.xml", "re");
   if (!f) FAIL("fopen /system/etc/fonts.xml: errno %d", errno);
@@ -663,6 +707,8 @@ JNIEXPORT jstring JNICALL Java_dev_apksim_composeapp_LoaderFixture_checkLibc(JNI
                   : !strcmp(name, "dlopen")       ? check_dlopen(dir)
                   : !strcmp(name, "inotify")      ? check_inotify(dir)
                   : !strcmp(name, "systemFonts")  ? check_system_fonts()
+                  : !strcmp(name, "procExe")      ? check_proc_exe()
+                  : !strcmp(name, "epollDup")     ? check_epoll_dup()
                   : !strcmp(name, "nativeLog")    ? check_native_log(dir)
                   : !strcmp(name, "unimplemented") ? probe_unimplemented()
                                                   : "no such check";

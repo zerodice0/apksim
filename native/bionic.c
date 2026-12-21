@@ -37,6 +37,7 @@
 
 void *net_lookup(const char *name);
 void *events_lookup(const char *name);
+void events_duped(int oldfd, int newfd);  // bionic_events.c: a copy of an epoll fd is the same instance
 ssize_t events_read(int fd, void *buf, size_t n);
 int inotify_available(int fd);   // bionic_inotify.c
 void *inotify_lookup(const char *name);
@@ -1145,6 +1146,11 @@ static int s_stat(const char *p, AStat *a) {
 }
 static int s_lstat(const char *p, AStat *a) {
   struct stat s;
+  if (proc_exe(-100, p)) {
+    proc_exe_lstat(&s);
+    to_astat(&s, a);
+    return 0;
+  }
   int r = lstat(p, &s);
   if (!r) to_astat(&s, a);
   return r;
@@ -1157,6 +1163,11 @@ static int s_fstat(int fd, AStat *a) {
 }
 static int s_fstatat(int d, const char *p, AStat *a, int flags) {
   struct stat s;
+  if ((flags & 0x100) && proc_exe(d, p)) {
+    proc_exe_lstat(&s);
+    to_astat(&s, a);
+    return 0;
+  }
   if (d == -100) d = AT_FDCWD;
   int r = fstatat(d, p, &s, flags & 0x100 ? AT_SYMLINK_NOFOLLOW : 0);
   if (!r) to_astat(&s, a);
@@ -1219,7 +1230,11 @@ typedef struct { short l_type, l_whence; int64_t l_start, l_len; int l_pid; } AF
 
 static int s_fcntl(int fd, int cmd, long arg) {
   switch (cmd) {
-    case 0: return fcntl(fd, F_DUPFD, (int)arg);
+    case 0: {
+      int r = fcntl(fd, F_DUPFD, (int)arg);
+      if (r >= 0) events_duped(fd, r);
+      return r;
+    }
     case 1: return fcntl(fd, F_GETFD);
     case 2: return fcntl(fd, F_SETFD, (int)arg);
     case 3: {
@@ -1246,7 +1261,11 @@ static int s_fcntl(int fd, int cmd, long arg) {
       }
       return r;
     }
-    case 1030: return fcntl(fd, F_DUPFD_CLOEXEC, (int)arg);
+    case 1030: {
+      int r = fcntl(fd, F_DUPFD_CLOEXEC, (int)arg);
+      if (r >= 0) events_duped(fd, r);
+      return r;
+    }
     default:
       errno = EINVAL;
       return -1;
@@ -1712,9 +1731,15 @@ static ssize_t s_pwrite_chk(int fd, const void *b, size_t n, off_t off, size_t c
   if (n > c) fortify_fatal("pwrite", n, c);
   return pwrite(fd, b, n, off);
 }
+static ssize_t s_readlink(const char *p, char *b, size_t n) {
+  if (proc_exe(-100, p)) return proc_exe_link(b, n);
+  ssize_t r = readlink(p, b, n);
+  if (r < 0) bionic_set_errno(errno);
+  return r;
+}
 static ssize_t s_readlink_chk(const char *p, char *b, size_t n, size_t c) {
   if (n > c) fortify_fatal("readlink", n, c);
-  return readlink(p, b, n);
+  return s_readlink(p, b, n);
 }
 static void s_fd_set_chk(int fd, fd_set *s, size_t c) { FD_SET(fd, s); }
 static void s_fd_clr_chk(int fd, fd_set *s, size_t c) { FD_CLR(fd, s); }
@@ -1896,7 +1921,7 @@ static const Entry table[] = {
     E("newlocale", s_newlocale), E("setlocale", s_setlocale),
     E("__memchr_chk", s_memchr_chk),
     E("__strncpy_chk2", s_strncpy_chk2), E("__fgets_chk", s_fgets_chk), E("__fread_chk", s_fread_chk), E("__pread_chk", s_pread_chk),
-    E("__pwrite_chk", s_pwrite_chk), E("__readlink_chk", s_readlink_chk),
+    E("__pwrite_chk", s_pwrite_chk), E("__readlink_chk", s_readlink_chk), E("readlink", s_readlink),
     E("__gnu_strerror_r", s_gnu_strerror_r), E("__assert2", s_assert2), E("__get_h_errno", s_get_h_errno),
     E("__cxa_finalize", s_cxa_finalize), E("__cxa_atexit", s_cxa_atexit), E("__cxa_thread_atexit_impl", s_cxa_thread_atexit),
     E("dladdr", s_dladdr), E("dl_iterate_phdr", s_dl_iterate_phdr),

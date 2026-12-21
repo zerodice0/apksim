@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <sys/stat.h>
 
 #ifndef __APPLE__
 // glibc before 2.38 has no strlcpy/strlcat.
@@ -125,6 +126,10 @@ int bionic_host_has(const char *name);  // whether that switch finds it
 int bionic_errno_to_host(int android);
 int bionic_errno_to_android(int host);
 void *sys_lookup(const char *name);  // bionic_sys.c
+// bionic_sys.c: /proc/self/exe (or /proc/PID/exe of this process), a link on a device; macOS has no /proc.
+int proc_exe(int dirfd, const char *path);
+ssize_t proc_exe_link(char *buf, size_t n);  // readlink's answer
+void proc_exe_lstat(struct stat *s);         // lstat's: a link of that length
 int *bionic_errno_location(void);                  // Android's errno, as __errno gives it
 void bionic_errno_restore(int host, int android);  // both copies as they were
 void raw_handler(int signal, void *handler, const void *caller);  // rawsyscalls.c: Linux's SIGSEGV or SIGBUS

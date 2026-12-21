@@ -218,8 +218,12 @@ static int s_eventfd_write(int fd, uint64_t v) { return events_write(fd, &v, siz
 
 typedef struct { uint32_t events; uint32_t pad; uint64_t data; } AEpollEvent;  // arm64: not packed
 typedef struct { uint32_t events; unsigned char added, sock; } EpReg;
+// An instance's fd may be duplicated (mio's Registry::try_clone, which tokio's runtime calls as it starts, takes
+// F_DUPFD_CLOEXEC of it): every copy names the same kqueue, and the instance lives until the last is closed.
+#define EP_FDS 8
 typedef struct Epoll {
-  int kq;
+  int kq;            // one of the instance's fds, for kevent
+  int fds[EP_FDS];   // all of them (kq among them); -1 for a free place
   int cap;
   EpReg *regs;  // by fd
   struct Epoll *next;
@@ -235,6 +239,8 @@ static int ep_create(int flags) {
   Epoll *ep = calloc(1, sizeof *ep);
   if (!ep) { close(kq); bionic_set_errno(ENOMEM); return -1; }
   ep->kq = kq;
+  ep->fds[0] = kq;
+  for (int i = 1; i < EP_FDS; i++) ep->fds[i] = -1;
   pthread_mutex_lock(&ep_mu);
   ep->next = epolls;
   epolls = ep;
@@ -248,19 +254,43 @@ static int s_epoll_create(int size) {
 }
 static Epoll *ep_find_locked(int epfd) {
   for (Epoll *e = epolls; e; e = e->next)
-    if (e->kq == epfd) return e;
+    for (int i = 0; i < EP_FDS; i++)
+      if (e->fds[i] == epfd) return e;
   return NULL;
+}
+
+// A dup (dup, dup2, dup3, F_DUPFD, F_DUPFD_CLOEXEC) of an instance's fd is the same instance. More copies than there is
+// room for stay plain kqueue fds, which epoll_ctl then refuses (EINVAL).
+static void ep_duped(int oldfd, int newfd) {
+  if (oldfd < 0 || newfd < 0 || oldfd == newfd) return;
+  pthread_mutex_lock(&ep_mu);
+  Epoll *e = ep_find_locked(oldfd);
+  for (int i = 0; e && i < EP_FDS; i++) {
+    if (e->fds[i] < 0) {
+      e->fds[i] = newfd;
+      break;
+    }
+  }
+  pthread_mutex_unlock(&ep_mu);
 }
 
 static void ep_closing(int fd) {
   pthread_mutex_lock(&ep_mu);
   for (Epoll **p = &epolls; *p;) {
     Epoll *e = *p;
+    int left = -1;
+    for (int i = 0; i < EP_FDS; i++) {
+      if (e->fds[i] == fd) e->fds[i] = -1;
+      else if (e->fds[i] >= 0) left = e->fds[i];
+    }
     if (e->kq == fd) {
-      *p = e->next;
-      free(e->regs);
-      free(e);
-      continue;
+      if (left < 0) {
+        *p = e->next;
+        free(e->regs);
+        free(e);
+        continue;
+      }
+      e->kq = left;
     }
     if (fd < e->cap) e->regs[fd].added = 0;  // the kernel drops a closed fd's knotes, as epoll forgets it
     p = &e->next;
@@ -444,8 +474,17 @@ static int s_dup2(int oldfd, int newfd) {
   if (oldfd != newfd && fcntl(oldfd, F_GETFD) >= 0) events_closing(newfd);
   int r = dup2(oldfd, newfd);
   if (r < 0) bionic_set_errno(errno);
+  else ep_duped(oldfd, r);
   return r;
 }
+static int s_dup(int fd) {
+  int r = dup(fd);
+  if (r < 0) bionic_set_errno(errno);
+  else ep_duped(fd, r);
+  return r;
+}
+// fcntl's F_DUPFD and F_DUPFD_CLOEXEC (bionic.c).
+void events_duped(int oldfd, int newfd) { ep_duped(oldfd, newfd); }
 static int s_dup3(int oldfd, int newfd, int flags) {
   if (oldfd == newfd || (flags & ~02000000)) return bionic_set_errno(EINVAL), -1;
   if (bionic_keeps_output(oldfd, newfd)) return newfd;
@@ -457,7 +496,7 @@ static int s_dup3(int oldfd, int newfd, int flags) {
 typedef struct { const char *name; void *fn; } Entry;
 #define E(a, b) {a, (void *)b}
 static const Entry table[] = {
-    E("pipe2", s_pipe2), E("eventfd", s_eventfd), E("eventfd_read", s_eventfd_read), E("eventfd_write", s_eventfd_write), E("read", events_read), E("write", events_write), E("dup2", s_dup2), E("dup3", s_dup3),
+    E("pipe2", s_pipe2), E("eventfd", s_eventfd), E("eventfd_read", s_eventfd_read), E("eventfd_write", s_eventfd_write), E("read", events_read), E("write", events_write), E("dup", s_dup), E("dup2", s_dup2), E("dup3", s_dup3),
     E("epoll_create", s_epoll_create), E("epoll_create1", s_epoll_create1), E("epoll_ctl", s_epoll_ctl),
     E("epoll_wait", s_epoll_wait), E("epoll_pwait", s_epoll_pwait),
 };

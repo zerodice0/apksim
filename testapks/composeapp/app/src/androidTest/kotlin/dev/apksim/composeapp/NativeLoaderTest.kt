@@ -265,6 +265,12 @@ class NativeLoaderTest {
   // /system/etc/fonts.xml and the fonts it names, which Flutter's engine reads for its text (it has no other fonts).
   @Test fun systemFontListAndFontsAreThere() = assertEquals("ok", libc("systemFonts"))
 
+  // /proc/self/exe is a link, as Dart's Platform.resolvedExecutable reads it (a Flutter app's VM crashed without it).
+  @Test fun procSelfExeIsALink() = assertEquals("ok", libc("procExe"))
+
+  // A copy of an epoll fd (F_DUPFD_CLOEXEC, dup) is the same instance, as tokio's runtime needs as it starts.
+  @Test fun aCopyOfAnEpollFdIsTheSameInstance() = assertEquals("ok", libc("epollDup"))
+
   // dlopen of a library that does not exist is NULL with a dlerror, so an app's probe falls back as on a device.
   @Test fun dlopenFailsForALibraryThatIsNotThere() = assertEquals("ok", libc("dlopen"))
 
