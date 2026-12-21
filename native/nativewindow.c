@@ -457,6 +457,14 @@ int apksim_window_set_geometry(ANativeWindow *win, int32_t width, int32_t height
   return 0;
 }
 
+int apksim_window_set_format(ANativeWindow *win, int32_t format) {
+  if (format < 0) return -EINVAL;
+  pthread_mutex_lock(&win->mu);
+  win->set_format = format;
+  pthread_mutex_unlock(&win->mu);
+  return 0;
+}
+
 // A free buffer is one the window server has let go of; a producer that lets go of buffers faster than that waits for
 // one, a few milliseconds at a time.
 static Slot *take_free(ANativeWindow *win, int w, int h) {
@@ -977,6 +985,21 @@ static int ahb_allocate(const HardwareBufferDesc *desc, AHardwareBuffer **out) {
 
 static void ahb_describe(const AHardwareBuffer *b, HardwareBufferDesc *out) {
   if (ahb_is(b) && out) *out = b->desc;
+}
+
+int apksim_hardware_buffer_describe(const void *ahb, void **iosurface, int32_t *width, int32_t *height, int32_t *format) {
+  if (!ahb_is(ahb)) return -EINVAL;
+  const AHardwareBuffer *b = ahb;
+  if (b->desc.format == AHB_BLOB || !b->store.pub.id) return -EINVAL;
+  if (iosurface) *iosurface = b->store.pub.iosurface;
+  if (width) *width = (int32_t)b->desc.width;
+  if (height) *height = (int32_t)b->desc.height;
+#ifdef __APPLE__
+  if (format) *format = b->store.pub.format;
+#else
+  if (format) *format = (int32_t)b->desc.format;
+#endif
+  return 0;
 }
 
 static int ahb_get_id(const AHardwareBuffer *b, uint64_t *out) {
