@@ -562,7 +562,7 @@ __pwrite64_chk	c	missing	missing
 __pwrite_chk	c	shim	shim
 __read_chk	c	shim	host-same	arm64: declared nowhere; x86_64: declared nowhere	FORTIFY's: glibc has the same arguments
 __readlink_chk	c	shim	shim
-__readlinkat_chk	c	missing	host-same	arm64: declared nowhere; x86_64: declared nowhere	FORTIFY's: glibc has the same arguments
+__readlinkat_chk	c	shim	host-same	arm64: declared nowhere; x86_64: declared nowhere	FORTIFY's: glibc has the same arguments
 __realloc_hook	c	missing	missing
 __recvfrom_chk	c	missing	host-same	arm64: declared nowhere; x86_64: declared nowhere	FORTIFY's: glibc has the same arguments
 __register_atfork	c	shim	host-same	arm64: declared nowhere; x86_64: declared nowhere	undeclared on one side; the same arguments, structs and numbers

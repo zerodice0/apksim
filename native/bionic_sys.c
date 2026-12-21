@@ -158,11 +158,14 @@ static int s_renameat(int fd, const char *p, int fd2, const char *p2) { return r
 // Platform.resolvedExecutable). macOS has no /proc: lstat failed there, and a Flutter release build's Dart VM went on
 // to copy a length of -1 from the main thread's stack (memmove until the stack's end, SIGBUS).
 static const char PROC_EXE_TARGET[] = "/system/bin/app_process64";
+// Not answered: realpath of it (macOS's, which follows to a binary the Mac lacks), and a path relative to a directory
+// fd ("proc/self/exe" from an fd of /), which no code was seen to use.
 int proc_exe(int dirfd, const char *p) {
   if (!p || strncmp(p, "/proc/", 6)) return 0;  // absolute, so the directory does not matter
   (void)dirfd;
   p += 6;
   if (!strncmp(p, "self/", 5)) return !strcmp(p + 5, "exe");
+  if (!strncmp(p, "thread-self/", 12)) return !strcmp(p + 12, "exe");
   char pid[32];
   snprintf(pid, sizeof pid, "%d/exe", (int)getpid());
   return !strcmp(p, pid);

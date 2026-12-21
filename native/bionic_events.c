@@ -220,10 +220,9 @@ typedef struct { uint32_t events; uint32_t pad; uint64_t data; } AEpollEvent;  /
 typedef struct { uint32_t events; unsigned char added, sock; } EpReg;
 // An instance's fd may be duplicated (mio's Registry::try_clone, which tokio's runtime calls as it starts, takes
 // F_DUPFD_CLOEXEC of it): every copy names the same kqueue, and the instance lives until the last is closed.
-#define EP_FDS 8
 typedef struct Epoll {
-  int kq;            // one of the instance's fds, for kevent
-  int fds[EP_FDS];   // all of them (kq among them); -1 for a free place
+  int kq;               // one of the instance's fds, for kevent
+  int *fds, nfds, fdcap;  // all of them, kq among them
   int cap;
   EpReg *regs;  // by fd
   struct Epoll *next;
@@ -237,10 +236,13 @@ static int ep_create(int flags) {
   if (kq < 0) { bionic_set_errno(errno); return -1; }
   if (flags & A_EPOLL_CLOEXEC) fcntl(kq, F_SETFD, FD_CLOEXEC);
   Epoll *ep = calloc(1, sizeof *ep);
-  if (!ep) { close(kq); bionic_set_errno(ENOMEM); return -1; }
+  int *fds = malloc(2 * sizeof *fds);
+  if (!ep || !fds) { free(ep); free(fds); close(kq); bionic_set_errno(ENOMEM); return -1; }
   ep->kq = kq;
+  ep->fds = fds;
   ep->fds[0] = kq;
-  for (int i = 1; i < EP_FDS; i++) ep->fds[i] = -1;
+  ep->nfds = 1;
+  ep->fdcap = 2;
   pthread_mutex_lock(&ep_mu);
   ep->next = epolls;
   epolls = ep;
@@ -254,23 +256,25 @@ static int s_epoll_create(int size) {
 }
 static Epoll *ep_find_locked(int epfd) {
   for (Epoll *e = epolls; e; e = e->next)
-    for (int i = 0; i < EP_FDS; i++)
+    for (int i = 0; i < e->nfds; i++)
       if (e->fds[i] == epfd) return e;
   return NULL;
 }
 
-// A dup (dup, dup2, dup3, F_DUPFD, F_DUPFD_CLOEXEC) of an instance's fd is the same instance. More copies than there is
-// room for stay plain kqueue fds, which epoll_ctl then refuses (EINVAL).
+// A dup (dup, dup2, dup3, F_DUPFD, F_DUPFD_CLOEXEC) of an instance's fd is the same instance. Only when memory runs out
+// does a copy stay a plain kqueue fd, which epoll_ctl then refuses (EINVAL).
 static void ep_duped(int oldfd, int newfd) {
   if (oldfd < 0 || newfd < 0 || oldfd == newfd) return;
   pthread_mutex_lock(&ep_mu);
   Epoll *e = ep_find_locked(oldfd);
-  for (int i = 0; e && i < EP_FDS; i++) {
-    if (e->fds[i] < 0) {
-      e->fds[i] = newfd;
-      break;
+  if (e && e->nfds == e->fdcap) {
+    int *fds = realloc(e->fds, 2 * e->fdcap * sizeof *fds);
+    if (fds) {
+      e->fds = fds;
+      e->fdcap *= 2;
     }
   }
+  if (e && e->nfds < e->fdcap) e->fds[e->nfds++] = newfd;
   pthread_mutex_unlock(&ep_mu);
 }
 
@@ -278,19 +282,20 @@ static void ep_closing(int fd) {
   pthread_mutex_lock(&ep_mu);
   for (Epoll **p = &epolls; *p;) {
     Epoll *e = *p;
-    int left = -1;
-    for (int i = 0; i < EP_FDS; i++) {
-      if (e->fds[i] == fd) e->fds[i] = -1;
-      else if (e->fds[i] >= 0) left = e->fds[i];
+    for (int i = 0; i < e->nfds; i++) {
+      if (e->fds[i] == fd) {
+        e->fds[i--] = e->fds[--e->nfds];
+      }
     }
     if (e->kq == fd) {
-      if (left < 0) {
+      if (!e->nfds) {
         *p = e->next;
         free(e->regs);
+        free(e->fds);
         free(e);
         continue;
       }
-      e->kq = left;
+      e->kq = e->fds[0];
     }
     if (fd < e->cap) e->regs[fd].added = 0;  // the kernel drops a closed fd's knotes, as epoll forgets it
     p = &e->next;
