@@ -40,6 +40,8 @@ __attribute__((weak)) int32_t apksim_window_height(ANativeWindow *win) { return 
 __attribute__((weak)) int apksim_window_dequeue(ANativeWindow *win, apksim_buffer **out) { return -ENODEV; }
 __attribute__((weak)) int apksim_window_queue(ANativeWindow *win, apksim_buffer *buf, int64_t timestamp_ns) { return -ENODEV; }
 __attribute__((weak)) int apksim_window_cancel(ANativeWindow *win, apksim_buffer *buf) { return -ENODEV; }
+__attribute__((weak)) int apksim_window_set_format(ANativeWindow *win, int32_t format) { return -ENOSYS; }
+__attribute__((weak)) int apksim_hardware_buffer_describe(const void *ahb, void **iosurface, int32_t *width, int32_t *height, int32_t *format) { return -ENOSYS; }
 
 // A window's buffers are IOSurfaces on the Mac and memory on Linux. EGL_ANGLE_MEMORY_BUFFERS makes the Mac's memory ones too
 // (for testing that path with ANGLE).
@@ -65,6 +67,9 @@ enum {
   EGL_TEXTURE_TYPE_ANGLE = 0x345C, EGL_TEXTURE_INTERNAL_FORMAT_ANGLE = 0x345D, EGL_BIND_TO_TEXTURE_TARGET_ANGLE = 0x348D,
   EGL_TEXTURE_FORMAT = 0x3080, EGL_TEXTURE_TARGET = 0x3081, EGL_TEXTURE_RGBA = 0x305E, EGL_TEXTURE_2D = 0x305F, EGL_SAMPLES = 0x3031,
   EGL_SYNC_FLUSH_COMMANDS_BIT = 1,
+  EGL_BAD_PARAMETER = 0x300C, EGL_RED_SIZE = 0x3024, EGL_GREEN_SIZE = 0x3023, EGL_BLUE_SIZE = 0x3022, EGL_ALPHA_SIZE = 0x3021,
+  EGL_COLOR_COMPONENT_TYPE_EXT = 0x3339, EGL_COLOR_COMPONENT_TYPE_FLOAT_EXT = 0x333B,
+  EGL_NATIVE_BUFFER_ANDROID = 0x3140, EGL_DEVICE_EXT = 0x322C, EGL_METAL_DEVICE_ANGLE = 0x34A6, EGL_METAL_TEXTURE_ANGLE = 0x34A7,
 };
 #define EGL_NO_SURFACE ((EGLSurface)0)
 #define EGL_NO_CONTEXT ((EGLContext)0)
@@ -321,8 +326,6 @@ EGL_PASS(EGLBoolean, eglBindAPI, (EGLenum api), (api))
 EGL_PASS(EGLBoolean, eglBindTexImage, (EGLDisplay d, EGLSurface s, EGLint b), (d, s, b))
 EGL_PASS(EGLBoolean, eglCopyBuffers, (EGLDisplay d, EGLSurface s, void *t), (d, s, t))
 EGL_PASS(EGLContext, eglCreateContext, (EGLDisplay d, EGLConfig c, EGLContext sh, const EGLint *a), (d, c, sh, a))
-EGL_PASS(EGLImage, eglCreateImage, (EGLDisplay d, EGLContext c, EGLenum t, EGLClientBuffer b, const EGLAttrib *a), (d, c, t, b, a))
-EGL_PASS(EGLImage, eglCreateImageKHR, (EGLDisplay d, EGLContext c, EGLenum t, EGLClientBuffer b, const EGLint *a), (d, c, t, b, a))
 EGL_PASS(EGLClientBuffer, eglCreateNativeClientBufferANDROID, (const EGLint *a), (a))
 EGL_PASS(EGLSurface, eglCreatePixmapSurface, (EGLDisplay d, EGLConfig c, void *p, const EGLint *a), (d, c, p, a))
 EGL_PASS(EGLSurface, eglCreatePlatformPixmapSurface, (EGLDisplay d, EGLConfig c, void *p, const EGLAttrib *a), (d, c, p, a))
@@ -351,7 +354,6 @@ EGL_PASS(EGLBoolean, eglWaitGL, (void), ())
 EGL_PASS(EGLBoolean, eglWaitNative, (EGLint e), (e))
 EGL_PASS(EGLBoolean, eglWaitSync, (EGLDisplay d, EGLSync s, EGLint f), (d, s, f))
 EGL_PASS(EGLBoolean, eglWaitSyncKHR, (EGLDisplay d, EGLSync s, EGLint f), (d, s, f))
-EGL_PASS(EGLClientBuffer, eglGetNativeClientBufferANDROID, (const void *b), (b))
 
 // ---------------------------------------------------------------- waits: the flush under the lock, the wait without it
 static EGLint client_wait_sync(void *volatile *slot, const char *name, EGLDisplay d, EGLSync s, EGLint flags, EGLTime timeout) {
@@ -428,6 +430,65 @@ static EGLBoolean w_eglTerminate(EGLDisplay d) {
   return EGL_TRUE;
 }
 
+// Whether the AHardwareBuffer import can work at all: the Mac, and the hardware-buffer contract linked for real. The weak
+// stand-in above answers -ENOSYS to anything, the real one -EINVAL to a pointer that is no buffer of ours. Linux has no import
+// (Mesa needs a dma-buf), so it never advertises or accepts one.
+static int import_linked(void) {
+#ifdef __APPLE__
+  static _Atomic int known;  // 0: not asked, 1: linked, 2: the stand-in
+  int k = atomic_load(&known);
+  if (!k) {
+    k = apksim_hardware_buffer_describe(NULL, NULL, NULL, NULL, NULL) == -ENOSYS ? 2 : 1;
+    atomic_store(&known, k);
+  }
+  return k == 1;
+#else
+  return 0;
+#endif
+}
+
+#ifdef __APPLE__
+static int has_extension(const char *list, const char *name) {
+  size_t n = strlen(name);
+  for (const char *p = list; (p = strstr(p, name)); p += n) {
+    if ((p == list || p[-1] == ' ') && (p[n] == ' ' || !p[n])) return 1;
+  }
+  return 0;
+}
+
+// The display's extension string with the two Android names the import answers added, made once per library string.
+static const char *with_native_buffer_extensions(const char *lib) {
+  static const char names[] = " EGL_ANDROID_get_native_client_buffer EGL_ANDROID_image_native_buffer";
+  static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+  static struct ext { char *src, *out; struct ext *next; } *list;
+  if (has_extension(lib, "EGL_ANDROID_image_native_buffer") || !has_extension(lib, "EGL_ANGLE_metal_texture_client_buffer")) return lib;
+  const char *out = lib;
+  pthread_mutex_lock(&mu);
+  struct ext *e = list;
+  while (e && strcmp(e->src, lib)) e = e->next;
+  if (!e && (e = malloc(sizeof *e))) {
+    size_t n = strlen(lib);
+    e->src = malloc(n + 1);
+    e->out = malloc(n + sizeof names);
+    if (!e->src || !e->out) {
+      free(e->src);
+      free(e->out);
+      free(e);
+      e = NULL;
+    } else {
+      memcpy(e->src, lib, n + 1);
+      memcpy(e->out, lib, n);
+      memcpy(e->out + n, names, sizeof names);
+      e->next = list;
+      list = e;
+    }
+  }
+  if (e) out = e->out;
+  pthread_mutex_unlock(&mu);
+  return out;
+}
+#endif
+
 static const char *w_eglQueryString(EGLDisplay d, EGLint name) {
   begin_call();
   if (!d) egl_angle_open(NULL);  // the client extensions need no display
@@ -439,6 +500,11 @@ static const char *w_eglQueryString(EGLDisplay d, EGLint name) {
   egl_angle_lock();
   const char *s = f(d, name);
   egl_angle_unlock();
+#ifdef __APPLE__
+  // The display's extensions (a client query, with no display, has none of these), when the import can work: ANGLE can take a
+  // Metal texture, and the buffers' implementation is linked.
+  if (s && d && name == 0x3055 /* EGL_EXTENSIONS */ && import_linked()) s = with_native_buffer_extensions(s);
+#endif
   return s;
 }
 
@@ -514,6 +580,30 @@ typedef struct {
   int width, height;
 } Resolve;
 
+// The texture format that matches a window config's colour buffer. A blit between a multisampled framebuffer and a texture of
+// another format is an error in ES3 (a resolve cannot convert), which the copy's glGetError check turns into a failed swap:
+// so the textures the copy blits into are made in the config's own format.
+typedef struct {
+  unsigned internal, format, type;
+} TexFormat;
+
+static TexFormat texture_format(int red, int green, int blue, int alpha, int component_type) {
+  if (component_type == EGL_COLOR_COMPONENT_TYPE_FLOAT_EXT && red == 16) return (TexFormat){0x881A /* GL_RGBA16F */, 0x1908 /* GL_RGBA */, 0x140B /* GL_HALF_FLOAT */};
+  if (red == 8 && green == 8 && blue == 8 && alpha == 8) return (TexFormat){0x8058 /* GL_RGBA8 */, 0x1908 /* GL_RGBA */, 0x1401 /* GL_UNSIGNED_BYTE */};
+  if (red == 8 && green == 8 && blue == 8 && alpha == 0) return (TexFormat){0x8051 /* GL_RGB8 */, 0x1907 /* GL_RGB */, 0x1401};
+  if (red == 5 && green == 6 && blue == 5) return (TexFormat){0x8D62 /* GL_RGB565 */, 0x1907, 0x8363 /* GL_UNSIGNED_SHORT_5_6_5 */};
+  if (red == 10 && green == 10 && blue == 10 && alpha == 2) return (TexFormat){0x8059 /* GL_RGB10_A2 */, 0x1908, 0x8368 /* GL_UNSIGNED_INT_2_10_10_10_REV */};
+  return (TexFormat){0x8058, 0x1908, 0x1401};
+}
+
+// The format a device's EGL gives a window it makes a surface for, from the config; 0 leaves the window's as it is.
+static int window_format_of(int red, int green, int blue, int alpha) {
+  if (alpha > 0) return APKSIM_FORMAT_RGBA_8888;
+  if (red == 8 && green == 8 && blue == 8) return APKSIM_FORMAT_RGBX_8888;
+  if (red == 5 && green == 6 && blue == 5) return APKSIM_FORMAT_RGB_565;
+  return 0;
+}
+
 typedef struct Window {
   struct Window *next;
   int refs;  // under registry_mutex: the registry's, and one for every thread using the window (find_window)
@@ -528,7 +618,12 @@ typedef struct Window {
   int cache_width, cache_height, cache_format;  // what the cached buffers are: a window that is resized or reformatted gets new ones
   int evict;
   int samples;  // the config's EGL_SAMPLES: above 0, the copy resolves the pbuffer first
+  TexFormat color;  // the config's colour buffer, for the textures the copy blits into
   Resolve resolve;
+  // Held by swap_window for the whole of its copy and by whoever drops the copy context (eglDestroyContext). A swap lets go of
+  // the global lock while the copy context is current in its thread (to wait for the GPU); a drop in another thread must not
+  // run then. Taken before the global lock, never after it.
+  pthread_mutex_t copy_mutex;
 } Window;
 
 static pthread_mutex_t registry_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -707,6 +802,8 @@ static void drop_copy(Window *w);
 static void restore_state(EGLDisplay display, EGLContext context, EGLSurface draw, EGLSurface read);
 static EGLContext current_context(EGLDisplay *display, EGLSurface *draw, EGLSurface *read);
 
+static void window_unref(Window *w);
+
 static EGLBoolean w_eglDestroyContext(EGLDisplay d, EGLContext c) {
   begin_call();
   if (!L.eglDestroyContext || atomic_load(&state) != LOADED) {
@@ -714,6 +811,26 @@ static EGLBoolean w_eglDestroyContext(EGLDisplay d, EGLContext c) {
     return EGL_FALSE;
   }
   started_forget(c);
+  // Every window's copy mutex is taken first (before the global lock, as swap_window does): a swap in another thread has the
+  // copy context current while it waits for the GPU without the lock, and dropping the copy then would pull it from under
+  // that thread. Every window, not only those whose copy shares with `c`, so that no swap can make a copy that shares with
+  // `c` between the drop and the destruction. The mutexes are taken in the list's order, which only ever changes by
+  // removals, so two threads here cannot deadlock; a swap takes just one.
+  Window **held = NULL;
+  size_t count = 0, nheld = 0;
+  pthread_mutex_lock(&registry_mutex);
+  for (Window *w = windows; w; w = w->next) count++;
+  if (count) held = malloc(count * sizeof *held);
+  for (Window *w = windows; held && w; w = w->next) {
+    w->refs++;
+    held[nheld++] = w;
+  }
+  pthread_mutex_unlock(&registry_mutex);
+  if (count && !held) {
+    our_error = EGL_BAD_ALLOC;
+    return EGL_FALSE;
+  }
+  for (size_t i = 0; i < nheld; i++) pthread_mutex_lock(&held[i]->copy_mutex);
   egl_angle_lock();
   // A window's copy context shares with the app's context that last swapped it: with that one gone, a context made later
   // under the same handle value must not find the copy in the old share group.
@@ -721,8 +838,8 @@ static EGLBoolean w_eglDestroyContext(EGLDisplay d, EGLContext c) {
   EGLSurface now_draw = EGL_NO_SURFACE, now_read = EGL_NO_SURFACE;
   EGLContext now_context = EGL_NO_CONTEXT;
   int saved = 0;
-  pthread_mutex_lock(&registry_mutex);
-  for (Window *w = windows; w; w = w->next) {
+  for (size_t i = 0; i < nheld; i++) {
+    Window *w = held[i];
     if (!w->copy_context || w->copy_share != c) continue;
     if (!saved) {
       now_context = current_context(&now_display, &now_draw, &now_read);
@@ -730,10 +847,12 @@ static EGLBoolean w_eglDestroyContext(EGLDisplay d, EGLContext c) {
     }
     drop_copy(w);
   }
-  pthread_mutex_unlock(&registry_mutex);
   if (saved) restore_state(d, now_context, now_draw, now_read);
   EGLBoolean r = L.eglDestroyContext(d, c);
   egl_angle_unlock();
+  for (size_t i = nheld; i-- > 0;) pthread_mutex_unlock(&held[i]->copy_mutex);
+  for (size_t i = 0; i < nheld; i++) window_unref(held[i]);
+  free(held);
   return r;
 }
 
@@ -744,8 +863,6 @@ static EGLSurface create_window_surface(EGLDisplay d, EGLConfig c, void *native,
     our_error = EGL_BAD_NATIVE_WINDOW;
     return EGL_NO_SURFACE;
   }
-  // The window's format follows its consumer; a device's EGL sets the config's format (RGBA_8888 for alpha > 0, RGBX_8888
-  // for alpha 0, RGB_565), which needs a format-only setter in the window contract.
   int width = apksim_window_width(win), height = apksim_window_height(win);
   if (width <= 0 || height <= 0) {
     our_error = EGL_BAD_NATIVE_WINDOW;
@@ -768,10 +885,16 @@ static EGLSurface create_window_surface(EGLDisplay d, EGLConfig c, void *native,
     }
   }
   list[n] = EGL_NONE;
-  EGLint samples = 0;
+  EGLint samples = 0, red = 0, green = 0, blue = 0, alpha = 0, component_type = 0;
   egl_angle_lock();
-  // Asked before the pbuffer is made: a call that succeeds would clear the library's error for a failed creation.
+  // Asked before the pbuffer is made: a call that succeeds would clear the library's error for a failed creation. Without
+  // EGL_EXT_pixel_format_float the component type query fails and leaves 0: fixed point.
   L.eglGetConfigAttrib(d, c, EGL_SAMPLES, &samples);
+  L.eglGetConfigAttrib(d, c, EGL_RED_SIZE, &red);
+  L.eglGetConfigAttrib(d, c, EGL_GREEN_SIZE, &green);
+  L.eglGetConfigAttrib(d, c, EGL_BLUE_SIZE, &blue);
+  L.eglGetConfigAttrib(d, c, EGL_ALPHA_SIZE, &alpha);
+  L.eglGetConfigAttrib(d, c, EGL_COLOR_COMPONENT_TYPE_EXT, &component_type);
   EGLSurface pb = L.eglCreatePbufferSurface(d, c, list);
   egl_angle_unlock();
   if (!pb) return EGL_NO_SURFACE;
@@ -789,7 +912,12 @@ static EGLSurface create_window_surface(EGLDisplay d, EGLConfig c, void *native,
   w->native = win;
   w->refs = 1;
   w->samples = samples;
+  w->color = texture_format(red, green, blue, alpha, component_type);
+  pthread_mutex_init(&w->copy_mutex, NULL);
   apksim_window_acquire(win);  // as a device's EGL holds the window while the surface lives
+  // The window's format follows its consumer until here; a device's EGL then sets the config's.
+  int window_format = window_format_of(red, green, blue, alpha);
+  if (window_format) apksim_window_set_format(win, window_format);
   w->width = width;
   w->height = height;
   size_remember(pb, width, height);
@@ -851,9 +979,10 @@ static void restore_state(EGLDisplay display, EGLContext context, EGLSurface dra
   else L.eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
 }
 
-// Under the lock. Frees what the cache made, with the copy context current to delete it (a context made with the app's own
-// as its share context leaves its textures behind when it is destroyed: a share group keeps them until its last context
-// goes), then the copy context. Leaves nothing current.
+// Under the lock and the window's copy_mutex (window_unref's last reference needs no mutex: nobody else has the window).
+// Frees what the cache made, with the copy context current to delete it (a context made with the app's own as its share
+// context leaves its textures behind when it is destroyed: a share group keeps them until its last context goes), then the
+// copy context. Leaves nothing current.
 static void drop_copy(Window *w) {
   if (!w->copy_context) return;
   int any = w->resolve.texture != 0;
@@ -889,6 +1018,7 @@ static void window_unref(Window *w) {
   L.eglDestroySurface(w->display, w->pbuffer);
   egl_angle_unlock();
   apksim_window_release(w->native);
+  pthread_mutex_destroy(&w->copy_mutex);
   free(w);
 }
 
@@ -949,7 +1079,7 @@ static void bind_source(Window *w) {
     resolve_free(r);
     L.glGenTextures(1, &r->texture);
     L.glBindTexture(0x0DE1 /* GL_TEXTURE_2D */, r->texture);
-    L.glTexImage2D(0x0DE1, 0, 0x8058 /* GL_RGBA8 */, w->width, w->height, 0, 0x1908 /* GL_RGBA */, 0x1401 /* GL_UNSIGNED_BYTE */, NULL);
+    L.glTexImage2D(0x0DE1, 0, (int)w->color.internal, w->width, w->height, 0, w->color.format, w->color.type, NULL);
     L.glBindTexture(0x0DE1, 0);
     L.glGenFramebuffers(1, &r->framebuffer);
     L.glBindFramebuffer(0x8CA9 /* GL_DRAW_FRAMEBUFFER */, r->framebuffer);
@@ -1041,13 +1171,21 @@ static EGLBoolean swap_window(Window *w) {
   int rc = apksim_window_dequeue(w->native, &buf);
   // Every buffer still being read by the window server after the window's wait: this frame is dropped, as a compositor
   // drops one, and the app goes on (a failed swap would make it treat the surface as lost).
-  if (rc == -EBUSY) return EGL_TRUE;
+  if (rc == -EBUSY) {
+    // The time eglPresentationTimeANDROID set was for the dropped frame, not the next.
+    w->presentation_ns = 0;
+    static _Atomic int said_busy;
+    if (!atomic_exchange(&said_busy, 1)) fprintf(stderr, "[apksim] EGL: a window had no free buffer for 100 ms; frames are dropped\n");
+    return EGL_TRUE;
+  }
   if (rc < 0 || !buf) {
     our_error = rc == -ENODEV ? EGL_BAD_NATIVE_WINDOW : EGL_BAD_ALLOC;
     return EGL_FALSE;
   }
   void *fence = NULL;
   int ok = 0;
+  // Held to the end of the copy, fence wait included: the lock below is let go of while the copy context is current.
+  pthread_mutex_lock(&w->copy_mutex);
   egl_angle_lock();
   Current now = current_state();
   // What the app drew must reach the GPU before another context reads it (the library does not flush when the current
@@ -1096,7 +1234,9 @@ static EGLBoolean swap_window(Window *w) {
       if (scaled) {
         L.glGenTextures(1, &texture);
         L.glBindTexture(0x0DE1, texture);
-        L.glTexImage2D(0x0DE1, 0, 0x8058 /* GL_RGBA8 */, width, height, 0, 0x1908 /* GL_RGBA */, 0x1401 /* GL_UNSIGNED_BYTE */, NULL);
+        // In the pbuffer's format (see TexFormat). A float config's read-back below as RGBA bytes is refused by GL: such a
+        // window's swap fails rather than writing wrong colours.
+        L.glTexImage2D(0x0DE1, 0, (int)w->color.internal, width, height, 0, w->color.format, w->color.type, NULL);
         L.glGenFramebuffers(1, &framebuffer);
         L.glBindFramebuffer(0x8CA9 /* GL_DRAW_FRAMEBUFFER */, framebuffer);
         L.glFramebufferTexture2D(0x8CA9, 0x8CE0 /* GL_COLOR_ATTACHMENT0 */, 0x0DE1, texture, 0);
@@ -1153,6 +1293,7 @@ static EGLBoolean swap_window(Window *w) {
     L.glDeleteSync(fence);
     egl_angle_unlock();
   }
+  pthread_mutex_unlock(&w->copy_mutex);
   if (!ok) {
     apksim_window_cancel(w->native, buf);
     our_error = EGL_BAD_ALLOC;
@@ -1166,6 +1307,168 @@ static EGLBoolean swap_window(Window *w) {
     return EGL_FALSE;
   }
   return EGL_TRUE;
+}
+
+// ---------------------------------------------------------------- AHardwareBuffer images
+// An engine's external textures (Flutter's): AHardwareBuffer_fromHardwareBuffer, then eglGetNativeClientBufferANDROID, then
+// eglCreateImageKHR(EGL_NATIVE_BUFFER_ANDROID) and glEGLImageTargetTexture2DOES. The buffer itself is the client buffer, as on a
+// device; the image is made from the buffer's IOSurface (nativewindow.h's apksim_hardware_buffer_describe).
+static EGLClientBuffer w_eglGetNativeClientBufferANDROID(const void *b) {
+  begin_call();
+  void *surface = NULL;
+  int32_t width = 0, height = 0, format = 0;
+  if (!b || !import_linked() || apksim_hardware_buffer_describe(b, &surface, &width, &height, &format) < 0) {
+    our_error = EGL_BAD_PARAMETER;
+    return NULL;
+  }
+  return (EGLClientBuffer)b;
+}
+
+#ifdef __APPLE__
+// The Objective-C runtime, used by name so that this library links neither Metal nor needs a .m file. Loaded under the lock by
+// the first image made.
+static struct {
+  int tried, ok;
+  void *(*send)(void);  // objc_msgSend, cast to each call's exact type below
+  void *descriptor_class;
+  void *sel_alloc, *sel_init, *sel_pixel_format, *sel_width, *sel_height, *sel_usage, *sel_new_texture, *sel_release;
+} objc;
+
+static int objc_load(void) {
+  if (objc.tried) return objc.ok;
+  objc.tried = 1;
+  void *(*get_class)(const char *) = dlsym(RTLD_DEFAULT, "objc_getClass");
+  void *(*selector)(const char *) = dlsym(RTLD_DEFAULT, "sel_registerName");
+  objc.send = dlsym(RTLD_DEFAULT, "objc_msgSend");
+  // ANGLE has Metal loaded already; this is for a process that reaches here before it does.
+  if (!dlopen("/System/Library/Frameworks/Metal.framework/Metal", RTLD_LAZY) || !get_class || !selector || !objc.send) return 0;
+  objc.descriptor_class = get_class("MTLTextureDescriptor");
+  if (!objc.descriptor_class) return 0;
+  objc.sel_alloc = selector("alloc");
+  objc.sel_init = selector("init");
+  objc.sel_pixel_format = selector("setPixelFormat:");
+  objc.sel_width = selector("setWidth:");
+  objc.sel_height = selector("setHeight:");
+  objc.sel_usage = selector("setUsage:");
+  objc.sel_new_texture = selector("newTextureWithDescriptor:iosurface:plane:");
+  objc.sel_release = selector("release");
+  return objc.ok = 1;
+}
+
+static void objc_release(void *object) { ((void (*)(void *, void *))objc.send)(object, objc.sel_release); }
+
+// A +1 MTLTexture of `device` over an IOSurface (its first plane, BGRA8Unorm), or NULL. The texture shows what the CPU writes
+// into the surface, and keeps the surface alive. alloc/init and new... return owned objects: nothing here is autoreleased, which
+// matters on a thread without an autorelease pool.
+static void *metal_texture(void *device, void *iosurface, int width, int height) {
+  if (!objc_load()) return NULL;
+  void *(*msg)(void *, void *) = (void *(*)(void *, void *))objc.send;
+  void *desc = msg(msg(objc.descriptor_class, objc.sel_alloc), objc.sel_init);
+  if (!desc) return NULL;
+  ((void (*)(void *, void *, unsigned long))objc.send)(desc, objc.sel_pixel_format, 80 /* MTLPixelFormatBGRA8Unorm */);
+  ((void (*)(void *, void *, unsigned long))objc.send)(desc, objc.sel_width, (unsigned long)width);
+  ((void (*)(void *, void *, unsigned long))objc.send)(desc, objc.sel_height, (unsigned long)height);
+  ((void (*)(void *, void *, unsigned long))objc.send)(desc, objc.sel_usage, 1 /* MTLTextureUsageShaderRead */);
+  // The descriptor's default storage mode: an IOSurface texture is not Managed on Apple silicon.
+  void *texture = ((void *(*)(void *, void *, void *, void *, unsigned long))objc.send)(device, objc.sel_new_texture, desc, iosurface, 0);
+  objc_release(desc);
+  return texture;
+}
+
+// ANGLE's own Metal device for a display (the texture must be of the device the image is made on), found once per display.
+// Under the lock.
+static void *metal_device(EGLDisplay d) {
+  static struct { EGLDisplay display; void *device; } cache[4];
+  size_t free_slot = sizeof cache / sizeof cache[0];
+  for (size_t i = 0; i < sizeof cache / sizeof cache[0]; i++) {
+    if (cache[i].display == d) return cache[i].device;
+    if (!cache[i].display && free_slot > i) free_slot = i;
+  }
+  static void *volatile display_fn, *volatile device_fn;
+  EGLBoolean (*query_display)(EGLDisplay, EGLint, EGLAttrib *) = (EGLBoolean (*)(EGLDisplay, EGLint, EGLAttrib *))cached_real(&display_fn, "eglQueryDisplayAttribEXT");
+  EGLBoolean (*query_device)(void *, EGLint, EGLAttrib *) = (EGLBoolean (*)(void *, EGLint, EGLAttrib *))cached_real(&device_fn, "eglQueryDeviceAttribEXT");
+  EGLAttrib egl_device = 0, metal = 0;
+  if (!query_display || !query_device || !query_display(d, EGL_DEVICE_EXT, &egl_device) || !egl_device ||
+      !query_device((void *)egl_device, EGL_METAL_DEVICE_ANGLE, &metal) || !metal) {
+    return NULL;
+  }
+  if (free_slot < sizeof cache / sizeof cache[0]) {
+    cache[free_slot].display = d;
+    cache[free_slot].device = (void *)metal;
+  }
+  return (void *)metal;
+}
+#endif
+
+// An EGLImage of an AHardwareBuffer.
+static EGLImage native_buffer_image(EGLDisplay d, EGLClientBuffer b) {
+  void *surface = NULL;
+  int32_t width = 0, height = 0, format = 0;
+  // A pointer that is no buffer of ours (an ANativeWindowBuffer of other code) is no image source.
+  if (!b || !import_linked() || apksim_hardware_buffer_describe(b, &surface, &width, &height, &format) < 0 || !surface) {
+    our_error = EGL_BAD_PARAMETER;
+    return NULL;
+  }
+#ifdef __APPLE__
+  static void *volatile create_fn;
+  EGLImage (*create)(EGLDisplay, EGLContext, EGLenum, EGLClientBuffer, const EGLint *) =
+      (EGLImage (*)(EGLDisplay, EGLContext, EGLenum, EGLClientBuffer, const EGLint *))cached_real(&create_fn, "eglCreateImageKHR");
+  if (!create || atomic_load(&state) != LOADED) {
+    no_library();
+    return NULL;
+  }
+  // The buffer's IOSurface as a Metal texture of ANGLE's device, which ANGLE then takes as an image. The attributes (a device's
+  // accepts only EGL_IMAGE_PRESERVED_KHR) are not passed on: ANGLE's image keeps its texture whatever they say.
+  egl_angle_lock();
+  EGLImage image = NULL;
+  void *device = metal_device(d);
+  void *texture = device ? metal_texture(device, surface, width, height) : NULL;
+  if (texture) {
+    image = create(d, EGL_NO_CONTEXT, EGL_METAL_TEXTURE_ANGLE, texture, NULL);
+    // ANGLE's Metal image retains the texture it is given, so ours is let go of now; the image's lifetime is ANGLE's.
+    objc_release(texture);
+  }
+  egl_angle_unlock();
+  if (!device) our_error = EGL_BAD_ACCESS;
+  else if (!texture) our_error = EGL_BAD_ALLOC;
+  return image;
+#else
+  // Mesa takes an image of a dma-buf (EGL_LINUX_DMA_BUF_EXT), which a window's or a buffer's plain memory is not.
+  our_error = EGL_BAD_PARAMETER;
+  return NULL;
+#endif
+}
+
+// eglCreateImage and eglCreateImageKHR: EGL_NATIVE_BUFFER_ANDROID is ours, every other target the library's.
+static EGLImage w_eglCreateImageKHR(EGLDisplay d, EGLContext c, EGLenum t, EGLClientBuffer b, const EGLint *a) {
+  begin_call();
+  if (t == EGL_NATIVE_BUFFER_ANDROID) return native_buffer_image(d, b);
+  static void *volatile fn;
+  EGLImage (*f)(EGLDisplay, EGLContext, EGLenum, EGLClientBuffer, const EGLint *) =
+      (EGLImage (*)(EGLDisplay, EGLContext, EGLenum, EGLClientBuffer, const EGLint *))cached_real(&fn, "eglCreateImageKHR");
+  if (!f) {
+    no_library();
+    return NULL;
+  }
+  egl_angle_lock();
+  EGLImage r = f(d, c, t, b, a);
+  egl_angle_unlock();
+  return r;
+}
+static EGLImage w_eglCreateImage(EGLDisplay d, EGLContext c, EGLenum t, EGLClientBuffer b, const EGLAttrib *a) {
+  begin_call();
+  if (t == EGL_NATIVE_BUFFER_ANDROID) return native_buffer_image(d, b);
+  static void *volatile fn;
+  EGLImage (*f)(EGLDisplay, EGLContext, EGLenum, EGLClientBuffer, const EGLAttrib *) =
+      (EGLImage (*)(EGLDisplay, EGLContext, EGLenum, EGLClientBuffer, const EGLAttrib *))cached_real(&fn, "eglCreateImage");
+  if (!f) {
+    no_library();
+    return NULL;
+  }
+  egl_angle_lock();
+  EGLImage r = f(d, c, t, b, a);
+  egl_angle_unlock();
+  return r;
 }
 
 static EGLBoolean swap_buffers(EGLDisplay d, EGLSurface s) {
@@ -1205,12 +1508,18 @@ static void *extra_proc(const char *n) {
   return NULL;
 }
 
+// Whether a name of ours may be handed out: the loaded library has it too (an extension it lacks must not look supported), or
+// it needs nothing of the library (the AHardwareBuffer to client buffer step).
+static int offered(const char *n) {
+  return egl_angle_real(n) || (atomic_load(&state) == LOADED && !strcmp(n, "eglGetNativeClientBufferANDROID"));
+}
+
 static void *our_proc(const char *n) {
   if (!n || (strncmp(n, "egl", 3) && strncmp(n, "gl", 2))) return NULL;
   void *p = egl_lookup(n);
   if (!p) p = gles_ext_proc(n);
   if (!p) p = extra_proc(n);
-  return p && egl_angle_real(n) ? p : NULL;
+  return p && offered(n) ? p : NULL;
 }
 
 // Java's downcalls (FFM) use the host's calling convention, ELF code AAPCS64: they differ for GLES functions with narrow
@@ -1219,7 +1528,7 @@ static void *our_proc(const char *n) {
 const void *egl_angle_proc(const char *n) {
   if (!n || (strncmp(n, "egl", 3) && strncmp(n, "gl", 2))) return NULL;
   void *p = n[0] == 'e' ? our_proc(n) : gles_host_proc(n);
-  return p && egl_angle_real(n) ? p : NULL;
+  return p && offered(n) ? p : NULL;
 }
 
 static void *w_eglGetProcAddress(const char *n) {
@@ -1264,7 +1573,7 @@ void *egl_lookup(const char *name) {
       E("eglWaitSyncKHR", w_eglWaitSyncKHR),
 #undef E
   };
-  if (name[0] != 'e' && name[0] != 'g') return NULL;  // not an EGL or GL name: skip the table walk
+  if (strncmp(name, "egl", 3) && strncmp(name, "gl", 2)) return NULL;  // not an EGL or GL name: skip the table walk
   for (size_t i = 0; i < sizeof egl_table / sizeof egl_table[0]; i++) {
     if (!strcmp(name, egl_table[i].name)) return egl_table[i].fn;
   }

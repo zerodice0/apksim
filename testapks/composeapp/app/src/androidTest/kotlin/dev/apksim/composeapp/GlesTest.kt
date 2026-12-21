@@ -207,6 +207,10 @@ class GlesTest {
   @Test
   fun externalTexturesCompileAndSample() = assertEquals("ok", LoaderFixture.check("externalOes"))
 
+  /** An AHardwareBuffer the CPU filled red imports as an EGLImage and samples red through a GL_TEXTURE_EXTERNAL_OES texture. */
+  @Test
+  fun hardwareBufferImportsAsAnExternalTexture() = assertEquals("ok", LoaderFixture.check("ahbImport"))
+
   /**
    * The same calls through android.opengl in an ES 3 context: glBlitFramebuffer, glTexSubImage3D and glColorMask take
    * stack arguments or booleans, which Java's downcalls pass by the Mac's convention rather than Android's.
