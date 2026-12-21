@@ -316,6 +316,17 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   (Mac and Linux, issue 801: translates Android errno with `a2d_errno` on macOS, unlike host `strerror` fallthrough,
   and falls back to `Unknown error N`).
   `loaderfixture.c` `properties`, `priority`, `libcNames`.
+- **errno after the code's own assignment (Mac).** `s_errno` (`bionic.c`) gives Android code a per-thread copy of errno and
+  syncs it with the host's when `__errno()` is called, the Android copy winning if the code changed it since the last sync.
+  A shim that failed with only the host's errno set therefore lost to a stale Android copy when the code had assigned
+  errno in between and not read it: BoringSSL does (`ERR_clear_system_error`, `errno = 0` before its calls), so after it
+  a nonblocking `read` that found nothing came back as errno 0 instead of `EAGAIN`, and Dart's secure sockets failed with
+  `SocketException: Read failed (OS Error: Undefined error: 0, errno = 0)` on the first handshake read (plain HTTP, which
+  never runs BoringSSL, was fine). `events_read`, `events_write` and the socket calls that can fail (`connect`, `accept`,
+  `accept4`, `send`, `sendto`, `sendmsg`, `recv`, `recvfrom`, `recvmsg`: `KEEP_ERRNO` in `bionic_net.c`) now set both copies
+  on failure (`bionic_set_errno`), as `readlink` already did. Other pass-through shims still set the host's alone.
+  `loaderfixture.c` `errnoAfterClear` / `NativeLoaderTest.errnoOfAFailedReadSurvivesTheCodesOwnAssignment` (read of an
+  empty nonblocking pipe and `recv` of a socket pair after `errno = 0`: fails with `errno 0` before).
 - `assets.c` (Mac and Linux): libandroid's asset calls, through the app's own Java AssetManager
   (`dev.apksim.NativeAssets`), so native code sees the assets the app's Java code sees: `AAssetManager_fromJava` (one
   pointer per Java AssetManager, held by a weak reference so native code does not keep it alive), `AAssetManager_open` (the asset read whole into memory of

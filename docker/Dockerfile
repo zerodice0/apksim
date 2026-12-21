@@ -179,6 +179,11 @@ RUN cd /opt/apksim/work && ALL="$(ls runtime/lib/android-all-instrumented-*.jar 
     java -XX:+UseSerialGC -Xmx2g -XX:TieredStopAtLevel=1 -cp "$CP" dev.apksim.FrameworkFlattener \
       "$ALL" runtime/android-all-flat.jar apksim.jar runtime/lib && \
     zip -q -d "$ALL" '*.class' && rm -f runtime/android-all-flat.jar.stamp
+# The JDK's root certificates as Android's cacerts folder, which native/devicepaths.c shows at /system/etc/security/cacerts
+# and /apex/com.android.conscrypt/cacerts for an app's own TLS (Dart's dart:io). The JRE of the final stage has this store too.
+COPY gen-cacerts.java /tmp/gen-cacerts.java
+RUN java /tmp/gen-cacerts.java /opt/apksim/work/runtime/cacerts && rm /tmp/gen-cacerts.java && \
+    test "$(ls /opt/apksim/work/runtime/cacerts | wc -l)" -ge 100
 # Both Robolectric libraries (android-all's libandroid_runtime and nativeruntime-dist-compat) must be unpacked for this CPU.
 RUN cd /opt/apksim/work/runtime && test -e libandroid_runtime.so && test -e librobolectric-nativeruntime.so
 

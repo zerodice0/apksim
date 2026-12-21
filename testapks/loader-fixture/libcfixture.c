@@ -6,6 +6,7 @@
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <android/log.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <jni.h>
@@ -22,6 +23,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
 #include <sys/statvfs.h>
@@ -672,6 +674,51 @@ static const char *check_system_fonts(void) {
   return "ok";
 }
 
+// The system's root certificates, as an app's native TLS reads them (Dart's dart:io in a Flutter app, through BoringSSL's
+// hash-directory lookup): Android's folder of HASH.N PEM files, at /system/etc/security/cacerts and, from Android 14,
+// /apex/com.android.conscrypt/cacerts too. The folder lists many certificates, and each file is a PEM certificate.
+static const char *check_certs_in(const char *dir) {
+  DIR *d = opendir(dir);
+  if (!d) FAIL("opendir %s: errno %d", dir, errno);
+  int count = 0;
+  char first[300] = "";
+  for (struct dirent *e; (e = readdir(d));) {
+    size_t n = strlen(e->d_name);
+    if (n < 10 || strcmp(e->d_name + n - 2, ".0") || strspn(e->d_name, "0123456789abcdef") != 8) continue;
+    if (!count++) snprintf(first, sizeof first, "%s/%s", dir, e->d_name);
+  }
+  closedir(d);
+  if (count < 50) FAIL("%s lists %d HASH.0 files, not at least 50", dir, count);
+  FILE *f = fopen(first, "re");
+  if (!f) FAIL("fopen %s: errno %d", first, errno);
+  char line[64] = "";
+  char *got = fgets(line, sizeof line, f);
+  fclose(f);
+  if (!got || strncmp(line, "-----BEGIN CERTIFICATE-----", 27)) FAIL("%s does not start as a PEM certificate", first);
+  return "ok";
+}
+
+// A failing call's errno after the code itself assigned errno: BoringSSL clears it before its calls
+// (ERR_clear_system_error), and what Dart's secure sockets did next, a nonblocking read that finds nothing, must still
+// fail with EAGAIN (a read of errno that gave 0 ended the connection with "Read failed"). errno is read first, so the
+// Android-side copy holds a value that the assignment then changes.
+static const char *check_errno_after_clear(void) {
+  int p[2], s[2];
+  char c;
+  if (pipe2(p, O_NONBLOCK | O_CLOEXEC)) FAIL("pipe2: errno %d", errno);
+  if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, s)) FAIL("socketpair: errno %d", errno);
+  for (int i = 0; i < 2; i++) {
+    const char *what = i ? "recv" : "read";
+    ssize_t got = i ? recv(s[0], &c, 1, 0) : read(p[0], &c, 1);
+    if (got != -1 || errno != EAGAIN) FAIL("%s of nothing: %zd, errno %d, not EAGAIN", what, got, errno);
+    errno = 0;
+    got = i ? recv(s[0], &c, 1, 0) : read(p[0], &c, 1);
+    if (got != -1 || errno != EAGAIN) FAIL("%s of nothing after errno = 0: %zd, errno %d, not EAGAIN", what, got, errno);
+  }
+  close(p[0]); close(p[1]); close(s[0]); close(s[1]);
+  return "ok";
+}
+
 // Whether a probe for a system library apksim has nothing of finds it (a device has these).
 static const char *probe_unimplemented(void) {
   static const char *libs[] = {"libvulkan.so", "libaaudio.so", "libOpenSLES.so", "libneuralnetworks.so", "/system/lib64/libvulkan.so"};
@@ -736,6 +783,9 @@ JNIEXPORT jstring JNICALL Java_dev_apksim_composeapp_LoaderFixture_checkLibc(JNI
                   : !strcmp(name, "dlopen")       ? check_dlopen(dir)
                   : !strcmp(name, "inotify")      ? check_inotify(dir)
                   : !strcmp(name, "systemFonts")  ? check_system_fonts()
+                  : !strcmp(name, "systemCerts")  ? check_certs_in("/system/etc/security/cacerts")
+                  : !strcmp(name, "apexCerts")    ? check_certs_in("/apex/com.android.conscrypt/cacerts")
+                  : !strcmp(name, "errnoAfterClear") ? check_errno_after_clear()
                   : !strcmp(name, "procExe")      ? check_proc_exe()
                   : !strcmp(name, "prctlName")    ? check_prctl_name()
                   : !strcmp(name, "epollDup")     ? check_epoll_dup()

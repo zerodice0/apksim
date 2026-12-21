@@ -1,6 +1,7 @@
 package dev.apksim.composeapp
 
 import android.graphics.SurfaceTexture
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.view.Surface
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -268,6 +269,20 @@ class NativeLoaderTest {
 
   // /system/etc/fonts.xml and the fonts it names, which Flutter's engine reads for its text (it has no other fonts).
   @Test fun systemFontListAndFontsAreThere() = assertEquals("ok", libc("systemFonts"))
+
+  // The root certificates folder, which Dart's TLS reads to trust a server (a Flutter app's dart:io failed with
+  // "Failed to find root cert cache" without it): HASH.0 PEM files, at /system/etc/security/cacerts and, from
+  // Android 14 (and in apksim, whatever the SDK), at /apex/com.android.conscrypt/cacerts.
+  @Test fun systemRootCertificatesAreThere() = assertEquals("ok", libc("systemCerts"))
+
+  @Test fun conscryptApexRootCertificatesAreThere() {
+    assumeTrue(System.getProperty("apksim.runtime") != null || Build.VERSION.SDK_INT >= 34)
+    assertEquals("ok", libc("apexCerts"))
+  }
+
+  // A failing read or recv still reports EAGAIN after the code assigned errno itself (BoringSSL does before its calls):
+  // Dart's secure sockets failed with "Read failed (errno = 0)" without it.
+  @Test fun errnoOfAFailedReadSurvivesTheCodesOwnAssignment() = assertEquals("ok", libc("errnoAfterClear"))
 
   // /proc/self/exe is a link, as Dart's Platform.resolvedExecutable reads it (a Flutter app's VM crashed without it).
   @Test fun procSelfExeIsALink() = assertEquals("ok", libc("procExe"))

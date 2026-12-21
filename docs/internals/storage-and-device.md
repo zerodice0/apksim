@@ -91,6 +91,28 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `/system` is read-only); `realpath` of a font answers its host path. `libcfixture.c` `systemFonts` /
   `NativeLoaderTest.systemFontListAndFontsAreThere` open the first font from `$ANDROID_ROOT/fonts/` (which it requires
   to be `/system`, as on a device), the way Skia does; it fails with `ANDROID_ROOT is unset` without the variable.
+  And the system's root certificates: `/system/etc/security/cacerts` and `/apex/com.android.conscrypt/cacerts` are the
+  runtime's `work/runtime/cacerts` (`nativeSystemCerts`, `DevicePaths.systemCerts`, named beside the fonts), Android's
+  layout of one PEM file per certificate named `HASH.N`, HASH being OpenSSL's `subject_hash_old` of the subject (MD5 of
+  the subject's DER, first four bytes, little-endian, `%08x`) and N counting subjects that share a hash. An app's own TLS
+  reads that folder and trusts nothing else: Dart's `dart:io` looks for `/apex/com.android.conscrypt/cacerts`, then
+  `/system/etc/security/cacerts`, and on a Mac, with neither, every `HttpClient` and `SecureSocket` failed with
+  `TlsException: Failed to find root cert cache (OS Error)` (the fixture's profile build, and a large Flutter app).
+  `scripts/gen-cacerts.java` writes the folder from the JDK's trust store (`$JDK/lib/security/cacerts`, 143 certificates
+  in 576 KB, about 0.4 s): `scripts/build.sh` runs it (a stamp of the store's size and time makes it a no-op when nothing
+  changed; `prepare-runtime.sh` wipes `work/runtime`, and `setup.sh` runs `build.sh` after it), so a launch costs one
+  `isDirectory` and one JNI call and writes nothing, in a release package (`package-release.sh` copies `work/runtime` and
+  checks the folder) or a read-only install as well as a checkout, and a standby needs nothing beyond what the fonts need.
+  Checked: all 143 names equal `openssl x509 -noout -subject_hash_old` of their file; BoringSSL's hash-directory lookup
+  in Flutter's engine finds the roots by those names: the fixture's profile build gets `200` from `https://example.com`
+  through `HttpClient` and connects with `SecureSocket`, and a self-signed server on loopback is refused with
+  `HandshakeException` (so the folder is what decides, not a bypass), against `TlsException` with
+  `APKSIM_DEVICE_PATHS=0`. `libcfixture.c` `systemCerts` / `apexCerts` and `NativeLoaderTest.systemRootCertificatesAreThere`
+  / `conscryptApexRootCertificatesAreThere` list each folder (at least 50 `HASH.0` files) and read the first as PEM; the
+  `/apex` one runs where the device has it (Android 14, and in apksim). The Linux image maps the same paths (the library
+  is shared, and the engine in the image is the same Android `libflutter.so`, which looks at the Android paths, not at
+  `/etc/ssl/certs`): `docker/Dockerfile` runs `gen-cacerts.java` in the build stage with the image's JDK, whose store is
+  the final stage's JRE's too. [INFERENCE] The Linux image was not built or run here.
 - `MediaStoreProvider`: MediaStore, the content provider `media`, over the files of `/sdcard` (in a test run,
   Robolectric's temp folder for it). Robolectric puts its `FakeMediaProvider` there (`robolectric.installFakeMediaProvider`,
   which `SimRunner` now turns off): random file names, a video refused in Downloads, no IS_PENDING, sizes or owners, so

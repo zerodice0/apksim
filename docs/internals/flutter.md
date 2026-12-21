@@ -343,6 +343,15 @@ flowchart LR
   `APKSIM_DEVICE_PATHS=0`), `DeviceIdentityTest.theAbisAreA64BitDevicesOfTheHostsArchitecture`, the profile fixture with the bypass to
   frame 3 as before. Not checked: the Linux image (glibc has inotify and the poll family; the fonts mapping is the same
   library's there), and text on screen (it needs B).
+- **Status, TLS (2026-12-21): works.** Dart's `dart:io` TLS failed with `TlsException: Failed to find root cert cache`
+  (the fixture, a large Flutter app and the corpus's apps): the engine looks for root certificates at
+  `/apex/com.android.conscrypt/cacerts` and `/system/etc/security/cacerts`, which a Mac and the image lack. Both paths now
+  show `work/runtime/cacerts`, the JDK's trust store in Android's `HASH.N` layout (storage-and-device.md, next to the
+  fonts), and a second fault behind it is fixed: BoringSSL's `errno = 0` made a nonblocking read's `EAGAIN` read as 0
+  (native.md "errno after the code's own assignment"). The profile fixture with a local `main.dart` that fetches
+  `https://example.com` got `200` over `HttpClient`, connected with `SecureSocket`, refused a self-signed loopback server
+  with `HandshakeException`, in 5 of 5 runs after the second fix (before: `TlsException`, then `Read failed`).
+  Not checked: the large app's own network stack (Cronet's Java-side certificate checks are separate), the Linux image.
 - **Status, debug JIT (2026-12-21): the VM starts and runs.** `native/bionic_jit.c` (native.md): option (1), MAP_JIT
   with `pthread_jit_write_protect_np` switched on faults, was tried in a standalone program and left (a switch back to
   execute made inside the handler did not last past it, and a thread HotSpot also runs would have its own switching

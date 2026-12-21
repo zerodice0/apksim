@@ -28,6 +28,8 @@ public final class DevicePaths {
 
   private static native boolean nativeSystemFonts(String folder);
 
+  private static native boolean nativeSystemCerts(String folder);
+
   /**
    * /system/fonts and /system/etc/fonts.xml, for every file call of this process, are [fonts] (the runtime's fonts
    * folder) and the fonts.xml in it, which names its files, as a device's does. An app's native text engine reads
@@ -43,6 +45,25 @@ public final class DevicePaths {
       if (nativePreloaded()) nativeSystemFonts(fonts.toAbsolutePath().toString());
     } catch (Throwable e) {
       // no library: native code finds no system fonts, as before
+    }
+  }
+
+  /**
+   * /system/etc/security/cacerts and /apex/com.android.conscrypt/cacerts, for every file call of this process, are
+   * [certs] (the runtime's root certificates folder, Android's layout: scripts/gen-cacerts.java). An app's native TLS
+   * reads them (Dart's dart:io in a Flutter app, through BoringSSL's hash-directory lookup) and trusts nothing else.
+   * Nothing without the library in front of libc, with the folder missing, or with {@code -Dapksim.devicePaths=false}
+   * or {@code APKSIM_DEVICE_PATHS=0}.
+   */
+  static synchronized void systemCerts(Path certs) {
+    if ("false".equals(System.getProperty("apksim.devicePaths")) || "0".equals(System.getenv("APKSIM_DEVICE_PATHS"))) {
+      return;
+    }
+    try {
+      System.load(HostOs.runtimeLib("libdevicepaths").toString());
+      if (nativePreloaded() && Files.isDirectory(certs)) nativeSystemCerts(certs.toAbsolutePath().toString());
+    } catch (Throwable e) {
+      // no library or folder: native TLS finds no root certificates, as before
     }
   }
 

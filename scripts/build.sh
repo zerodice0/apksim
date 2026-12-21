@@ -34,6 +34,9 @@ if [[ -n "$ALL_JAR" && "${APKSIM_SKIP_FLATTEN:-0}" != 1 ]]; then
       || { echo "build.sh: res/$f.mime.types missing from android-all-flat.jar" >&2; exit 1; }
   done
 fi
+# The root certificates an app's native TLS reads at Android's paths (devicepaths.c): the JDK's trust store as an Android
+# cacerts folder, rebuilt only when the store changes. Not at a launch: this is where the cost goes.
+"$JDK/bin/java" -XX:+UseSerialGC -XX:TieredStopAtLevel=1 "$ROOT/scripts/gen-cacerts.java" "$ROOT/work/runtime/cacerts" "$JDK/lib/security/cacerts" >/dev/null
 # The launcher runs the JDK it was built with (it reads this with a builtin: no fork per launch).
 # A JDK inside this folder (setup's work/jdk-24) is recorded relative to it, so moving the folder keeps it.
 if [[ "$(uname -s)" == Darwin ]]; then printf '%s\n' "${JDK#"$ROOT/"}" > "$ROOT/work/jdk.path"; fi

@@ -63,6 +63,11 @@ static size_t fonts_len;
 static char fonts_real[PATH_MAX]; // unused: realpath of a font answers its host path
 static size_t fonts_real_len;
 static volatile int fonts_on;
+static char certs[PATH_MAX];      // the runtime's root certificates folder, which Android's two cacerts paths name
+static size_t certs_len;
+static char certs_real[PATH_MAX]; // unused, as fonts_real
+static size_t certs_real_len;
+static volatile int certs_on;
 
 /** Whether [p] is [root] or below it. */
 static int under(const char *p, const char *root) {
@@ -119,20 +124,31 @@ static int join(char *buf, const char *base, size_t base_len, const char *rest) 
  * that climbed out of /storage is that host path, as on a device.
  */
 /**
- * A system font's path ([p] under /system) on the host, in [buf], or [p] unchanged: /system/fonts is the runtime's fonts
- * folder and /system/etc/fonts.xml the fonts.xml in it, which names those files, as on a device. Read by an app's native
- * text engine (Flutter's, Skia's font manager), which has no other fonts.
+ * A system file's path ([p] under /system or /apex) on the host, in [buf], or [p] unchanged, as on a device: /system/fonts
+ * is the runtime's fonts folder and /system/etc/fonts.xml the fonts.xml in it, which names those files (read by an
+ * app's native text engine, Flutter's Skia font manager, which has no other fonts); /system/etc/security/cacerts and
+ * /apex/com.android.conscrypt/cacerts are the runtime's root certificates folder (read by an app's native TLS, Dart's
+ * dart:io, which trusts nothing else and fails with "Failed to find root cert cache").
  */
 static const char *map_system(const char *p, char *buf) {
   char f[PATH_MAX];
   if (!fold(p, f)) return p;
-  if (under(f, "/system/fonts")) return join(buf, fonts, fonts_len, f + strlen("/system/fonts")) ? buf : p;
-  if (!strcmp(f, "/system/etc/fonts.xml")) return join(buf, fonts, fonts_len, "/fonts.xml") ? buf : p;
+  if (fonts_on) {
+    if (under(f, "/system/fonts")) return join(buf, fonts, fonts_len, f + strlen("/system/fonts")) ? buf : p;
+    if (!strcmp(f, "/system/etc/fonts.xml")) return join(buf, fonts, fonts_len, "/fonts.xml") ? buf : p;
+  }
+  if (certs_on) {
+    if (under(f, "/system/etc/security/cacerts"))
+      return join(buf, certs, certs_len, f + strlen("/system/etc/security/cacerts")) ? buf : p;
+    if (under(f, "/apex/com.android.conscrypt/cacerts"))
+      return join(buf, certs, certs_len, f + strlen("/apex/com.android.conscrypt/cacerts")) ? buf : p;
+  }
   return p;
 }
 
 static const char *map(const char *p, char *buf) {
-  if (fonts_on && p && p[0] == '/' && p[1] == 's' && under(p, "/system")) return map_system(p, buf);
+  if ((fonts_on || certs_on) && p && p[0] == '/' && ((p[1] == 's' && under(p, "/system")) || (p[1] == 'a' && under(p, "/apex"))))
+    return map_system(p, buf);
   if (!active || !device_path(p)) return p;
   char d[PATH_MAX], f[PATH_MAX];
   const char *src = p;
@@ -913,6 +929,23 @@ JNIEXPORT jboolean JNICALL Java_dev_apksim_DevicePaths_nativeSystemFonts(JNIEnv 
   // Skia's Android font manager finds the font folder as $ANDROID_ROOT/fonts/ (a device's zygote sets it, a Mac or Linux
   // process has none): without it the folder is /fonts/, no font opens and every text lays out to zero width.
   if (ok) setenv("ANDROID_ROOT", "/system", 1);
+  (*env)->ReleaseStringUTFChars(env, folder, f);
+  return ok;
+}
+
+/**
+ * Map /system/etc/security/cacerts and /apex/com.android.conscrypt/cacerts to [folder] (absolute, existing: Android's
+ * root certificate folder layout, one HASH.N PEM file per certificate, written by scripts/gen-cacerts.java).
+ */
+JNIEXPORT jboolean JNICALL Java_dev_apksim_DevicePaths_nativeSystemCerts(JNIEnv *env, jclass c, jstring folder) {
+  (void)c;
+  const char *f = (*env)->GetStringUTFChars(env, folder, NULL);
+  if (!f) return JNI_FALSE;
+  certs_on = 0;
+  __sync_synchronize();
+  jboolean ok = set_folder(f, certs, &certs_len, certs_real, &certs_real_len) ? JNI_TRUE : JNI_FALSE;
+  __sync_synchronize();
+  certs_on = ok;
   (*env)->ReleaseStringUTFChars(env, folder, f);
   return ok;
 }
