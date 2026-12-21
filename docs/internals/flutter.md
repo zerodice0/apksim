@@ -229,9 +229,11 @@ flowchart LR
     measured at phone size); the thread that swaps waits for the GPU there, where a device hands the compositor a fence.
     On Linux the copy is a `glReadPixels` into the buffer's memory, flipped (run on the Mac with ANGLE only,
     `-DEGL_ANGLE_MEMORY_BUFFERS`). Until B's `nativewindow.c` is linked in, weak stand-ins in egl_angle.c answer no
-    window. Not done: a device's EGL gives the window its config's format (RGBA_8888, RGBX_8888 or RGB_565); the contract
-    has no setter for the format alone (`apksim_window_set_geometry` with sizes 0 also drops a size the app set), so a
-    window keeps its consumer's format, which matters on Linux only (a SurfaceView's RGB_565 memory buffer fails the swap).
+    window. The surface sets the window's format from its config (`apksim_window_set_format`: RGBA_8888 with alpha,
+    RGBX_8888 without, RGB_565), as a device's EGL does, leaving a size the app set. A multisampled config is resolved
+    into a texture of its own colour format (a blit between formats is an error). `-EBUSY` from dequeue (no buffer free
+    in 100 ms) drops that frame and its presentation time, says so once on stderr, and the swap succeeds. A swap's copy
+    and an `eglDestroyContext` on another thread that drops the copy contexts are serialised per window.
   - *ELF callers' stack arguments.* The GLES wrappers are Apple functions; ELF code calls them per AAPCS64, which gives
     each stack argument an 8-byte slot and need not extend 8- and 16-bit ones, while Java's FFM downcalls use Apple's
     ABI. So 74 functions (`glBlitFramebuffer`'s `mask` and `filter`, `glTexSubImage3D`, `glColorMask`, every
@@ -257,9 +259,16 @@ flowchart LR
     `GL_TEXTURE_EXTERNAL_OES` and its binding query made 2D's, the names added to the extension strings); a unit with a
     2D and an external texture bound at once sees only the last. `GlesTest.externalTexturesCompileAndSample` (failed
     before: not in `GL_EXTENSIONS`) compiles ESSL 1 and 3 external shaders and samples one; Impeller's pipeline now
-    compiles. ANGLE's Metal display cannot make an EGLImage of a GL texture (`EGL_GL_TEXTURE_2D_KHR`); E's
-    `AHardwareBuffer` import (`EGL_NATIVE_BUFFER_ANDROID` to an `EGL_METAL_TEXTURE_ANGLE` image of the buffer's
-    IOSurface) waits for B's `AHardwareBuffer`s and a function that gives a buffer's IOSurface (proposed). GL and EGL
+    compiles. ANGLE's Metal display cannot make an EGLImage of a GL texture (`EGL_GL_TEXTURE_2D_KHR`).
+  - *Hardware buffers as images* (E's texture import). `eglGetNativeClientBufferANDROID` gives the buffer itself, and an
+    `EGL_NATIVE_BUFFER_ANDROID` image is the library's `EGL_METAL_TEXTURE_ANGLE` image of a Metal texture made over the
+    buffer's IOSurface (B's `apksim_hardware_buffer_describe`) on ANGLE's own Metal device (`eglQueryDisplayAttribEXT`,
+    `eglQueryDeviceAttribEXT`); Metal is reached through the Objective-C runtime and loaded at the first such image,
+    so no process maps it otherwise. The display names `EGL_ANDROID_get_native_client_buffer` and
+    `EGL_ANDROID_image_native_buffer` only when this can work (the library has `EGL_ANGLE_metal_texture_client_buffer`
+    and B's function is linked, not the weak stand-in). `GlesTest.hardwareBufferImportsAsAnExternalTexture` fills a
+    buffer red on the CPU and samples it through an external texture; with B merged locally (e8be05cd) it and the rest
+    of `GlesTest` pass (9), the window test now over B's ImageReader. Linux: refused (Mesa would need a dma-buf). GL and EGL
     callbacks the library calls synchronously (`glDebugMessageCallback`, blob cache) run under the lock: one that calls GL
     would deadlock (Impeller's only log). Linux: compiled for syntax with the NDK's clang only; track D runs it.
 
