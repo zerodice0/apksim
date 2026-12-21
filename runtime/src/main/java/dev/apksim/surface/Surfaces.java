@@ -51,6 +51,8 @@ public final class Surfaces {
     /** The picture the view shows (the one of {@code pictures} that is not written to), and whether the entry is over. */
     Bitmap shown;
     boolean retired;
+    /** A frame is being copied into one of the pictures, outside the lock: retire leaves freeing them to that copy. */
+    boolean copying;
     /** Native code has had this entry's size (a later change is for {@link NativeWindows#configure}). */
     boolean registered;
     int width, height, format;
@@ -160,31 +162,50 @@ public final class Surfaces {
   static void textureFrame(int id, ByteBuffer pixels, int width, int height) {
     Entry e = BY_ID.get(id);
     if (e == null || e.texture == null) return;
-    // The ring has a lock of its own: the copy below runs under it, and the main thread's configChanged, which takes the
-    // entry's, never waits for one.
+    // The ring has a lock of its own, held only to pick a picture and to show it: the copy runs outside it, so neither
+    // the main thread's configChanged (the entry's lock) nor retire waits for one.
+    Bitmap b;
     synchronized (e.pictures) {
       if (e.retired) return;
       // The next picture of the ring that the view is not showing: what it shows is never written to.
       if (e.pictures[e.nextPicture] != null && e.pictures[e.nextPicture] == e.shown) e.nextPicture = (e.nextPicture + 1) % e.pictures.length;
-      Bitmap b = e.pictures[e.nextPicture];
+      b = e.pictures[e.nextPicture];
       if (b == null || b.getWidth() != width || b.getHeight() != height) {
         if (b != null) b.recycle();
         b = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
         e.pictures[e.nextPicture] = b;
       }
       e.nextPicture = (e.nextPicture + 1) % e.pictures.length;
-      pixels.rewind();
-      if (dev.apksim.HostOs.MAC) {
-        b.copyPixelsFromBuffer(pixels);  // Skia's order here is the window's: B, G, R, A
-      } else {
-        ByteBuffer swapped = ByteBuffer.allocateDirect(width * height * 4).order(ByteOrder.nativeOrder());
-        for (int i = 0; i + 3 < width * height * 4; i += 4) {
-          swapped.put(i, pixels.get(i + 2)).put(i + 1, pixels.get(i + 1)).put(i + 2, pixels.get(i)).put(i + 3, pixels.get(i + 3));
-        }
-        b.copyPixelsFromBuffer(swapped);
+      e.copying = true;
+    }
+    pixels.rewind();
+    if (dev.apksim.HostOs.MAC) {
+      b.copyPixelsFromBuffer(pixels);  // Skia's order here is the window's: B, G, R, A
+    } else {
+      ByteBuffer swapped = ByteBuffer.allocateDirect(width * height * 4).order(ByteOrder.nativeOrder());
+      for (int i = 0; i + 3 < width * height * 4; i += 4) {
+        swapped.put(i, pixels.get(i + 2)).put(i + 1, pixels.get(i + 1)).put(i + 2, pixels.get(i)).put(i + 3, pixels.get(i + 3));
+      }
+      b.copyPixelsFromBuffer(swapped);
+    }
+    synchronized (e.pictures) {
+      e.copying = false;
+      // Retired while copying: retire left the pictures to this thread, the last to touch them.
+      if (e.retired) {
+        recyclePictures(e);
+        return;
       }
       e.shown = b;
-      VideoSurfaces.publish(e.texture, b);
+    }
+    VideoSurfaces.publish(e.texture, b);
+  }
+
+  /** With the entry's pictures lock held. */
+  private static void recyclePictures(Entry e) {
+    e.shown = null;
+    for (int i = 0; i < e.pictures.length; i++) {
+      if (e.pictures[i] != null) e.pictures[i].recycle();
+      e.pictures[i] = null;
     }
   }
 
@@ -276,14 +297,11 @@ public final class Surfaces {
       BY_SURFACE.values().removeIf(v -> v == e);
     }
     NativeWindows.abandon(e.id);
-    // The pictures are native memory: freed with the view, not when HotSpot gets to them. A frame queued meanwhile is dropped.
+    // The pictures are native memory: freed with the view, not when HotSpot gets to them. A frame queued meanwhile is
+    // dropped; one being copied now frees them itself when its copy is done.
     synchronized (e.pictures) {
       e.retired = true;
-      e.shown = null;
-      for (int i = 0; i < e.pictures.length; i++) {
-        if (e.pictures[i] != null) e.pictures[i].recycle();
-        e.pictures[i] = null;
-      }
+      if (!e.copying) recyclePictures(e);
     }
   }
 
