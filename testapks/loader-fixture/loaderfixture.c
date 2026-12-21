@@ -8,13 +8,15 @@
 // apksim's. The test app's NativeLoaderTest calls them through LoaderFixture. Built by build.sh into the test app's
 // jniLibs.
 #define _GNU_SOURCE
+#include <EGL/egl.h>
 #include <android/asset_manager.h>
 #include <android/asset_manager_jni.h>
 #include <android/looper.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <jni.h>
-#include <GLES2/gl2.h>
+#include <GLES3/gl3.h>
 #include <poll.h>
 #include <sched.h>
 #include <semaphore.h>
@@ -43,6 +45,91 @@ JNIEXPORT jstring JNICALL Java_dev_apksim_composeapp_LoaderFixture_glVersion(JNI
 
 static char err[256];
 #define FAIL(...) do { snprintf(err, sizeof err, __VA_ARGS__); return err; } while (0)
+
+// Native EGL as an engine uses it (Flutter's Impeller): the default display, an ES 3 config for windows, a window
+// surface over the Surface given (an ImageReader's: the test reads the frame back from it), cleared to green with its
+// top quarter blue (GL's rows start at the bottom, a window buffer's at the top), and swapped. Where
+// ANativeWindow_fromSurface gives no window for it, a pbuffer of the same size stands in, read back here. libandroid's
+// window functions are looked up, not imported, so the library has no missing import where they are missing.
+static const char *egl_window(JNIEnv *env, jobject surface, int w, int h, int *windowed) {
+  typedef struct ANativeWindow ANativeWindow;
+  void *android = dlopen("libandroid.so", RTLD_NOW);
+  ANativeWindow *(*from_surface)(JNIEnv *, jobject) = android ? dlsym(android, "ANativeWindow_fromSurface") : NULL;
+  void (*release)(ANativeWindow *) = android ? dlsym(android, "ANativeWindow_release") : NULL;
+  ANativeWindow *window = from_surface && release ? from_surface(env, surface) : NULL;
+  *windowed = window != NULL;
+  EGLDisplay dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+  if (dpy == EGL_NO_DISPLAY) FAIL("eglGetDisplay: no display");
+  EGLint major = 0, minor = 0;
+  if (!eglInitialize(dpy, &major, &minor)) FAIL("eglInitialize: 0x%x", eglGetError());
+  const EGLint attribs[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RED_SIZE, 8,
+                            EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_NONE};
+  EGLConfig config;
+  EGLint count = 0;
+  if (!eglChooseConfig(dpy, attribs, &config, 1, &count) || count < 1) FAIL("eglChooseConfig: %d configs, 0x%x", count, eglGetError());
+  EGLint type = 0;
+  eglGetConfigAttrib(dpy, config, EGL_SURFACE_TYPE, &type);
+  if (!(type & EGL_WINDOW_BIT)) FAIL("the config's surface types 0x%x have no window", type);
+  const EGLint version[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
+  EGLContext context = eglCreateContext(dpy, config, EGL_NO_CONTEXT, version);
+  if (context == EGL_NO_CONTEXT) FAIL("eglCreateContext: 0x%x", eglGetError());
+  const EGLint size[] = {EGL_WIDTH, w, EGL_HEIGHT, h, EGL_NONE};
+  EGLSurface s = window ? eglCreateWindowSurface(dpy, config, window, NULL) : eglCreatePbufferSurface(dpy, config, size);
+  const char *r = NULL;
+  if (s == EGL_NO_SURFACE) {
+    snprintf(err, sizeof err, "%s: 0x%x", window ? "eglCreateWindowSurface" : "eglCreatePbufferSurface", eglGetError());
+    r = err;
+  } else if (!eglMakeCurrent(dpy, s, s, context)) {
+    snprintf(err, sizeof err, "eglMakeCurrent: 0x%x", eglGetError());
+    r = err;
+  } else {
+    EGLint sw = 0, sh = 0;
+    eglQuerySurface(dpy, s, EGL_WIDTH, &sw);
+    eglQuerySurface(dpy, s, EGL_HEIGHT, &sh);
+    const char *version_text = (const char *)glGetString(GL_VERSION);
+    glClearColor(0, 1, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(0, h - h / 4, w, h / 4);
+    glClearColor(0, 0, 1, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glDisable(GL_SCISSOR_TEST);
+    unsigned char px[4] = {0}, top[4] = {0};
+    if (!window) {
+      glReadPixels(w / 2, h / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+      glReadPixels(w / 2, h - 1, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, top);
+    }
+    if (sw != w || sh != h) {
+      snprintf(err, sizeof err, "the surface is %dx%d, not %dx%d", sw, sh, w, h);
+      r = err;
+    } else if (!version_text || strncmp(version_text, "OpenGL ES 3", 11)) {
+      snprintf(err, sizeof err, "GL_VERSION %s", version_text ? version_text : "NULL");
+      r = err;
+    } else if (!eglSwapBuffers(dpy, s)) {
+      snprintf(err, sizeof err, "eglSwapBuffers: 0x%x", eglGetError());
+      r = err;
+    } else if (!window && !(px[0] == 0 && px[1] == 255 && px[2] == 0 && px[3] == 255)) {
+      snprintf(err, sizeof err, "read back %d,%d,%d,%d, not green", px[0], px[1], px[2], px[3]);
+      r = err;
+    } else if (!window && !(top[0] == 0 && top[1] == 0 && top[2] == 255 && top[3] == 255)) {
+      snprintf(err, sizeof err, "read back %d,%d,%d,%d at the top, not blue", top[0], top[1], top[2], top[3]);
+      r = err;
+    }
+    eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+  }
+  if (s != EGL_NO_SURFACE) eglDestroySurface(dpy, s);
+  eglDestroyContext(dpy, context);
+  if (window) release(window);
+  return r ? r : "ok";
+}
+
+JNIEXPORT jstring JNICALL Java_dev_apksim_composeapp_LoaderFixture_eglWindow(JNIEnv *env, jobject self, jobject surface, jint w, jint h) {
+  int windowed = 0;
+  const char *r = egl_window(env, surface, w, h, &windowed);
+  char out[300];
+  snprintf(out, sizeof out, "%s%s", r, strcmp(r, "ok") ? "" : windowed ? " window" : " pbuffer");
+  return (*env)->NewStringUTF(env, out);
+}
 
 // Workers that meet at a barrier wait at this gate first: start_threads opens it once every one of them exists, or
 // closes it if one could not be created, so the others return instead of waiting for a party that never comes.

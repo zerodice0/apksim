@@ -89,8 +89,8 @@ JSON includes `findings` with `status`, `check` and `message`, the exact framewo
 `sharedCodeData16k` separately. The loader can accept a 4 KB library when only read-only data will share
 a code page. These checks concern ELF segments. They do not check the APK's ZIP alignment.
 `missingDependencies` lists required libraries (`DT_NEEDED`) absent from both the host ABI's APK directory
-and the loader's system library list. `missingImports` lists unresolved strong imports, including native EGL,
-GLES and OpenSL ES calls. An unreadable library has an `error` instead.
+and the loader's system library list. `missingImports` lists unresolved strong imports, such as OpenSL ES and
+`ANativeWindow_*` calls. An unreadable library has an `error` instead.
 
 The scanner reads manifest declarations and DEX references, including unused dependencies. It can miss
 renamed classes, reflection, dynamically loaded code and imports resolved at run time. It assumes the APK's

@@ -1275,30 +1275,21 @@ static Module *load_in(uint64_t space, const char *path, char *err, size_t errle
   for (const uint64_t *e = d; e[0] != DT_NULL; e += 2) {
     if (e[0] != DT_NEEDED) continue;
     const char *dep = m->strtab + e[1];
-    // Impeller proceeds with an invalid config after the EGL stubs fail, then crashes in libflutter (#845).
-    // Refuse only the engine that needs native EGL. Merely packaging Flutter or using Java EGL is harmless.
-    if (!strcmp(base_name, "libflutter.so") && !strcmp(dep, "libEGL.so")) {
-      snprintf(err, errlen, APK_ENTRY " needs native EGL (eglGetDisplay, eglInitialize) for Flutter rendering, "
-               "which apksim does not support. --gles on provides Java offscreen rendering only", base_name);
-      // ReLinker catches UnsatisfiedLinkError and can replace it with a misleading missing-library message.
-      fprintf(stderr, "[apksim] %s\n", err);
-    } else {
-      char dep_path[1200];
-      int system = elf_system_lib(dep);
-      if (space && system != ELF_SYSTEM) {
-        // A loader's library needs its neighbours first, whatever the app has of that name.
-        if (loaded_in(space, dep)) continue;
-        snprintf(dep_path, sizeof dep_path, "%s/%s", m->dir, dep);
-        if (!access(dep_path, F_OK)) {
-          if (load_in(space, dep_path, err, errlen)) continue;
-          goto dep_failed;
-        }
+    char dep_path[1200];
+    int system = elf_system_lib(dep);
+    if (space && system != ELF_SYSTEM) {
+      // A loader's library needs its neighbours first, whatever the app has of that name.
+      if (loaded_in(space, dep)) continue;
+      snprintf(dep_path, sizeof dep_path, "%s/%s", m->dir, dep);
+      if (!access(dep_path, F_OK)) {
+        if (load_in(space, dep_path, err, errlen)) continue;
+        goto dep_failed;
       }
-      snprintf(dep_path, sizeof dep_path, "%s/%s", search_dir, dep);
-      // The APK's own copy of one nothing here implements goes ahead of stubs, as it does on a device.
-      if (system == ELF_SYSTEM || elf_loaded(dep) || (system && access(dep_path, F_OK))) continue;
-      if (elf_load(dep_path, err, errlen)) continue;
     }
+    snprintf(dep_path, sizeof dep_path, "%s/%s", search_dir, dep);
+    // The APK's own copy of one nothing here implements goes ahead of stubs, as it does on a device.
+    if (system == ELF_SYSTEM || elf_loaded(dep) || (system && access(dep_path, F_OK))) continue;
+    if (elf_load(dep_path, err, errlen)) continue;
   dep_failed:
     // A required dependency failed. Leave err intact for the caller.
     munmap(file, st.st_size);
