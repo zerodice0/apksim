@@ -126,25 +126,35 @@ current on by the thread's address and is never told that a thread ended, so a n
 have the context and its `eglCreatePbufferSurface` wrote through freed memory (`rx::PbufferSurfaceCGL::initialize` in
 the crash report). ExoPlayer's placeholder surface has a thread per player, and a suite of players died at a random
 one; `GlesTest` makes pbuffers on 180 threads in turn.
+Since the Flutter work (flutter.md, track A) the library is loaded, and every call made, by the native loader
+(`native/egl_angle.c`, `native/gles_procs.c`): `Gl.Native.open` loads it with the search above (the first caller's
+choice stays, whether Java or an app's native EGL), `Gl.Native.proc` gives the same functions an app's native code
+imports, so both share one library, one display and the lock below. Native `eglGetDisplay(EGL_DEFAULT_DISPLAY)` is the
+same Metal display; the library's own `eglGetDisplay` is never called on a Mac (before `eglInitialize` it gives the
+platform display desktop OpenGL's attributes). On that Metal display a pbuffer's `eglQuerySurface` size and a context's
+first viewport are 0x0 although the pbuffer has its storage: egl_angle.c answers the sizes it made the pbuffers with and
+sets the first viewport and scissor box (flutter.md).
 ANGLE's Metal display has a race of its own: its sampler states (`rx::mtl::StateCache::getSamplerState`) are in an unlocked
 map that all its contexts share, and a context's first `glClear` puts one there. Two threads doing so at once freed
 the empty map's static table ("pointer being freed was not allocated", signal 6) or wrote past the new one (SIGSEGV): `GlesTest` died so
-once in 116 runs of the suite, less than half a second after its process first used GL. So on a Mac `Gl.call` makes one call at a time (a lock), but waits
-without it: `glFinish` and `glClientWaitSync` flush under the lock and then wait outside it (the flush can use those maps
+once in 116 runs of the suite, less than half a second after its process first used GL. So on a Mac every call into the library is made one at a time (a lock in
+egl_angle.c, around each function `Gl.call` and an app's native code reach; until track A it was `Gl.call`'s own), but waits
+without it: `glFinish`, `glClientWaitSync` and `eglClientWaitSync` flush under the lock and then wait outside it (the flush can use those maps
 too). Measured 2026-12-20 with three threads that clear at once on a new display, through `Gl`, 60 rounds a process, old and new interleaved:
 22 of 500 processes died before, 0 of 500 after. In C, with GuardMalloc (`DYLD_INSERT_LIBRARIES=/usr/lib/libgmalloc.dylib`), one round a process: 38 of 100 without a
-lock around `glClear`, 0 of 100 with it. `scripts/check-gles-race.sh` (by hand, on a Mac) runs the first of these. Outside the lock: native
-`glGetString` (below), which only reads strings ANGLE made with the context. Not done: `eglWaitClient` and `eglWaitGL` keep the lock, for as long as ANGLE waits in them (not measured); `glReadPixels` holds the lock while it waits for the GPU, so other GL threads wait too,
+lock around `glClear`, 0 of 100 with it. `scripts/check-gles-race.sh` (by hand, on a Mac) runs the first of these (0 of 150 with the lock in
+egl_angle.c, 2026-12-21). Not done: `eglWaitClient` and `eglWaitGL` keep the lock, for as long as ANGLE waits in them (not measured); `glReadPixels` holds the lock while it waits for the GPU, so other GL threads wait too,
 and so does a `glFlush` (also the one before `glFinish`) after a `glWaitSync` on a fence whose context has not flushed it: ANGLE gives up on that after 5 s,
 with or without the lock, but with it an unrelated context's `glClear` waits those 5 s too (without it, it returned at once). On Linux Mesa is called without a lock.
 macOS stops writing a program's crash reports when there are many of them (that run's abort left none): what it found is then only in the unified log
 (`/usr/bin/log show --predicate 'process == "ReportCrash"'`: "ASI found", "Log limit exceeded").
 Without a library the shadows fall back to Robolectric's stand-ins.
-Native `glGetString` (issue 811): `ShadowSimEGL14` sets the thread's function pointer in `jnigraphics.c` on a
-successful make-current and clears it on unbind or release. ANGLE or Mesa owns the returned strings. With the
-stand-in, only GL_VERSION is known (the requested ES version, labelled as a stub). macOS's desktop GL entry
-points assume a CGL context and crashed on this call: `bionic_lookup` keeps other unimplemented gl* calls out
-of desktop GL too. `GlesTest` compares the Java and native version strings on a pbuffer and checks unbinding.
+Native `glGetString` (issue 811) is the library's (gles_procs.c), which answers for the thread's current context
+whoever made it current. With Robolectric's stand-in EGL there is none: `ShadowSimEGL14` binds the requested ES
+version on a make-current (`Gl.current`, `jnigraphics.c` `gl_stub_string`), and only GL_VERSION is known, labelled as
+a stub. macOS's desktop GL entry points assume a CGL context and crashed on this call: `bionic_lookup` keeps the
+gl* names the shim lacks (GLES 1's) out of desktop GL. `GlesTest` compares the Java and native version strings on a
+pbuffer and checks unbinding.
 The legacy `javax.microedition.khronos.egl.EGL10` (`EGLContext.getEGL()`) works too (issue 574): apksim.jar carries its
 own `com.google.android.gles_jni.EGLImpl` and `EGLContextImpl` ahead of the framework's (that jar's EGLImpl is not
 instrumented, so its natives cannot be shadowed, and its class initializer, like GLImpl's, called one nothing

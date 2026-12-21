@@ -97,9 +97,11 @@ def checks(path):
     fallthrough = C.c_int.in_dll(lib, "native_fallthrough")
     fallthrough.value = 1
     check("-Dapksim.nativeFallthrough binds them", lib.bionic_lookup(refused[0]) and lib.bionic_lookup(refused[2]) and True, True)
-    # Not the desktop's OpenGL, whose glGetString crashes without a CGL context (issue 811).
+    # Not the desktop's OpenGL, whose glGetString crashes without a CGL context (issue 811): the GLES 2 and 3 names are the
+    # shim's own (gles_procs.c), and GLES 1's, which the desktop has too, are nobody's.
     C.CDLL("/System/Library/Frameworks/OpenGL.framework/OpenGL") if sys.platform == "darwin" else None
-    check("but no desktop OpenGL", [lib.bionic_lookup(n) for n in (b"glGetError", b"glGenTextures")], [None] * 2)
+    check("GLES 2's glGetError is the shim's", [lib.bionic_lookup(n) is not None for n in (b"glGetError", b"glGenTextures")], [True] * 2)
+    check("but no desktop OpenGL", [lib.bionic_lookup(n) for n in (b"glAlphaFunc", b"glLoadIdentity")], [None] * 2)
     fallthrough.value = 0
 
     # tgkill: a bad signal, none, one the app handles (dropped), and abort's, which ends the process on Linux.

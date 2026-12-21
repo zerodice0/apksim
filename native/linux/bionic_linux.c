@@ -29,6 +29,7 @@
 #include <unistd.h>
 #include <wchar.h>
 
+#include "../egl_angle.h"
 #include "../elfloader.h"
 #include "../native_census.h"
 
@@ -361,7 +362,6 @@ static void s_syslog(int priority, const char *f, ...) {
   s_vsyslog(priority, f, v);
   va_end(v);
 }
-static void *s_null(void) { return NULL; }
 // An app's descriptors are never a terminal on a device; here 0 to 2 can be. glibc's termios is 60 bytes, bionic's 36.
 static int s_no_terminal(int fd) {
   if (fcntl(fd, F_GETFD) >= 0) errno = ENOTTY;
@@ -664,7 +664,7 @@ static const Entry table[] = {
     E("fwscanf", s_fwscanf),
     // By address, for the same reason: dlsym finds the plain symbol.
     E("sscanf", sscanf), E("vsscanf", vsscanf), E("swscanf", swscanf), E("vswscanf", vswscanf), E("scanf", scanf), E("vscanf", vscanf),
-    E("wscanf", wscanf), E("vwscanf", vwscanf), E("vfwscanf", s_vfwscanf), E("syslog", s_syslog), E("vsyslog", s_vsyslog), E("eglGetCurrentContext", s_null),
+    E("wscanf", wscanf), E("vwscanf", vwscanf), E("vfwscanf", s_vfwscanf), E("syslog", s_syslog), E("vsyslog", s_vsyslog),
     E("__system_property_get", s_system_property_get), E("__system_property_find", s_system_property_find), E("__system_property_read_callback", s_system_property_read_callback),
     E("__system_property_read", s_system_property_read), E("getprogname", s_getprogname), E("pthread_atfork", s_zero),
     E("android_get_device_api_level", s_api_level), E("android_set_abort_message", s_set_abort_message),
@@ -696,6 +696,8 @@ void *bionic_lookup(const char *name) {
   if (wide) return wide;
   void *libc = libc_lookup(name);
   if (libc) return libc;
+  void *egl = egl_lookup(name);
+  if (egl) return egl;
   void *graphics = jnigraphics_lookup(name);
   if (graphics) return graphics;
   void *assets = assets_lookup(name);

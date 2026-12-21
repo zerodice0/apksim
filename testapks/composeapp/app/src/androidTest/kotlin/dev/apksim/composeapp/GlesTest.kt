@@ -11,6 +11,7 @@ import javax.microedition.khronos.egl.EGLContext as EGLContext10
 import java.nio.ByteOrder
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -161,6 +162,39 @@ class GlesTest {
     } finally {
       texture.release()
       egl.eglTerminate(dpy)
+    }
+  }
+
+  /**
+   * Native EGL as an engine's renderer uses it (Flutter's Impeller): libloaderfixture.so makes a window surface over an
+   * ImageReader's surface, clears it to green with the top quarter blue and swaps, and the frame comes out of the reader
+   * so, blue in its first row (a window's buffer starts at the top of the screen). Where ANativeWindow_fromSurface has
+   * no window for the surface, the fixture draws into a pbuffer of the same size and reads it back itself ("ok pbuffer").
+   */
+  @Test
+  fun nativeEglDrawsIntoAWindow() {
+    val reader = android.media.ImageReader.newInstance(64, 48, android.graphics.PixelFormat.RGBA_8888, 2)
+    try {
+      val result = LoaderFixture.eglWindow(reader.surface, 64, 48)
+      assertTrue(result, result == "ok window" || result == "ok pbuffer")
+      if (result == "ok window") {
+        val until = System.nanoTime() + 2_000_000_000L
+        var image = reader.acquireLatestImage()
+        while (image == null && System.nanoTime() < until) {
+          Thread.sleep(10)
+          image = reader.acquireLatestImage()
+        }
+        assertNotNull("no frame reached the ImageReader", image)
+        image!!.use {
+          val plane = it.planes[0]
+          for ((y, color) in listOf(0 to listOf(0, 0, 255, 255), 24 to listOf(0, 255, 0, 255), 47 to listOf(0, 255, 0, 255))) {
+            val at = y * plane.rowStride + 32 * plane.pixelStride
+            assertEquals("row $y", color, (0 until 4).map { k -> plane.buffer.get(at + k).toInt() and 0xff })
+          }
+        }
+      }
+    } finally {
+      reader.close()
     }
   }
 

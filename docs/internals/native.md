@@ -273,10 +273,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   - *Not done*: `glob` with `GLOB_ALTDIRFUNC` on the Mac (the app's `readdir` gives Android's structs: it fails with ENOSYS); `%Lf` of an x86_64 app prints
     the x87's number on Linux; the rest of the long double functions on the Mac (`sqrtl`, `fmodl`, ...) and x86_64 Linux are refused.
 - **Flutter, what is left** (`scripts/so-imports.py` on the four corpus apps, December 2026, less what the loader
-  binds): EGL, GLES and `ANativeWindow_*` (C2). `elf_load` refuses `libflutter.so` with a DT_NEEDED on `libEGL.so`
-  before its constructors run (issue 845). Log why as well as returning a load error: ReLinker catches it and can
-  report a missing ABI instead. Checked on the Mac with the corpus's trudido, default and `--gles on`: the native
-  EGL diagnostic and exit 10. Before, Impeller used a NULL config after the EGL stubs failed (SIGSEGV).
+  binds): `ANativeWindow_*` (flutter.md, track B). EGL and GLES are `egl_angle.c`'s and `gles_procs.c`'s (below), and
+  `elf_load` no longer refuses `libflutter.so` (issue 845: it did while Impeller crashed on the EGL stubs' NULL config).
   Other missing imports include
   `inotify_init1`, `inotify_add_watch`, `inotify_rm_watch` (Dart's `FileSystemEntity.watch`);
   in some apps also `__poll_chk`, `sched_getcpu` and `libvulkan.so`'s
@@ -306,7 +304,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   same name. `RTLD_NOLOAD` (4) loads nothing. Libraries nothing here implements a function of
   (`elf_system_lib`: Vulkan, AAudio, OpenSL ES, OpenMAX AL, NNAPI, media, camera2, AMidi, binder, ICU, sync) are NULL to dlopen, with a line on stderr, since an app that probes for one has another path, and still
   load as a DT_NEEDED, with stubs (the APK's own copy first). Before, every name gave a handle. EGL and GLES keep
-  theirs (`glGetString` and `eglGetCurrentContext` work). `libcfixture.c` `dlopen`,
+  theirs (`egl_angle.c`). `libcfixture.c` `dlopen`,
   `unimplemented`.
 - Structs and numbers that differ on the Mac, reached by name before (`bionic_sys.c`, `bionic_wchar.c`; `libcfixture.c`
   has guard bytes after each struct): `uname` (1280 bytes there, 390 here: Luanti 5.18.1 of the corpus ended with "stack
@@ -372,6 +370,11 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `fromHardwareBuffer` makes a buffer for one it does not know, and each holds a reference until the Java object is closed
   (`ShadowSimHardwareBuffer`) or collected. `NativeWindows` calls (`openWindow`, `post`, ...) bind the class's methods for native code
   themselves, so that Java code asking for a window needs no ELF library loaded.
+- `egl_angle.c` and `gles_procs.c` (Mac and Linux; `egl_lookup`): libEGL and libGLESv2/v3 for ELF code over ANGLE's
+  Metal display (Mesa's on Linux), shared with `dev.apksim.gl`: one library, one display, one lock on the Mac. Window
+  surfaces are pbuffers copied into the window's buffers at each swap. `gles_procs.c` is generated
+  (`scripts/gen-gles-procs.py`, from an NDK's headers: rerun it for a new NDK); its `gles_ext_proc` (the `gl2ext.h`
+  functions) is for `eglGetProcAddress` only and outside the census. rendering.md "GLES", flutter.md track A.
 - `atrace.c` (Mac and Linux): libandroid's `<android/trace.h>` (`ATrace_isEnabled`, `ATrace_beginSection`, `ATrace_endSection`, `ATrace_beginAsyncSection`, `ATrace_endAsyncSection`, `ATrace_setCounter`), through `NativeTrace` into `PerfettoTracer`; `ATrace_isEnabled` is a single atomic load when tracing is off.
 
 ## Libraries that make their own system calls
@@ -437,8 +440,8 @@ also shares the import check with `corpus.py`, and reads the shim's names by fol
 later. Missing functions are partial findings because the loader can substitute stubs until called. The
 512 stub slots are process-wide, one per name (later names share stubs), and the scan cannot predict their use. Weak imports may stay null.
 Strong imports need another library, a shim entry or a `host-same` row of scripts/native-census.tsv: what the loader binds,
-whatever machine the scan runs on. Never load the APK's libraries. Desktop GL exports cannot supply Android GL. The
-`glGetString` exception is jnigraphics_lookup's. The scanner checks PT_LOAD alignment and also mirrors
+whatever machine the scan runs on. Never load the APK's libraries. Desktop GL exports cannot supply Android GL: EGL and
+GLES 2/3 are the shim's own (`egl_lookup`). The scanner checks PT_LOAD alignment and also mirrors
 `code_page_conflict` for a 16 KB host, including the GNU RELRO exception. Only overlapping writable data
 outside RELRO needs the move on Mac. The test app has both cases in loader-fixture. The scan cannot predict whether
 rewriting a particular reference will succeed or whether a missing import will be called.

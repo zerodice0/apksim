@@ -31,6 +31,7 @@
 #include <unistd.h>
 #include <xlocale.h>
 
+#include "egl_angle.h"
 #include "elfloader.h"
 #include "native_census.h"
 
@@ -1688,7 +1689,6 @@ static int s_fd_isset_chk(int fd, const fd_set *s, size_t c) { return FD_ISSET(f
 // Host equivalents with different names, and things macOS has no notion of.
 static void s_sincos(double x, double *sn, double *cs) { *sn = sin(x); *cs = cos(x); }
 static void s_sincosf(float x, float *sn, float *cs) { *sn = sinf(x); *cs = cosf(x); }
-static void *s_egl_current(void) { return NULL; }
 static int s_enosys(void) { set_errno(ENOSYS); return -1; }
 // macOS's ptrace has other request numbers behind the same name, and its 0 (PT_TRACE_ME, Linux's PTRACE_TRACEME, which
 // libraries call to keep debuggers off) would stop this process at every signal.
@@ -1791,7 +1791,7 @@ static int s_dl_iterate_phdr(int (*cb)(APhdrInfo *, size_t, void *), void *data)
 typedef struct { const char *name; void *fn; } Entry;
 #define E(a, b) {a, (void *)b}
 static const Entry table[] = {
-    E("sincos", s_sincos), E("sincosf", s_sincosf), E("eglGetCurrentContext", s_egl_current), E("_ctype_", a_ctype),
+    E("sincos", s_sincos), E("sincosf", s_sincosf), E("_ctype_", a_ctype),
     E("__cmsg_nxthdr", s_cmsg_nxthdr), 
     E("timerfd_create", s_timerfd_create), E("timerfd_settime", s_timerfd_settime), E("memfd_create", s_enosys),
     E("__errno", s_errno), E("__stack_chk_fail", s_stack_chk_fail),
@@ -1888,6 +1888,8 @@ void *bionic_lookup(const char *name) {
   if (wide) return wide;
   void *libc = libc_lookup(name);
   if (libc) return libc;
+  void *egl = egl_lookup(name);
+  if (egl) return egl;
   void *graphics = jnigraphics_lookup(name);
   if (graphics) return graphics;
   void *assets = assets_lookup(name);
@@ -1900,7 +1902,7 @@ void *bionic_lookup(const char *name) {
     if (!strcmp(table[i].name, name)) return table[i].fn;
   }
   // Only what the census says is as Android's. Anything else macOS, the JVM or Robolectric's library has under this
-  // name (sem_init, glGetString, ANativeWindow_fromSurface) is not bound: the import is a missing one.
+  // name (sem_init, glGetString on a desktop GL, ANativeWindow_fromSurface) is not bound: the import is a missing one.
   // From the system's own libraries, whatever else has one by that name (the JVM's and Robolectric's carry copies).
   if (census_host_same(name)) {
     static const char *const files[] = {"/usr/lib/libSystem.B.dylib", "/usr/lib/libz.1.dylib", "/usr/lib/libc++.1.dylib", "/usr/lib/libiconv.2.dylib"};

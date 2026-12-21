@@ -22,7 +22,8 @@
 volatile int native_fallthrough;
 int bionic_host_has(const char *name) {
 #ifdef __APPLE__
-  // Never bound, census or not: the desktop's OpenGL needs a CGL context, and glGetString crashed without (issue 811).
+  // The GLES names the shim lacks (egl_angle.c, gles_procs.c) are never bound to the desktop's OpenGL, census or not: it needs
+  // a CGL context, and glGetString crashed without (issue 811).
   if (!strncmp(name, "gl", 2) && name[2] >= 'A' && name[2] <= 'Z') return 0;
 #endif
   return dlsym(RTLD_DEFAULT, name) != NULL;

@@ -13,6 +13,13 @@ object LoaderFixture {
 
   external fun glVersion(): String?
 
+  /**
+   * Native EGL on a window surface over [surface] ([width] x [height]), cleared to green and swapped: "ok window", or
+   * "ok pbuffer" where ANativeWindow_fromSurface has no window for it and a pbuffer of that size stood in (read back in
+   * native code), or what went wrong.
+   */
+  external fun eglWindow(surface: android.view.Surface, width: Int, height: Int): String
+
   /** One of stackGuard, tls, mutex, cond, threadAttr, barrier, setjmp, zlib, ioctl, rtldNext, assignable, looperThread, looperJava*. */
   external fun check(name: String): String
 
