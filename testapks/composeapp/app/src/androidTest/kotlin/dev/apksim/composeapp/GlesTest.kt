@@ -203,6 +203,10 @@ class GlesTest {
   @Test
   fun nativeGlStackArgumentsArrive() = assertEquals("ok", LoaderFixture.check("glStackArgs"))
 
+  /** An ESSL shader using samplerExternalOES compiles, links and samples a texture bound from an EGLImage, from ELF code. */
+  @Test
+  fun externalTexturesCompileAndSample() = assertEquals("ok", LoaderFixture.check("externalOes"))
+
   /**
    * The same calls through android.opengl in an ES 3 context: glBlitFramebuffer, glTexSubImage3D and glColorMask take
    * stack arguments or booleans, which Java's downcalls pass by the Mac's convention rather than Android's.

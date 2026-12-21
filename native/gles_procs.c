@@ -4,8 +4,10 @@
 // w_NAME has the plain C signature: the host ABI, for Java's downcalls (gles_host_proc) and Linux's ELF code. Where the
 // Apple arm64 convention differs from AAPCS64 (narrow register arguments, stack arguments), e_NAME has the AAPCS64
 // shape and calls w_NAME, and the tables for ELF code answer it: see aapcs_signature in the generator.
+#include <pthread.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "egl_angle.h"
@@ -33,6 +35,200 @@ typedef unsigned char GLubyte;
 typedef unsigned int GLuint;
 typedef uint64_t GLuint64;
 typedef uint64_t GLuint64EXT;
+
+// ---- GL_OES_EGL_image_external emulation (see the generator: the library lacks the extension)
+#define OES_TEXTURE_EXTERNAL 0x8D65u
+#define OES_TEXTURE_BINDING_EXTERNAL 0x8D67u
+#define OES_REQUIRED_TEXTURE_IMAGE_UNITS 0x8D68u
+#define GL_TEXTURE_2D_ENUM 0x0DE1u
+#define GL_TEXTURE_BINDING_2D_ENUM 0x8069u
+#define GL_EXTENSIONS_ENUM 0x1F03u
+#define GL_NUM_EXTENSIONS_ENUM 0x821Du
+#define OES_EXTENSION_COUNT 2
+
+static volatile int oes_state;  // 0: not decided, 1: emulated, 2: the library has the extensions
+
+static int oes_has_token(const char *list, const char *name) {
+  size_t n = strlen(name);
+  for (const char *p = list; (p = strstr(p, name)); p += n) {
+    if ((p == list || p[-1] == ' ') && (p[n] == ' ' || p[n] == 0)) return 1;
+  }
+  return 0;
+}
+
+// Whether the extensions are emulated: decided once, by the first call made while a context is current (before that the
+// library has no extension string to read, and the answer is no without being kept).
+static int oes_emulated(void) {
+  int s = oes_state;
+  if (s) return s == 1;
+  const unsigned char *(*gs)(unsigned) = (const unsigned char *(*)(unsigned))egl_angle_real("glGetString");
+  if (!gs) return 0;
+  egl_angle_lock();
+  const char *ext = (const char *)gs(GL_EXTENSIONS_ENUM);
+  int known = ext != NULL, has = known && oes_has_token(ext, "GL_OES_EGL_image_external");
+  egl_angle_unlock();
+  if (!known) return 0;
+  oes_state = has ? 2 : 1;
+  return !has;
+}
+
+static unsigned oes_target(unsigned t) { return t == OES_TEXTURE_EXTERNAL && oes_emulated() ? GL_TEXTURE_2D_ENUM : t; }
+static unsigned oes_pname(unsigned p) { return p == OES_TEXTURE_BINDING_EXTERNAL && oes_emulated() ? GL_TEXTURE_BINDING_2D_ENUM : p; }
+
+static const char *const oes_names[OES_EXTENSION_COUNT] = {"GL_OES_EGL_image_external", "GL_OES_EGL_image_external_essl3"};
+
+// The extension string with ours appended: one copy per distinct string of the library, kept for the process (the
+// caller holds the pointer without freeing it, as with the library's own).
+struct oes_ext { char *src, *out; struct oes_ext *next; };
+static const unsigned char *oes_extensions(const unsigned char *lib) {
+  static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+  static struct oes_ext *list;
+  const unsigned char *out = lib;
+  pthread_mutex_lock(&mu);
+  struct oes_ext *e = list;
+  while (e && strcmp(e->src, (const char *)lib)) e = e->next;
+  if (!e && (e = malloc(sizeof *e))) {
+    size_t n = strlen((const char *)lib), a = strlen(oes_names[0]), b = strlen(oes_names[1]);
+    e->src = malloc(n + 1);
+    e->out = malloc(n + a + b + 3);
+    if (!e->src || !e->out) {
+      free(e->src);
+      free(e->out);
+      free(e);
+      e = NULL;
+    } else {
+      memcpy(e->src, lib, n + 1);
+      char *o = e->out;
+      memcpy(o, lib, n);
+      o += n;
+      *o++ = ' ';
+      memcpy(o, oes_names[0], a);
+      o += a;
+      *o++ = ' ';
+      memcpy(o, oes_names[1], b + 1);
+      e->next = list;
+      list = e;
+    }
+  }
+  if (e) out = (const unsigned char *)e->out;
+  pthread_mutex_unlock(&mu);
+  return out;
+}
+
+// glGetStringi(GL_EXTENSIONS, i): ours take the two indices after the library's.
+static const unsigned char *oes_extension_at(unsigned i) {
+  void (*gi)(unsigned, int *) = (void (*)(unsigned, int *))egl_angle_real("glGetIntegerv");
+  int n = -1;
+  if (!gi) return NULL;
+  egl_angle_lock();
+  gi(GL_NUM_EXTENSIONS_ENUM, &n);
+  egl_angle_unlock();
+  if (n < 0 || i < (unsigned)n || i >= (unsigned)n + OES_EXTENSION_COUNT) return NULL;
+  return (const unsigned char *)oes_names[i - (unsigned)n];
+}
+
+static int oes_ident(char c) { return c == '_' || (c >= '0' && c <= '9') || ((c | 32) >= 'a' && (c | 32) <= 'z'); }
+static size_t oes_skip_blank(const char *s, size_t i, size_t e) {
+  while (i < e && (s[i] == ' ' || s[i] == '\t')) i++;
+  return i;
+}
+// Whether s[i, e) starts with the word w (not followed by more of an identifier); returns the index after it, or 0.
+static size_t oes_word(const char *s, size_t i, size_t e, const char *w) {
+  size_t n = strlen(w);
+  if (e - i < n || memcmp(s + i, w, n) || (i + n < e && oes_ident(s[i + n]))) return 0;
+  return i + n;
+}
+
+// The shader source s[0, n) without the "#extension GL_OES_EGL_image_external[_essl3] : behavior" lines (each becomes an
+// empty line, so the line numbers of the library's error log stay) and with samplerExternalOES as sampler2D. NULL when
+// nothing changes; else a malloc'd, NUL-terminated copy, whose length is *outn (it never grows).
+static char *oes_rewrite(const char *s, size_t n, size_t *outn) {
+  char *out = malloc(n + 1);
+  size_t o = 0;
+  int changed = 0;
+  if (!out) return NULL;
+  for (size_t i = 0; i < n;) {
+    size_t e = i;
+    while (e < n && s[e] != '\n') e++;
+    size_t k = oes_skip_blank(s, i, e), drop = 0;
+    if (k < e && s[k] == '#' && (k = oes_word(s, oes_skip_blank(s, k + 1, e), e, "extension"))) {
+      k = oes_skip_blank(s, k, e);
+      size_t w = oes_word(s, k, e, "GL_OES_EGL_image_external");
+      if (!w) w = oes_word(s, k, e, "GL_OES_EGL_image_external_essl3");
+      drop = w;
+    }
+    if (drop) {
+      changed = 1;  // the line's text goes, its newline stays
+    } else {
+      for (size_t j = i; j < e;) {
+        size_t w = (j == i || !oes_ident(s[j - 1])) ? oes_word(s, j, e, "samplerExternalOES") : 0;
+        if (w) {
+          memcpy(out + o, "sampler2D", 9);
+          o += 9;
+          j = w;
+          changed = 1;
+        } else {
+          out[o++] = s[j++];
+        }
+      }
+    }
+    if (e < n) out[o++] = '\n';
+    i = e + 1;
+  }
+  if (!changed) {
+    free(out);
+    return NULL;
+  }
+  out[o] = 0;
+  *outn = o;
+  return out;
+}
+
+static void oes_free_sources(int count, const char *const *src, char **strs, int *lens) {
+  for (int i = 0; i < count; i++) {
+    if (strs[i] != src[i]) free(strs[i]);  // the unchanged ones are the caller's own
+  }
+  free(strs);
+  free(lens);
+}
+
+// glShaderSource's strings with the extension rewritten: 1 and the array of strings and the array of lengths for the
+// library in *strs and *lens (the changed strings are copies, the others the caller's own), or 0 when no string changes.
+// A negative or absent length means NUL-terminated.
+static int oes_rewrite_sources(int count, const char *const *src, const int *len, char ***strs, int **lens) {
+  char **copies = calloc((size_t)count, sizeof *copies);
+  int *newlens = calloc((size_t)count, sizeof *newlens);
+  int any = 0;
+  if (!copies || !newlens) {
+    free(copies);
+    free(newlens);
+    return 0;
+  }
+  for (int i = 0; i < count; i++) {
+    size_t n = !src[i] ? 0 : (len && len[i] >= 0) ? (size_t)len[i] : strlen(src[i]), m = 0;
+    char *c = src[i] ? oes_rewrite(src[i], n, &m) : NULL;
+    if (c) {
+      copies[i] = c;
+      newlens[i] = (int)m;
+      any = 1;
+    } else {
+      newlens[i] = (int)n;
+    }
+  }
+  if (!any) {
+    free(copies);
+    free(newlens);
+    return 0;
+  }
+  // The library takes one array of strings: the unchanged ones point at the caller's.
+  char **all = copies;
+  for (int i = 0; i < count; i++) {
+    if (!all[i]) all[i] = (char *)src[i];
+  }
+  *strs = all;
+  *lens = newlens;
+  return 1;
+}
 
 static GLboolean w_glAcquireKeyedMutexWin32EXT(GLuint a0, GLuint64 a1, GLuint a2) {
   static void *volatile fn;
@@ -296,6 +492,7 @@ static void w_glBindTexture(GLenum a0, GLuint a1) {
   void (*f)(GLenum, GLuint) = (void (*)(GLenum, GLuint))fn;
   if (!f) fn = (void *)(f = (void (*)(GLenum, GLuint))egl_angle_real("glBindTexture"));
   if (!f) return;
+  a0 = oes_target(a0);
   egl_angle_lock();
   f(a0, a1);
   egl_angle_unlock();
@@ -2119,6 +2316,7 @@ static void w_glEGLImageTargetTexStorageEXT(GLenum a0, GLeglImageOES a1, const G
   void (*f)(GLenum, GLeglImageOES, const GLint *) = (void (*)(GLenum, GLeglImageOES, const GLint *))fn;
   if (!f) fn = (void *)(f = (void (*)(GLenum, GLeglImageOES, const GLint *))egl_angle_real("glEGLImageTargetTexStorageEXT"));
   if (!f) return;
+  a0 = oes_target(a0);
   egl_angle_lock();
   f(a0, a1, a2);
   egl_angle_unlock();
@@ -2129,6 +2327,7 @@ static void w_glEGLImageTargetTexture2DOES(GLenum a0, GLeglImageOES a1) {
   void (*f)(GLenum, GLeglImageOES) = (void (*)(GLenum, GLeglImageOES))fn;
   if (!f) fn = (void *)(f = (void (*)(GLenum, GLeglImageOES))egl_angle_real("glEGLImageTargetTexture2DOES"));
   if (!f) return;
+  a0 = oes_target(a0);
   egl_angle_lock();
   f(a0, a1);
   egl_angle_unlock();
@@ -2962,6 +3161,7 @@ static void w_glGetBooleanv(GLenum a0, GLboolean * a1) {
   void (*f)(GLenum, GLboolean *) = (void (*)(GLenum, GLboolean *))fn;
   if (!f) fn = (void *)(f = (void (*)(GLenum, GLboolean *))egl_angle_real("glGetBooleanv"));
   if (!f) return;
+  a0 = oes_pname(a0);
   egl_angle_lock();
   f(a0, a1);
   egl_angle_unlock();
@@ -3115,6 +3315,7 @@ static void w_glGetFloatv(GLenum a0, GLfloat * a1) {
   void (*f)(GLenum, GLfloat *) = (void (*)(GLenum, GLfloat *))fn;
   if (!f) fn = (void *)(f = (void (*)(GLenum, GLfloat *))egl_angle_real("glGetFloatv"));
   if (!f) return;
+  a0 = oes_pname(a0);
   egl_angle_lock();
   f(a0, a1);
   egl_angle_unlock();
@@ -3238,6 +3439,7 @@ static void w_glGetInteger64v(GLenum a0, GLint64 * a1) {
   void (*f)(GLenum, GLint64 *) = (void (*)(GLenum, GLint64 *))fn;
   if (!f) fn = (void *)(f = (void (*)(GLenum, GLint64 *))egl_angle_real("glGetInteger64v"));
   if (!f) return;
+  a0 = oes_pname(a0);
   egl_angle_lock();
   f(a0, a1);
   egl_angle_unlock();
@@ -3278,6 +3480,22 @@ static void w_glGetIntegerv(GLenum a0, GLint * a1) {
   void (*f)(GLenum, GLint *) = (void (*)(GLenum, GLint *))fn;
   if (!f) fn = (void *)(f = (void (*)(GLenum, GLint *))egl_angle_real("glGetIntegerv"));
   if (!f) return;
+  if (a1 && (a0 == OES_REQUIRED_TEXTURE_IMAGE_UNITS || a0 == GL_NUM_EXTENSIONS_ENUM) && oes_emulated()) {
+    if (a0 == OES_REQUIRED_TEXTURE_IMAGE_UNITS) {
+      *a1 = 1;  // a 2D texture's sampler reads one unit
+      return;
+    }
+    // The library leaves the answer alone when it has none (an ES 2 context): put that back.
+    int old = *a1;
+    *a1 = INT32_MIN;
+    egl_angle_lock();
+    f(a0, a1);
+    egl_angle_unlock();
+    if (*a1 == INT32_MIN) *a1 = old;
+    else *a1 += OES_EXTENSION_COUNT;
+    return;
+  }
+  a0 = oes_pname(a0);
   egl_angle_lock();
   f(a0, a1);
   egl_angle_unlock();
@@ -3964,6 +4182,7 @@ static const GLubyte * w_glGetString(GLenum a0) {
   const unsigned char *s = NULL;
   // Not under the lock: it reads strings the library made with the context.
   if (f) s = f(a0);
+  if (s && a0 == GL_EXTENSIONS_ENUM && oes_emulated()) s = oes_extensions(s);
   return s ? s : gl_stub_string(a0);
 }
 
@@ -3971,9 +4190,13 @@ static const GLubyte * w_glGetStringi(GLenum a0, GLuint a1) {
   static void *volatile fn;
   const GLubyte * (*f)(GLenum, GLuint) = (const GLubyte * (*)(GLenum, GLuint))fn;
   if (!f) fn = (void *)(f = (const GLubyte * (*)(GLenum, GLuint))egl_angle_real("glGetStringi"));
-  if (!f) return (const GLubyte *)0;
+  if (!f) return NULL;
+  if (a0 == GL_EXTENSIONS_ENUM && oes_emulated()) {
+    const unsigned char *e = oes_extension_at(a1);
+    if (e) return e;
+  }
   egl_angle_lock();
-  const GLubyte * r = f(a0, a1);
+  const unsigned char *r = f(a0, a1);
   egl_angle_unlock();
   return r;
 }
@@ -4083,6 +4306,7 @@ static void w_glGetTexParameterfv(GLenum a0, GLenum a1, GLfloat * a2) {
   void (*f)(GLenum, GLenum, GLfloat *) = (void (*)(GLenum, GLenum, GLfloat *))fn;
   if (!f) fn = (void *)(f = (void (*)(GLenum, GLenum, GLfloat *))egl_angle_real("glGetTexParameterfv"));
   if (!f) return;
+  a0 = oes_target(a0);
   egl_angle_lock();
   f(a0, a1, a2);
   egl_angle_unlock();
@@ -4093,6 +4317,7 @@ static void w_glGetTexParameteriv(GLenum a0, GLenum a1, GLint * a2) {
   void (*f)(GLenum, GLenum, GLint *) = (void (*)(GLenum, GLenum, GLint *))fn;
   if (!f) fn = (void *)(f = (void (*)(GLenum, GLenum, GLint *))egl_angle_real("glGetTexParameteriv"));
   if (!f) return;
+  a0 = oes_target(a0);
   egl_angle_lock();
   f(a0, a1, a2);
   egl_angle_unlock();
@@ -7209,6 +7434,16 @@ static void w_glShaderSource(GLuint a0, GLsizei a1, const GLchar *const * a2, co
   void (*f)(GLuint, GLsizei, const GLchar *const *, const GLint *) = (void (*)(GLuint, GLsizei, const GLchar *const *, const GLint *))fn;
   if (!f) fn = (void *)(f = (void (*)(GLuint, GLsizei, const GLchar *const *, const GLint *))egl_angle_real("glShaderSource"));
   if (!f) return;
+  // A shader of the external-texture extension is rewritten outside the lock: it touches nothing shared.
+  char **strs = NULL;
+  int *lens = NULL;
+  if (a1 > 0 && a2 && oes_emulated() && oes_rewrite_sources(a1, (const char *const *)a2, a3, &strs, &lens)) {
+    egl_angle_lock();
+    f(a0, a1, (const char *const *)strs, lens);
+    egl_angle_unlock();
+    oes_free_sources(a1, (const char *const *)a2, strs, lens);
+    return;
+  }
   egl_angle_lock();
   f(a0, a1, a2, a3);
   egl_angle_unlock();
@@ -7598,6 +7833,7 @@ static void w_glTexParameterf(GLenum a0, GLenum a1, GLfloat a2) {
   void (*f)(GLenum, GLenum, GLfloat) = (void (*)(GLenum, GLenum, GLfloat))fn;
   if (!f) fn = (void *)(f = (void (*)(GLenum, GLenum, GLfloat))egl_angle_real("glTexParameterf"));
   if (!f) return;
+  a0 = oes_target(a0);
   egl_angle_lock();
   f(a0, a1, a2);
   egl_angle_unlock();
@@ -7608,6 +7844,7 @@ static void w_glTexParameterfv(GLenum a0, GLenum a1, const GLfloat * a2) {
   void (*f)(GLenum, GLenum, const GLfloat *) = (void (*)(GLenum, GLenum, const GLfloat *))fn;
   if (!f) fn = (void *)(f = (void (*)(GLenum, GLenum, const GLfloat *))egl_angle_real("glTexParameterfv"));
   if (!f) return;
+  a0 = oes_target(a0);
   egl_angle_lock();
   f(a0, a1, a2);
   egl_angle_unlock();
@@ -7618,6 +7855,7 @@ static void w_glTexParameteri(GLenum a0, GLenum a1, GLint a2) {
   void (*f)(GLenum, GLenum, GLint) = (void (*)(GLenum, GLenum, GLint))fn;
   if (!f) fn = (void *)(f = (void (*)(GLenum, GLenum, GLint))egl_angle_real("glTexParameteri"));
   if (!f) return;
+  a0 = oes_target(a0);
   egl_angle_lock();
   f(a0, a1, a2);
   egl_angle_unlock();
@@ -7628,6 +7866,7 @@ static void w_glTexParameteriv(GLenum a0, GLenum a1, const GLint * a2) {
   void (*f)(GLenum, GLenum, const GLint *) = (void (*)(GLenum, GLenum, const GLint *))fn;
   if (!f) fn = (void *)(f = (void (*)(GLenum, GLenum, const GLint *))egl_angle_real("glTexParameteriv"));
   if (!f) return;
+  a0 = oes_target(a0);
   egl_angle_lock();
   f(a0, a1, a2);
   egl_angle_unlock();
