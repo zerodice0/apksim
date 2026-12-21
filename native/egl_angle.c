@@ -36,7 +36,6 @@ __attribute__((weak)) void apksim_window_acquire(ANativeWindow *win) {}
 __attribute__((weak)) void apksim_window_release(ANativeWindow *win) {}
 __attribute__((weak)) int32_t apksim_window_width(ANativeWindow *win) { return 0; }
 __attribute__((weak)) int32_t apksim_window_height(ANativeWindow *win) { return 0; }
-__attribute__((weak)) int32_t apksim_window_format(ANativeWindow *win) { return 0; }
 __attribute__((weak)) int apksim_window_set_geometry(ANativeWindow *win, int32_t width, int32_t height, int32_t format) { return -ENODEV; }
 __attribute__((weak)) int apksim_window_dequeue(ANativeWindow *win, apksim_buffer **out) { return -ENODEV; }
 __attribute__((weak)) int apksim_window_queue(ANativeWindow *win, apksim_buffer *buf, int64_t timestamp_ns) { return -ENODEV; }
@@ -725,11 +724,9 @@ static EGLSurface create_window_surface(EGLDisplay d, EGLConfig c, void *native,
     our_error = EGL_BAD_NATIVE_WINDOW;
     return EGL_NO_SURFACE;
   }
-#ifdef IOSURFACE_BUFFERS
-  // A SurfaceView's buffers go to the screen, whose format is BGRA, and Core Animation takes that as it is, as ANGLE does.
-  // Windows of the others (ImageReader, TextureView, an encoder) stay RGBA: their consumers read the bytes.
-  if (apksim_window_format(win) == APKSIM_FORMAT_RGBX_8888) apksim_window_set_geometry(win, 0, 0, APKSIM_FORMAT_BGRA_8888);
-#endif
+  // A device's EGL gives the window its config's format (EGL_NATIVE_VISUAL_ID): every config here is RGBA 8888. A
+  // SurfaceView's starts as RGB_565. (On the Mac a buffer's memory is BGRA whatever the window's format.)
+  apksim_window_set_geometry(win, 0, 0, APKSIM_FORMAT_RGBA_8888);
   int width = apksim_window_width(win), height = apksim_window_height(win);
   if (width <= 0 || height <= 0) {
     our_error = EGL_BAD_NATIVE_WINDOW;
