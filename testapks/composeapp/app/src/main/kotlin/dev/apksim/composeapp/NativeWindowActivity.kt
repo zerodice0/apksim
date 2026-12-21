@@ -34,21 +34,24 @@ import kotlin.concurrent.thread
  * "hardwarebuffer wrap ...", and "imagereader done".
  * `&draw=canvas` has the app draw with Java instead (SurfaceHolder.lockCanvas for the SurfaceView, Surface.lockCanvas for the
  * TextureView's and the ImageReader's Surface): the same red top and green bottom, and a line "canvas <event> ..." with the
- * canvas size, the dirty rectangle after the lock and what a second lock of the same Surface does ("canvas imagereader ..."
- * has the first Image's pixels).
+ * canvas size, the dirty rectangle after the lock, its density (0, as a Surface's) and what a second lock of the same Surface does ("canvas imagereader ..."
+ * has the first Image's pixels). `&draw=hardware` with `?view=imagereader` draws into the reader with a hardware Canvas
+ * (Surface.lockHardwareCanvas, which Flutter's platform views use) and logs whether it worked and what the reader heard.
  */
 class NativeWindowActivity : android.app.Activity(), SurfaceHolder.Callback {
   private var canvasDraw = false
+  private var hardwareDraw = false
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     canvasDraw = intent?.data?.getQueryParameter("draw") == "canvas"
+    hardwareDraw = intent?.data?.getQueryParameter("draw") == "hardware"
     val root = FrameLayout(this)
     root.setBackgroundColor(Color.BLACK)
     val shown: View
     if (intent?.data?.getQueryParameter("view") == "imagereader") {
       shown = TextView(this).apply { text = "ImageReader" }
-      if (canvasDraw) imageReaderCanvas() else imageReaderChecks()
+      if (canvasDraw) imageReaderCanvas() else if (hardwareDraw) imageReaderHardware() else imageReaderChecks()
     } else if (intent?.data?.getQueryParameter("view") == "texture") {
       val texture = TextureView(this)
       texture.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
@@ -107,7 +110,7 @@ class NativeWindowActivity : android.app.Activity(), SurfaceHolder.Callback {
       "IllegalArgumentException"
     }
     if (holder != null) holder.unlockCanvasAndPost(canvas) else surface.unlockCanvasAndPost(canvas)
-    return "${w.toInt()}x${h.toInt()} dirty=${dirty.toShortString()} second=$second"
+    return "${w.toInt()}x${h.toInt()} dirty=${dirty.toShortString()} density=${canvas.density} second=$second"
   }
 
   /** The Image an ImageReader hands out after a Canvas drew into its Surface (no view): red above and green below. */
@@ -123,6 +126,25 @@ class NativeWindowActivity : android.app.Activity(), SurfaceHolder.Callback {
         Log.i("nativewindow", "canvas imagereader done")
       } catch (t: Throwable) {
         Log.i("nativewindow", "canvas imagereader failed: $t")
+      }
+    }
+  }
+
+  /** A hardware Canvas into an ImageReader's Surface: whether the lock, the draw and the post work, and what the reader heard. */
+  private fun imageReaderHardware() {
+    val reader = ImageReader.newInstance(64, 48, PixelFormat.RGBA_8888, 2)
+    val heard = AtomicInteger()
+    reader.setOnImageAvailableListener({ heard.incrementAndGet() }, Handler(Looper.getMainLooper()))
+    thread(name = "imagereader-hardware-fixture") {
+      try {
+        val canvas = reader.surface.lockHardwareCanvas()
+        canvas.drawColor(Color.RED)
+        reader.surface.unlockCanvasAndPost(canvas)
+        for (i in 0 until 50) { if (heard.get() >= 1) break; Thread.sleep(20) }
+        Log.i("nativewindow", "hardware imagereader drew listener=${heard.get()}")
+        reader.close()
+      } catch (t: Throwable) {
+        Log.i("nativewindow", "hardware imagereader failed: $t")
       }
     }
   }

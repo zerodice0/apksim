@@ -34,6 +34,7 @@ deep linking: the link's path is the route):
 | `/list` | `ListView.builder`, 1,000 rows of 64 dp: scrolling |
 | `/text` | an autofocused `TextField` that echoes; logs `fixture: text "..."` per change: the IME path |
 | `/animation` | a repeating `RotationTransition` and an indeterminate `LinearProgressIndicator`: frames off vsync |
+| `/timed` | a five-second `AnimationController` (not in the home list); logs `fixture: timed done dart=N ms wall=N ms`: Dart's clock against the wall's |
 | `/hybrid` | an Android view in `PlatformViewLink` + `initExpensiveAndroidView` (Hybrid Composition) |
 | `/texture` | the same view in `AndroidView` (Texture Layer composition) |
 | `/virtual` | `AndroidView` around the view and a GONE `SurfaceView`, which Texture Layer composition cannot draw: Flutter puts it on a virtual display |
@@ -533,8 +534,9 @@ SurfaceTexture's Surface came with the platform views (below), for a TextureView
   `System.nanoTime()`, taken at the call).
   **Done, narrowly:** the translator sends the delay argument of `FlutterJNI.nativeOnVsync(JJJ)V`, a native whose name JNI keeps in a
   minified build, through `VsyncClock.delay`, which takes the difference between the two clocks out of it: the delay is then how late
-  the callback ran on the simulated clock (0 here: Host's loop stands on the vsync's line when it runs the frame; clamped at 0 for the
-  1-55 us the two reads are apart), which is what a device reports. No clock moves and no time an app reads changes. The wider ways
+  the callback ran after Host's loop moved the clock to the vsync's line, which is what a device reports (see "Vsync clock, revised" below
+  for how: it was first the difference of two reads at the call, which put Dart's frame times on the callback's wall time). No clock
+  moves, and no time an app reads changes: only what the engine is told about when a frame was due. The wider ways
   were left alone, by reading and not by trying them: a `Choreographer.FrameCallback` is handed the same frame time that Compose's
   `withFrameNanos` clock, ValueAnimator and `AnimationUtils` read, and an app that compares it with `SystemClock.uptimeMillis` is
   right today, so moving the frame time of every app callback onto `System.nanoTime`'s base would break exactly the callers that mix it
@@ -712,6 +714,46 @@ the Presentation's window at the top of the screen, over the app bar, and it too
   (Flutter uses one only below API 29); the Linux image (D): `CanvasFrames` and `VirtualDisplays` are Java and run there, but a
   PRIVATE Image's `getHardwareBuffer()` holds no pixels without the native windows, so Impeller there has nothing to import; a
   Flutter 3.50 build's platform views were not run.
+
+## Surfaces: what the second review changed (2026-12-21)
+
+- **Vsync clock, revised.** `VsyncClock.delay` first took the difference of the app's `System.nanoTime()` and the simulated clock *at the
+  call*. That made the delay 0, so the engine's frame time (`Now()` minus delay) was the wall time at which the callback ran, which
+  Dart's `Ticker` and `AnimationController` take as the frame's time: on a loaded Mac the animation's steps followed the callback's
+  lateness, and in a test run (a simulated clock that jumps over idle time, 15 ms per frame) a Flutter animation needed its length in
+  wall time. Now `Host` records, when it moves the simulated clock (`VsyncClock.clockMoved`, one volatile `long`, read only by the
+  callback), how far the app's `System.nanoTime()` is ahead of the clock where it is about to stand, and the delay is the app's less that
+  offset: how long ago `Host` stood on the vsync's line, as on a device, so the engine's frame time is a real time on the vsync grid.
+  In a test run (`apksim.instrument`) the delay is passed on as it is: the engine's frame times stay a constant offset from the
+  simulated clock, and Dart's time follows it. Still no clock moves and no time an app reads changes.
+  *Running instance, profile build, headless:* `/animation` for 10 s: 0 `clamping` lines, Dart frame 1440 as before. The delay the engine
+  is given over 2011 vsyncs: median 81 us, 90th percentile 156 us, 99th 317 us, largest 2.2 ms (the same run with the JDI trace on
+  `VsyncClock` returns, `scripts/jdi/Ret.java`, which slows every call: 2.0-2.4 ms median, 42 ms largest, 1 clamping line at start-up).
+  The fixture's `/timed` (`flutterfixture://open/timed`, five seconds of `AnimationController`, then `fixture: timed done dart=5000 ms
+  wall=5001 ms`): Dart's clock and the wall's agree. *Test run:* the same route launched by `ActivityScenario` in a throwaway androidTest
+  (`--instrument`, the profile build): the animation ended at Dart time 5.0 s with the wall clock at 39-44 ms (105 frames), where the
+  delay of the first revision (the old behaviour, tried again) had Dart's time follow the wall: 22,000 frames in 100 s, each 0.2 ms of
+  Dart time, and 4.5 s of Dart time after them. No passing test is committed: after the animation ends `ActivityScenario.launch` does not
+  return in either revision (the main thread's idle never ends, the Choreographer keeps running frames though Dart makes none after
+  the animation; and once the JVM died in the collector's weak-reference pass, 0.9 s after the animation ended; both are not looked
+  into, the engine's test-run support is not done on this branch), so a test of it waits on that.
+- **`unlockCanvasAndPost` runs Robolectric's filter again.** `ShadowSimSurface.unlockCanvasAndPost` replaced Robolectric's (a filter that
+  tells an ImageReader's listener a frame came) like `release` did, so a hardware canvas into an ImageReader's Surface called no
+  `onImageAvailable` in a test run or on Linux. Outside the window path it calls `super.unlockCanvasAndPost` now. Of the shadows
+  `ShadowSimSurface` overrides, `release` and `unlockCanvasAndPost` are the ones with a filter in Robolectric's (`javap` of
+  `ShadowNativeSurface`: `@Filter` on `transferFrom`, `unlockCanvasAndPost` and `release`; `transferFrom` is not overridden).
+  `ImageReaderCanvasTest` (a hardware canvas, the one lock that works in a test run) fails without the call and passes with it.
+- **The SurfaceView holder is a device's.** `lockCanvas` catches every `RuntimeException` and answers null, holds a `ReentrantLock` (the
+  device's `mSurfaceLock`, read from `SurfaceView$1` with `javap`) from a returned Canvas to `unlockCanvasAndPost`, and
+  `onDetachedFromWindow` takes it to release the surface; `surface` is volatile; `unlockCanvasAndPost` of a released surface throws
+  `IllegalStateException` after unlocking, as the device's does through `Surface.checkNotReleasedLocked`.
+- **A Canvas into a window has no density,** and what a Surface keeps for it is the shadow's (a `Cleaner` frees a Surface dropped without
+  `release`; the first lock and `release` are ordered). `scripts/nativewindow-check.py` checks the density.
+- **An ImageReader's `lockHardwareCanvas` is Robolectric's again** (a view's still the software Canvas). Robolectric's HWUI draws render
+  nodes and HARDWARE bitmaps, which Flutter's `PlatformViewWrapper` needs, and calls the reader's listener (`?draw=hardware`, checked in
+  a running instance: `listener=1`). What it draws is not in the window a native consumer reads: for platform views the reader's frames
+  come from what the Flutter engine produces into the reader's Surface, so a hardware canvas into the same reader is a different path
+  from them.
 
 ## Order and estimates
 

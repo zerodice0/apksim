@@ -7,8 +7,7 @@ import android.view.Surface;
 import java.lang.foreign.Arena;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.util.Map;
-import java.util.WeakHashMap;
+import java.lang.ref.Cleaner;
 import org.robolectric.util.ReflectionHelpers;
 
 /**
@@ -20,20 +19,39 @@ import org.robolectric.util.ReflectionHelpers;
  * widened to the whole window here), and posting copies its pixels into a buffer of the window's queue. Macs only, and
  * not in test runs: Linux has no native windows and a test run keeps Robolectric's holder. A process whose app never
  * locks a Surface's canvas never loads this class.
+ *
+ * What a Surface keeps is a {@link State} that its shadow holds (ShadowSimSurface passes it to each call as an
+ * {@code Object}, so that the shadow loads without this class). A Surface dropped without release has its State freed
+ * once HotSpot finds the Surface unreachable, which no map keyed by the Surface could do: the map's
+ * entry goes first.
  */
 public final class CanvasWindows {
   private CanvasWindows() {}
+
+  /** Its own class, so that the thread starts with the first State and not with {@link #eligible}'s class initialization. */
+  private static final class Cleaners {
+    static final Cleaner CLEANER = Cleaner.create(r -> {
+      Thread t = new Thread(r, "apksim-surface-cleaner");
+      t.setDaemon(true);
+      return t;
+    });
+  }
 
   private static final class State {
     long window;
     boolean locked;
     boolean lost;
+    boolean released;
     Bitmap bitmap;
     Arena arena;
     ByteBuffer pixels;
     int width, height;
+    Cleaner.Cleanable cleanable;
 
-    void free() {
+    /** Frees the window, the Bitmap and the pixels, once: by release, or by the Cleaner when the Surface is unreachable. */
+    synchronized void close() {
+      released = true;
+      locked = false;
       if (window != 0) NativeWindows.closeWindow(window);
       window = 0;
       if (bitmap != null) bitmap.recycle();
@@ -44,29 +62,31 @@ public final class CanvasWindows {
     }
   }
 
-  private static final Map<Surface, State> STATES = new WeakHashMap<>();
-
   /** Whether what an app draws into this Surface reaches a consumer here: on a Mac, outside a test run, with a view or reader behind it. */
   public static boolean eligible(Surface surface) {
     return dev.apksim.HostOs.MAC && System.getProperty("apksim.instrument") == null && Surfaces.consumed(surface);
   }
 
+  /** What a Surface keeps between its locks: made once, before the first {@link #lock}; {@link #released} ends it. */
+  public static Object newState(Surface surface) {
+    State s = new State();
+    s.cleanable = Cleaners.CLEANER.register(surface, s::close);  // s does not reach the Surface, or it would never be unreachable
+    return s;
+  }
+
   /** Whether this Surface's canvas is locked by {@link #lock}. */
-  public static boolean locked(Surface surface) {
-    State s;
-    synchronized (STATES) {
-      s = STATES.get(surface);
+  public static boolean locked(Object state) {
+    State s = (State) state;
+    synchronized (s) {
+      return s.locked;
     }
-    return s != null && s.locked;
   }
 
   /** Surface.lockCanvas(dirty): the Surface's Canvas, set over a Bitmap of the window's size; dirty becomes the whole window. */
-  public static Canvas lock(Surface surface, Rect dirty) throws Surface.OutOfResourcesException {
-    State s;
-    synchronized (STATES) {
-      s = STATES.computeIfAbsent(surface, k -> new State());
-    }
+  public static Canvas lock(Object state, Surface surface, Rect dirty) throws Surface.OutOfResourcesException {
+    State s = (State) state;
     synchronized (s) {
+      if (s.released) throw new IllegalStateException("Surface has already been released.");
       if (s.locked) throw new IllegalArgumentException("Surface was already locked");
       // The consumer is gone (its view left the window): a device's dequeue fails and lockCanvas throws.
       if (s.lost) throw new IllegalArgumentException("Surface was abandoned by its consumer");
@@ -96,6 +116,9 @@ public final class CanvasWindows {
         ReflectionHelpers.setField(surface, "mCanvas", canvas);
       }
       canvas.setBitmap(s.bitmap);  // clip and matrix start over at each lock, as the native lock's setBitmap does
+      // A Surface's Canvas has no density, as the native lock leaves it: a Canvas over a Bitmap takes the Bitmap's, which
+      // would scale every bitmap drawn with another density (one decoded unscaled, a sprite sheet).
+      canvas.setDensity(Bitmap.DENSITY_NONE);
       if (dirty != null) dirty.set(0, 0, w, h);
       s.locked = true;
       return canvas;
@@ -103,12 +126,8 @@ public final class CanvasWindows {
   }
 
   /** Surface.unlockCanvasAndPost: the Canvas's Bitmap becomes the window's next frame. */
-  public static void unlockAndPost(Surface surface, Canvas canvas) {
-    State s;
-    synchronized (STATES) {
-      s = STATES.get(surface);
-    }
-    if (s == null) throw new IllegalStateException("Surface was not locked");
+  public static void unlockAndPost(Object state, Surface surface, Canvas canvas) {
+    State s = (State) state;
     synchronized (s) {
       if (!s.locked) throw new IllegalStateException("Surface was not locked");
       if (canvas != ReflectionHelpers.getField(surface, "mCanvas")) {
@@ -124,14 +143,7 @@ public final class CanvasWindows {
   }
 
   /** Surface.release: the window, the Bitmap and the pixels are freed now rather than when HotSpot gets to them. */
-  public static void released(Surface surface) {
-    State s;
-    synchronized (STATES) {
-      s = STATES.remove(surface);
-    }
-    if (s == null) return;
-    synchronized (s) {
-      s.free();
-    }
+  public static void released(Object state) {
+    ((State) state).cleanable.clean();
   }
 }

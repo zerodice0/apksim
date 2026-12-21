@@ -268,13 +268,26 @@ the one Flutter's software rasterizer needs: it draws only 565 and RGBA_8888 and
   dequeues a buffer, copies the rows into it and queues it: the SurfaceView shows it as its layer, the TextureView as its picture, the
   reader as its next Image, as for a native producer. A second lock of a locked Surface throws `IllegalArgumentException`, an unlock of
   one not locked `IllegalStateException`, and a Surface whose consumer is gone (the post answered `-ENODEV`) refuses the next lock.
-  `SurfaceHolder.lockCanvas()`, `lockCanvas(Rect)` and `unlockCanvasAndPost` are the holder's Surface's. `lockHardwareCanvas` answers
-  the same software Canvas: HWUI has no renderer for such a window, so an app that draws a `Bitmap.Config.HARDWARE` bitmap into it
-  gets Skia's refusal. A SurfaceTexture no view or reader consumes, Linux (no native windows: the holder's `lockCanvas` is null, a
-  Surface's throws) and test runs (Robolectric's holder) are as before; an app that never locks a canvas never loads the class.
+  The Canvas has no density (`Bitmap.DENSITY_NONE`, as the native lock leaves it): a Canvas over a Bitmap takes the Bitmap's, which scaled
+  every bitmap drawn with another density. What a Surface keeps (the window, the Bitmap, the pixels) is a `State` its shadow holds, so it
+  goes with the Surface: `release` frees it, and a Surface dropped without `release` has it freed by a `Cleaner` (thread
+  `apksim-surface-cleaner`); a lock that loses a race with `release` throws `IllegalStateException`, as a device's does.
+  `SurfaceHolder.lockCanvas()`, `lockCanvas(Rect)` and `unlockCanvasAndPost` are the holder's, as a device's SurfaceView does them: the
+  lock catches every exception from the Surface and answers null, a Canvas is returned with the holder's lock (the device's
+  `mSurfaceLock`) held until `unlockCanvasAndPost`, and the main thread takes the same lock to release the surface when the view leaves
+  its window, after `surfaceDestroyed`: a render thread that does not stop there gets null or waits, and is never in a released Surface.
+  `lockHardwareCanvas` on a view's Surface answers the same software Canvas: HWUI has no renderer for such a window, so an app that draws
+  a `Bitmap.Config.HARDWARE` bitmap into it gets Skia's refusal. On an ImageReader's Surface it is Robolectric's, as before: its HWUI draws
+  render nodes and HARDWARE bitmaps (Flutter's `PlatformViewWrapper` draws an Android view into a reader's Surface this way) and
+  announces the frame to the reader's listener, but the pixels do not reach what a native consumer of that reader reads (the reader's own
+  `Image`s here are Robolectric's, not the window's). A Surface no view or reader consumes, Linux (no native windows: the holder's
+  `lockCanvas` is null, a Surface's throws) and test runs (Robolectric's holder; a software lock has no native implementation there) are as
+  before, and in them `unlockCanvasAndPost` still runs Robolectric's own, which tells an ImageReader's listener (`ImageReaderCanvasTest`,
+  with a hardware canvas); an app that never locks a canvas never loads the class.
   `scripts/nativewindow-check.py` checks a SurfaceView (`?draw=canvas`), a TextureView (`?view=texture&draw=canvas`) and an ImageReader
-  (`?view=imagereader&draw=canvas`): red above and green below in `shot`, the dirty rectangle widened, a second lock refused, the first
-  Image's pixels, and no window or buffer left after leaving the page.
+  (`?view=imagereader&draw=canvas`): red above and green below in `shot`, the dirty rectangle widened, the Canvas's density 0, a second
+  lock refused, the first Image's pixels, and no window or buffer left after leaving the page; `?view=imagereader&draw=hardware` has the
+  reader's listener called by a hardware canvas.
 
 ## Rules
 - **Native memory counts towards collection** (`NativeMemory`, running instances on macOS via `phys_footprint` and on

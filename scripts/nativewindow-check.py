@@ -158,12 +158,14 @@ def log_line(log, needle, seconds=30):
 def canvas_line(log, needle):
     """The log line of a Java canvas draw: a full-window canvas, the dirty rectangle widened to it, a second lock refused."""
     line = log_line(log, "nativewindow: " + needle).split("nativewindow: ", 1)[1]
-    m = re.search(r"canvas \S+ (\d+)x(\d+) dirty=(\S+) second=(\S+)", line)
+    m = re.search(r"canvas \S+ (\d+)x(\d+) dirty=(\S+) density=(\d+) second=(\S+)", line)
     if not m:
         fail(f"a canvas draw the check cannot read: {line!r}")
     w, h = m[1], m[2]
-    if m[3] != f"[0,0][{w},{h}]" or m[4] != "IllegalArgumentException":
+    if m[3] != f"[0,0][{w},{h}]" or m[5] != "IllegalArgumentException":
         fail(f"wanted the dirty rectangle widened to {w}x{h} and a second lock refused: {line!r}")
+    if m[4] != "0":
+        fail(f"a Surface's Canvas has no density (a Canvas over a Bitmap takes the Bitmap's): {line!r}")
     print(f"  {line}")
     return line
 
@@ -326,11 +328,20 @@ def main():
             fail(f"open: {answer}")
         log_line(log, "nativewindow: canvas imagereader done")
         line = log_line(log, "nativewindow: canvas imagereader 64x48").split("nativewindow: ", 1)[1]
-        if "second=IllegalArgumentException top=255,0,0,255 bottom=0,255,0,255" not in line:
+        if "density=0 second=IllegalArgumentException top=255,0,0,255 bottom=0,255,0,255" not in line:
             fail(f"the reader's Image after a canvas: {line!r}")
         print(f"  {line}")
         until(ctl, "the closed ImageReader's window and buffers were not freed", lambda n, b, l: n == 0 and b == 0)
         print("  no window, no buffer")
+
+        print("an ImageReader drawn into with a hardware Canvas (Surface.lockHardwareCanvas, as Flutter's platform views do):")
+        answer = ctl("open apksim://nativewindow?view=imagereader&draw=hardware")
+        if answer.startswith("error"):
+            fail(f"open: {answer}")
+        line = log_line(log, "nativewindow: hardware imagereader").split("nativewindow: ", 1)[1]
+        if line != "hardware imagereader drew listener=1":
+            fail(f"a hardware canvas into an ImageReader: {line!r}")
+        print(f"  {line}")
 
         print("an ImageReader:")
         answer = ctl("open apksim://nativewindow?view=imagereader")

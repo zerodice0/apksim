@@ -11,6 +11,7 @@ import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArraySet;
+import java.util.concurrent.locks.ReentrantLock;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 import org.robolectric.annotation.RealObject;
@@ -32,7 +33,12 @@ public class ShadowSimSurfaceView extends ShadowSurfaceView {
   @RealObject private SurfaceView real;
   private final Holder holder = new Holder();
   private SurfaceTexture texture;
-  private Surface surface;
+  // Read by app threads (the holder's lockCanvas); set and released by the main thread, the release under surfaceLock.
+  private volatile Surface surface;
+  // Held from a lockCanvas that returns a Canvas to its unlockCanvasAndPost, and by the main thread while it releases the
+  // surface, as the device's SurfaceView.mSurfaceLock does: a render thread that does not stop in surfaceDestroyed never
+  // draws into a released Surface.
+  private final ReentrantLock surfaceLock = new ReentrantLock();
   private int width;
   private int height;
   // The buffer size the app asked for (SurfaceHolder.setFixedSize), else 0: the view's size.
@@ -89,8 +95,13 @@ public class ShadowSimSurfaceView extends ShadowSurfaceView {
       for (SurfaceHolder.Callback c : holder.callbacks) c.surfaceDestroyed(holder);
       VideoSurfaces.detach(texture);
       if (dev.apksim.WindowLayers.nativeWindows()) dev.apksim.surface.Surfaces.abandonTexture(texture);
-      surface.release();
-      surface = null;
+      surfaceLock.lock();
+      try {
+        surface.release();
+        surface = null;
+      } finally {
+        surfaceLock.unlock();
+      }
       texture = null;
       width = height = 0;
     }
@@ -188,11 +199,29 @@ public class ShadowSimSurfaceView extends ShadowSurfaceView {
     // Drawn with a Canvas, as on a device, where the surface has a consumer here (a Mac, outside a test run); null
     // otherwise, as for a surface that does not exist yet.
     @Override public Canvas lockCanvas() { return lockCanvas(null); }
+    // As the device's SurfaceView holder: every exception from the Surface's lock is logged and answered with null, and a
+    // Canvas is returned with the surface lock held until unlockCanvasAndPost.
     @Override public Canvas lockCanvas(Rect dirty) {
-      return surface != null && dev.apksim.surface.CanvasWindows.eligible(surface) ? surface.lockCanvas(dirty) : null;
+      surfaceLock.lock();
+      Canvas canvas = null;
+      try {
+        Surface s = surface;
+        if (s != null && dev.apksim.surface.CanvasWindows.eligible(s)) canvas = s.lockCanvas(dirty);
+      } catch (RuntimeException e) {
+        android.util.Log.e("SurfaceHolder", "Exception locking surface", e);
+      }
+      if (canvas != null) return canvas;
+      surfaceLock.unlock();
+      return null;
     }
     @Override public void unlockCanvasAndPost(Canvas canvas) {
-      if (surface != null && canvas != null) surface.unlockCanvasAndPost(canvas);
+      try {
+        Surface s = surface;
+        if (s == null) throw new IllegalStateException("Surface has already been released.");
+        s.unlockCanvasAndPost(canvas);
+      } finally {
+        surfaceLock.unlock();
+      }
     }
     @Override public Rect getSurfaceFrame() { return new Rect(0, 0, width, height); }
     @Override public Surface getSurface() { return surface; }
