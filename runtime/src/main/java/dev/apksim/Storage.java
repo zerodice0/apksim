@@ -145,12 +145,8 @@ final class Storage {
     for (Path p : paths) Files.delete(p);  // walking does not follow links, so a link is removed, not its target
   }
 
-  /**
-   * The persistent data directory for this instance: the first free of default, instance-1, ... or, with
-   * {@code --data-slots NAME} (apksim serve), of NAME-0, NAME-1, ..., which an ordinary launch never takes, so a
-   * served session's --fresh never empties the owner's own data.
-   */
   private static Path appSlot;
+  private static IOException appSlotFailure;
 
   /**
    * The data slot of the app this instance runs (-Dapksim.package), taken once: just before the app's Application is
@@ -158,12 +154,25 @@ final class Storage {
    * on, then used as the app's data (Host.usePersistentDataDir).
    */
   static synchronized Path appDataSlot() throws IOException {
+    // Once: a slot that could not be taken (a restarted app's, still held, is waited for up to 10 s) is not waited for
+    // again when the launch reports it.
+    if (appSlotFailure != null) throw appSlotFailure;
     if (appSlot == null) {
-      appSlot = dataDir(Path.of(System.getProperty("apksim.cacheRoot")), System.getProperty("apksim.package"));
+      try {
+        appSlot = dataDir(Path.of(System.getProperty("apksim.cacheRoot")), System.getProperty("apksim.package"));
+      } catch (IOException e) {
+        appSlotFailure = e;
+        throw e;
+      }
     }
     return appSlot;
   }
 
+  /**
+   * The persistent data directory for this instance: the first free of default, instance-1, ... or, with
+   * {@code --data-slots NAME} (apksim serve), of NAME-0, NAME-1, ..., which an ordinary launch never takes, so a
+   * served session's --fresh never empties the owner's own data.
+   */
   static Path dataDir(Path root, String pkg) throws IOException {
     String name = System.getProperty("apksim.dataSlots");
     if (name != null && !name.matches("[a-z][a-z0-9]{0,15}")) throw new IOException("bad --data-slots name: " + name);

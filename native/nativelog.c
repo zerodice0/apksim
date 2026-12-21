@@ -17,15 +17,18 @@
 static volatile int log_on;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t wake = PTHREAD_COND_INITIALIZER;
-static pthread_cond_t drained = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t acked_cond = PTHREAD_COND_INITIALIZER;
 static unsigned char *ring;  // [head, head + used) modulo RING_BYTES
 static uint32_t head, used;
+// Records put in the ring, records the reader took with its last drain, and records it has added to AdbLog.
+static uint64_t emitted, taken, acked;
 
 // A record: u32 length of what follows, u8 priority, u8 0, u16 tag length, u64 thread id, u64 epoch nanoseconds, the
 // tag, then the message (no terminator). Little-endian on the hosts apksim runs on.
 #define REC_HEADER 24
 
-static void ring_put(const unsigned char *p, uint32_t n) {
+static void ring_put(const void *src, uint32_t n) {
+  const unsigned char *p = src;
   uint32_t at = (head + used) % RING_BYTES, first = RING_BYTES - at < n ? RING_BYTES - at : n;
   memcpy(ring + at, p, first);
   memcpy(ring, p + first, n - first);
@@ -33,7 +36,8 @@ static void ring_put(const unsigned char *p, uint32_t n) {
 }
 
 // Called by bionic.c for each log call (the message may hold several lines; Java splits them). The thread id is the
-// one the shim's gettid gives the writing thread.
+// one the shim's gettid gives the writing thread. The record goes into the ring piece by piece under the lock, so a
+// log call adds no buffer of its own to the caller's stack (a handler on a small signal stack may log).
 void native_log_emit(int prio, const char *tag, const char *msg) {
   if (!log_on) return;
   uint64_t tid;
@@ -41,30 +45,31 @@ void native_log_emit(int prio, const char *tag, const char *msg) {
   if (!tag) tag = "";
   if (!msg) msg = "";
   size_t tl = strnlen(tag, 255), ml = strnlen(msg, MAX_MSG);
-  unsigned char rec[REC_HEADER + 255 + MAX_MSG];
   uint32_t body = (uint32_t)(REC_HEADER - 4 + tl + ml);
   struct timespec ts;
   clock_gettime(CLOCK_REALTIME, &ts);
   uint64_t nanos = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+  unsigned char h[REC_HEADER];
   uint16_t tl16 = (uint16_t)tl;
-  memcpy(rec, &body, 4);
-  rec[4] = (unsigned char)prio;
-  rec[5] = 0;
-  memcpy(rec + 6, &tl16, 2);
-  memcpy(rec + 8, &tid, 8);
-  memcpy(rec + 16, &nanos, 8);
-  memcpy(rec + REC_HEADER, tag, tl);
-  memcpy(rec + REC_HEADER + tl, msg, ml);
+  memcpy(h, &body, 4);
+  h[4] = (unsigned char)prio;
+  h[5] = 0;
+  memcpy(h + 6, &tl16, 2);
+  memcpy(h + 8, &tid, 8);
+  memcpy(h + 16, &nanos, 8);
   pthread_mutex_lock(&lock);
   if (ring && RING_BYTES - used >= 4 + body) {
-    ring_put(rec, 4 + body);
+    ring_put(h, REC_HEADER);
+    ring_put(tag, (uint32_t)tl);
+    ring_put(msg, (uint32_t)ml);
+    emitted++;
     pthread_cond_signal(&wake);
   }
   pthread_mutex_unlock(&lock);
 }
 
-// Waits (up to `ms`) until the reader has taken every line so far: a process about to abort gives its last words time
-// to reach the log.
+// Waits (up to `ms`) until the reader has added every line written so far to the log: a process about to abort gives
+// its last words time to reach it, and a test's failure bundle has its lines before it is written.
 void native_log_flush(int ms) {
   if (!log_on) return;
   struct timespec until;
@@ -76,7 +81,8 @@ void native_log_flush(int ms) {
     until.tv_nsec -= 1000000000L;
   }
   pthread_mutex_lock(&lock);
-  while (used > 0 && pthread_cond_timedwait(&drained, &lock, &until) == 0) {}
+  uint64_t target = emitted;
+  while (acked < target && pthread_cond_timedwait(&acked_cond, &lock, &until) == 0) {}
   pthread_mutex_unlock(&lock);
 }
 
@@ -99,7 +105,7 @@ JNIEXPORT jbyteArray JNICALL Java_dev_apksim_NativeLog_nativeDrain(JNIEnv *env, 
     memcpy(copy + first, ring, n - first);
     head = (head + n) % RING_BYTES;
     used = 0;
-    pthread_cond_broadcast(&drained);
+    taken = emitted;
   }
   pthread_mutex_unlock(&lock);
   if (!copy) return NULL;
@@ -108,3 +114,13 @@ JNIEXPORT jbyteArray JNICALL Java_dev_apksim_NativeLog_nativeDrain(JNIEnv *env, 
   free(copy);
   return out;
 }
+
+// The records of the last drain are in AdbLog now.
+JNIEXPORT void JNICALL Java_dev_apksim_NativeLog_nativeAck(JNIEnv *env, jclass c) {
+  pthread_mutex_lock(&lock);
+  acked = taken;
+  pthread_cond_broadcast(&acked_cond);
+  pthread_mutex_unlock(&lock);
+}
+
+JNIEXPORT void JNICALL Java_dev_apksim_NativeLog_nativeFlush(JNIEnv *env, jclass c, jint ms) { native_log_flush(ms); }
