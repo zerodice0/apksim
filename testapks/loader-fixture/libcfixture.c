@@ -583,8 +583,12 @@ static const char *check_system_fonts(void) {
   start++;
   while (start < end && (*start == ' ' || *start == '\n' || *start == '\t')) start++;
   while (end > start && (end[-1] == ' ' || end[-1] == '\n' || end[-1] == '\t')) end--;
+  // Skia's Android font manager opens the fonts at $ANDROID_ROOT/fonts/NAME, so that is where this looks too: a device's
+  // environment has ANDROID_ROOT=/system, and a process whose environment lacks it finds no font at all.
+  const char *root = getenv("ANDROID_ROOT");
+  if (!root || strcmp(root, "/system")) FAIL("ANDROID_ROOT is %s, not /system", root ? root : "unset");
   char path[300];
-  snprintf(path, sizeof path, "/system/fonts/%.*s", (int)(end - start), start);
+  snprintf(path, sizeof path, "%s/fonts/%.*s", root, (int)(end - start), start);
   int fd = open(path, O_RDONLY | O_CLOEXEC);
   if (fd < 0) FAIL("open %s: errno %d", path, errno);
   unsigned char magic[4];

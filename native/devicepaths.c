@@ -897,7 +897,10 @@ JNIEXPORT jboolean JNICALL Java_dev_apksim_DevicePaths_nativeMap(JNIEnv *env, jc
   return ok;
 }
 
-/** Map /system/fonts and /system/etc/fonts.xml to [folder] (absolute, existing, holding fonts.xml). */
+/**
+ * Map /system/fonts and /system/etc/fonts.xml to [folder] (absolute, existing, holding fonts.xml), and name /system as
+ * ANDROID_ROOT in the environment, as on a device, for the native code that builds the fonts' paths from it.
+ */
 JNIEXPORT jboolean JNICALL Java_dev_apksim_DevicePaths_nativeSystemFonts(JNIEnv *env, jclass c, jstring folder) {
   (void)c;
   const char *f = (*env)->GetStringUTFChars(env, folder, NULL);
@@ -907,6 +910,9 @@ JNIEXPORT jboolean JNICALL Java_dev_apksim_DevicePaths_nativeSystemFonts(JNIEnv 
   jboolean ok = set_folder(f, fonts, &fonts_len, fonts_real, &fonts_real_len) ? JNI_TRUE : JNI_FALSE;
   __sync_synchronize();
   fonts_on = ok;
+  // Skia's Android font manager finds the font folder as $ANDROID_ROOT/fonts/ (a device's zygote sets it, a Mac or Linux
+  // process has none): without it the folder is /fonts/, no font opens and every text lays out to zero width.
+  if (ok) setenv("ANDROID_ROOT", "/system", 1);
   (*env)->ReleaseStringUTFChars(env, folder, f);
   return ok;
 }
