@@ -202,6 +202,11 @@ Application.onCreate saw them and now, with the app's own `setNightMode` ("Night
 a TextureView) and an ImageAnalysis on the front camera, "camera: N frames, 640x480 YUV, rotation 270"; `?size=1440x1080`
 binds the Preview alone to exactly that size (FALLBACK_RULE_NONE: "camera: preview 1440x1080"), `?analysis=WxH` the analysis; the Settings
 tab's Camera button opens it once the permission is granted on a device with a camera (`--camera fake`; `CameraTest`).
+`apksim://nativewindow[?view=texture]` opens `NativeWindowActivity`: one SurfaceView (a TextureView with `view=texture`) that
+`libnativewindowfixture.so` draws into through `ANativeWindow_lock` (`ANativeWindow_fromSurface`, RGBX_8888 by
+`setBuffersGeometry`, `unlockAndPost`, `release`), the top half red and the bottom half green, from `surfaceCreated` and
+`surfaceChanged` (a log line each: "nativewindow: surfaceChanged 822x1782 buffer 822x1782 stride 822 format 2"), and a blue
+square of ordinary Views above it at the top left; `scripts/nativewindow-check.py` reads `shot`.
 `apksim://video` opens `VideoActivity`: a 2 s 1080p60 H.264 clip looping full-screen in a TextureView with ExoPlayer,
 muted; `video` twice a few seconds apart should show `rendered` going up ~60 a second and `dropped` not at all.
 `apksim://video?codec=vp9` plays a 2 s 640x360 VP9 WebM instead; its label reads "video: vp9 selected, frames N"

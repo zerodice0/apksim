@@ -2702,8 +2702,9 @@ public class Host {
         boolean[] got = {false};
         hw.withLatestFrame(pixels -> {
           if (pixels.capacity() < w * h * 4) return;
-          pixels.rewind();
-          b.copyPixelsFromBuffer(pixels);
+          ByteBuffer shown = capturedFrame(pixels);
+          shown.rewind();
+          b.copyPixelsFromBuffer(shown);
           pixels.rewind();
           got[0] = true;
         });
@@ -2739,8 +2740,9 @@ public class Host {
     Bitmap out = Bitmap.createBitmap(l.outerW(), l.outerH(), Bitmap.Config.ARGB_8888);
     try {
       hw.withLatestFrame(pixels -> {
-        pixels.rewind();
-        screen.copyPixelsFromBuffer(pixels);
+        ByteBuffer shown = capturedFrame(pixels);
+        shown.rewind();
+        screen.copyPixelsFromBuffer(shown);
         pixels.rewind();
       });
       android.graphics.Canvas c = new android.graphics.Canvas(out);
@@ -2822,13 +2824,19 @@ public class Host {
     return b.toString();
   }
 
+  /** The latest frame as a capture shows it: with the frames of SurfaceViews native code draws in, in their holes. */
+  private ByteBuffer capturedFrame(ByteBuffer pixels) {
+    return WindowLayers.composing() ? dev.apksim.surface.Surfaces.compose(pixels, w, h) : pixels;
+  }
+
   private void saveFrame(String path, boolean display) throws Exception {
     flushRaster();
     Bitmap bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
     try {
       hw.withLatestFrame(pixels -> {
-        pixels.rewind();
-        bitmap.copyPixelsFromBuffer(pixels);
+        ByteBuffer shown = capturedFrame(pixels);
+        shown.rewind();
+        bitmap.copyPixelsFromBuffer(shown);
         pixels.rewind();
       });
       if (display && SimWindow.displayAvailable()) {

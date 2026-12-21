@@ -316,6 +316,34 @@ room for them. So:
 What this does not change: HWUI, `HwRenderer` and the CPU pipeline stay as they are; the Metal paths of rendering.md
 are untouched; a process that never makes a Surface pays nothing.
 
+## Surfaces: phase 1 (2026-12-21)
+
+Built: `native/nativewindow.c` (the window contract of `native/nativewindow.h`, and the NDK's `ANativeWindow_*` over it: `fromSurface`,
+`toSurface`, `acquire`, `release`, `getWidth`, `getHeight`, `getFormat`, `setBuffersGeometry`, `lock`, `unlockAndPost`, and the
+transform, data space and frame rate calls, which accept), `dev.apksim.surface` (`Surfaces`: the registry of consumers;
+`NativeWindows`: the natives), a CALayer per SurfaceView in `simwindow.m` and compositing into captures; native.md,
+rendering.md "SurfaceViews' frames" say how. `AHardwareBuffer_*` and the ImageReader consumer are not done. `Surface.lockCanvas` on a
+SurfaceTexture's Surface (an app drawing a SurfaceView with a Java Canvas) is not done either: `ShadowSimSurface` still refuses it.
+
+- **issue 899 as a fixture.** `libnativewindowfixture.so` and `apksim://nativewindow` (`?view=texture` for a TextureView):
+  `scripts/nativewindow-check.py` starts a headless instance (port 7420) and reads `shot`: red above, green below, the blue
+  View square over them; again after `recreate` and `rotate` (the `video` report shows one window and at most three buffers,
+  the old window's freed); no window and no buffer after `back`; the same with the TextureView. Passes.
+- **The Flutter fixture's profile build draws its screens.** With the refusal bypass above and
+  `APKSIM_SPIKE_FLUTTER_EGL=1 APKSIM_STANDBY=0 APKSIM_LOGCAT=1 ./apksim --no-defaults --headless --control PORT --fresh
+  work/flutter/app-arm64-v8a-profile.apk`, `shot` shows the home screen's Scaffold (the surface colour the colour scheme gives;
+  there are no fonts yet, so the AppBar's title and the list's texts are missing, and the AppBar has the Scaffold's own colour) and
+  `open flutterfixture://open/animation` the rotating square, the progress bar and the back arrow, 300 Dart frames in 2.5 s.
+  The window run (`--window background`, `wshot`) shows the same under the system bars.
+- **What Flutter needed that the proposal did not say**: the engine's software surface (`android_surface_software.cc`) draws only
+  into RGB_565 and RGBA_8888 buffers. A SurfaceView's window is RGB_565 on a device until the holder is asked otherwise
+  (SurfaceView's `mRequestedFormat`), not RGBX_8888 as nativewindow.h's comment and the first version said; with RGBX the engine
+  locked and posted each frame and drew nothing. `SurfaceHolder.setFormat` now sets the window's format.
+- **Still open for B**: the hole and the layer follow a view only when it draws (a view that scrolls with its parent, or turns
+  INVISIBLE, keeps its last place or frame); the ImageReader consumer and `AHardwareBuffer_*` (platform views, track E); the
+  Linux image: `nativewindow.c` is written for it (memory buffers) but `bionic_linux.c` does not link it, and it needs an
+  `elf_loader_class()` in `jnibridge_linux.c`; `observer-gate.py` and `bench.py` have not been run on this.
+
 ## Order and estimates
 
 A, B and C's release half start at once. With one session per track: the diagnostic profile build draws its home

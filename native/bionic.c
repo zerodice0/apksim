@@ -1866,6 +1866,8 @@ void *bionic_lookup(const char *name) {
   a_stderr = stderr;
   if (!a_ctype['a' + 1]) init_ctype();
   pthread_once(&abort_once, install_abort_handler);
+  void *window = nativewindow_lookup(name);
+  if (window) return window;
   void *net = net_lookup(name);
   if (net) return net;
   void *events = events_lookup(name);

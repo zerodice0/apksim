@@ -1,0 +1,243 @@
+package dev.apksim.surface;
+
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.PorterDuff;
+import android.graphics.SurfaceTexture;
+import android.view.Surface;
+import android.view.SurfaceView;
+import android.view.TextureView;
+import android.view.View;
+import dev.apksim.video.VideoSurfaces;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.IdentityHashMap;
+import java.util.Map;
+import java.util.WeakHashMap;
+import java.util.concurrent.ConcurrentHashMap;
+import org.robolectric.util.ReflectionHelpers;
+
+/**
+ * Which consumer each Surface has, for native code that produces frames into it (native/nativewindow.c). A Surface that
+ * native code asked for with ANativeWindow_fromSurface is given an id and a kind: a SurfaceView's (whose frames the
+ * window shows as a layer of its own, and captures compose over the app's frame), a TextureView's (whose frames become
+ * the picture {@link VideoSurfaces} gives the view), or none. Nothing here runs, and {@link NativeWindows} is never
+ * loaded, in a process whose native code never asks for a window.
+ */
+public final class Surfaces {
+  public static final int NONE = 0, SURFACE_VIEW = 1, TEXTURE_VIEW = 2;
+  /** WINDOW_FORMAT_RGBA_8888 and _RGB_565: a SurfaceView's buffers are RGB 565 until its holder is asked for another format. */
+  private static final int RGBA_8888 = 1, RGB_565 = 4;
+  /** SurfaceView's sub-layer of a window that is on top of its window (APPLICATION_PANEL_SUBLAYER). */
+  private static final int PANEL_SUBLAYER = 1;
+
+  private Surfaces() {}
+
+  private static final class Entry {
+    final int id;
+    final int kind;
+    final SurfaceTexture texture;
+    final View view;
+    /** The native window has had a frame queued (the view punches its hole from then on). */
+    volatile boolean produced;
+    int x, y, w, h;
+    boolean onTop;
+    boolean placed;
+    final Bitmap[] pictures = new Bitmap[3];
+    int nextPicture;
+    int width, height, format;
+
+    Entry(int id, SurfaceTexture texture, View view) {
+      this.id = id;
+      this.texture = texture;
+      this.view = view;
+      this.kind = view instanceof SurfaceView ? SURFACE_VIEW : view instanceof TextureView ? TEXTURE_VIEW : NONE;
+    }
+  }
+
+  private static final Object LOCK = new Object();
+  private static final Map<Surface, Entry> BY_SURFACE = new WeakHashMap<>();
+  private static final Map<SurfaceTexture, Entry> BY_TEXTURE = new IdentityHashMap<>();
+  private static final Map<Integer, Entry> BY_ID = new ConcurrentHashMap<>();
+  private static int nextId;
+  private static final ThreadLocal<ByteBuffer> COMPOSED = new ThreadLocal<>();
+
+  // ---------------------------------------------------------------- native code asks
+
+  /** ANativeWindow_fromSurface: the Surface's id (0 when it is not valid), and {kind, width, height, format} into out. */
+  static int register(Surface surface, int[] out) {
+    if (surface == null || !surface.isValid()) return 0;
+    Entry e;
+    synchronized (LOCK) {
+      e = BY_SURFACE.get(surface);
+      if (e == null) {
+        SurfaceTexture texture = VideoSurfaces.textureOf(surface);
+        e = texture == null ? null : BY_TEXTURE.get(texture);
+        if (e == null) {
+          e = new Entry(++nextId, texture, VideoSurfaces.viewOf(texture));
+          BY_ID.put(e.id, e);
+          if (texture != null) BY_TEXTURE.put(texture, e);
+        }
+        BY_SURFACE.put(surface, e);
+      }
+    }
+    dev.apksim.WindowLayers.nativeWindows(true);
+    int[] size = sizeOf(e);
+    e.width = out[1] = size[0];
+    e.height = out[2] = size[1];
+    e.format = out[3] = formatOf(e);
+    out[0] = e.kind;
+    return e.id;
+  }
+
+  /** The format of the consumer's buffers: what the view's holder asked for, else a SurfaceView's 565 and any other's RGBA. */
+  private static int formatOf(Entry e) {
+    int format = VideoSurfaces.format(e.texture);
+    return format != 0 ? format : e.kind == SURFACE_VIEW ? RGB_565 : RGBA_8888;
+  }
+
+  /** The size the consumer's buffers have: the size set on its SurfaceTexture, else the view's own. */
+  private static int[] sizeOf(Entry e) {
+    int[] size = VideoSurfaces.bufferSize(e.texture);
+    if (size != null) return size;
+    return new int[] {e.view == null ? 0 : e.view.getWidth(), e.view == null ? 0 : e.view.getHeight()};
+  }
+
+  /** A frame was queued into a SurfaceView's window. */
+  static void queued(int id) {
+    Entry e = BY_ID.get(id);
+    if (e == null || e.view == null) return;
+    // The first frame has the view punch its hole and say where it is; later ones redraw the view only for a capture to
+    // compose them (the window shows each frame as it is queued).
+    if (!e.produced) {
+      e.produced = true;
+      dev.apksim.WindowLayers.composing(true);
+      e.view.postInvalidate();
+    } else if (dev.apksim.WindowLayers.capturing()) {
+      e.view.postInvalidate();
+    }
+  }
+
+  /** A frame was queued into a TextureView's window: BGRA pixels, tightly packed, valid only during the call. */
+  static void textureFrame(int id, ByteBuffer pixels, int width, int height) {
+    Entry e = BY_ID.get(id);
+    if (e == null || e.texture == null) return;
+    Bitmap b = e.pictures[e.nextPicture];
+    if (b == null || b.getWidth() != width || b.getHeight() != height) {
+      b = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+      e.pictures[e.nextPicture] = b;
+    }
+    e.nextPicture = (e.nextPicture + 1) % e.pictures.length;
+    pixels.rewind();
+    if (dev.apksim.HostOs.MAC) {
+      b.copyPixelsFromBuffer(pixels);  // Skia's order here is the window's: B, G, R, A
+    } else {
+      ByteBuffer swapped = ByteBuffer.allocateDirect(width * height * 4).order(ByteOrder.nativeOrder());
+      for (int i = 0; i + 3 < width * height * 4; i += 4) {
+        swapped.put(i, pixels.get(i + 2)).put(i + 1, pixels.get(i + 1)).put(i + 2, pixels.get(i)).put(i + 3, pixels.get(i + 3));
+      }
+      b.copyPixelsFromBuffer(swapped);
+    }
+    VideoSurfaces.publish(e.texture, b);
+  }
+
+  // ---------------------------------------------------------------- the views' shadows
+
+  /**
+   * A SurfaceView draws: with a native producer behind its surface it punches its hole in the window and says where it
+   * is (the window shows the producer's frames there, below the app's frame, or above it for setZOrderOnTop).
+   */
+  public static void drawn(Surface surface, View view, Canvas canvas) {
+    Entry e;
+    synchronized (LOCK) {
+      e = BY_SURFACE.get(surface);
+    }
+    if (e == null || !e.produced || e.kind != SURFACE_VIEW) return;
+    boolean onTop = isOnTop(view);
+    if (!onTop) canvas.drawColor(0, PorterDuff.Mode.CLEAR);
+    int[] at = new int[2];
+    view.getLocationOnScreen(at);
+    int w = view.getWidth(), h = view.getHeight();
+    if (e.placed && e.x == at[0] && e.y == at[1] && e.w == w && e.h == h && e.onTop == onTop) return;
+    e.placed = true;
+    e.x = at[0];
+    e.y = at[1];
+    e.w = w;
+    e.h = h;
+    e.onTop = onTop;
+    NativeWindows.place(e.id, at[0], at[1], w, h, onTop);
+  }
+
+  private static boolean isOnTop(View view) {
+    try {
+      return (int) ReflectionHelpers.getField(view, "mSubLayer") == PANEL_SUBLAYER;
+    } catch (RuntimeException e) {
+      return false;
+    }
+  }
+
+  /** The buffer size or format of a surface's consumer changed (VideoSurfaces.bufferSize, SurfaceHolder.setFormat). */
+  public static void configChanged(SurfaceTexture texture) {
+    Entry e;
+    synchronized (LOCK) {
+      e = BY_TEXTURE.get(texture);
+    }
+    if (e == null) return;
+    int[] size = sizeOf(e);
+    int format = formatOf(e);
+    if (size[0] == e.width && size[1] == e.height && format == e.format) return;
+    e.width = size[0];
+    e.height = size[1];
+    e.format = format;
+    NativeWindows.configure(e.id, size[0], size[1], format);
+  }
+
+  /** The view that owned this SurfaceTexture let it go (a SurfaceView left its window, a TextureView released it). */
+  public static void abandonTexture(SurfaceTexture texture) {
+    if (texture == null) return;
+    Entry e;
+    synchronized (LOCK) {
+      e = BY_TEXTURE.remove(texture);
+    }
+    if (e != null) retire(e);
+  }
+
+  /** Surface.release: a Surface with no view behind it is done; a view's stays registered until the view lets go. */
+  public static void released(Surface surface) {
+    Entry e;
+    synchronized (LOCK) {
+      e = BY_SURFACE.remove(surface);
+    }
+    if (e != null && e.kind == NONE && e.texture == null) retire(e);
+  }
+
+  private static void retire(Entry e) {
+    synchronized (LOCK) {
+      BY_ID.remove(e.id);
+      BY_SURFACE.values().removeIf(v -> v == e);
+    }
+    NativeWindows.abandon(e.id);
+  }
+
+  // ---------------------------------------------------------------- captures
+
+  /**
+   * The screen a capture shows: the app's frame (direct BGRA pixels of w x h) over the SurfaceViews' latest frames, in a
+   * buffer of this thread's, or {@code frame} itself when no SurfaceView has produced one.
+   */
+  public static ByteBuffer compose(ByteBuffer frame, int w, int h) {
+    if (frame == null || !frame.isDirect() || frame.capacity() < w * h * 4) return frame;
+    ByteBuffer out = COMPOSED.get();
+    if (out == null || out.capacity() != w * h * 4) {
+      out = ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder());
+      COMPOSED.set(out);
+    }
+    out.clear();
+    return NativeWindows.compose(frame, out, w, h) > 0 ? out : frame;
+  }
+
+  /** For the `video` report: what the native windows hold, or nothing in a process that never made one. */
+  public static String report() {
+    return " | nativewindows " + NativeWindows.report();
+  }
+}

@@ -45,7 +45,10 @@ public class ShadowSimTextureView extends ShadowTextureView {
   @Implementation
   @Override
   protected void draw(Canvas canvas) {
-    Bitmap picture = VideoSurfaces.picture(ensureSurface());
+    SurfaceTexture shown = ensureSurface();
+    // A native producer's buffers follow the view's size, as a TextureView's SurfaceTexture default buffer does.
+    if (shown != null && dev.apksim.WindowLayers.nativeWindows()) dev.apksim.surface.Surfaces.configChanged(shown);
+    Bitmap picture = VideoSurfaces.picture(shown);
     if (picture == null) return;
     // The view's transform (setTransform) maps the content in its bounds, as HWUI applies it to the texture layer: a
     // camera preview (CameraX's PreviewView) turns and scales its picture with it.
@@ -71,7 +74,10 @@ public class ShadowSimTextureView extends ShadowTextureView {
   protected void releaseSurfaceTexture() {
     SurfaceTexture s = surface();
     reflector(TextureViewReflector.class, real).releaseSurfaceTexture();
-    if (s != null) VideoSurfaces.detach(s);
+    if (s != null) {
+      VideoSurfaces.detach(s);
+      if (dev.apksim.WindowLayers.nativeWindows()) dev.apksim.surface.Surfaces.abandonTexture(s);
+    }
   }
 
   @ForType(TextureView.class)

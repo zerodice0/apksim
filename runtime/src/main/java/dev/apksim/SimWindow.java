@@ -148,8 +148,13 @@ final class SimWindow {
   }
 
   static void present(ByteBuffer rgba) {
+    present(rgba, rgba);
+  }
+
+  /** `captured` is what a recording sees: the frame, or the frame with a SurfaceView's pixels in its hole. */
+  static void present(ByteBuffer rgba, ByteBuffer captured) {
     if (!headless) nativePresent(rgba);
-    if (MjpegRecorder.recording()) MjpegRecorder.frame(rgba);
+    if (MjpegRecorder.recording()) MjpegRecorder.frame(captured);
   }
 
   static Event poll() {
@@ -417,15 +422,38 @@ final class SimWindow {
 
   private static native int nativePoll(float[] out);
 
+  private static volatile boolean windowRecording;
+
   /** Starts recording the screen to a QuickTime movie; returns null, or why it could not. */
   static String recordStart(String path) {
-    return headless ? "recording needs the Mac window" : nativeRecordStart(path);
+    if (headless) return "recording needs the Mac window";
+    String err = nativeRecordStart(path);
+    windowRecording = err == null;
+    return err;
   }
 
   /** Finishes the movie; its length in ms, or -1 if nothing was recording. */
   static long recordStop() {
+    windowRecording = false;
     return headless ? -1 : nativeRecordStop();
   }
+
+  /** Whether the window's own recording is running (it composes a SurfaceView's layers itself). */
+  static boolean recording() {
+    return windowRecording;
+  }
+
+  /**
+   * simwindow.m's function that shows a SurfaceView's frames as a layer of the window, or 0: with no window (headless, a
+   * test run's viewer) captures compose them instead.
+   */
+  static long surfacePresenter() {
+    synchronized (SimWindow.class) {
+      return headless || !windowOpen ? 0 : nativeSurfacePresenter();
+    }
+  }
+
+  private static native long nativeSurfacePresenter();
 
   /** Text a menu item asked for (Open URL), or null. */
   static String takeText() {

@@ -11,6 +11,7 @@ import android.view.Surface;
 import java.util.concurrent.atomic.AtomicLong;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
+import org.robolectric.annotation.RealObject;
 import org.robolectric.shadows.ShadowNativeSurface;
 import org.robolectric.util.reflector.Direct;
 import org.robolectric.util.reflector.ForType;
@@ -48,6 +49,15 @@ public class ShadowSimSurface extends ShadowNativeSurface {
     } catch (UnsatisfiedLinkError e) {
       // nothing to do without it
     }
+  }
+
+  @RealObject private Surface real;
+
+  /** A Surface native code made a window for is done with once it is released (a view's stays until the view lets go). */
+  @Implementation
+  public void release() {
+    if (dev.apksim.WindowLayers.nativeWindows()) dev.apksim.surface.Surfaces.released(real);
+    reflector(SurfaceReleaseReflector.class, real).release();
   }
 
   @Implementation
@@ -161,6 +171,12 @@ public class ShadowSimSurface extends ShadowNativeSurface {
   protected static void nHwuiSetSurface(long renderer, long surface) {
     if (ours(surface)) throw new IllegalArgumentException("apksim: lockHardwareCanvas on a SurfaceTexture's Surface is not supported");
     ShadowNativeSurface.nHwuiSetSurface(renderer, surface);
+  }
+
+  @ForType(Surface.class)
+  interface SurfaceReleaseReflector {
+    @Direct
+    void release();
   }
 
   @ForType(Surface.class)

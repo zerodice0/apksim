@@ -141,6 +141,13 @@ void crash_note_engine_install(void);                        // and, for an app 
 void crash_note_engine(void);                                // the line that names the other engine
 void crash_notes_install(void);                              // macOS: say why a library's own system call ended the process
 
+// nativewindow.c: libandroid's ANativeWindow_*, over a queue of buffers per Surface (native/nativewindow.h).
+void *nativewindow_lookup(const char *name);
+// Composes a capture: the app's frame (w x h, B G R A) and the SurfaceViews' latest frames into out; the number of views
+// drawn, 0 with out untouched when none has a frame.
+int nativewindow_compose(const uint8_t *frame, uint8_t *out, int w, int h);
+// jnibridge.c: the ElfLoader class (a jclass), whose loader sees the runtime's own classes.
+void *elf_loader_class(void);
 // jnigraphics.c: libjnigraphics (AndroidBitmap_*), through dev.apksim.NativeBitmaps. Init takes a JNIEnv *.
 void jnigraphics_init(void *env);
 void *jnigraphics_lookup(const char *name);
