@@ -340,7 +340,9 @@ SurfaceTexture's Surface (an app drawing a SurfaceView with a Java Canvas) is no
   (SurfaceView's `mRequestedFormat`), not RGBX_8888 as nativewindow.h's comment and the first version said; with RGBX the engine
   locked and posted each frame and drew nothing. `SurfaceHolder.setFormat` now sets the window's format.
 - **Still open for B**: the hole and the layer follow a view only when it draws (a view that scrolls with its parent, or turns
-  INVISIBLE, keeps its last place or frame); the Linux image: `nativewindow.c` is written for it (memory buffers) but `bionic_linux.c` does not link it, and it needs an
+  INVISIBLE, keeps its last place or frame); a `setZOrderOnTop` view's layer is above all of `appLayer` (z 5), which also holds
+  dialogs, the home screen and the keyboard, so it can show over them where a device would not (the window's layers are one
+  flat list here; a view's own window level would need those windows as layers of their own); the Linux image: `nativewindow.c` is written for it (memory buffers) but `bionic_linux.c` does not link it, and it needs an
   `elf_loader_class()` in `jnibridge_linux.c`; `observer-gate.py` and `bench.py` have not been run on this.
 
 ## Surfaces: phase 2, the consumers (2026-12-21)
@@ -409,6 +411,37 @@ SurfaceTexture's Surface (an app drawing a SurfaceView with a Java Canvas) is no
   warm) on a machine at load 35-85: cold medians 1216 ms (base) and 1231 ms, warm 514 ms and 541 ms, with rounds going
   either way by up to 60 ms; nothing beyond the noise there, so CI's `startup-gate` decides. The Shader tab's `fps` in
   the window: 117.9 and 119.3 (base), 118.4 and 119.8.
+
+## Surfaces: what the review of the first two phases changed (2026-12-21)
+
+- **`Surface.release` closes an ImageReader's reader again.** `ShadowSimSurface.release` replaced Robolectric's filter of the
+  same name, which closes the reader a Surface came from, and `ShadowSimImageReader.getSurface` had skipped the call that tells
+  the Surface its reader: neither ran, so releasing a reader's Surface left its native buffers. Both call Robolectric's now
+  (an `ImageReader`'s `mIsReaderValid` is false after `surface.release()`; `CameraTest` and the other reader tests pass).
+- **A producer's frame never redraws the app.** The earlier `postInvalidate` on each frame while a capture was on made the app's
+  traversals, draws, `frames` and `fps` depend on the capture. The first frame still invalidates (the hole and the place); later
+  ones go to `HwRenderer.recapture`, which composes the latest app frame with the new one for the captures only (rendering.md
+  "SurfaceViews' frames"). A window recording is not a capture there: it blends in `simwindow.m` and is asked from a producer's
+  present after the window's lock is let go.
+- **Locks.** `nativewindow.c` converts rows (`unlockAndPost`, `post`), copies a TextureView's or ImageReader's frame (`tex_mu`
+  taken before `mu`, `mu` let go for the copy; the buffer is the producer's until it is settled) and blends a capture's views
+  (a retained IOSurface copied from with no lock held) outside a window's `mu`, and `place`/`configure` raise the window's
+  reference under `g_lock` and take `mu` after letting it go: the Android main thread, which lays views out, waits for none of a
+  frame's work. The presenter's PRESENT, PLACE and REMOVE stay under `mu`: they are a few assignments and a message to the
+  window's thread, and their order against a view's end (a PRESENT after REMOVE would bring its layer back) is what `mu` keeps.
+- **IOSurface lifetimes in `simwindow.m`.** `applySurfaceLayer` retains the surface it copied under `svLock` until the layer has
+  it (the producer's next frame or the view's end could release the last two references in between); a window recording reads
+  the surface `nativePresent` wrote last (`lastWritten`, under `recLock`), not the one it is writing; the recorder blends a copy of
+  the views' layers, so a producer's present does not wait for a frame to be blended.
+- **Smaller.** The Linux image's `dlopen("libnativewindow.so")` answers NULL again (`elf_system_lib`, with `LINUX_WHOLE` and a `*`
+  census row; the Mac's symbols keep their rows). The presenter is bound at the first window or frame after the host window
+  exists (a standby's warm-up asked for a window first). `ANativeWindow_fromSurface` on a window that exists keeps the size and
+  format the consumer's `configure` gave it; the registry sends a changed size through `configure` itself. `SurfaceHolder.setFormat`
+  maps the alpha formats (`RGBA_F16`, `RGBA_1010102`, `RGBA_4444`, `RGBA_5551`) to RGBA instead of 565. A dequeue's 100 ms wait is
+  on the monotonic clock. A TextureView's pictures never write to the one the view shows and are recycled when the view lets
+  go; a Surface nothing consumes loses its registry entry when its last window is freed.
+- **Not done.** A TextureView's ring of three pictures still lets a producer three frames ahead of the main thread write into
+  one HWUI has not rasterized yet (the draw records the Bitmap, the raster thread reads it later).
 
 ## Order and estimates
 

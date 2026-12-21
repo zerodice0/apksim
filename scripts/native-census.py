@@ -29,6 +29,8 @@ STATUSES = {"shim", "host-same", "host-differs", "missing"}
 # Nothing here implements a function of these (elf_system_lib): one row each, whatever they export.
 WHOLE = {"libvulkan.so", "libaaudio.so", "libOpenSLES.so", "libOpenMAXAL.so", "libmediandk.so", "libcamera2ndk.so", "libicu.so",
          "libneuralnetworks.so", "libbinder_ndk.so", "libamidi.so", "libsync.so", "libnativehelper.so"}
+# The same on Linux only (elf_system_lib's #ifndef __APPLE__): on the Mac it has rows of its own, as the symbols below say.
+LINUX_WHOLE = {"libnativewindow.so"}
 HEAD = """# What an app's native code gets for each symbol of the NDK (scripts/native-census.py; native.md "The native census").
 # linux is one status, or ARM64/X86_64 where the two differ. differs is written by --compare: what the NDK's headers and
 # the host's do not agree on, per host. A host-same row with something there, and every host-differs row, says why in note.
@@ -170,6 +172,8 @@ def check(version, rows):
     bad = []
     so = sibling("so-imports")
     by_name, wholes = {}, {r.library for r in rows if r.symbol == "*"}
+    # A library with rows of its own on the Mac still has a row for each of its symbols.
+    covered = wholes - {names_of([n]) for n in LINUX_WHOLE}
     for r in rows:
         if r.symbol == "*":
             if not r.note:
@@ -197,7 +201,7 @@ def check(version, rows):
     if symbols is None:
         symbols = {n: {"libc.so"} for n in variadic}
     for name, libraries in sorted(symbols.items()):
-        if name not in by_name and {names_of([n]) for n in libraries} - wholes:
+        if name not in by_name and {names_of([n]) for n in libraries} - covered:
             bad.append(f"{name} ({names_of(libraries)}): not in the census: run scripts/native-census.py --update and classify it")
 
     # The shim's tables and the census name the same functions.

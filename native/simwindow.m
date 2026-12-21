@@ -67,6 +67,10 @@ JNIEXPORT jlong JNICALL Java_dev_apksim_SimWindow_nativeWaitInput(JNIEnv *env, j
 #define SURFACES 3
 static IOSurfaceRef surfaces[SURFACES];
 static int nextSurface;
+// The surface nativePresent wrote last, once it is written: what a recording takes (recordFrame). nextSurface is the one
+// it is writing now. Guarded by recLock, which also serializes recordFrame.
+static IOSurfaceRef lastWritten;
+static pthread_mutex_t recLock = PTHREAD_MUTEX_INITIALIZER;
 static int devW, devH;
 static float deviceScale;
 static CALayer *frameLayer;
@@ -94,7 +98,7 @@ static long vsyncCommits;
 static long vsShown, vsRepeated, vsReplaced, vsPendingRepeats;
 static volatile int closeHides;  // SimWindow.closeHides: the close button hides the window (a viewer is attached)
 static AVAssetWriter *recWriter;  // screen recording, below
-static void recordFrame(IOSurfaceRef s);
+static void recordFrame(void);
 
 static int pasteClipboard(void) {
   NSString *text = [[NSPasteboard generalPasteboard] stringForType:NSPasteboardTypeString];
@@ -718,7 +722,7 @@ JNIEXPORT void JNICALL Java_dev_apksim_SimWindow_nativeCursor(JNIEnv *env, jclas
 // punched out (a hole), or above it (setZOrderOnTop). The layer's contents are the producer's latest IOSurface, so nothing
 // is copied. The app's frame moves into a layer of its own (appLayer) the first time a view has a frame to show.
 // svs is guarded by svLock (a recording reads it from another thread); the layers themselves are the main thread's.
-enum { SV_PRESENT = 1, SV_PLACE = 2, SV_REMOVE = 3, SV_ON_TOP = 1, SV_OPAQUE = 2 };
+enum { SV_PRESENT = 1, SV_PLACE = 2, SV_REMOVE = 3, SV_RECORD = 4, SV_ON_TOP = 1, SV_OPAQUE = 2 };
 typedef struct {
   int id;  // 0: free
   IOSurfaceRef surface;  // retained
@@ -780,6 +784,8 @@ static void applySurfaceLayer(int windowId) {
   for (int i = 0; i < SURFACE_LAYERS; i++) {
     if (svs[i].id == windowId) sv = svs[i];
   }
+  // The copy's surface is held until the layer has it: a producer's next frame, or the view's end, releases the slot's.
+  if (sv.surface) CFRetain(sv.surface);
   pthread_mutex_unlock(&svLock);
   CALayer *layer = svLayers[@(windowId)];
   if (!sv.id) {
@@ -807,6 +813,7 @@ static void applySurfaceLayer(int windowId) {
     else [frameLayer insertSublayer:layer below:appLayer];
   }
   layer.contents = (__bridge id)sv.surface;
+  if (sv.surface) CFRelease(sv.surface);
   layer.opaque = sv.opaque;
   layer.hidden = sv.w <= 0 || sv.h <= 0;
   layer.frame = svFrame(&sv);
@@ -816,6 +823,12 @@ static void applySurfaceLayer(int windowId) {
 // nativewindow.c's presenter (SimWindow.nativeSurfacePresenter): a frame to show, a place to show it, or the view's end.
 // From any thread; `surface` is not kept past the call without a retain.
 static void surfaceOp(int op, int id, void *surface, int x, int y, int w, int h, int flags) {
+  // A window recording takes a frame whenever one reaches the screen, whichever layer it came from. Asked after the
+  // frame was handed over, with none of the window's locks held: copying and encoding a frame is slow.
+  if (op == SV_RECORD) {
+    if (recWriter) recordFrame();
+    return;
+  }
   IOSurfaceRef old = NULL;
   pthread_mutex_lock(&svLock);
   SurfaceLayer *at = NULL, *free_ = NULL;
@@ -848,8 +861,6 @@ static void surfaceOp(int op, int id, void *surface, int x, int y, int w, int h,
   if (old) CFRelease(old);
   if (!at) return;
   onMain(^{ applySurfaceLayer(id); });
-  // A window recording takes a frame whenever one reaches the screen, whichever layer it came from.
-  if (op == SV_PRESENT && recWriter) recordFrame(surfaces[(nextSurface + SURFACES - 1) % SURFACES]);
 }
 
 JNIEXPORT jlong JNICALL Java_dev_apksim_SimWindow_nativeSurfacePresenter(JNIEnv *env, jclass c) { return (jlong)(intptr_t)&surfaceOp; }
@@ -868,11 +879,19 @@ static inline uint32_t over32(uint32_t s, uint32_t d) {
 }
 
 // The views' frames into a recorded frame (dst: devW x devH): beneath the app's pixels, which are over them, or above.
-// With svLock held.
+// Works on a copy of the layers (surfaces retained) so that nothing waits for the frame to be blended: a producer's
+// present takes svLock.
 static void blendSurfaceLayers(uint8_t *dst, size_t dstRow) {
+  SurfaceLayer layers[SURFACE_LAYERS];
+  pthread_mutex_lock(&svLock);
+  memcpy(layers, svs, sizeof layers);
+  for (int i = 0; i < SURFACE_LAYERS; i++) {
+    if (layers[i].id && layers[i].surface) CFRetain(layers[i].surface);
+  }
+  pthread_mutex_unlock(&svLock);
   for (int pass = 0; pass < 2; pass++) {
     for (int i = 0; i < SURFACE_LAYERS; i++) {
-      const SurfaceLayer *sv = &svs[i];
+      const SurfaceLayer *sv = &layers[i];
       if (!sv->id || !sv->surface || sv->w <= 0 || sv->h <= 0 || sv->onTop != pass) continue;
       IOSurfaceRef s = sv->surface;
       if (IOSurfaceLock(s, kIOSurfaceLockReadOnly, NULL)) continue;
@@ -890,6 +909,9 @@ static void blendSurfaceLayers(uint8_t *dst, size_t dstRow) {
       }
       IOSurfaceUnlock(s, kIOSurfaceLockReadOnly, NULL);
     }
+  }
+  for (int i = 0; i < SURFACE_LAYERS; i++) {
+    if (layers[i].id && layers[i].surface) CFRelease(layers[i].surface);
   }
 }
 
@@ -1044,7 +1066,10 @@ JNIEXPORT void JNICALL Java_dev_apksim_SimWindow_nativePresent(JNIEnv *env, jcla
     for (int y = 0; y < devH; y++) memcpy(dst + y * stride, src + y * row, row);
   }
   IOSurfaceUnlock(s, 0, NULL);
-  if (recWriter) recordFrame(s);
+  pthread_mutex_lock(&recLock);
+  lastWritten = s;
+  pthread_mutex_unlock(&recLock);
+  if (recWriter) recordFrame();
   onMain(^{
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -1074,11 +1099,13 @@ static AVAssetWriterInputPixelBufferAdaptor *recAdaptor;
 static CMTime recLast;
 static CVPixelBufferRef recLastBuf;  // the last frame written, held until the movie ends
 static uint64_t recStartNanos, recLastNanos;
-static pthread_mutex_t recLock = PTHREAD_MUTEX_INITIALIZER;
 
-static void recordFrame(IOSurfaceRef s) {
+// Takes the frame of the surface nativePresent wrote last, with the views' frames over or under it. From any thread: a
+// producer's present asks for it too (surfaceOp).
+static void recordFrame(void) {
   pthread_mutex_lock(&recLock);
-  if (recWriter && recAdaptor.assetWriterInput.readyForMoreMediaData) {
+  IOSurfaceRef s = lastWritten;
+  if (s && recWriter && recAdaptor.assetWriterInput.readyForMoreMediaData) {
     uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     if (!recStartNanos) recStartNanos = now;
     if (now - recLastNanos >= 16000000ULL) {  // at most 60 fps: enough to watch, and cheap
@@ -1091,11 +1118,7 @@ static void recordFrame(IOSurfaceRef s) {
         size_t ds = CVPixelBufferGetBytesPerRow(pb), ss = IOSurfaceGetBytesPerRow(s);
         for (int y = 0; y < devH; y++) memcpy(dst + y * ds, src + y * ss, (size_t)devW * 4);
         IOSurfaceUnlock(s, kIOSurfaceLockReadOnly, NULL);
-        if (appLayer) {
-          pthread_mutex_lock(&svLock);
-          blendSurfaceLayers(dst, ds);
-          pthread_mutex_unlock(&svLock);
-        }
+        if (appLayer) blendSurfaceLayers(dst, ds);
         CVPixelBufferUnlockBaseAddress(pb, 0);
         recLast = CMTimeMake((int64_t)(now - recStartNanos), 1000000000);
         [recAdaptor appendPixelBuffer:pb withPresentationTime:recLast];
@@ -1143,8 +1166,7 @@ JNIEXPORT jstring JNICALL Java_dev_apksim_SimWindow_nativeRecordStart(JNIEnv *en
   }
   pthread_mutex_unlock(&recLock);
   // The first frame: what is on screen now, so a still screen still records.
-  IOSurfaceRef shown = surfaces[(nextSurface + SURFACES - 1) % SURFACES];
-  if (!err && shown) recordFrame(shown);
+  if (!err) recordFrame();
   return err ? (*env)->NewStringUTF(env, err.UTF8String) : NULL;
 }
 
@@ -1152,11 +1174,10 @@ JNIEXPORT jstring JNICALL Java_dev_apksim_SimWindow_nativeRecordStart(JNIEnv *en
 JNIEXPORT jlong JNICALL Java_dev_apksim_SimWindow_nativeRecordStop(JNIEnv *env, jclass c) {
   // What is on screen now is the movie's last picture: recordFrame drops presents under 16 ms after the last one it
   // wrote, so the last frame written may be an earlier state. Ask for one past that limit.
-  IOSurfaceRef shown = surfaces[(nextSurface + SURFACES - 1) % SURFACES];
   pthread_mutex_lock(&recLock);
   recLastNanos = 0;
   pthread_mutex_unlock(&recLock);
-  if (shown) recordFrame(shown);
+  recordFrame();
   pthread_mutex_lock(&recLock);
   AVAssetWriter *w = recWriter;
   recWriter = nil;
@@ -1416,6 +1437,9 @@ JNIEXPORT void JNICALL Java_dev_apksim_SimWindow_nativeResize(JNIEnv *env, jclas
     surfaces[i] = IOSurfaceCreate((__bridge CFDictionaryRef)props);
   }
   nextSurface = 0;
+  pthread_mutex_lock(&recLock);
+  lastWritten = NULL;  // the old surfaces are released below; a recording waits for the next present
+  pthread_mutex_unlock(&recLock);
   devW = w;
   devH = h;
   dispatch_semaphore_t done = dispatch_semaphore_create(0);

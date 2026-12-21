@@ -30,6 +30,40 @@
 #include <IOSurface/IOSurfaceRef.h>
 #endif
 
+// Waits are measured on the monotonic clock: a change of the wall clock must not stretch or cut a dequeue's wait.
+static int64_t mono_ms(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+static void cond_init(pthread_cond_t *cv) {
+#ifdef __APPLE__
+  pthread_cond_init(cv, NULL);
+#else
+  pthread_condattr_t attr;
+  pthread_condattr_init(&attr);
+  pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+  pthread_cond_init(cv, &attr);
+  pthread_condattr_destroy(&attr);
+#endif
+}
+
+// Waits on cv (with mu held) for at most `ms` milliseconds.
+static void cond_wait_ms(pthread_cond_t *cv, pthread_mutex_t *mu, long ms) {
+#ifdef __APPLE__
+  struct timespec rel = {.tv_sec = 0, .tv_nsec = ms * 1000000L};
+  pthread_cond_timedwait_relative_np(cv, mu, &rel);
+#else
+  struct timespec at;
+  clock_gettime(CLOCK_MONOTONIC, &at);
+  at.tv_nsec += ms * 1000000L;
+  at.tv_sec += at.tv_nsec / 1000000000L;
+  at.tv_nsec %= 1000000000L;
+  pthread_cond_timedwait(cv, mu, &at);
+#endif
+}
+
 #include "elfloader.h"
 #include "nativewindow.h"
 
@@ -40,8 +74,9 @@ enum { KIND_NONE, KIND_SURFACE_VIEW, KIND_TEXTURE_VIEW, KIND_IMAGE_READER };
 // The NDK's WINDOW_FORMAT_*, which are AHARDWAREBUFFER_FORMAT_*, as nativewindow.h's APKSIM_FORMAT_*.
 // How long a dequeue waits for a free buffer, and for the window server to let go of one.
 enum { DEQUEUE_WAIT_MS = 100 };
-// What simwindow.m's presenter is asked to do (the same numbers there).
-enum { PRESENT = 1, PLACE = 2, REMOVE = 3 };
+// What simwindow.m's presenter is asked to do (the same numbers there). RECORD is a window recording taking the screen
+// after a frame was presented: slow (it copies and encodes a frame), so asked with no lock of a window held.
+enum { PRESENT = 1, PLACE = 2, REMOVE = 3, RECORD = 4 };
 enum { FLAG_ON_TOP = 1, FLAG_OPAQUE = 2 };
 
 typedef struct {
@@ -88,7 +123,7 @@ static _Atomic(void *) g_presenter;
 
 static JavaVM *vm;
 static jclass nw_class;
-static jmethodID m_register, m_queued, m_texture_frame, m_image_frame;
+static jmethodID m_register, m_queued, m_texture_frame, m_image_frame, m_closed;
 static pthread_once_t key_once = PTHREAD_ONCE_INIT;
 static pthread_key_t attached_key;
 
@@ -149,6 +184,7 @@ static int nativewindows_bind(JNIEnv *env, jclass nw) {
     m_queued = (*env)->GetStaticMethodID(env, nw, "queued", "(I)V");
     m_texture_frame = (*env)->GetStaticMethodID(env, nw, "textureFrame", "(ILjava/nio/ByteBuffer;II)V");
     m_image_frame = (*env)->GetStaticMethodID(env, nw, "imageFrame", "(ILjava/nio/ByteBuffer;IIJ)V");
+    m_closed = (*env)->GetStaticMethodID(env, nw, "closed", "(I)V");
     if (!(*env)->ExceptionCheck(env)) nw_class = (*env)->NewGlobalRef(env, nw);
     if ((*env)->ExceptionCheck(env)) {
       (*env)->ExceptionDescribe(env);
@@ -263,6 +299,12 @@ static void presenter_call(int op, ANativeWindow *win, void *surface) {
   present(op, win->id, surface, win->px, win->py, win->pw, win->ph, flags);
 }
 
+// A window recording takes the screen, which has a view's new frame in it (nothing of a window is read).
+static void presenter_record(int id) {
+  void (*present)(int, int, void *, int, int, int, int, int) = atomic_load(&g_presenter);
+  if (present) present(RECORD, id, NULL, 0, 0, 0, 0, 0);
+}
+
 // ---------------------------------------------------------------- windows
 
 static int effective(const ANativeWindow *win, int *w, int *h, int *format) {
@@ -286,6 +328,12 @@ static void window_free(ANativeWindow *win) {
   free(win->scratch);
   free(win->tex);
   JNIEnv *env = env_here();
+  if (env && win->kind == KIND_NONE && nw_class && m_closed) {
+    // A Surface no view or reader consumes has nothing in the registry once its window is gone.
+    jvalue arg = {.i = win->id};
+    (*env)->CallStaticVoidMethodA(env, nw_class, m_closed, &arg);
+    threw(env, "a window's end");
+  }
   if (env && win->surface) (*env)->DeleteGlobalRef(env, win->surface);
   pthread_mutex_destroy(&win->mu);
   pthread_cond_destroy(&win->cv);
@@ -343,6 +391,8 @@ ANativeWindow *apksim_window_from_surface(void *venv, void *surface) {
   pthread_mutex_lock(&g_lock);
   ANativeWindow *win = window_find(id);
   if (win) {
+    // The size and format the registry answered are for a window made now. A window that exists has the ones the
+    // consumer's own changes gave it (configure): this call's may be older than those.
     win->refs++;
   } else {
     win = calloc(1, sizeof *win);
@@ -356,8 +406,11 @@ ANativeWindow *apksim_window_from_surface(void *venv, void *surface) {
     win->id = id;
     win->surface = ref;
     win->kind = v[0];
+    win->def_w = v[1];
+    win->def_h = v[2];
+    win->def_format = v[3];
     pthread_mutex_init(&win->mu, NULL);
-    pthread_cond_init(&win->cv, NULL);
+    cond_init(&win->cv);
     pthread_mutex_init(&win->tex_mu, NULL);
     // A view's Surface stays registered (and its last frame shown) until the view lets it go; any other is the
     // app's alone, and ends with its last reference.
@@ -367,11 +420,6 @@ ANativeWindow *apksim_window_from_surface(void *venv, void *surface) {
     g_windows = win;
   }
   pthread_mutex_unlock(&g_lock);
-  pthread_mutex_lock(&win->mu);
-  win->def_w = v[1];
-  win->def_h = v[2];
-  win->def_format = v[3];
-  pthread_mutex_unlock(&win->mu);
   return win;
 }
 
@@ -429,11 +477,7 @@ static Slot *take_free(ANativeWindow *win, int w, int h) {
 
 int apksim_window_dequeue(ANativeWindow *win, apksim_buffer **out) {
   if (!win || !out) return -EINVAL;
-  struct timespec deadline;
-  clock_gettime(CLOCK_REALTIME, &deadline);
-  deadline.tv_nsec += DEQUEUE_WAIT_MS * 1000000L;
-  deadline.tv_sec += deadline.tv_nsec / 1000000000L;
-  deadline.tv_nsec %= 1000000000L;
+  int64_t deadline = mono_ms() + DEQUEUE_WAIT_MS;
   pthread_mutex_lock(&win->mu);
   for (;;) {
     if (win->abandoned) {
@@ -458,16 +502,11 @@ int apksim_window_dequeue(ANativeWindow *win, apksim_buffer **out) {
     }
     // Nothing free: all three are held (one shown, the others with producers) or the window server still reads them.
     // Woken by a queue or a cancel; polled for the server, which tells nobody.
-    struct timespec poll;
-    clock_gettime(CLOCK_REALTIME, &poll);
-    poll.tv_nsec += 2 * 1000000L;
-    poll.tv_sec += poll.tv_nsec / 1000000000L;
-    poll.tv_nsec %= 1000000000L;
-    if (poll.tv_sec > deadline.tv_sec || (poll.tv_sec == deadline.tv_sec && poll.tv_nsec > deadline.tv_nsec)) {
+    if (mono_ms() >= deadline) {
       pthread_mutex_unlock(&win->mu);
       return -EBUSY;
     }
-    pthread_cond_timedwait(&win->cv, &win->mu, &poll);
+    cond_wait_ms(&win->cv, &win->mu, 2);
   }
 }
 
@@ -494,7 +533,8 @@ int apksim_window_cancel(ANativeWindow *win, apksim_buffer *buf) {
 }
 
 // Copies the frame a TextureView shows into memory of ours, tightly packed, so Java reads it after the window's lock is
-// let go (the frame's buffer may go back to the producer, or be freed with the view). With mu and tex_mu held.
+// let go (the frame's buffer may go back to the producer, or be freed with the view). With tex_mu held; the buffer is
+// the producer's until it is queued, so nothing of the window's is locked.
 static int texture_copy(ANativeWindow *win, const Slot *front) {
   int w = front->pub.width, h = front->pub.height;
   size_t need = (size_t)w * h * 4, row;
@@ -525,7 +565,7 @@ static void texture_frame(ANativeWindow *win, int w, int h) {
 }
 
 // Copies the frame an ImageReader gets into memory of ours as RGBA, tightly packed, the order of an Image's plane. With
-// mu and tex_mu held.
+// tex_mu held, as texture_copy.
 static int image_copy(ANativeWindow *win, const Slot *front) {
   int w = front->pub.width, h = front->pub.height;
   size_t need = (size_t)w * h * 4, row;
@@ -549,25 +589,44 @@ static int image_copy(ANativeWindow *win, const Slot *front) {
   return 1;
 }
 
-// A queued frame of an ImageReader's window becomes its next Image: the buffer goes straight back to the free ones (the
-// reader keeps its own copy, as many as its maxImages), so a producer never waits on an app that holds its Images. Called
-// with mu held, which it releases.
-static int image_queue(ANativeWindow *win, Slot *s, int64_t timestamp_ns) {
-  pthread_mutex_lock(&win->tex_mu);
-  int w = s->pub.width, h = s->pub.height;
-  int copied = image_copy(win, s);
-  s->state = FREE;
+// Hands the copy to Java as the reader's next Image. With tex_mu held.
+static void image_frame(ANativeWindow *win, int w, int h, int64_t timestamp_ns) {
+  JNIEnv *env = env_here();
+  jobject buf = env ? (*env)->NewDirectByteBuffer(env, win->tex, (jlong)w * h * 4) : NULL;
+  if (!buf) return;
+  jvalue args[5] = {{.i = win->id}, {.l = buf}, {.i = w}, {.i = h}, {.j = timestamp_ns == APKSIM_TIMESTAMP_AUTO ? 0 : timestamp_ns}};
+  (*env)->CallStaticVoidMethodA(env, nw_class, m_image_frame, args);
+  threw(env, "an ImageReader's frame");
+  (*env)->DeleteLocalRef(env, buf);
+}
+
+// A queued frame of a TextureView's or an ImageReader's window is copied out, one frame at a time (tex_mu: the copy is
+// shared). A view shows the newest; a reader's buffer goes straight back to the free ones (the reader keeps its own
+// copy, as many as its maxImages), so a producer never waits on an app that holds its Images. Called with tex_mu and mu
+// held, which it releases. The copy is made with mu let go: the buffer is the producer's (DEQUEUED, which abandon leaves
+// alone) until it is settled below, so a main thread laying the view out never waits for a frame to be copied.
+static int queue_copied(ANativeWindow *win, Slot *s, int64_t timestamp_ns) {
+  int w = s->pub.width, h = s->pub.height, image = win->kind == KIND_IMAGE_READER;
+  pthread_mutex_unlock(&win->mu);
+  int copied = image ? image_copy(win, s) : texture_copy(win, s);
+  pthread_mutex_lock(&win->mu);
+  int gone = win->abandoned;
+  if (gone) {
+    s->state = FREE;
+    buffer_free(s);
+  } else if (image) {
+    s->state = FREE;
+  } else {
+    for (int i = 0; i < SLOTS; i++) {
+      if (&win->slots[i] != s && win->slots[i].state == FRONT) win->slots[i].state = FREE;
+    }
+    s->state = FRONT;
+  }
   pthread_cond_broadcast(&win->cv);
   pthread_mutex_unlock(&win->mu);
-  if (copied) {
-    JNIEnv *env = env_here();
-    jobject buf = env ? (*env)->NewDirectByteBuffer(env, win->tex, (jlong)w * h * 4) : NULL;
-    if (buf) {
-      jvalue args[5] = {{.i = win->id}, {.l = buf}, {.i = w}, {.i = h}, {.j = timestamp_ns == APKSIM_TIMESTAMP_AUTO ? 0 : timestamp_ns}};
-      (*env)->CallStaticVoidMethodA(env, nw_class, m_image_frame, args);
-      threw(env, "an ImageReader's frame");
-      (*env)->DeleteLocalRef(env, buf);
-    }
+  if (copied && !gone) {
+    if (image) image_frame(win, w, h, timestamp_ns);
+    else texture_frame(win, w, h);
   }
   pthread_mutex_unlock(&win->tex_mu);
   return 0;
@@ -576,10 +635,14 @@ static int image_queue(ANativeWindow *win, Slot *s, int64_t timestamp_ns) {
 int apksim_window_queue(ANativeWindow *win, apksim_buffer *buf, int64_t timestamp_ns) {
   // Frames are shown as they come: a view's timestamp is not waited for. An ImageReader's Image carries it.
   if (!win || !buf) return -EINVAL;
+  // tex_mu is taken before mu, always (the kind never changes).
+  int copies = win->kind == KIND_TEXTURE_VIEW || win->kind == KIND_IMAGE_READER;
+  if (copies) pthread_mutex_lock(&win->tex_mu);
   pthread_mutex_lock(&win->mu);
   Slot *s = slot_of(win, buf);
   if (!s || s->state != DEQUEUED) {
     pthread_mutex_unlock(&win->mu);
+    if (copies) pthread_mutex_unlock(&win->tex_mu);
     return -EINVAL;
   }
   if (win->abandoned) {
@@ -587,10 +650,11 @@ int apksim_window_queue(ANativeWindow *win, apksim_buffer *buf, int64_t timestam
     buffer_free(s);
     pthread_cond_broadcast(&win->cv);
     pthread_mutex_unlock(&win->mu);
+    if (copies) pthread_mutex_unlock(&win->tex_mu);
     return -ENODEV;
   }
   win->frames++;
-  if (win->kind == KIND_IMAGE_READER) return image_queue(win, s, timestamp_ns);
+  if (copies) return queue_copied(win, s, timestamp_ns);
   // Only the latest is kept: a buffer nobody took yet goes back to the free ones, and a view shows the newest at once.
   int keep = win->kind == KIND_NONE ? QUEUED : FRONT;
   for (int i = 0; i < SLOTS; i++) {
@@ -598,19 +662,13 @@ int apksim_window_queue(ANativeWindow *win, apksim_buffer *buf, int64_t timestam
   }
   s->state = keep;
   int kind = win->kind, id = win->id;
+  // The presenter takes its own reference to the buffer, and its work here is a few assignments and a message to the
+  // window's thread: the ones that take time (a window recording's) come after mu is let go.
   if (kind == KIND_SURFACE_VIEW) presenter_call(PRESENT, win, s->pub.iosurface);
   pthread_cond_broadcast(&win->cv);
-  if (kind == KIND_TEXTURE_VIEW) {
-    // Copied while the buffer is still the window's latest (a producer queueing again from another thread waits here).
-    pthread_mutex_lock(&win->tex_mu);
-    int copied = texture_copy(win, s), w = s->pub.width, h = s->pub.height;
-    pthread_mutex_unlock(&win->mu);
-    if (copied) texture_frame(win, w, h);
-    pthread_mutex_unlock(&win->tex_mu);
-  } else {
-    pthread_mutex_unlock(&win->mu);
-  }
+  pthread_mutex_unlock(&win->mu);
   if (kind == KIND_SURFACE_VIEW) {
+    presenter_record(id);
     JNIEnv *env = env_here();
     if (env) {
       jvalue arg = {.i = id};
@@ -722,18 +780,22 @@ static int a_unlock_and_post(ANativeWindow *win) {
   if (!apksim_window_is(win)) return -EINVAL;
   pthread_mutex_lock(&win->mu);
   Slot *s = win->locked;
-  win->locked = NULL;
   if (!s) {
     pthread_mutex_unlock(&win->mu);
     return -EINVAL;
   }
   int w = win->scratch_w, h = win->scratch_h, format = win->scratch_format;
+  pthread_mutex_unlock(&win->mu);
+  // The whole frame is converted with no lock held: the buffer is the producer's (DEQUEUED), and the memory it is
+  // converted from is not touched while `locked` is set (a lock in the meantime is refused).
   size_t row;
   uint8_t *dst = buffer_map(s, &row, 1);
   if (dst) {
     convert_rows(win->scratch, (size_t)w * (format == APKSIM_FORMAT_RGB_565 ? 2 : 4), format, dst, row, w, h);
     buffer_unmap(s, 1);
   }
+  pthread_mutex_lock(&win->mu);
+  win->locked = NULL;
   pthread_mutex_unlock(&win->mu);
   return apksim_window_queue(win, &s->pub, APKSIM_TIMESTAMP_AUTO);
 }
@@ -1157,30 +1219,75 @@ static inline uint32_t over(uint32_t s, uint32_t d) {
   return out;
 }
 
-// Draws a window's latest frame, scaled to where its view is, over `out` (w x h, tightly packed).
-static void blit_over(uint8_t *out, int w, int h, ANativeWindow *win) {
+// What of a window a capture draws: its latest frame, and where its view is.
+typedef struct {
+  Slot front;  // a copy of the slot; on the Mac the buffer is retained
+  int px, py, pw, ph;
+  uint32_t force;
+} Shown;
+
+// The window's latest frame and place, or 0 when it has none to show. With mu held.
+static int shown_take(const ANativeWindow *win, Shown *out) {
   const Slot *front = NULL;
   for (int i = 0; i < SLOTS; i++) {
     if (win->slots[i].state == FRONT) front = &win->slots[i];
   }
-  if (!front || !win->placed || win->pw <= 0 || win->ph <= 0) return;
+  if (!front || !front->pub.id || !win->placed || win->pw <= 0 || win->ph <= 0) return 0;
+  out->front = *front;
+  out->px = win->px;
+  out->py = win->py;
+  out->pw = win->pw;
+  out->ph = win->ph;
+  out->force = opaque_format(win->set_format ? win->set_format : win->def_format) ? 0xff000000u : 0;
+#ifdef __APPLE__
+  CFRetain((IOSurfaceRef)out->front.pub.iosurface);
+#endif
+  return 1;
+}
+
+static void shown_drop(Shown *sh) {
+#ifdef __APPLE__
+  CFRelease((IOSurfaceRef)sh->front.pub.iosurface);
+#else
+  (void)sh;
+#endif
+}
+
+// Draws a window's latest frame, scaled to where its view is, over `out` (w x h, tightly packed).
+static void blit_over(uint8_t *out, int w, int h, const Shown *v) {
   size_t row;
-  const uint8_t *src = buffer_map(front, &row, 0);
+  const uint8_t *src = buffer_map(&v->front, &row, 0);
   if (!src) return;
-  int sw = front->pub.width, sh = front->pub.height;
-  uint32_t force = opaque_format(win->set_format ? win->set_format : win->def_format) ? 0xff000000u : 0;
-  int x0 = win->px < 0 ? 0 : win->px, y0 = win->py < 0 ? 0 : win->py;
-  int x1 = win->px + win->pw > w ? w : win->px + win->pw, y1 = win->py + win->ph > h ? h : win->py + win->ph;
+  int src_w = v->front.pub.width, src_h = v->front.pub.height;
+  int x0 = v->px < 0 ? 0 : v->px, y0 = v->py < 0 ? 0 : v->py;
+  int x1 = v->px + v->pw > w ? w : v->px + v->pw, y1 = v->py + v->ph > h ? h : v->py + v->ph;
   for (int y = y0; y < y1; y++) {
-    const uint32_t *s = (const uint32_t *)(src + (size_t)((int64_t)(y - win->py) * sh / win->ph) * row);
+    const uint32_t *s = (const uint32_t *)(src + (size_t)((int64_t)(y - v->py) * src_h / v->ph) * row);
     uint32_t *d = (uint32_t *)out + (size_t)y * w;
-    if (sw == win->pw) {
-      for (int x = x0; x < x1; x++) d[x] = over(s[x - win->px] | force, d[x]);
+    if (src_w == v->pw) {
+      for (int x = x0; x < x1; x++) d[x] = over(s[x - v->px] | v->force, d[x]);
     } else {
-      for (int x = x0; x < x1; x++) d[x] = over(s[(int64_t)(x - win->px) * sw / win->pw] | force, d[x]);
+      for (int x = x0; x < x1; x++) d[x] = over(s[(int64_t)(x - v->px) * src_w / v->pw] | v->force, d[x]);
     }
   }
-  buffer_unmap(front, 0);
+  buffer_unmap(&v->front, 0);
+}
+
+// Draws the window, if its view is below (on_top 0) or above the app's frame. On the Mac the frame is copied from a
+// retained buffer with no lock of the window held: a producer queueing, or a view being laid out, waits for none of it.
+static void compose_layer(ANativeWindow *win, uint8_t *out, int w, int h, int on_top) {
+  Shown sh;
+  pthread_mutex_lock(&win->mu);
+  int take = !win->abandoned && win->on_top == on_top && shown_take(win, &sh);
+#ifdef __APPLE__
+  pthread_mutex_unlock(&win->mu);
+  if (!take) return;
+  blit_over(out, w, h, &sh);
+  shown_drop(&sh);
+#else
+  if (take) blit_over(out, w, h, &sh);  // the memory may be freed by a window's end: read with mu held
+  pthread_mutex_unlock(&win->mu);
+#endif
 }
 
 // The screen a SurfaceView's frames and the app's frame make together: the views below the app's frame (its pixels over
@@ -1201,20 +1308,12 @@ int nativewindow_compose(const uint8_t *frame, uint8_t *out, int w, int h) {
   pthread_mutex_unlock(&g_lock);
   if (!n) return 0;
   memset(out, 0, (size_t)w * h * 4);
-  for (int i = 0; i < n; i++) {
-    pthread_mutex_lock(&list[i]->mu);
-    if (!list[i]->on_top && !list[i]->abandoned) {
-      blit_over(out, w, h, list[i]);
-    }
-    pthread_mutex_unlock(&list[i]->mu);
-  }
+  for (int i = 0; i < n; i++) compose_layer(list[i], out, w, h, 0);
   const uint32_t *f = (const uint32_t *)frame;
   uint32_t *o = (uint32_t *)out;
   for (size_t i = 0, count = (size_t)w * h; i < count; i++) o[i] = over(f[i], o[i]);
   for (int i = 0; i < n; i++) {
-    pthread_mutex_lock(&list[i]->mu);
-    if (list[i]->on_top && !list[i]->abandoned) blit_over(out, w, h, list[i]);
-    pthread_mutex_unlock(&list[i]->mu);
+    compose_layer(list[i], out, w, h, 1);
     drop_ref(list[i]);
   }
   return n;
@@ -1258,16 +1357,18 @@ JNIEXPORT void JNICALL Java_dev_apksim_surface_NativeWindows_configure(JNIEnv *e
                                                                        jint format) {
   (void)env;
   (void)c;
+  // The window's lock is taken with g_lock let go: the producers' calls look windows up under g_lock.
   pthread_mutex_lock(&g_lock);
   ANativeWindow *win = window_find(id);
-  if (win) {
-    pthread_mutex_lock(&win->mu);
-    win->def_w = width;
-    win->def_h = height;
-    win->def_format = format;
-    pthread_mutex_unlock(&win->mu);
-  }
+  if (win) win->refs++;
   pthread_mutex_unlock(&g_lock);
+  if (!win) return;
+  pthread_mutex_lock(&win->mu);
+  win->def_w = width;
+  win->def_h = height;
+  win->def_format = format;
+  pthread_mutex_unlock(&win->mu);
+  drop_ref(win);
 }
 
 // Where the view is in the display, and whether its window is above the app's: the presenter lays the frame out there,
@@ -1278,18 +1379,19 @@ JNIEXPORT void JNICALL Java_dev_apksim_surface_NativeWindows_place(JNIEnv *env, 
   (void)c;
   pthread_mutex_lock(&g_lock);
   ANativeWindow *win = window_find(id);
-  if (win) {
-    pthread_mutex_lock(&win->mu);
-    win->placed = 1;
-    win->px = x;
-    win->py = y;
-    win->pw = w;
-    win->ph = h;
-    win->on_top = on_top;
-    if (!win->abandoned && win->kind == KIND_SURFACE_VIEW) presenter_call(PLACE, win, NULL);
-    pthread_mutex_unlock(&win->mu);
-  }
+  if (win) win->refs++;
   pthread_mutex_unlock(&g_lock);
+  if (!win) return;
+  pthread_mutex_lock(&win->mu);
+  win->placed = 1;
+  win->px = x;
+  win->py = y;
+  win->pw = w;
+  win->ph = h;
+  win->on_top = on_top;
+  if (!win->abandoned && win->kind == KIND_SURFACE_VIEW) presenter_call(PLACE, win, NULL);
+  pthread_mutex_unlock(&win->mu);
+  drop_ref(win);
 }
 
 // simwindow.m's function for the window's layers (SimWindow.nativeSurfacePresenter), or 0: a run with no window.
@@ -1373,6 +1475,8 @@ JNIEXPORT jint JNICALL Java_dev_apksim_surface_NativeWindows_post(JNIEnv *env, j
   if (r < 0) return r;
   pthread_mutex_lock(&win->mu);
   Slot *s = slot_of(win, buf);
+  pthread_mutex_unlock(&win->mu);
+  // Converted with no lock held: the buffer is this producer's (DEQUEUED) until it is queued or cancelled.
   size_t row = 0;
   uint8_t *dst = s ? buffer_map(s, &row, 1) : NULL;
   if (dst) {
@@ -1387,7 +1491,6 @@ JNIEXPORT jint JNICALL Java_dev_apksim_surface_NativeWindows_post(JNIEnv *env, j
     }
     buffer_unmap(s, 1);
   }
-  pthread_mutex_unlock(&win->mu);
   if (!dst) {
     apksim_window_cancel(win, buf);
     return -ENOMEM;

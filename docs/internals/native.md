@@ -360,8 +360,9 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
 - `jnigraphics.c` (Mac and Linux): libjnigraphics' `AndroidBitmap_*` for ELF code, through `NativeBitmaps` (see "Video").
 - `nativewindow.c` (Mac; written for Linux too, which does not link it yet): libandroid's `ANativeWindow_*` for ELF code, over
   a queue of three buffers per Surface (the contract is `native/nativewindow.h`; flutter.md "Surfaces: phase 1",
-  rendering.md "SurfaceViews' frames"). Asked first in `bionic_lookup`. `libnativewindow.so` is no longer one of the libraries
-  nothing is implemented of. Its `AHardwareBuffer_*` (`allocate`, `acquire`, `release`, `describe`, `getId`, `isSupported`, `lock`,
+  rendering.md "SurfaceViews' frames"). Asked first in `bionic_lookup`. `libnativewindow.so` is one of the libraries
+  nothing is implemented of only on Linux (`elf_system_lib`: the image does not link `nativewindow.c`, and a handle with no
+  working function is what `dlopen` must not answer; the census has its `*` row for that, and its symbols keep their rows). Its `AHardwareBuffer_*` (`allocate`, `acquire`, `release`, `describe`, `getId`, `isSupported`, `lock`,
   `lockAndGetInfo`, `lockPlanes`, `unlock`, `fromHardwareBuffer`, `toHardwareBuffer`) are `shim` on the Mac, in `ahb_lookup`; the rest stay
   `missing`. A buffer's memory is what the app locks (its own format; the stride is a multiple of 16 pixels, as a device's rows are not the
   width), and unlock after a write converts it into an IOSurface of the same size. The Java `HardwareBuffer` of a buffer is tied to it by

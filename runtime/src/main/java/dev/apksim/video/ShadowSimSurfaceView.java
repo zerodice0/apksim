@@ -173,7 +173,9 @@ public class ShadowSimSurfaceView extends ShadowSurfaceView {
     // What native code sees of it: OPAQUE is RGB 565 for a SurfaceView (as on a device, whose default format it is),
     // the transparent and translucent ones RGBA.
     @Override public void setFormat(int format) {
-      if (format == PixelFormat.RGBA_8888 || format == PixelFormat.TRANSLUCENT || format == PixelFormat.TRANSPARENT) {
+      if (format == PixelFormat.RGBA_8888 || format == PixelFormat.TRANSLUCENT || format == PixelFormat.TRANSPARENT
+          || format == PixelFormat.RGBA_F16 || format == PixelFormat.RGBA_1010102 || format == PixelFormat.RGBA_4444
+          || format == PixelFormat.RGBA_5551) {
         windowFormat = 1;  // WINDOW_FORMAT_RGBA_8888
       } else if (format == PixelFormat.RGBX_8888 || format == PixelFormat.RGB_888) {
         windowFormat = 2;  // _RGBX_8888

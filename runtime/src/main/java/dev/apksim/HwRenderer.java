@@ -71,6 +71,7 @@ final class HwRenderer {
     rootNode.setPosition(0, 0, w, h);
     renderer.setContentRoot(rootNode);
     this.context = context;
+    active = this;
     setLight();
     worker = new Thread(this::rasterLoop, "apksim-raster");
     worker.setDaemon(true);
@@ -97,13 +98,15 @@ final class HwRenderer {
         // What a capture takes has a SurfaceView's frame in the hole the view punched (the window shows it as a layer).
         ByteBuffer captured = WindowLayers.composing() && WindowLayers.capturing()
             ? dev.apksim.surface.Surfaces.compose(pixels, next.getWidth(), next.getHeight()) : pixels;
-        SimWindow.present(pixels, captured);
-        if (FrameStream.active()) FrameStream.frame(captured, next.getWidth(), next.getHeight());
-        if (SharedSurface.active()) SharedSurface.frame(captured, next.getWidth(), next.getHeight());
-        if (FlightRecorder.screen) FlightRecorder.frame(captured, next.getWidth(), next.getHeight());
-        synchronized (frameLock) {
-          if (current != null) current.close();
-          current = next;
+        SimWindow.show(pixels);
+        // One capture delivery at a time, and the frame that becomes the latest inside it: a capture composed again for a
+        // native producer (recapture) never takes the screen back to an app frame older than one already delivered.
+        synchronized (captureLock) {
+          deliver(captured, next.getWidth(), next.getHeight());
+          synchronized (frameLock) {
+            if (current != null) current.close();
+            current = next;
+          }
         }
       }
       long t2 = System.nanoTime();
@@ -117,6 +120,75 @@ final class HwRenderer {
       if (interval < 100_000_000L) intervals[(int) (intervalCount++ % intervals.length)] = interval;
       dev.apksim.gpu.TrackedRuntimeShader.rasterBusy = false;
       idle.release();
+    }
+  }
+
+  /** The frame, as a capture shows it, to what takes the screen's frames. */
+  private static void deliver(ByteBuffer captured, int w, int h) {
+    if (MjpegRecorder.recording()) MjpegRecorder.frame(captured);
+    if (FrameStream.active()) FrameStream.frame(captured, w, h);
+    if (SharedSurface.active()) SharedSurface.frame(captured, w, h);
+    if (FlightRecorder.screen) FlightRecorder.frame(captured, w, h);
+  }
+
+  /** The renderer of the running Host, for native producers' frames (recapture). */
+  private static volatile HwRenderer active;
+  private final Object captureLock = new Object();
+  private final Object recaptureLock = new Object();
+  private boolean recapturePending;
+  private Thread recapturer;
+
+  static void recapture() {
+    HwRenderer r = active;
+    if (r != null) r.requestRecapture();
+  }
+
+  private void requestRecapture() {
+    synchronized (recaptureLock) {
+      if (closed) return;
+      recapturePending = true;
+      if (recapturer == null) {
+        recapturer = new Thread(this::recaptureLoop, "apksim-recapture");
+        recapturer.setDaemon(true);
+        recapturer.start();
+      }
+      recaptureLock.notifyAll();
+    }
+  }
+
+  /**
+   * A native producer's new frame reaches the captures with the app's latest frame under it, composed here: a still app
+   * draws no frame to carry it, and drawing one only for a capture would change what the app counts. Frames that come
+   * while one is composed are taken together.
+   */
+  private void recaptureLoop() {
+    while (true) {
+      synchronized (recaptureLock) {
+        while (!recapturePending && !closed) {
+          try {
+            recaptureLock.wait();
+          } catch (InterruptedException e) {
+            return;
+          }
+        }
+        if (closed) return;
+        recapturePending = false;
+      }
+      if (!WindowLayers.capturing()) continue;
+      synchronized (captureLock) {
+        ByteBuffer composed = null;
+        int w = 0, h = 0;
+        synchronized (frameLock) {
+          if (current != null) {
+            w = current.getWidth();
+            h = current.getHeight();
+            ByteBuffer pixels = current.getPlanes()[0].getBuffer();
+            ByteBuffer out = dev.apksim.surface.Surfaces.compose(pixels, w, h);
+            if (out != pixels) composed = out;  // the thread's own buffer; with no view to compose the captures have it already
+          }
+        }
+        if (composed != null) deliver(composed, w, h);
+      }
     }
   }
 
@@ -347,6 +419,10 @@ final class HwRenderer {
   void close() {
     finish();
     closed = true;
+    if (active == this) active = null;
+    synchronized (recaptureLock) {
+      recaptureLock.notifyAll();
+    }
     go.release();
     try {
       worker.join(2000);
