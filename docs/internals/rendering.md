@@ -219,13 +219,26 @@ the one Flutter's software rasterizer needs: it draws only 565 and RGBA_8888 and
   (`ShadowSimImageReader.offerWindowFrame`: the plane's rows, pixel stride 4, the reader's `maxImages`, `OnImageAvailableListener` on
   its handler); the window's buffer goes straight back to the free ones, so a producer never waits on an app that keeps its Images. When
   every buffer is taken the oldest Image not yet acquired makes room, and if the app holds them all the frame is dropped.
-  RGBA_8888 and RGBX_8888 readers get planes, PRIVATE ones Images without (as the camera's), YUV and JPEG readers none from native
-  code. `Image.getHardwareBuffer()` is a `HardwareBuffer` that holds the Image's pixels (`dev.apksim.surface.HardwareBuffers`): the
+  RGBA_8888 and RGBX_8888 readers get planes, PRIVATE ones Images without (as the camera's) that still hold the pixels for their
+  `HardwareBuffer`, YUV and JPEG readers none from native code. `Image.getHardwareBuffer()` is a `HardwareBuffer` that holds the
+  Image's pixels (`dev.apksim.surface.HardwareBuffers`, Mac only): the
   AHardwareBuffer native code gets from `AHardwareBuffer_fromHardwareBuffer` reads them, and `Bitmap.wrapHardwareBuffer`
   (`ShadowSimBitmap`) answers an ARGB_8888 copy of what a HardwareBuffer holds (not HARDWARE-config, and later writes to the buffer are not
   seen). Closing a HardwareBuffer (`ShadowSimHardwareBuffer`) lets go of its AHardwareBuffer. A reader no native code asked a window of,
-  and the camera's, are as before. A Flutter platform view (Hybrid Composition, Texture Layer) no longer hangs the main thread: the profile
-  build's `/hybrid` and `/texture` ran 8 s each under `--anr-timeout 5`; what they draw is track E's.
+  and the camera's, are as before.
+- **Java drawing into a consumer's Surface** (`dev.apksim.video.CanvasFrames`, from `ShadowSimSurface.lockCanvas`,
+  `lockHardwareCanvas` and `unlockCanvasAndPost`). When the Surface is an RGBA_8888, RGBX_8888 or PRIVATE ImageReader's, or was made
+  from the SurfaceTexture of a TextureView, the canvas is a software one over an ARGB Bitmap of the consumer's size (for
+  `lockHardwareCanvas` too), the dirty rectangle is the whole surface, and the post delivers the frame on the posting thread: to the
+  reader as `offerWindowFrame` (RGBA, R and B swapped from Skia's BGRA on the Mac), to the TextureView as the next of three pictures
+  (`VideoSurfaces.publish`, the one it shows never drawn into). Before, Robolectric's own HWUI drew such a frame into its own reader,
+  whose `acquireLatestImage` then handed out Images without end on the main thread (Flutter's Texture Layer platform views hung there,
+  exit 11), and a SurfaceTexture's Surface refused both calls. Any other Surface (a SurfaceView's holder, a MediaCodec or
+  MediaRecorder input, HWUI's own reader) is as before, and so is a SurfaceTexture no TextureView shows (still refused).
+  `SurfaceCanvasTest` (an RGBA reader's planes and an empty queue after `acquireLatestImage`, a PRIVATE reader's HardwareBuffer, a
+  TextureView's `getBitmap()`) checks it. Not done: `isHardwareAccelerated()` is false on the canvas, so what needs a hardware canvas
+  (a TextureView or a hardware layer inside the drawn view) draws nothing there.
+- **Windows on a virtual display** (`dev.apksim.VirtualDisplays`, host.md) are drawn into the display's Surface the same way.
 - **Java EGL into a window (issue 900).** `ShadowSimEGL14.eglCreateWindowSurface` (EGL10 and GLSurfaceView go through it) asks
   `dev.apksim.surface.GlWindows` for the consumer's window when the real GLES is on: a SurfaceView's holder, a TextureView's
   SurfaceTexture or the Surface made of it, an ImageReader's Surface. The pbuffer has the window's size (512 square for a view not laid

@@ -35,10 +35,12 @@ deep linking: the link's path is the route):
 | `/text` | an autofocused `TextField` that echoes; logs `fixture: text "..."` per change: the IME path |
 | `/animation` | a repeating `RotationTransition` and an indeterminate `LinearProgressIndicator`: frames off vsync |
 | `/hybrid` | an Android view in `PlatformViewLink` + `initExpensiveAndroidView` (Hybrid Composition) |
-| `/texture` | the same view in `AndroidView` (Texture Layer composition, a virtual display where TLHC cannot run) |
+| `/texture` | the same view in `AndroidView` (Texture Layer composition) |
+| `/virtual` | `AndroidView` around the view and a GONE `SurfaceView`, which Texture Layer composition cannot draw: Flutter puts it on a virtual display |
 
 The Android view (`TwoHalvesFactory` in `MainActivity.kt`) draws its top half red and its bottom half green, as
-issue 899's repro does, so a screenshot shows where it was composed. The Dart side logs `fixture: main() mode=...`,
+issue 899's repro does, so a screenshot shows where it was composed, and logs each touch it gets
+(`fixture: native touch DOWN x,y`, in its own pixels). The Dart side logs `fixture: main() mode=...`,
 `fixture: route NAME` and `fixture: frame N` (frames 1-3, then every 120th), so a headless run tells how far the engine
 got without a screenshot.
 
@@ -395,9 +397,27 @@ flowchart LR
   estimate.
 - **Google Maps:** the Maps SDK (`com.google.android.gms.maps`) loads its renderer from Google Play services at run
   time (a dynamite module in the services APK); apksim has no Play services, and shipping Google's binaries is not
-  allowed (gaps plan G0's reading applies). Options, for the owner to choose: a `MapView` stand-in that draws a
-  placeholder and reports the gap (`gaps`), days; a stand-in that draws OpenStreetMap tiles through the same API
-  surface (markers, camera, gestures), weeks; or the droidsim engine (`--engine droidsim`) for apps that need real maps.
+  allowed (gaps plan G0's reading applies). Decided 2026-12-21: apps that need real maps run with the droidsim engine
+  (`--engine droidsim`); apksim gets no Maps SDK stand-in (no placeholder view, no OpenStreetMap tiles), only the
+  announcement. What apksim does now: the first time the Maps SDK looks for Google Play services, `KnownGaps` says so
+  once (`google-maps`: "the app called the Maps SDK's Google Play services check. Google Maps draws no map: there is
+  no Google Play services to load its renderer from, and apps that need real maps run with --engine droidsim", with a
+  link to limitations.md#google-maps), in `gaps` and after the exit line. It is detected where the SDK fails, in
+  `ShadowSimPackageManager.getPackageInfo` (both overloads): the SDK's `GooglePlayServicesUtil.isGooglePlayServicesAvailable`
+  asks the package manager for `com.android.vending`, then `com.google.android.gms`, and takes the
+  `NameNotFoundException` for "missing" (result code 9 or 1, and `zzcc` throws `GooglePlayServicesNotAvailableException`);
+  the hook runs on that exception only, for those two packages, and walks the stack for a frame under
+  `com.google.android.gms.maps.`, so an app's own Play services check is not reported. The exception and every answer
+  are unchanged. Checked: the bytecode of play-services-maps 20.0.0
+  (`maps.internal.zzcc` calls `isGooglePlayServicesAvailable(Context, int)` before it loads the renderer) and
+  play-services-basement 18.4.0 (the two lookups above), and `scripts/known-gaps-check.py`: `testapks/gaps-fixture` has
+  a class of its own in the SDK's package (`com.google.android.gms.maps.PlayServicesCheck`, the same two lookups, not
+  the SDK) behind the `maps` case, which must give exactly one line and an entry after the exit line, and a
+  `play-services` case, the app's own lookups of the same packages, which must give none. Not checked: a run with a
+  real Maps app (expect the line on stderr once at the first map), an app whose R8 build moved the SDK out of
+  `com.google.android.gms.maps` (then there is no line), and a Maps SDK version whose first lookup is not
+  `getPackageInfo` (`createPackageContext` is not hooked: `GooglePlayServicesUtil.getRemoteContext` comes after the
+  availability check in 20.0.0).
 - **First failing fixture:** the fixture's `/hybrid` and `/texture` (today: exit 11, the stacks above).
 - **Done when:** both routes pass on the Mac and in the image; WebView and Maps as decided.
 - **Depends on:** B (ImageReader), A (Impeller's texture import).
@@ -437,7 +457,7 @@ Built: `native/nativewindow.c` (the window contract of `native/nativewindow.h`, 
 transform, data space and frame rate calls, which accept), `dev.apksim.surface` (`Surfaces`: the registry of consumers;
 `NativeWindows`: the natives), a CALayer per SurfaceView in `simwindow.m` and compositing into captures; native.md,
 rendering.md "SurfaceViews' frames" say how. `AHardwareBuffer_*` and the ImageReader consumer came in phase 2 (below). `Surface.lockCanvas` on a
-SurfaceTexture's Surface (an app drawing a SurfaceView with a Java Canvas) is not done either: `ShadowSimSurface` still refuses it.
+SurfaceTexture's Surface came with the platform views (below), for a TextureView's; a SurfaceView's holder still gives no canvas.
 
 - **issue 899 as a fixture.** `libnativewindowfixture.so` and `apksim://nativewindow` (`?view=texture` for a TextureView):
   `scripts/nativewindow-check.py` starts a headless instance (port 7420) and reads `shot`: red above, green below, the blue
@@ -587,6 +607,41 @@ SurfaceTexture's Surface (an app drawing a SurfaceView with a Java Canvas) is no
   `GlesTest.nativeEglDrawsIntoAWindow` through the window path (`ok window`: the reader's first row blue, the rest green). The 1x1
   surface it failed with came from before the ImageReader consumer: the registry had no kind for an ImageReader's Surface, so the
   window had the default size and no reader to read it.
+
+## Platform views (2026-12-21)
+
+On `origin/main` 75a6b6f1 (A and B merged), the fixture's `/hybrid` already drew and took touches; `/texture` ended with exit 11
+under `--anr-timeout 5` in the release and the profile build alike. Flutter 3.35's Texture Layer composition on API 29 and up
+draws the Android view through `PlatformViewWrapper.draw` into a `SurfaceProducer`'s Surface with `lockHardwareCanvas`, and the
+producer is a PRIVATE `ImageReader` (6 images, `USAGE_GPU_SAMPLED_IMAGE`) whose `OnImageAvailableListener` calls
+`acquireLatestImage` on the main thread; Robolectric's HWUI drew the frame into Robolectric's reader, whose `acquireLatestImage`
+never ran out of Images. The new `/virtual` screen (a SurfaceView in the platform view sends Flutter to `configureForVirtualDisplay`:
+`DisplayManager.createVirtualDisplay` on the same kind of reader, and a `SingleViewPresentation` on it) did not hang, but Host showed
+the Presentation's window at the top of the screen, over the app bar, and it took the screen's taps.
+
+- **Built.** `CanvasFrames` (rendering.md "Java drawing into a consumer's Surface"): Java drawing into an ImageReader's or a
+  TextureView's Surface is a software Canvas whose frame becomes the reader's next Image or the view's picture. A PRIVATE Image keeps
+  its pixels for `getHardwareBuffer()`, which the engine imports through A's `EGL_NATIVE_BUFFER_ANDROID` images, so Impeller draws it
+  as a texture. `VirtualDisplays` (host.md "Virtual displays"): a virtual display's windows are not the screen's, and are drawn into
+  the display's Surface after a loop turn changes them. Touches needed nothing: Flutter dispatches them to the wrapper view, or to the
+  Presentation for a virtual display, with the view's own coordinates. Both are drawn on the main thread, as the app's own drawing of
+  the view is there on a device; the copy into the reader is one per frame.
+- **Checked.** `scripts/flutter-platform-views-check.py` (port 7440): one instance opens `/hybrid`, `/texture` and `/virtual` in turn and
+  checks in `shot` a red band over a green band of the same height below the first text line (232-532 and 532-832 on the phone), a
+  tap in each half reaching the view at its own coordinates (150 and 450 from its top) and the instance alive 3 s later. Passes with
+  the release build headless and with `--window` (`wshot` has the same bands), and with the profile build. Before the change it
+  failed at `/texture` (exit 11) and, with the Texture Layer fixed, at `/virtual` ("the view starts at y=0"). `SurfaceCanvasTest` (3
+  tests, rendering.md) passes.
+- **The diagnostic profile build** draws only `/hybrid`: Skia's software rasterizer cannot draw an external texture
+  (`ImageExternalTextureGLSkia` borrows a GL texture through the null `GrDirectContext`), so `/texture` and `/virtual` show the
+  Scaffold where the view is, take touches and do not hang. By Flutter's source a device does the same (not run on one): the fixture
+  passes the software switch as a shell argument, which `PlatformViewsController` does not see (it reads the intent's extra), so it
+  still asks for Texture Layer composition.
+- **Not done.** The canvas is not hardware-accelerated, so a TextureView, a SurfaceView's frames or a hardware layer inside a
+  Texture Layer or virtual display platform view draws nothing there; a SurfaceTexture no TextureView shows still refuses a canvas
+  (Flutter uses one only below API 29); the Linux image (D): `CanvasFrames` and `VirtualDisplays` are Java and run there, but a
+  PRIVATE Image's `getHardwareBuffer()` holds no pixels without the native windows, so Impeller there has nothing to import; a
+  Flutter 3.50 build's platform views were not run.
 
 ## Order and estimates
 

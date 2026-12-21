@@ -95,7 +95,7 @@ def dex_refs(d, stubs, surfaces, defaults):
             defaults.add(names[owner][1:-1].replace("/", ".") + "." + signature)
 
 
-RULES = {k: audit.RULES_C[k] for k in ("play-services", "webview", "camera", "camera-legacy", "ble", "biometrics")}
+RULES = {k: audit.RULES_C[k] for k in ("play-services", "google-maps", "webview", "camera", "camera-legacy", "ble", "biometrics")}
 NOTES = {
     "cronet": "Native Cronet traffic bypasses network recording and replay.",
     "ktor-cio": "Ktor CIO uses NIO sockets outside the network tap.",

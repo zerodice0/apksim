@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Checks that apksim says what it lacks when an app meets it (dev.apksim.KnownGaps), on testapks/gaps-fixture: an app
 whose manifest declares what apksim ignores and that uses, when told to (--feature gapsfixture.NAME), the subsystems
-apksim has only a silent stand-in for. An app that declares and uses none of it (gaps-fixture-quiet.apk) says nothing.
+apksim has only a silent stand-in for (the Maps SDK's Play services check, from a class of the fixture's own in the
+SDK's package, and the same lookups from the app's own code, which are none). An app that declares and uses none of it (gaps-fixture-quiet.apk) says nothing.
 
     scripts/known-gaps-check.py --static          no launch: `apksim compat`'s words, the keys of KnownGaps.USES
     scripts/known-gaps-check.py                   and the launches, on this checkout
@@ -27,7 +28,7 @@ DECLARED = ("2 components with android:process (:remote) run in the app's one pr
             "android:process (:sync) is not created, 1 isolatedProcess service runs in the app's one process, not "
             "isolated, sharedUserId is ignored")
 USES = {"webview": "WebView pages do not load", "telephony-sms": "SMS are not sent",
-        "microphone": "MediaRecorder records silence"}
+        "microphone": "MediaRecorder records silence", "google-maps": "Google Maps draws no map"}
 failures = 0
 
 
@@ -58,7 +59,7 @@ def static():
         status = compat.audit.STATUS.get(key, ("absent",))[0]
         check(f"{key} is `missing` in subsystem-audit.py's table", status == "missing", status)
     page = (ROOT / "website/pages/limitations.md").read_text()
-    for anchor in ("## One process per app", "## WebView pages"):
+    for anchor in ("## One process per app", "## WebView pages", "## Google Maps"):
         check(f"the limitations page has the section a line points to: {anchor[3:]}", f"\n{anchor}\n" in page)
 
 
@@ -102,13 +103,30 @@ def launches():
               and f"the app called WebView.{call}. {USES['webview']}" in mine[0] and mine[0].endswith("#webview-pages"),
               f"exit {code}\n" + "\n".join(mine or lines[-15:]))
 
-    code, lines = launch("uses", "web-url", "web-post", "sms", "recorder", apk="gaps-fixture-quiet.apk")
+    # The fixture's com.google.android.gms.maps.PlayServicesCheck does what the Maps SDK does first (a lookup of the Play
+    # Store, then of Play services, each a NameNotFoundException here); the same lookups from the app's own code are no use.
+    looked = "Play Store missing, Play services missing"
+    code, lines = launch("maps", "maps", apk="gaps-fixture-quiet.apk")
     mine, last = said(lines), said(lines, "[apksim] known gaps in this run: ")
-    check("three subsystems used: a line each, the second page silent", code == 0 and len(mine) == 3
+    check("maps: the lookups failed as before, and one line names the Maps SDK's Play services check",
+          code == 0 and any("maps check: " + looked in l for l in lines) and len(mine) == 1
+          and f"the app called the Maps SDK's Google Play services check. {USES['google-maps']}" in mine[0]
+          and "--engine droidsim" in mine[0] and mine[0].endswith("#google-maps"), f"exit {code}\n" + "\n".join(mine or lines[-15:]))
+    check("and it is after the exit line", len(last) == 1 and USES["google-maps"] in last[0]
+          and lines.index(last[0]) > next((i for i, l in enumerate(lines) if l.startswith("[apksim] exit 0")), len(lines)),
+          "\n".join(last or lines[-5:]))
+    code, lines = launch("play-services", "play-services", apk="gaps-fixture-quiet.apk")
+    check("play-services: the app's own lookup of the same two packages says nothing", code == 0
+          and any("play-services check: " + looked in l for l in lines) and not any("known gap" in l for l in lines),
+          f"exit {code}\n" + "\n".join(lines[-15:]))
+
+    code, lines = launch("uses", "web-url", "web-post", "sms", "recorder", "maps", apk="gaps-fixture-quiet.apk")
+    mine, last = said(lines), said(lines, "[apksim] known gaps in this run: ")
+    check("four subsystems used: a line each, the second page silent", code == 0 and len(mine) == 4
           and all(sum(v in l for l in mine) == 1 for v in USES.values()), f"exit {code}\n" + "\n".join(mine or lines[-15:]))
     check("the recorder wrote a file and warned about silence", any("recorded " in l and " bytes" in l and "recorded 0 bytes" not in l for l in lines)
           and any("records silence" in l for l in mine), "\n".join(l for l in lines if "recorded" in l or "MediaRecorder" in l))
-    check("and all three after the exit line", len(last) == 1 and all(v in last[0] for v in USES.values()), "\n".join(last))
+    check("and all four after the exit line", len(last) == 1 and all(v in last[0] for v in USES.values()), "\n".join(last))
 
     code, lines = launch("hushed", "web-url", jvm="-Dapksim.quiet=true")
     check("-Dapksim.quiet=true: neither line during the run, both after the exit line", code == 0 and not said(lines)

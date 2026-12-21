@@ -80,6 +80,11 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
     and say nothing on `testapks/gaps-fixture`. Left out, not tried there: `AudioRecord`
     (Robolectric's shadow is final, so it needs another way in), `SpeechRecognizer`, classic Bluetooth sockets, the legacy
     camera, data and multimedia messages. A new entry needs a `missing` row in `subsystem-audit.py`'s STATUS.
+  - Google Maps (`google-maps`): the Maps SDK's lookup of the Play Store and Play services fails with
+    `NameNotFoundException`; `ShadowSimPackageManager.getPackageInfo` hands that to `KnownGaps.packageMissing`, which says
+    so when a frame under `com.google.android.gms.maps.` is on the stack (flutter.md "E. Platform views, WebView and
+    Google Maps"). `testapks/gaps-fixture`'s `maps` case does the SDK's lookups from a class of its own in that package
+    (the SDK is Google's and is not in the repo), `play-services` the app's own lookups, which stay silent.
 
   The state is in system properties: `AppInfo` runs outside the sandbox, the shadows inside it, each with its own copy of
   the class. In a test run the lines come once per process, whatever the test; `serve` and `beam` sessions have them in

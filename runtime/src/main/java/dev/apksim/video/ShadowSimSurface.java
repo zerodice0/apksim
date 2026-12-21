@@ -53,9 +53,28 @@ public class ShadowSimSurface extends ShadowNativeSurface {
 
   @RealObject private Surface real;
 
+  /** A Canvas for the next frame of a consumer apksim implements (CanvasFrames), else what the framework does. */
+  @Implementation
+  public Canvas lockCanvas(Rect inOutDirty) {
+    Canvas c = CanvasFrames.lock(real, inOutDirty);
+    return c != null ? c : reflector(SurfaceCanvasReflector.class, real).lockCanvas(inOutDirty);
+  }
+
+  @Implementation
+  public Canvas lockHardwareCanvas() {
+    Canvas c = CanvasFrames.lock(real, null);
+    return c != null ? c : reflector(SurfaceCanvasReflector.class, real).lockHardwareCanvas();
+  }
+
+  @Implementation
+  public void unlockCanvasAndPost(Canvas canvas) {
+    if (!CanvasFrames.post(real, canvas)) reflector(SurfaceCanvasReflector.class, real).unlockCanvasAndPost(canvas);
+  }
+
   /** A Surface native code made a window for is done with once it is released (a view's stays until the view lets go). */
   @Implementation
   public void release() {
+    CanvasFrames.released(real);
     if (dev.apksim.WindowLayers.nativeWindows()) dev.apksim.surface.Surfaces.released(real);
     reflector(SurfaceReleaseReflector.class, real).release();
     // Robolectric's own release (an ImageReader's Surface closes its reader) is a filter that this override replaces.
@@ -173,6 +192,18 @@ public class ShadowSimSurface extends ShadowNativeSurface {
   protected static void nHwuiSetSurface(long renderer, long surface) {
     if (ours(surface)) throw new IllegalArgumentException("apksim: lockHardwareCanvas on a SurfaceTexture's Surface is not supported");
     ShadowNativeSurface.nHwuiSetSurface(renderer, surface);
+  }
+
+  @ForType(Surface.class)
+  interface SurfaceCanvasReflector {
+    @Direct
+    Canvas lockCanvas(Rect inOutDirty);
+
+    @Direct
+    Canvas lockHardwareCanvas();
+
+    @Direct
+    void unlockCanvasAndPost(Canvas canvas);
   }
 
   @ForType(Surface.class)

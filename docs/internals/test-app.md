@@ -118,7 +118,7 @@ so a failure on a newer runtime is either the platform's change (look it up in t
   `scripts/replaced-class-check.sh` (robolectric-overrides.md "Replaced shadows").
 - `testapks/gaps-fixture`: an app that declares what apksim ignores (other processes, an isolated service, a shared user
   id) and does one thing apksim lacks per `gapsfixture://NAME` link or `--feature gapsfixture.NAME`: `web-url`, `web-data`,
-  `web-post`..., `sms`, `recorder`, `missing`, `crash` (a native crash after missing functions), `syscall` (its own `svc #1`, which the loader does not rewrite),
+  `web-post`..., `sms`, `recorder`, `maps` (the Maps SDK's Play services lookups, made by a class of the fixture's own in `com.google.android.gms.maps`), `play-services` (the same lookups from the app's own code: no gap), `missing`, `crash` (a native crash after missing functions), `syscall` (its own `svc #1`, which the loader does not rewrite),
   `abort` (a missing function, then `abort()`), `no-library` (an UnsatisfiedLinkError), `throw`, `processes`. `gaps-fixture-quiet.apk` is the same code with nothing declared. Built by its `build.sh`, the APKs
   committed. `scripts/known-gaps-check.py` (robolectric-overrides.md "Known gaps").
 - `testapks/loader-fixture`: a native library of loader and bionic checks inside the test app (see "Instrumentation tests").

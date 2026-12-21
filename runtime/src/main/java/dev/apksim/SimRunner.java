@@ -693,6 +693,7 @@ public class SimRunner extends RobolectricTestRunner {
       {"android.graphics.SurfaceTexture", "dev.apksim.video.ShadowSimSurfaceTexture", "0"},
       {"android.view.Display", "dev.apksim.SkinShape$ShadowSimDisplay", "0"},
       {"android.hardware.display.DisplayManagerGlobal", "org.robolectric.shadows.ShadowSimDisplayManagerGlobal", "0"},
+      {"android.hardware.display.VirtualDisplay", "dev.apksim.VirtualDisplays$ShadowSimVirtualDisplay", "0"},
       {"android.window.WindowMetricsController", "dev.apksim.ShadowSimWindowMetricsController", "0"},
       {"android.view.InsetsController", "dev.apksim.SkinShape$ShadowSimInsetsController", "0"},
       {"android.app.ApplicationPackageManager", "dev.apksim.health.ShadowSimPackageManager", "0"},

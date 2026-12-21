@@ -46,6 +46,8 @@ STATUS = {
     'media-other': ('partial', '', 'MediaExtractor, MediaMuxer and MediaMetadataRetriever on MP4 files; MediaPlayer keeps time without sound or picture; no MediaDrm or MediaCrypto (ExoPlayer is the path that is checked)'),
     'mediastore': ('partial', '--sdcard-file', 'MediaStore over /sdcard: insert, query, update, delete, pending items, observers; no confirmation dialogs, albums or playlists'),
     'webview': ('missing', '', 'pages do not load: a WebView stays blank (Robolectric stand-in)'),
+    'google-maps': ('missing', '--engine droidsim', 'the Maps SDK loads its renderer from Play services, so a map draws nothing '
+                    '(apksim says so in `gaps`); apps that need real maps run with --engine droidsim'),
     'background-work': ('simulated', 'jobs, services, alarms', 'WorkManager, JobScheduler, AlarmManager and services run on the simulated clock'),
     'native-gles': ('missing', '', 'GLES called from native libraries is a stub (`--gles` covers the Java GLES20/30 API only)'),
     'native-audio': ('missing', '', 'OpenSL ES / AAudio libraries are stubs (Java AudioTrack plays)'),
@@ -95,6 +97,7 @@ RULES = {
     'media-other': [('t', r'^Landroid/media/(MediaPlayer|MediaExtractor|MediaMuxer|MediaMetadataRetriever|MediaDrm|MediaCrypto)$')],
     'mediastore': [('t', r'^Landroid/provider/MediaStore(\$\w+)*$|^Landroid/media/MediaScannerConnection$')],
     'webview': [('t', r'^Landroid/webkit/(WebView|WebViewClient|WebChromeClient|CookieManager|WebSettings)$'), ('t', r'^Landroidx/webkit/')],
+    'google-maps': [('t', r'^Lcom/google/android/gms/maps/'), ('s', r'^com\.google\.android\.gms\.maps\.(internal\.)?I\w*Delegate$')],
     'background-work': [('t', r'^Landroidx/work/(WorkManager|Worker|CoroutineWorker|ListenableWorker|OneTimeWorkRequest|PeriodicWorkRequest|WorkRequest|Configuration)$'),
                         ('t', r'^Landroid/app/job/'), ('t', r'^Landroid/app/AlarmManager$'),
                         ('p', r'^android\.permission\.(SCHEDULE_EXACT_ALARM|USE_EXACT_ALARM|RECEIVE_BOOT_COMPLETED|FOREGROUND_SERVICE)')],
