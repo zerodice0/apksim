@@ -13,15 +13,15 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * An app that draws into an ImageReader's Surface with a hardware Canvas (Flutter's platform views do) gets its
- * OnImageAvailableListener called, in a test run as on a device. Robolectric's Surface announces the frame to its reader in
- * unlockCanvasAndPost, which apksim's own Surface shadow must not shadow away. (A software lockCanvas has no native
- * implementation in a test run, so there is no frame to announce.)
+ * An app that draws into an ImageReader's Surface with a Canvas (Flutter's platform views do, with a hardware one) gets
+ * its OnImageAvailableListener called, in a test run as on a device. A frame of an RGBA_8888 reader is apksim's own and
+ * tells the reader itself (CanvasFrames); a reader of another format keeps Robolectric's Surface, which announces the
+ * frame in its unlockCanvasAndPost, which apksim's own Surface shadow must not shadow away.
  */
 @RunWith(AndroidJUnit4::class)
 class ImageReaderCanvasTest {
-  @Test fun aCanvasFrameMakesTheReadersListenerRun() {
-    val reader = ImageReader.newInstance(64, 48, PixelFormat.RGBA_8888, 2)
+  private fun listenerHearsOfAHardwareCanvasFrame(format: Int) {
+    val reader = ImageReader.newInstance(64, 48, format, 2)
     val heard = AtomicInteger()
     reader.setOnImageAvailableListener({ heard.incrementAndGet() }, Handler(Looper.getMainLooper()))
     try {
@@ -29,10 +29,14 @@ class ImageReaderCanvasTest {
       val canvas = surface.lockHardwareCanvas()
       canvas.drawColor(Color.RED)
       surface.unlockCanvasAndPost(canvas)
-      InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+      repeat(50) { if (heard.get() == 0) { InstrumentationRegistry.getInstrumentation().waitForIdleSync(); Thread.sleep(10) } }
       assertTrue("the listener was not called for the canvas frame", heard.get() >= 1)
     } finally {
       reader.close()
     }
   }
+
+  @Test fun aCanvasFrameMakesTheReadersListenerRun() = listenerHearsOfAHardwareCanvasFrame(PixelFormat.RGBA_8888)
+
+  @Test fun aReaderOfAnotherFormatHearsOfTheFrameToo() = listenerHearsOfAHardwareCanvasFrame(PixelFormat.RGB_565)
 }

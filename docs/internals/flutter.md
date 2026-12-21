@@ -467,7 +467,7 @@ Built: `native/nativewindow.c` (the window contract of `native/nativewindow.h`, 
 transform, data space and frame rate calls, which accept), `dev.apksim.surface` (`Surfaces`: the registry of consumers;
 `NativeWindows`: the natives), a CALayer per SurfaceView in `simwindow.m` and compositing into captures; native.md,
 rendering.md "SurfaceViews' frames" say how. `AHardwareBuffer_*` and the ImageReader consumer came in phase 2 (below). `Surface.lockCanvas` on a
-SurfaceTexture's Surface came with the platform views (below), for a TextureView's, and on a SurfaceView's holder after them (rendering.md "Java Canvas into a window").
+SurfaceTexture's Surface came with the platform views (below), for a TextureView's, and on a SurfaceView's holder after them (rendering.md "Java drawing into a consumer's Surface").
 
 - **issue 899 as a fixture.** `libnativewindowfixture.so` and `apksim://nativewindow` (`?view=texture` for a TextureView):
   `scripts/nativewindow-check.py` starts a headless instance (port 7420) and reads `shot`: red above, green below, the blue
@@ -584,19 +584,22 @@ SurfaceTexture's Surface came with the platform views (below), for a TextureView
 
 ## Surfaces: Java Canvas into a window (2026-12-21)
 
-- **`Surface.lockCanvas` draws into the consumer.** On a Mac, outside a test run, `lockCanvas`, `unlockCanvasAndPost` and
-  `SurfaceHolder.lockCanvas` on a Surface made of a SurfaceView's or a TextureView's SurfaceTexture, or of an ImageReader, draw with a
-  Java Canvas and queue the result through the same window and buffers a native producer uses, so the SurfaceView shows a layer, the
-  TextureView its picture and the reader an `Image` (rendering.md "Java Canvas into a window"; `dev.apksim.surface.CanvasWindows`).
-  `NativeWindows.postBitmap` and `windowSize` are the two new natives (`nativewindow.c`; `post` shares its row copy). Linux, test runs and
-  a SurfaceTexture nobody consumes are as they were. `lockHardwareCanvas` answers the software Canvas.
+- **`Surface.lockCanvas` draws into the consumer.** `lockCanvas`, `unlockCanvasAndPost` and `SurfaceHolder.lockCanvas` on a Surface made of
+  a SurfaceView's or a TextureView's SurfaceTexture, or of an ImageReader, draw with a Java Canvas and the result reaches the consumer:
+  the SurfaceView shows a layer, the TextureView its picture and the reader an `Image`. One class, `CanvasFrames`, does it for all three
+  (rendering.md "Java drawing into a consumer's Surface"): the track E's version for an ImageReader's and a TextureView's Surface (in every
+  run, Linux and test runs included), this track's window path for a SurfaceView's, on a Mac outside a test run, through the same window
+  and buffers a native producer uses. `NativeWindows.postBitmap` and `windowSize` are the two new natives (`nativewindow.c`; `post` shares
+  its row copy). Linux and test runs keep a SurfaceView's holder as it was, and a SurfaceTexture nobody consumes still refuses a canvas.
+  `lockHardwareCanvas` answers the software Canvas on all of them.
 - **Checked.** `apksim://nativewindow?draw=canvas` (SurfaceView, with `&view=texture` a TextureView, with `&view=imagereader` a reader):
   `scripts/nativewindow-check.py` passes with the three new cases (red above, green below, blue square over them in `shot`; the dirty
-  rectangle widened to the window; a second lock refused; the Image's first pixels; no window or buffer after `back`). The old
+  rectangle widened to the window; a second lock refused; the Image's first pixels; no window or buffer after `back`, and none for a
+  TextureView or a reader, whose frames do not go through a window). The old
   cases and `NativeLoaderTest`, `GlesTest`, `CameraTest`, `NativeBitmapTest` are unchanged (77 passed, 16 skipped); the stub census
   table is current.
 - **Not done.** `TextureView.lockCanvas()` (the view's own, over its own native window, not a Surface), a hardware canvas with HARDWARE
-  bitmaps, a canvas into an ImageReader of YUV or JPEG format, and the Linux image.
+  bitmaps, a canvas into an ImageReader of YUV or JPEG format, and a SurfaceView's canvas on the Linux image.
 
 ## Surfaces: the checks track B was to pass (2026-12-21)
 
@@ -698,7 +701,7 @@ the Presentation's window at the top of the screen, over the app bar, and it too
   checks in `shot` a red band over a green band of the same height below the first text line (232-532 and 532-832 on the phone), a
   tap in each half reaching the view at its own coordinates (150 and 450 from its top) and the instance alive 3 s later. Passes with
   the release build headless and with `--window` (`wshot` has the same bands), and with the profile build. Before the change it
-  failed at `/texture` (exit 11) and, with the Texture Layer fixed, at `/virtual` ("the view starts at y=0"). `SurfaceCanvasTest` (5
+  failed at `/texture` (exit 11) and, with the Texture Layer fixed, at `/virtual` ("the view starts at y=0"). `SurfaceCanvasTest` (4
   tests, rendering.md; the HardwareBuffer one on the Mac only) passes. `scripts/observer-gate.py` with CI's classes plus `SurfaceCanvasTest`, `CameraTest`,
   `NativeLoaderTest` and `GlesTest`: 176 tests, the same outcome for each with every observer on, wall time x1.10. The test app's
   launch times, `bench.py 5` against the base commit interleaved, 3 rounds each at load 22-80: cold first-frame medians 1093-1172
@@ -739,21 +742,40 @@ the Presentation's window at the top of the screen, over the app bar, and it too
   into, the engine's test-run support is not done on this branch), so a test of it waits on that.
 - **`unlockCanvasAndPost` runs Robolectric's filter again.** `ShadowSimSurface.unlockCanvasAndPost` replaced Robolectric's (a filter that
   tells an ImageReader's listener a frame came) like `release` did, so a hardware canvas into an ImageReader's Surface called no
-  `onImageAvailable` in a test run or on Linux. Outside the window path it calls `super.unlockCanvasAndPost` now. Of the shadows
+  `onImageAvailable` in a test run or on Linux. Where `CanvasFrames` does not take the frame it calls `super.unlockCanvasAndPost` now. Of the shadows
   `ShadowSimSurface` overrides, `release` and `unlockCanvasAndPost` are the ones with a filter in Robolectric's (`javap` of
   `ShadowNativeSurface`: `@Filter` on `transferFrom`, `unlockCanvasAndPost` and `release`; `transferFrom` is not overridden).
-  `ImageReaderCanvasTest` (a hardware canvas, the one lock that works in a test run) fails without the call and passes with it.
+  `ImageReaderCanvasTest` (a hardware canvas into an RGB_565 reader, a format `CanvasFrames` leaves to Robolectric, whose HWUI is the
+  one lock that works there) fails without the call and passes with it; a frame of an RGBA reader tells the reader's listener itself.
 - **The SurfaceView holder is a device's.** `lockCanvas` catches every `RuntimeException` and answers null, holds a `ReentrantLock` (the
   device's `mSurfaceLock`, read from `SurfaceView$1` with `javap`) from a returned Canvas to `unlockCanvasAndPost`, and
   `onDetachedFromWindow` takes it to release the surface; `surface` is volatile; `unlockCanvasAndPost` of a released surface throws
   `IllegalStateException` after unlocking, as the device's does through `Surface.checkNotReleasedLocked`.
-- **A Canvas into a window has no density,** and what a Surface keeps for it is the shadow's (a `Cleaner` frees a Surface dropped without
-  `release`; the first lock and `release` are ordered). `scripts/nativewindow-check.py` checks the density.
-- **An ImageReader's `lockHardwareCanvas` is Robolectric's again** (a view's still the software Canvas). Robolectric's HWUI draws render
-  nodes and HARDWARE bitmaps, which Flutter's `PlatformViewWrapper` needs, and calls the reader's listener (`?draw=hardware`, checked in
-  a running instance: `listener=1`). What it draws is not in the window a native consumer reads: for platform views the reader's frames
-  come from what the Flutter engine produces into the reader's Surface, so a hardware canvas into the same reader is a different path
-  from them.
+- **A Canvas into a window has no density,** and what a Surface keeps for it is freed with it (a `Cleaner` frees the window of a
+  SurfaceView's Surface dropped without `release`; the first lock and `release` are ordered: `release` drops the Surface's target after
+  the Surface is invalid, and a lock that races it throws `IllegalStateException`). `scripts/nativewindow-check.py` checks the density.
+- **An ImageReader's `lockHardwareCanvas` is the software Canvas of `CanvasFrames`** (this track's review had made it Robolectric's HWUI
+  again, and the two were put together afterwards in favour of the platform views' path): the frame is the reader's next `Image` and its
+  listener is called (`?draw=hardware`: `listener=1`), as Flutter's `PlatformViewWrapper` needs, in every run. What Robolectric's HWUI
+  would draw there that a software Canvas does not (render nodes, HARDWARE bitmaps) is rendering.md's "Not done".
+
+## Surfaces: the two canvas paths made one (2026-12-21)
+
+The track E's `CanvasFrames` (an ImageReader's and a TextureView's Surface) and this track's `CanvasWindows` (a SurfaceView's, a
+TextureView's and an ImageReader's, through native windows) both took `Surface.lockCanvas`. They are one class now, `CanvasFrames`; a
+Surface's consumer is decided once, in `targetOf`, so no Surface is in both:
+
+| consumer | where | the frame goes to |
+|---|---|---|
+| ImageReader (RGBA_8888, RGBX_8888, PRIVATE) | every run | the reader's next `Image` (`offerWindowFrame`) |
+| TextureView's SurfaceTexture | every run | the view's next picture (`VideoSurfaces.publish`) |
+| SurfaceView's holder | a Mac, outside a test run | the SurfaceView's native window (`postBitmap`) |
+| anything else | | the framework's lock, Robolectric's |
+
+`ShadowSimSurface` overrides each Surface method once (`lockCanvas`, `lockHardwareCanvas`, `lockHardwareWideColorGamutCanvas`,
+`unlockCanvasAndPost`, `release`), and the last two run Robolectric's filters again where the frame is not `CanvasFrames`'s. What changed
+for an app: a TextureView's or an ImageReader's canvas on a Mac no longer goes through a native window (no `nativewindows` entry for
+it), an ImageReader's `lockHardwareCanvas` is the software Canvas, and a reader of a format other than the three is Robolectric's.
 
 ## Order and estimates
 

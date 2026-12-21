@@ -6,8 +6,13 @@ import android.graphics.Rect;
 import android.graphics.SurfaceTexture;
 import android.media.ImageReader;
 import android.view.Surface;
+import android.view.SurfaceView;
+import android.view.View;
 import android.view.TextureView;
 import dev.apksim.camera.ShadowSimImageReader;
+import dev.apksim.surface.NativeWindows;
+import java.lang.foreign.Arena;
+import java.lang.ref.Cleaner;
 import java.lang.ref.WeakReference;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -17,17 +22,22 @@ import java.util.WeakHashMap;
 /**
  * Java code drawing into a Surface with lockCanvas or lockHardwareCanvas, where apksim is the Surface's consumer: an
  * ImageReader of RGBA_8888, RGBX_8888 or PRIVATE images, whose next Image the frame becomes (as a frame native code
- * queues into it does, ShadowSimImageReader.offerWindowFrame), or the SurfaceTexture of a TextureView, whose picture it
- * becomes ({@link VideoSurfaces}). Robolectric drew such frames with its native HWUI into its own ImageReader, whose
- * acquireLatestImage then never stopped handing out Images (Flutter's Texture Layer platform views hung the main thread
- * in it), and refused them for a SurfaceTexture's Surface.
+ * queues into it does, ShadowSimImageReader.offerWindowFrame), the SurfaceTexture of a TextureView, whose picture it
+ * becomes ({@link VideoSurfaces}), or the Surface of a SurfaceView's holder, whose native window (native/nativewindow.c)
+ * it is queued into, which shows it as a producer of native code's frames is shown. Robolectric drew such frames with its
+ * native HWUI into its own ImageReader, whose acquireLatestImage then never stopped handing out Images (Flutter's Texture
+ * Layer platform views hung the main thread in it), and refused them for a SurfaceTexture's Surface.
  *
  * <p>The canvas is a software one over a Bitmap of the consumer's size, for lockHardwareCanvas as well, and the frame is
  * delivered on the thread that posts it: drawing it is the app's own work on that thread, and delivering it is one copy
  * into the consumer's buffer, which never waits for the consumer (a reader whose Images the app all holds drops the
- * frame, as for a native producer). The whole frame is invalid at each lock, so the dirty rectangle is the whole
- * surface. Other consumers (a SurfaceView's holder, MediaCodec's and MediaRecorder's input surfaces, HWUI's own reader)
- * are left as they were.
+ * frame, as for a native producer). The whole frame is invalid at each lock, so the dirty rectangle is the whole surface.
+ * The Bitmap of a SurfaceView's window is kept between locks, as a device keeps what was drawn last outside the dirty
+ * rectangle. A SurfaceView's frames go to its window on a Mac outside a test run only: Linux has no native windows, and
+ * a test run keeps Robolectric's holder. Other consumers (MediaCodec's and MediaRecorder's input surfaces, HWUI's own
+ * reader) are left as they were.
+ *
+ * <p>Which consumer a Surface has is decided in one place ({@link #targetOf}), once, when its first lock asks.
  */
 public final class CanvasFrames {
   private CanvasFrames() {}
@@ -35,20 +45,45 @@ public final class CanvasFrames {
   // ImageFormat's and PixelFormat's values (the instrumented framework's constants are not compile-time constants).
   private static final int RGBA_8888 = 1, RGBX_8888 = 2, PRIVATE = 0x22;
 
+  /** What a Surface's frames go to. */
+  private static final int READER = 1, TEXTURE = 2, WINDOW = 3;
+
+  /** Its own class, so that the thread starts with the first SurfaceView target, not with this class's initialization. */
+  private static final class Cleaners {
+    static final Cleaner CLEANER = Cleaner.create(r -> {
+      Thread t = new Thread(r, "apksim-surface-cleaner");
+      t.setDaemon(true);
+      return t;
+    });
+  }
+
   private static final class Target {
+    final int kind;
     /** Weakly: the reader holds its Surface, the key, which a strong reference here would keep from being collected. */
     final WeakReference<ImageReader> reader;
     final SurfaceTexture texture;
-    /** What the canvas draws into: the reader's frame, or the next of the TextureView's pictures. */
+    /** What the canvas draws into: the reader's frame, the window's, or the next of the TextureView's pictures. */
     Bitmap bitmap;
     Canvas canvas;
     boolean locked;
+    /** The Surface is released, or a test is over: nothing is drawn for it again. */
+    boolean released;
     /** A TextureView's pictures: the one it shows is never drawn into. */
     final Bitmap[] pictures = new Bitmap[3];
     int nextPicture;
     ByteBuffer rgba;
+    // A SurfaceView's window: the native one, the memory a post copies the Bitmap's pixels from, and whether the consumer
+    // is gone (the app learns from the surface callbacks, and its next lock throws).
+    long window;
+    boolean lost;
+    Arena arena;
+    ByteBuffer pixels;
+    int windowWidth, windowHeight;
+    /** Frees the window and the pixels when the Surface is dropped without release (the action does not reach the Surface). */
+    Cleaner.Cleanable cleanable;
 
-    Target(ImageReader reader, SurfaceTexture texture) {
+    Target(int kind, ImageReader reader, SurfaceTexture texture) {
+      this.kind = kind;
       this.reader = reader == null ? null : new WeakReference<>(reader);
       this.texture = texture;
     }
@@ -76,6 +111,14 @@ public final class CanvasFrames {
   private static final Map<Surface, Target> TARGETS = new WeakHashMap<>();
 
   /**
+   * Whether a SurfaceView's frames go to its native window here: on a Mac, outside a test run (a SurfaceView's holder
+   * gives no canvas elsewhere).
+   */
+  public static boolean windows() {
+    return dev.apksim.HostOs.MAC && System.getProperty("apksim.instrument") == null;
+  }
+
+  /**
    * Surface.lockCanvas ({@code hardware} false) and lockHardwareCanvas: a Canvas for the consumer's next frame, or null
    * when the consumer is not one of apksim's or the Surface was released (the Surface then does what it did before,
    * which for a released one is to throw).
@@ -85,23 +128,39 @@ public final class CanvasFrames {
     Target t;
     synchronized (TARGETS) {
       t = TARGETS.get(surface);
-      if (t == null) {
+      // Asked again with the lock held: release ends the Surface before it takes the lock to drop its target, so a Surface
+      // that is valid here and gets a target is released after, and the target is dropped with it.
+      if (t == null && surface.isValid()) {
         t = targetOf(surface);
-        if (t == null) return null;
-        TARGETS.put(surface, t);
+        if (t != null) {
+          if (t.kind == WINDOW) {
+            Target registered = t;
+            t.cleanable = Cleaners.CLEANER.register(surface, () -> free(registered));  // the action does not reach the Surface
+          }
+          TARGETS.put(surface, t);
+        }
       }
+      if (t == null) return null;
     }
     synchronized (t) {
+      if (t.released) throw new IllegalStateException("Surface has already been released.");
       // The framework's own words for a second lock: HwuiContext's, and the native lock's.
       if (t.locked && hardware) throw new IllegalStateException("Surface was already locked!");
       if (t.locked) throw new IllegalArgumentException("Surface was already locked");
-      int[] size = sizeOf(t);
+      int[] size = sizeOf(t, surface);
       if (size == null) return null;
-      Bitmap b = t.texture == null ? t.bitmap : nextPicture(t);
+      Bitmap b = t.kind == TEXTURE ? nextPicture(t) : t.bitmap;
       if (b == null || b.getWidth() != size[0] || b.getHeight() != size[1]) {
         if (b != null) b.recycle();
         b = Bitmap.createBitmap(size[0], size[1], Bitmap.Config.ARGB_8888);
-        if (t.texture != null) t.pictures[t.nextPicture] = b;
+        if (t.kind == TEXTURE) t.pictures[t.nextPicture] = b;
+        if (t.kind == WINDOW) {
+          // A window of another size has buffers of its own size: so is the memory a post copies from.
+          Arena old = t.arena;
+          t.arena = Arena.ofShared();
+          t.pixels = t.arena.allocate((long) size[0] * size[1] * 4, 4096).asByteBuffer().order(ByteOrder.nativeOrder());
+          if (old != null) old.close();
+        }
       }
       // A canvas of its own state each frame, as a device's lock gives (setBitmap resets the matrix, clip and saves), and
       // of no density, as a Surface's canvas is: a Bitmap drawn into it is not scaled for the screen's density.
@@ -126,9 +185,16 @@ public final class CanvasFrames {
       if (!t.locked || t.canvas != canvas) return false;
       t.locked = false;
       Bitmap b = t.bitmap;
-      if (t.texture != null) {
+      if (t.kind == TEXTURE) {
         t.nextPicture = (t.nextPicture + 1) % t.pictures.length;
         VideoSurfaces.publish(t.texture, b);
+        return true;
+      }
+      if (t.kind == WINDOW) {
+        b.copyPixelsToBuffer(t.pixels);  // Skia's order here is the window's: B, G, R, A
+        t.pixels.rewind();
+        // -ENODEV: the consumer is gone. The app learns it from the surface callbacks, and its next lock throws.
+        if (NativeWindows.postBitmap(t.window, t.pixels, t.windowWidth, t.windowHeight) == -19) t.lost = true;
         return true;
       }
       int w = b.getWidth(), h = b.getHeight();
@@ -150,8 +216,9 @@ public final class CanvasFrames {
   }
 
   /**
-   * Surface.release: the Surface's frames are over; what it drew into is freed, but for a picture a TextureView shows
-   * and one a canvas still locked draws into (its unlock then throws, as the framework's does for a released Surface).
+   * Surface.release, once the Surface is released: its frames are over. What it drew into is freed, but for a picture a
+   * TextureView shows and one a canvas still locked draws into (its unlock then throws, as the framework's does for a
+   * released Surface), and a SurfaceView's window is closed.
    */
   public static void released(Surface surface) {
     Target t;
@@ -159,7 +226,9 @@ public final class CanvasFrames {
       if (TARGETS.isEmpty()) return;
       t = TARGETS.remove(surface);
     }
-    if (t != null) free(t);
+    if (t == null) return;
+    if (t.cleanable != null) t.cleanable.clean();
+    else free(t);
   }
 
   /** Between tests: no Surface of the last one is drawn into again. */
@@ -169,38 +238,69 @@ public final class CanvasFrames {
       all = new java.util.ArrayList<>(TARGETS.values());
       TARGETS.clear();
     }
-    for (Target t : all) free(t);
+    for (Target t : all) {
+      if (t.cleanable != null) t.cleanable.clean();
+      else free(t);
+    }
   }
 
+  /** Frees what a target holds, once: by release, or by the Cleaner when the Surface is unreachable. */
   private static void free(Target t) {
     synchronized (t) {
-      Bitmap shown = t.texture == null ? null : VideoSurfaces.picture(t.texture);
+      t.released = true;
+      Bitmap shown = t.kind == TEXTURE ? VideoSurfaces.picture(t.texture) : null;
       Bitmap drawing = t.locked ? t.bitmap : null;
-      if (t.texture == null && t.bitmap != null && t.bitmap != drawing) t.bitmap.recycle();
+      if (t.kind != TEXTURE && t.bitmap != null && t.bitmap != drawing) t.bitmap.recycle();
       for (Bitmap p : t.pictures) {
         if (p != null && p != shown && p != drawing) p.recycle();
       }
+      if (t.window != 0) NativeWindows.closeWindow(t.window);
+      t.window = 0;
+      t.pixels = null;
+      if (t.arena != null) t.arena.close();
+      t.arena = null;
       t.bitmap = null;
       t.canvas = null;
       t.rgba = null;
     }
   }
 
+  /** The consumer of a Surface that has none yet (null: not one of apksim's), the one place that decides it. */
   private static Target targetOf(Surface surface) {
     ImageReader reader = ShadowSimImageReader.readerOf(surface);
     if (reader != null) {
       int f = reader.getImageFormat();
-      return f == RGBA_8888 || f == RGBX_8888 || f == PRIVATE ? new Target(reader, null) : null;
+      return f == RGBA_8888 || f == RGBX_8888 || f == PRIVATE ? new Target(READER, reader, null) : null;
     }
     SurfaceTexture texture = VideoSurfaces.textureOf(surface);
-    return texture != null && VideoSurfaces.viewOf(texture) instanceof TextureView ? new Target(null, texture) : null;
+    if (texture == null) return null;
+    View view = VideoSurfaces.viewOf(texture);
+    if (view instanceof TextureView) return new Target(TEXTURE, null, texture);
+    return view instanceof SurfaceView && windows() ? new Target(WINDOW, null, texture) : null;
   }
 
-  /** The consumer's buffer size: the reader's, the size set on the SurfaceTexture, else the TextureView's. Null: none yet. */
-  private static int[] sizeOf(Target t) {
-    if (t.reader != null) {
+  /**
+   * The consumer's buffer size: the reader's, the size set on the SurfaceTexture, else the TextureView's, or the
+   * SurfaceView's window's, which is opened by the first call. Null: none yet.
+   */
+  private static int[] sizeOf(Target t, Surface surface) {
+    if (t.kind == READER) {
       ImageReader reader = t.reader();
       return reader == null ? null : new int[] {reader.getWidth(), reader.getHeight()};
+    }
+    if (t.kind == WINDOW) {
+      // The consumer is gone (its view left the window): a device's dequeue fails and lockCanvas throws.
+      if (t.lost) throw new IllegalArgumentException("Surface was abandoned by its consumer");
+      int[] size = new int[2];
+      if (t.window == 0) {
+        t.window = NativeWindows.openWindow(surface, size);
+        if (t.window == 0) throw new Surface.OutOfResourcesException("apksim: no window for the Surface");
+      } else if (!NativeWindows.windowSize(t.window, size)) {
+        throw new IllegalArgumentException("Surface was abandoned by its consumer");
+      }
+      t.windowWidth = Math.max(size[0], 1);
+      t.windowHeight = Math.max(size[1], 1);
+      return new int[] {t.windowWidth, t.windowHeight};
     }
     int[] size = VideoSurfaces.bufferSize(t.texture);
     if (size == null) size = VideoSurfaces.viewSize(t.texture);

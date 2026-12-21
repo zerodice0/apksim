@@ -92,7 +92,7 @@ class NativeWindowActivity : android.app.Activity(), SurfaceHolder.Callback {
   private fun paintTexture(event: String, st: SurfaceTexture) {
     val surface = Surface(st)
     paint(event, surface)
-    if (canvasDraw) surface.release()  // the Canvas path keeps a window for the Surface until it is released
+    if (canvasDraw) surface.release()  // what the Canvas path keeps for the Surface is freed with it
   }
 
   /** Red above and green below, drawn with a Canvas; what the lock gave, and what a second lock of the Surface did. */
