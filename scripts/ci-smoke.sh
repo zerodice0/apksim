@@ -17,8 +17,9 @@ cp "$APK" "$OUT/app.apk"
 drive() { python3 "$ROOT/scripts/drive.py" "$PORT" "$@"; }
 # SMOKE_PARTS (space-separated; default all) runs only some parts, as CI's parallel legs do: app (one instance driven
 # over the control channel, the adb device, --activity, the camera, crashes and exits), device (network, data slot, APK
-# cache, standby pool and spawn race, memory pressure), replay (replay, bisect, journeys, coverage, Baseline Profiles, screenshot tests), crawl
-# and serve (with its standby at --max and a read-only cache folder).
+# cache, standby pool and spawn race, memory pressure), replay (replay, bisect, journeys, coverage, Baseline Profiles, screenshot tests), crawl,
+# serve (with its standby at --max and a read-only cache folder) and flutter (the Flutter fixture's release build for the
+# image's ABI from FLUTTER_APKS, a folder with testapks/flutterapp's app-ABI-release.apk).
 part() { [[ " ${SMOKE_PARTS:-all} " == *" all "* || " ${SMOKE_PARTS:-all} " == *" $1 "* ]]; }
 
 # limit SECONDS CMD...: CMD, stopped after SECONDS where coreutils' timeout exists (not on a Mac).
@@ -1205,4 +1206,20 @@ serve_lane_secondary() {
 run_lanes "serve-primary::serve_lane_primary" "serve-secondary::serve_lane_secondary"
 )
 fi  # serve
+
+if part flutter; then
+# A Flutter app's release build to its first frame, drawn by Impeller on GLES (Mesa here) into the engine's SurfaceView
+# window and composed into a shot of the home screen (scripts/flutter-fixture-check.py; docs/internals/flutter.md "D").
+# The fixture's APKs are not committed: ci.yml builds them (testapks/flutterapp/build.sh) and passes their folder.
+FLUTTER_ABI="$([[ "$PLATFORM" == linux/amd64 ]] && echo x86_64 || echo arm64-v8a)"
+FLUTTER_APK="${FLUTTER_APKS:-$ROOT/testapks/flutterapp/build/app/outputs/flutter-apk}/app-$FLUTTER_ABI-release.apk"
+if [[ -f "$FLUTTER_APK" ]]; then
+  python3 "$ROOT/scripts/flutter-fixture-check.py" "$FLUTTER_APK" --out "$OUT/flutter" --image "$IMAGE" --port 7469 \
+    | tee "$OUT/flutter-check.log"
+elif [[ "${SMOKE_FLUTTER:-}" == required ]]; then  # ci.yml's legs: a lost artifact path must not pass as "skipped"
+  echo "no $FLUTTER_APK: ci.yml's flutter-apks job builds it and the legs download it into FLUTTER_APKS" >&2; exit 1
+else
+  echo "flutter fixture: skipped (no $FLUTTER_APK: FLUTTER=path/to/flutter testapks/flutterapp/build.sh builds it)"
+fi
+fi  # flutter
 echo "smoke test passed (parts: ${SMOKE_PARTS:-all})"
