@@ -40,6 +40,10 @@ void *events_lookup(const char *name);
 ssize_t events_read(int fd, void *buf, size_t n);
 int inotify_available(int fd);   // bionic_inotify.c
 void *inotify_lookup(const char *name);
+int jit_mapped(void *p, size_t len, int prot);   // bionic_jit.c
+void jit_unmapped(void *p, size_t len);
+int jit_mprotect(void *p, size_t len, int prot);
+int jit_munmap(void *p, size_t len);
 ssize_t events_write(int fd, const void *buf, size_t n);
 int net_ioctl(int fd, unsigned long req, void *arg);
 
@@ -1319,13 +1323,18 @@ static void *s_mmap(void *addr, size_t len, int prot, int flags, int fd, off_t o
     }
     pthread_mutex_unlock(&g_dual_mu);
   }
-  void *p = mmap(addr, len, prot, d, flags & 0x20 ? -1 : fd, off);
-  if (p == MAP_FAILED && (flags & 0x20) && (prot & PROT_WRITE) && (prot & PROT_EXEC)) {
-    // macOS refuses RWX anonymous mmap with EINVAL/ENOMEM; Linux/SELinux returns EACCES, which libffi checks before
-    // falling back to dual-mapped (RX + RW) closures.
+  if (d & MAP_FIXED) jit_unmapped(addr, len);
+  if ((flags & 0x20) && (prot & PROT_WRITE) && (prot & PROT_EXEC)) {
+    // Read-write-execute, as a JIT maps its code on Linux (bionic_jit.c): read-write now, read-execute while it runs.
+    void *p = mmap(addr, len, prot & ~PROT_EXEC, d, -1, 0);
+    if (p == MAP_FAILED) return MAP_FAILED;
+    if (!jit_mapped(p, len, prot)) return p;
+    if (!(d & MAP_FIXED)) munmap(p, len);
+    // As Linux with SELinux refuses it: libffi then falls back to dual-mapped (RX + RW) closures.
     set_errno(EACCES);
     return MAP_FAILED;
   }
+  void *p = mmap(addr, len, prot, d, flags & 0x20 ? -1 : fd, off);
   if (p == MAP_FAILED && !(flags & 0x20) && (d & MAP_SHARED) && fd >= 0
       && (prot & PROT_EXEC) && !(prot & PROT_WRITE) && len > 0) {
     void *rw = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
@@ -1860,7 +1869,7 @@ static const Entry table[] = {
     E("stat", s_stat), E("lstat", s_lstat), E("fstat", s_fstat), E("fstatat", s_fstatat), E("fstatat64", s_fstatat), E("stat64", s_stat), E("lstat64", s_lstat), E("fstat64", s_fstat),
     E("open", s_open), E("__open_2", s_open_2), E("open64", s_open), E("openat", s_openat), E("openat64", s_openat), E("__openat_2", s_openat_2), E("lseek64", s_lseek64), E("lseek", s_lseek64), E("mkostemp", s_mkostemp), E("mkostemp64", s_mkostemp), E("mkostemps", s_mkostemps), E("mkostemps64", s_mkostemps), E("malloc_usable_size", s_malloc_usable_size), E("fcntl", s_fcntl), E("ioctl", s_ioctl),
     E("readdir", s_readdir), E("fwrite", s_fwrite), E("__fwrite_chk", s_fwrite_chk), E("fputs", s_fputs), E("fputc", s_fputc), E("fflush", s_fflush),
-    E("mmap", s_mmap), E("mmap64", s_mmap), E("mremap", s_mremap), E("madvise", s_madvise), E("mincore", s_mincore), E("sysconf", s_sysconf), E("getauxval", s_getauxval),
+    E("mmap", s_mmap), E("mmap64", s_mmap), E("mprotect", jit_mprotect), E("munmap", jit_munmap), E("mremap", s_mremap), E("madvise", s_madvise), E("mincore", s_mincore), E("sysconf", s_sysconf), E("getauxval", s_getauxval),
     E("clock_gettime", s_clock_gettime), E("clock_getres", s_clock_getres), E("syscall", s_syscall), E("prctl", s_prctl),
     E("__memcpy_chk", s_memcpy_chk), E("__memmove_chk", s_memmove_chk), E("__memset_chk", s_memset_chk), E("__strlen_chk", s_strlen_chk),
     E("__strchr_chk", s_strchr_chk), E("__strrchr_chk", s_strrchr_chk), E("__strcpy_chk", s_strcpy_chk), E("__strcat_chk", s_strcat_chk),

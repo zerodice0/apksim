@@ -144,6 +144,10 @@ class NativeLoaderTest {
 
   @Test fun epollLevelEdgeAndOneShot() = assertEquals("ok", LoaderFixture.check("epoll"))
 
+  // Read-write-execute memory, as Dart's JIT in a Flutter debug build maps its code (macOS refused it): written, run,
+  // rewritten on another thread, made read-execute and read-write-execute again.
+  @Test fun readWriteExecuteMemoryRunsWhatIsWrittenThere() = assertEquals("ok", LoaderFixture.check("jitRwx"))
+
   @Test fun systemPropertiesFindAndReadBack() = assertEquals("ok", LoaderFixture.check("properties"))
 
   // __openat_2, lseek64, malloc_usable_size: bionic names macOS lacks, which Dart's file code calls next.

@@ -206,6 +206,26 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   Not done: IN_ACCESS, IN_OPEN and IN_CLOSE_* (kqueue has no such notes), a rename between two folders (IN_DELETE in
   one, IN_CREATE in the other), IN_MODIFY of a folder's files past its first 4,096, and an instance `dup`ed.
   `libcfixture.c` `inotify` / `NativeLoaderTest.inotifyReportsAFoldersChanges`.
+- `bionic_jit.c` (Mac only; glibc grants it): read-write-execute memory, as a JIT maps its code on Linux (Dart's VM in
+  a Flutter debug build: `VirtualMemory::AllocateAligned` maps its code pages `PROT_READ | PROT_WRITE | PROT_EXEC` and
+  the engine does not let an app ask for its write-protecting path). macOS never makes a page writable and executable
+  at once, so such a page takes turns for the whole process: `mmap` or `mprotect` with both maps it read-write, an
+  instruction fetch from it makes it read-execute, a write to it while read-execute makes it read-write again. Each
+  turn is one fault taken by a SIGSEGV/SIGBUS handler in front of HotSpot's (the exception syndrome register tells a
+  fetch from a write; any other fault goes on to HotSpot's); the pages are the host's 16 KB ones, in a table of 2 GB
+  at most read without a lock. `mprotect` without both, `munmap` and a `MAP_FIXED` mapping take pages out, so a
+  write to a page the app made read-execute still faults as on Linux. MAP_JIT was tried first and is not used: a
+  thread's write or execute state is per thread there, switching it back to execute inside a signal handler does not
+  last past the handler (a standalone test faulted again at once), and switching a thread HotSpot also runs Java
+  code on behind HotSpot's own switching would break it (the Dart VM starts on the main thread). Measured on the
+  Flutter fixture's debug build: about 4,500 turns until `main()`, 10,000 to the first route, then about 2,000 a
+  second while `/animation` runs at 120 frames a second. Also here: `mrs Xt, CTR_EL0`, which macOS refuses at EL0
+  (SIGILL): compiler-rt's `__clear_cache` reads it, and each library has its own hidden copy (`elfloader.c` redirects
+  only exported ones), so a SIGILL at that instruction in ELF code sets Xt to a cache type an Apple CPU satisfies
+  (64-byte lines; IDC and DIC clear) and goes on; installed with the first such mapping. `loaderfixture.c` `jitRwx` /
+  `NativeLoaderTest.readWriteExecuteMemoryRunsWhatIsWrittenThere` (written, run, rewritten on another thread,
+  `mprotect` read-execute and back). Not done: a page two threads keep writing and running at once turns at each
+  access, and a `mremap` of such memory (it fails, as every `mremap` does here).
 - `poll`'s family (Mac): `ppoll` and `ppoll64` (macOS has none: `poll` with the timeout in whole ms, rounded up, and
   the signal mask ignored as `epoll_pwait`'s), and FORTIFY's `__poll_chk` (Dart 3.11 and later import it),
   `__ppoll_chk` and `__ppoll64_chk`, which abort as bionic does when the pollfds would not fit in the caller's array.
@@ -370,9 +390,9 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   as a device reports them), and `Platform.isAndroid()` loads the APK's `libjnidispatch.so`; other app code
   (Objenesis, Mockito) keeps the host's values. `ElfLoader`'s demangling finds an overload's `__` separator from the
   right and skips `__0`/`__1`/`__2` (a method name starting with an escaped character:
-  `Java_com_sun_jna_Native__1getPointer` is `Native._getPointer`). On the Mac, `bionic.c`'s `mmap` answers a refused
-  RWX anonymous mapping with EACCES (macOS gives EINVAL/ENOMEM; libffi falls back to dual-mapped closures only on
-  EACCES), and gives libffi's dual mapping (an RX then an RW `MAP_SHARED` mapping of one unlinked temporary file,
+  `Java_com_sun_jna_Native__1getPointer` is `Native._getPointer`). On the Mac, `bionic.c`'s `mmap` gives an RWX anonymous
+  mapping as `bionic_jit.c` does (below; libffi then keeps its closures there, and falls back to dual-mapped ones only
+  if that table is full, when the answer is EACCES as on Linux with SELinux), and gives libffi's dual mapping (an RX then an RW `MAP_SHARED` mapping of one unlinked temporary file,
   which macOS refuses RX) an anonymous RW region with an RX alias made by `mach_vm_remap`, handed out as the RW half
   when that mapping is asked for (at most 64 RX halves waiting for theirs). `elfloader.c` redirects NDK compiler-rt's
   `__aarch64_sync_cache_range` and `__clear_cache` to `sys_icache_invalidate`: they read `CTR_EL0`, which macOS traps

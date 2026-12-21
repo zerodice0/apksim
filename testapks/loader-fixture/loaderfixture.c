@@ -29,6 +29,7 @@
 #include <string.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/system_properties.h>
@@ -1483,6 +1484,50 @@ static const char *check_rtld_next(void) {
   return "ok";
 }
 
+// Anonymous read-write-execute memory, as a JIT maps its code on Linux (Dart's VM in a Flutter debug build): a function
+// written there runs; rewritten on another thread, the new one runs on this one; made read-execute and then
+// read-write-execute again (what a JIT that protects its code does), it still runs and can be rewritten.
+#if defined(__aarch64__)
+static void jit_put(void *code, int v) {
+  uint32_t insn[2] = {0x52800000u | ((uint32_t)v << 5), 0xd65f03c0u};  // mov w0, #v; ret
+  memcpy(code, insn, sizeof insn);
+  __builtin___clear_cache((char *)code, (char *)code + sizeof insn);
+}
+#else
+static void jit_put(void *code, int v) {
+  unsigned char insn[6] = {0xb8, (unsigned char)v, 0, 0, 0, 0xc3};  // mov eax, v; ret
+  memcpy(code, insn, sizeof insn);
+}
+#endif
+static void *jit_rewrite(void *code) {
+  jit_put(code, 43);
+  return NULL;
+}
+static const char *check_jit_rwx(void) {
+  size_t len = 65536;
+  void *code = mmap(NULL, len, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (code == MAP_FAILED) FAIL("mmap(PROT_READ | PROT_WRITE | PROT_EXEC): errno %d", errno);
+  int (*fn)(void) = (int (*)(void))code;
+  jit_put(code, 42);
+  int r = fn();
+  if (r != 42) { munmap(code, len); FAIL("the function written returned %d, not 42", r); }
+  pthread_t t;
+  if (pthread_create(&t, NULL, jit_rewrite, code)) { munmap(code, len); FAIL("pthread_create: errno %d", errno); }
+  pthread_join(t, NULL);
+  r = fn();
+  if (r != 43) { munmap(code, len); FAIL("the function rewritten on another thread returned %d, not 43", r); }
+  if (mprotect(code, len, PROT_READ | PROT_EXEC)) { munmap(code, len); FAIL("mprotect(PROT_READ | PROT_EXEC): errno %d", errno); }
+  r = fn();
+  if (r != 43) { munmap(code, len); FAIL("after mprotect(PROT_READ | PROT_EXEC) it returned %d, not 43", r); }
+  if (mprotect(code, len, PROT_READ | PROT_WRITE | PROT_EXEC)) { munmap(code, len); FAIL("mprotect(PROT_READ | PROT_WRITE | PROT_EXEC): errno %d", errno); }
+  jit_put((char *)code + 32768, 44);  // a page after the first, which has not run yet
+  jit_put(code, 45);
+  r = fn() + ((int (*)(void))((char *)code + 32768))();
+  if (r != 89) { munmap(code, len); FAIL("after mprotect back to read-write-execute the functions returned %d, not 45 + 44", r); }
+  if (munmap(code, len)) FAIL("munmap: errno %d", errno);
+  return "ok";
+}
+
 // ioctl's argument-free Linux requests (libuv's uv__cloexec): FIOCLEX and FIONCLEX take no third argument, so the
 // register holds whatever was there; the shim once read through it as an interface name (issue 829: SIGSEGV). Read
 // back with fcntl(F_GETFD). FIONBIO and FIONREAD keep working beside them.
@@ -2353,6 +2398,7 @@ JNIEXPORT jstring JNICALL Java_dev_apksim_composeapp_LoaderFixture_check(JNIEnv 
                   : !strcmp(name, "properties") ? check_properties()
                   : !strcmp(name, "libcNames") ? check_libc_names()
                   : !strcmp(name, "ioctl")    ? check_ioctl()
+                  : !strcmp(name, "jitRwx")   ? check_jit_rwx()
                   : !strcmp(name, "rtldNext") ? check_rtld_next()
                   : !strcmp(name, "assignable") ? check_assignable(env)
                   : !strcmp(name, "looperThread") ? check_looper_thread()

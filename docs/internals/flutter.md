@@ -341,6 +341,23 @@ flowchart LR
   `APKSIM_DEVICE_PATHS=0`), `DeviceIdentityTest.theAbisAreA64BitDevicesOfTheHostsArchitecture`, the profile fixture with the bypass to
   frame 3 as before. Not checked: the Linux image (glibc has inotify and the poll family; the fonts mapping is the same
   library's there), and text on screen (it needs B).
+- **Status, debug JIT (2026-12-21): the VM starts and runs.** `native/bionic_jit.c` (native.md): option (1), MAP_JIT
+  with `pthread_jit_write_protect_np` switched on faults, was tried in a standalone program and left (a switch back to
+  execute made inside the handler did not last past it, and a thread HotSpot also runs would have its own switching
+  broken); option (2), the engine's `FLAG_write_protect_code`, was not needed. Instead an RWX page takes turns between
+  read-write and read-execute for the whole process, one fault a turn, which also answers the `jitRwx` fixture as it
+  is written. With the local bypass and the profile build's two diagnostic manifest entries copied into a debug build
+  (Impeller needs A's EGL first; the release and debug builds as committed still stop in EGL setup), the fixture's debug
+  build logs `fixture: main() mode=debug`, its routes, and on `/animation` 480 frames in 4 s.
+- **Status, hot reload (2026-12-21): works with `--adb` and `--debug-url`.** `./apksim --adb PORT ...`, `adb connect
+  localhost:PORT`, then in `testapks/flutterapp`: `flutter attach -d localhost:PORT --debug-url URL` (the URL the
+  engine logs, `The Dart VM service is listening on ...`). It forwards a port through apksim's adb, makes its DevFS
+  in the app's code cache folder and syncs; `r` on its input reloads: `Reloaded 1 of 733 libraries in 503ms`, and a
+  string changed in `main.dart` (the `fixture: route` line) is the one the running instance logs for the next route.
+  With and without DDS. Not done: `flutter attach` without `--debug-url` waits forever, as it reads the URL from `adb
+  logcat -s flutter` and the engine's native log lines reach stderr only, not the ring `adb logcat` reads (`AdbLog`);
+  native log lines in `adb logcat` would change it for every app, so they are left for a decision. Seen once and not
+  apksim's: SIGUSR1 to the `flutter` tool (its documented hot reload signal) ended its frontend server here.
 
 ### D. The Linux image, headless (x86_64 and arm64)
 
