@@ -3,8 +3,10 @@ package dev.apksim.camera;
 import static org.robolectric.util.reflector.Reflector.reflector;
 
 import android.graphics.Bitmap;
+import android.hardware.HardwareBuffer;
 import android.media.Image;
 import android.media.ImageReader;
+import android.view.Surface;
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -20,11 +22,14 @@ import org.robolectric.util.reflector.Direct;
 import org.robolectric.util.reflector.ForType;
 
 /**
- * An ImageReader the fake camera can fill ({@link FakeCamera}). Robolectric's native ImageReader takes pictures only
- * from a Canvas or HWUI, in RGBA; a camera fills YUV_420_888 and JPEG readers. A reader the camera has written to hands
- * out the camera's Images from acquireNextImage/acquireLatestImage, under the reader's maxImages as a device's buffer
- * queue: while every buffer is queued or acquired, the camera's frame for it is dropped. Every other reader (HWUI's
- * output, an app's own) is Robolectric's, unchanged.
+ * An ImageReader the fake camera can fill ({@link FakeCamera}), and that native code can draw into. Robolectric's native
+ * ImageReader takes pictures only from a Canvas or HWUI, in RGBA; a camera fills YUV_420_888 and JPEG readers. A reader
+ * the camera has written to hands out the camera's Images from acquireNextImage/acquireLatestImage, under the reader's
+ * maxImages as a device's buffer queue: while every buffer is queued or acquired, the camera's frame for it is dropped.
+ * A reader whose Surface native code asked a window of (ANativeWindow_fromSurface, native/nativewindow.c) takes the
+ * frames it queues as RGBA_8888 Images the same way, except that an app that holds all of its images does not stall the
+ * producer: the oldest queued Image is dropped for a new frame, and a frame that finds every image acquired is dropped.
+ * Every other reader (HWUI's output, an app's own) is Robolectric's, unchanged.
  */
 @Implements(value = ImageReader.class, minSdk = 28, isInAndroidSdk = false, callNativeMethodsByDefault = true)
 public class ShadowSimImageReader extends ShadowNativeImageReader {
@@ -44,6 +49,26 @@ public class ShadowSimImageReader extends ShadowNativeImageReader {
   static final int JPEG = 0x100;
   static final int PRIVATE = 0x22;
   static final int RGBA_8888 = 1;
+  static final int RGBX_8888 = 2;
+
+  /** The readers whose Surface was asked for, by Surface; weakly (the reader holds its Surface, which is the key). */
+  private static final java.util.Map<Surface, java.lang.ref.WeakReference<ImageReader>> SURFACES =
+      java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+
+  /** The reader a Surface belongs to, or null. */
+  public static ImageReader readerOf(Surface surface) {
+    java.lang.ref.WeakReference<ImageReader> r = surface == null ? null : SURFACES.get(surface);
+    return r == null ? null : r.get();
+  }
+
+  /** Native code asked for a window of this reader's Surface: its frames are the reader's, not Robolectric's. */
+  public static void windowAttached(ImageReader reader) {
+    ShadowSimImageReader s = of(reader);
+    if (s == null) return;
+    synchronized (s.lock) {
+      s.fed = true;
+    }
+  }
 
   private static ShadowSimImageReader of(ImageReader r) {
     Object s = Shadow.extract(r);
@@ -106,6 +131,11 @@ public class ShadowSimImageReader extends ShadowNativeImageReader {
       }
       default -> image.planes = new Image.Plane[0];  // PRIVATE: opaque buffers, no planes, as on a device
     }
+    return publish(r, s, image);
+  }
+
+  /** Queues an Image the reader's maxImages has room for and tells the reader's listener. False when the reader was closed. */
+  private static boolean publish(ImageReader r, ShadowSimImageReader s, FakeImage image) {
     ImageReader.OnImageAvailableListener listener;
     Executor executor;
     Object listenerLock = ReflectionHelpers.getField(r, "mListenerLock");
@@ -131,6 +161,43 @@ public class ShadowSimImageReader extends ShadowNativeImageReader {
       }
     }
     return true;
+  }
+
+  /**
+   * A frame native code queued into the reader's Surface: w x h pixels of R, G, B, A, tightly packed, valid only during
+   * the call. It becomes the next Image of an RGBA_8888 (or RGBX_8888) reader, and an Image with no planes in a PRIVATE one,
+   * as a device's opaque buffers are; a reader of another format (YUV_420_888, JPEG) takes none. A producer is never held
+   * up: with every buffer taken, the oldest Image still queued makes room, and if the app holds all of them the frame is
+   * dropped.
+   */
+  public static boolean offerWindowFrame(ImageReader r, ByteBuffer rgba, int w, int h, long timestamp) {
+    ShadowSimImageReader s = of(r);
+    if (s == null) return false;
+    int format = r.getImageFormat();
+    if (format != RGBA_8888 && format != RGBX_8888 && format != PRIVATE) return false;
+    ByteBuffer buffer = null;
+    synchronized (s.lock) {
+      if (s.closed) return false;
+      if (s.queued.size() + s.acquired >= r.getMaxImages()) {
+        FakeImage oldest = s.queued.poll();
+        if (oldest == null) return false;
+        oldest.invalidate();
+        if (oldest.buffer != null && s.freeBuffers.size() < 2) s.freeBuffers.add(oldest.buffer);
+      }
+      buffer = s.freeBuffers.poll();
+    }
+    FakeImage image = new FakeImage(s, format, w, h, timestamp == 0 ? System.nanoTime() : timestamp);
+    if (format == PRIVATE) {
+      image.planes = new Image.Plane[0];
+    } else {
+      buffer = sized(buffer, w * h * 4);
+      buffer.order(ByteOrder.BIG_ENDIAN);
+      buffer.put(rgba.duplicate().clear()).clear();
+      image.planes = new Image.Plane[] {new FakePlane(buffer, w * 4, 4)};
+      image.buffer = buffer;
+      image.pixels = true;
+    }
+    return publish(r, s, image);
   }
 
   /**
@@ -265,8 +332,19 @@ public class ShadowSimImageReader extends ShadowNativeImageReader {
     }
   }
 
+  /** An app that asks for the reader's Surface may hand it to native code, which asks for a window of it (Surfaces). */
+  @Implementation
+  protected Surface getSurface() {
+    Surface surface = reflector(ImageReaderReflector.class, reader).getSurface();
+    if (surface != null) SURFACES.put(surface, new java.lang.ref.WeakReference<>(reader));
+    return surface;
+  }
+
   @ForType(ImageReader.class)
   interface ImageReaderReflector {
+    @Direct
+    Surface getSurface();
+
     @Direct
     Image acquireNextImage();
 
@@ -308,6 +386,8 @@ public class ShadowSimImageReader extends ShadowNativeImageReader {
     Image.Plane[] planes;
     ByteBuffer buffer;  // returned to the reader's pool on close
     boolean acquired;
+    /** The Image holds a native producer's RGBA pixels, which getHardwareBuffer can hand out. */
+    boolean pixels;
     private boolean done;
 
     FakeImage(ShadowSimImageReader owner, int format, int width, int height, long timestamp) {
@@ -367,6 +447,13 @@ public class ShadowSimImageReader extends ShadowNativeImageReader {
     @Override public void setTimestamp(long timestamp) {
       throwISEIfImageIsInvalid();
       this.timestamp = timestamp;
+    }
+
+    /** A HardwareBuffer with this Image's pixels, a new one for each call as a device's: Bitmap.wrapHardwareBuffer draws it. */
+    @Override public HardwareBuffer getHardwareBuffer() {
+      throwISEIfImageIsInvalid();
+      if (!pixels) return super.getHardwareBuffer();
+      return dev.apksim.surface.HardwareBuffers.create(buffer, width, height);
     }
 
     @Override public int getTransform() {

@@ -4,10 +4,12 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.PorterDuff;
 import android.graphics.SurfaceTexture;
+import android.media.ImageReader;
 import android.view.Surface;
 import android.view.SurfaceView;
 import android.view.TextureView;
 import android.view.View;
+import dev.apksim.camera.ShadowSimImageReader;
 import dev.apksim.video.VideoSurfaces;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -21,11 +23,11 @@ import org.robolectric.util.ReflectionHelpers;
  * Which consumer each Surface has, for native code that produces frames into it (native/nativewindow.c). A Surface that
  * native code asked for with ANativeWindow_fromSurface is given an id and a kind: a SurfaceView's (whose frames the
  * window shows as a layer of its own, and captures compose over the app's frame), a TextureView's (whose frames become
- * the picture {@link VideoSurfaces} gives the view), or none. Nothing here runs, and {@link NativeWindows} is never
- * loaded, in a process whose native code never asks for a window.
+ * the picture {@link VideoSurfaces} gives the view), an ImageReader's (whose frames become its next Image) or none. Nothing
+ * here runs, and {@link NativeWindows} is never loaded, in a process whose native code never asks for a window.
  */
 public final class Surfaces {
-  public static final int NONE = 0, SURFACE_VIEW = 1, TEXTURE_VIEW = 2;
+  public static final int NONE = 0, SURFACE_VIEW = 1, TEXTURE_VIEW = 2, IMAGE_READER = 3;
   /** WINDOW_FORMAT_RGBA_8888 and _RGB_565: a SurfaceView's buffers are RGB 565 until its holder is asked for another format. */
   private static final int RGBA_8888 = 1, RGB_565 = 4;
   /** SurfaceView's sub-layer of a window that is on top of its window (APPLICATION_PANEL_SUBLAYER). */
@@ -38,6 +40,7 @@ public final class Surfaces {
     final int kind;
     final SurfaceTexture texture;
     final View view;
+    final ImageReader reader;
     /** The native window has had a frame queued (the view punches its hole from then on). */
     volatile boolean produced;
     int x, y, w, h;
@@ -47,11 +50,12 @@ public final class Surfaces {
     int nextPicture;
     int width, height, format;
 
-    Entry(int id, SurfaceTexture texture, View view) {
+    Entry(int id, SurfaceTexture texture, View view, ImageReader reader) {
       this.id = id;
       this.texture = texture;
       this.view = view;
-      this.kind = view instanceof SurfaceView ? SURFACE_VIEW : view instanceof TextureView ? TEXTURE_VIEW : NONE;
+      this.reader = reader;
+      this.kind = view instanceof SurfaceView ? SURFACE_VIEW : view instanceof TextureView ? TEXTURE_VIEW : reader != null ? IMAGE_READER : NONE;
     }
   }
 
@@ -74,7 +78,7 @@ public final class Surfaces {
         SurfaceTexture texture = VideoSurfaces.textureOf(surface);
         e = texture == null ? null : BY_TEXTURE.get(texture);
         if (e == null) {
-          e = new Entry(++nextId, texture, VideoSurfaces.viewOf(texture));
+          e = new Entry(++nextId, texture, VideoSurfaces.viewOf(texture), texture == null ? ShadowSimImageReader.readerOf(surface) : null);
           BY_ID.put(e.id, e);
           if (texture != null) BY_TEXTURE.put(texture, e);
         }
@@ -82,6 +86,7 @@ public final class Surfaces {
       }
     }
     dev.apksim.WindowLayers.nativeWindows(true);
+    if (e.reader != null) ShadowSimImageReader.windowAttached(e.reader);
     int[] size = sizeOf(e);
     e.width = out[1] = size[0];
     e.height = out[2] = size[1];
@@ -90,14 +95,28 @@ public final class Surfaces {
     return e.id;
   }
 
+  /**
+   * Whether frames of a producer of Java code (GlWindows) into this Surface reach a consumer: a view's, or an ImageReader's.
+   * Asks only; nothing is registered.
+   */
+  static boolean consumed(Surface surface) {
+    SurfaceTexture texture = VideoSurfaces.textureOf(surface);
+    return texture != null ? VideoSurfaces.viewOf(texture) != null : ShadowSimImageReader.readerOf(surface) != null;
+  }
+
   /** The format of the consumer's buffers: what the view's holder asked for, else a SurfaceView's 565 and any other's RGBA. */
   private static int formatOf(Entry e) {
+    if (e.reader != null) {
+      int format = e.reader.getImageFormat();
+      return format == 2 || format == RGB_565 ? format : RGBA_8888;  // RGBX_8888 and RGB_565 as asked; every other as RGBA
+    }
     int format = VideoSurfaces.format(e.texture);
     return format != 0 ? format : e.kind == SURFACE_VIEW ? RGB_565 : RGBA_8888;
   }
 
-  /** The size the consumer's buffers have: the size set on its SurfaceTexture, else the view's own. */
+  /** The size the consumer's buffers have: an ImageReader's, the size set on its SurfaceTexture, else the view's own. */
   private static int[] sizeOf(Entry e) {
+    if (e.reader != null) return new int[] {e.reader.getWidth(), e.reader.getHeight()};
     int[] size = VideoSurfaces.bufferSize(e.texture);
     if (size != null) return size;
     return new int[] {e.view == null ? 0 : e.view.getWidth(), e.view == null ? 0 : e.view.getHeight()};
@@ -139,6 +158,13 @@ public final class Surfaces {
       b.copyPixelsFromBuffer(swapped);
     }
     VideoSurfaces.publish(e.texture, b);
+  }
+
+  /** A frame was queued into an ImageReader's window: RGBA pixels, tightly packed, valid only during the call. */
+  static void imageFrame(int id, ByteBuffer pixels, int width, int height, long timestamp) {
+    Entry e = BY_ID.get(id);
+    if (e == null || e.reader == null) return;
+    ShadowSimImageReader.offerWindowFrame(e.reader, pixels, width, height, timestamp);
   }
 
   // ---------------------------------------------------------------- the views' shadows
@@ -202,13 +228,16 @@ public final class Surfaces {
     if (e != null) retire(e);
   }
 
-  /** Surface.release: a Surface with no view behind it is done; a view's stays registered until the view lets go. */
+  /**
+   * Surface.release: a Surface with no view behind it is done (an ImageReader's is released when the reader is closed); a
+   * view's stays registered until the view lets go.
+   */
   public static void released(Surface surface) {
     Entry e;
     synchronized (LOCK) {
       e = BY_SURFACE.remove(surface);
     }
-    if (e != null && e.kind == NONE && e.texture == null) retire(e);
+    if (e != null && (e.kind == NONE || e.kind == IMAGE_READER) && e.texture == null) retire(e);
   }
 
   private static void retire(Entry e) {

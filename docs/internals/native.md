@@ -137,6 +137,14 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   that logs `[apksim] exit 134: native abort: MESSAGE` (the message from `android_set_abort_message`, a C++ uncaught
   exception's text): before, a native abort ended the process with nothing after the library's own line (issue 477).
   Mac only (Linux has no such line yet). It replaces the JVM's own SIGABRT disposition, so a JVM-internal abort prints it too.
+- **Clocks.** Android's `CLOCK_MONOTONIC` (also `_RAW` and `_COARSE`) is the Mac's `CLOCK_UPTIME_RAW`, and
+  `CLOCK_BOOTTIME` is the Mac's `CLOCK_MONOTONIC`, as on a device, where `System.nanoTime` and `clock_gettime(CLOCK_MONOTONIC)`
+  are one clock that does not count sleep. The JVM's `System.nanoTime` is `CLOCK_UPTIME_RAW` here, so what native code
+  reads and what the app reads now differ by nothing. Before, the shim read the Mac's `CLOCK_MONOTONIC`, which counts
+  sleep and slew: it was 6.2 s behind `System.nanoTime` on a machine up for ten days (and changes with each sleep), so
+  Flutter's engine, which takes its frame time as "now minus how long ago the Choreographer's frame was" (now on its
+  clock, the delay on the app's), got a frame time that sat that far behind the Choreographer's; see flutter.md
+  "Vsync". Timed waits, `timerfd` and absolute sleeps take the same mapping through `clock_a2d`.
 - Unnamed POSIX semaphores (issue 848): `sem_init`, `sem_destroy`, `sem_post`, `sem_wait`, `sem_trywait`,
   `sem_timedwait` (a CLOCK_REALTIME deadline), `sem_timedwait_monotonic_np`, `sem_clockwait` (realtime or monotonic)
   and `sem_getvalue`. Bionic's `sem_t` is 16 bytes and only int-aligned, so it holds a pointer (`shell_of`, as for
@@ -353,7 +361,14 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
 - `nativewindow.c` (Mac; written for Linux too, which does not link it yet): libandroid's `ANativeWindow_*` for ELF code, over
   a queue of three buffers per Surface (the contract is `native/nativewindow.h`; flutter.md "Surfaces: phase 1",
   rendering.md "SurfaceViews' frames"). Asked first in `bionic_lookup`. `libnativewindow.so` is no longer one of the libraries
-  nothing is implemented of (its `AHardwareBuffer_*` rows stay `missing`).
+  nothing is implemented of. Its `AHardwareBuffer_*` (`allocate`, `acquire`, `release`, `describe`, `getId`, `isSupported`, `lock`,
+  `lockAndGetInfo`, `lockPlanes`, `unlock`, `fromHardwareBuffer`, `toHardwareBuffer`) are `shim` on the Mac, in `ahb_lookup`; the rest stay
+  `missing`. A buffer's memory is what the app locks (its own format; the stride is a multiple of 16 pixels, as a device's rows are not the
+  width), and unlock after a write converts it into an IOSurface of the same size. The Java `HardwareBuffer` of a buffer is tied to it by
+  `mNativeObject` (Robolectric's HardwareBuffer has no memory of its own): `toHardwareBuffer` makes one with `HardwareBuffer.create`,
+  `fromHardwareBuffer` makes a buffer for one it does not know, and each holds a reference until the Java object is closed
+  (`ShadowSimHardwareBuffer`) or collected. `NativeWindows` calls (`openWindow`, `post`, ...) bind the class's methods for native code
+  themselves, so that Java code asking for a window needs no ELF library loaded.
 - `atrace.c` (Mac and Linux): libandroid's `<android/trace.h>` (`ATrace_isEnabled`, `ATrace_beginSection`, `ATrace_endSection`, `ATrace_beginAsyncSection`, `ATrace_endAsyncSection`, `ATrace_setCounter`), through `NativeTrace` into `PerfettoTracer`; `ATrace_isEnabled` is a single atomic load when tracing is off.
 
 ## Libraries that make their own system calls

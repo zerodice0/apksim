@@ -1668,6 +1668,80 @@ JNIEXPORT jclass JNICALL Java_dev_apksim_composeapp_LoaderFixture_load(JNIEnv *e
   return (jclass)(*env)->CallObjectMethod(env, loader, load, name);
 }
 
+// AHardwareBuffer_* by dlsym, as an engine that may run where the API is missing finds it: one buffer allocated, locked
+// for writing, unlocked, locked for reading and described, with the usage and stride rules of a device. The functions that
+// take a JNIEnv (AHardwareBuffer_fromHardwareBuffer, _toHardwareBuffer) are NativeWindowFixture's.
+typedef struct {
+  uint32_t width, height, layers, format;
+  uint64_t usage;
+  uint32_t stride, rfu0;
+  uint64_t rfu1;
+} HardwareBufferDesc;
+
+static const char *check_hardware_buffer(void) {
+  int (*allocate)(const HardwareBufferDesc *, void **) = dlsym(RTLD_DEFAULT, "AHardwareBuffer_allocate");
+  void (*describe)(const void *, HardwareBufferDesc *) = dlsym(RTLD_DEFAULT, "AHardwareBuffer_describe");
+  void (*acquire)(void *) = dlsym(RTLD_DEFAULT, "AHardwareBuffer_acquire");
+  void (*release)(void *) = dlsym(RTLD_DEFAULT, "AHardwareBuffer_release");
+  int (*lock)(void *, uint64_t, int32_t, const void *, void **) = dlsym(RTLD_DEFAULT, "AHardwareBuffer_lock");
+  int (*unlock)(void *, int32_t *) = dlsym(RTLD_DEFAULT, "AHardwareBuffer_unlock");
+  int (*get_id)(const void *, uint64_t *) = dlsym(RTLD_DEFAULT, "AHardwareBuffer_getId");
+  int (*supported)(const HardwareBufferDesc *) = dlsym(RTLD_DEFAULT, "AHardwareBuffer_isSupported");
+  if (!allocate || !describe || !acquire || !release || !lock || !unlock || !get_id || !supported) FAIL("an AHardwareBuffer function has no address by dlsym");
+  const uint64_t read_often = 3, write_often = 0x30;
+  HardwareBufferDesc want = {.width = 37, .height = 5, .layers = 1, .format = 1 /* R8G8B8A8_UNORM */, .usage = read_often | write_often};
+  if (!supported(&want)) FAIL("R8G8B8A8 37 x 5 is not supported");
+  HardwareBufferDesc odd = want;
+  odd.format = 0x1234;
+  if (supported(&odd)) FAIL("a format that is not one is supported");
+  void *buffer = NULL;
+  if (allocate(&want, &buffer) != 0 || !buffer) FAIL("allocate answered no buffer");
+  void *refused = NULL;
+  if (allocate(&odd, &refused) == 0) FAIL("allocate took a format that is not one");
+  HardwareBufferDesc got;
+  describe(buffer, &got);
+  if (got.width != 37 || got.height != 5 || got.layers != 1 || got.format != 1 || got.stride < 37 || (got.usage & write_often) != write_often)
+    FAIL("describe: %ux%u layers %u format %u stride %u usage %llx", got.width, got.height, got.layers, got.format, got.stride, (unsigned long long)got.usage);
+  uint64_t id = 0, again = 0;
+  if (get_id(buffer, &id) != 0 || !id || get_id(buffer, &again) != 0 || id != again) FAIL("getId answered %llu, then %llu", (unsigned long long)id, (unsigned long long)again);
+  void *bits = NULL;
+  if (lock(buffer, 0, -1, NULL, &bits) == 0) FAIL("lock with no CPU usage succeeded");
+  if (lock(buffer, write_often, -1, NULL, &bits) != 0 || !bits) FAIL("lock for writing failed");
+  void *second = NULL;
+  if (lock(buffer, write_often, -1, NULL, &second) == 0) FAIL("a second lock of a locked buffer succeeded");
+  for (uint32_t y = 0; y < got.height; y++) {
+    uint8_t *row = (uint8_t *)bits + (size_t)y * got.stride * 4;
+    for (uint32_t x = 0; x < got.width; x++) {
+      row[x * 4] = (uint8_t)(x * 5);
+      row[x * 4 + 1] = (uint8_t)(y * 40);
+      row[x * 4 + 2] = (uint8_t)(x + y);
+      row[x * 4 + 3] = 255;
+    }
+  }
+  int32_t fence = 0;
+  if (unlock(buffer, &fence) != 0 || fence != -1) FAIL("unlock answered a fence of %d", fence);
+  if (unlock(buffer, NULL) == 0) FAIL("unlock of an unlocked buffer succeeded");
+  acquire(buffer);
+  release(buffer);  // the app's own reference is still held
+  if (lock(buffer, read_often, -1, NULL, &bits) != 0 || !bits) FAIL("lock for reading failed");
+  for (uint32_t y = 0; y < got.height; y++) {
+    const uint8_t *row = (const uint8_t *)bits + (size_t)y * got.stride * 4;
+    for (uint32_t x = 0; x < got.width; x++) {
+      if (row[x * 4] != (uint8_t)(x * 5) || row[x * 4 + 1] != (uint8_t)(y * 40) || row[x * 4 + 2] != (uint8_t)(x + y) || row[x * 4 + 3] != 255)
+        FAIL("pixel (%u, %u) read back %u,%u,%u,%u", x, y, row[x * 4], row[x * 4 + 1], row[x * 4 + 2], row[x * 4 + 3]);
+    }
+  }
+  unlock(buffer, NULL);
+  HardwareBufferDesc readonly = want;
+  readonly.usage = read_often;
+  void *only_read = NULL;
+  if (allocate(&readonly, &only_read) != 0) FAIL("allocate for reading only failed");
+  if (lock(only_read, write_often, -1, NULL, &bits) == 0) FAIL("a write lock of a buffer allocated for reading succeeded");
+  release(only_read);
+  release(buffer);
+  return "ok";
+}
+
 JNIEXPORT jstring JNICALL Java_dev_apksim_composeapp_LoaderFixture_check(JNIEnv *env, jobject self, jstring jname) {
   (void)self;
   const char *name = (*env)->GetStringUTFChars(env, jname, NULL);
@@ -1696,6 +1770,7 @@ JNIEXPORT jstring JNICALL Java_dev_apksim_composeapp_LoaderFixture_check(JNIEnv 
                   : !strcmp(name, "looperJavaWrite") ? looper_java_write()
                   : !strcmp(name, "looperJavaHits") ? looper_java_hits()
                   : !strcmp(name, "looperJavaRemove") ? looper_java_remove()
+                  : !strcmp(name, "hardwareBuffer") ? check_hardware_buffer()
                                               : "no such check";
   (*env)->ReleaseStringUTFChars(env, jname, name);
   return (*env)->NewStringUTF(env, r);

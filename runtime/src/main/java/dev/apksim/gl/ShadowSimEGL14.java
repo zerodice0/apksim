@@ -18,7 +18,10 @@ import org.robolectric.util.ReflectionHelpers.ClassParameter;
 /**
  * android.opengl.EGL14 on a real EGL (see {@link Gl}); Robolectric's stand-ins where there is none. Handles are the
  * native pointers, as on a device, and the EGL_NO_* objects have handle 0. A window surface (there is no GLES
- * window to draw into here) is a pbuffer of the same size, so code that renders into one runs, unseen.
+ * window to draw into here) is a pbuffer of the same size, so code that renders into one runs. What it draws is shown
+ * when the window is a view's or an ImageReader's: each swap reads the pbuffer back into that consumer's window
+ * ({@link dev.apksim.surface.GlWindows}). A window of anything else, and every window of the stand-in EGL (no GLES),
+ * is unseen.
  */
 @Implements(EGL14.class)
 public class ShadowSimEGL14 extends ShadowEGL14 {
@@ -314,10 +317,22 @@ public class ShadowSimEGL14 extends ShadowEGL14 {
   private static final java.util.concurrent.ConcurrentHashMap<Long, Long> SWAPPED = new java.util.concurrent.ConcurrentHashMap<>();
   private static final java.util.concurrent.atomic.AtomicLong STAND_IN_WINDOWS = new java.util.concurrent.atomic.AtomicLong(1000);
 
+  /** Whether an EGL surface of this process has a consumer's window to read back into (dev.apksim.surface is not loaded before). */
+  private static volatile boolean consumerWindows;
+
   /** A window surface. A view's swaps wait for the display ({@link #awaitDisplay}); test runs draw as fast as they can. */
   @Implementation
   protected static EGLSurface eglCreateWindowSurface(EGLDisplay dpy, EGLConfig config, Object win, int[] attribList, int offset) {
-    EGLSurface s = on() ? windowPbuffer(dpy, config, win) : handle(EGLSurface.class, STAND_IN_WINDOWS.incrementAndGet());
+    dev.apksim.surface.GlWindows.Window consumer = on() ? dev.apksim.surface.GlWindows.open(win) : null;
+    EGLSurface s = on() ? windowPbuffer(dpy, config, win, consumer) : handle(EGLSurface.class, STAND_IN_WINDOWS.incrementAndGet());
+    if (consumer != null) {
+      if (s.getNativeHandle() != 0) {
+        dev.apksim.surface.GlWindows.attach(s.getNativeHandle(), consumer);
+        consumerWindows = true;
+      } else {
+        dev.apksim.surface.GlWindows.discard(consumer);
+      }
+    }
     if (s.getNativeHandle() != 0 && System.getProperty("apksim.instrument") == null && shown(win)) {
       SWAPPED.put(s.getNativeHandle(), System.nanoTime());
     }
@@ -349,11 +364,14 @@ public class ShadowSimEGL14 extends ShadowEGL14 {
     SWAPPED.replace(surface.getNativeHandle(), now - due > 4_000_000L ? now : Math.min(due, now));
   }
 
-  /** No window to present to: a pbuffer of the window's size (512 square when that is unknown). */
-  private static EGLSurface windowPbuffer(EGLDisplay dpy, EGLConfig config, Object win) {
+  /** A pbuffer of the window's size (the consumer's when it has one; 512 square when that is unknown). */
+  private static EGLSurface windowPbuffer(EGLDisplay dpy, EGLConfig config, Object win, dev.apksim.surface.GlWindows.Window consumer) {
     int w = 512;
     int h = 512;
-    if (win instanceof android.view.SurfaceView sv && sv.getWidth() > 0) {
+    if (consumer != null) {
+      w = consumer.width();
+      h = consumer.height();
+    } else if (win instanceof android.view.SurfaceView sv && sv.getWidth() > 0) {
       w = sv.getWidth();
       h = sv.getHeight();
     } else if (win instanceof android.view.SurfaceHolder holder && holder.getSurfaceFrame().width() > 0) {
@@ -366,6 +384,7 @@ public class ShadowSimEGL14 extends ShadowEGL14 {
   @Implementation
   protected static boolean eglDestroySurface(EGLDisplay dpy, EGLSurface surface) {
     if (surface != null) SWAPPED.remove(surface.getNativeHandle());
+    if (consumerWindows && surface != null) dev.apksim.surface.GlWindows.destroyed(surface.getNativeHandle());
     if (!on()) return true;
     return ok(Gl.call("eglDestroySurface", "IPP", ptr(dpy), ptr(surface)));
   }
@@ -411,7 +430,9 @@ public class ShadowSimEGL14 extends ShadowEGL14 {
   protected static boolean eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
     awaitDisplay(surface);
     if (!on()) return ShadowEGL14.eglSwapBuffers(dpy, surface);
-    return ok(Gl.call("eglSwapBuffers", "IPP", ptr(dpy), ptr(surface)));
+    boolean swapped = ok(Gl.call("eglSwapBuffers", "IPP", ptr(dpy), ptr(surface)));
+    if (swapped && consumerWindows && surface != null) dev.apksim.surface.GlWindows.swapped(surface.getNativeHandle());
+    return swapped;
   }
 
   @Implementation

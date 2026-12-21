@@ -453,11 +453,11 @@ android.graphics.Bitmap	nativeCopyPixelsToBuffer	(JLjava/nio/Buffer;)V	native-ru
 android.graphics.Bitmap	nativeCopyPreserveInternalConfig	(J)Landroid/graphics/Bitmap;	native-runtime	internal
 android.graphics.Bitmap	nativeCreate	([IIIIIIZJ)Landroid/graphics/Bitmap;	native-runtime	internal
 android.graphics.Bitmap	nativeCreateEmptyAshmemBitmap	(IIIJ)Landroid/graphics/Bitmap;	unshadowed	internal
-android.graphics.Bitmap	nativeCreateFromParcel	(Landroid/os/Parcel;)Landroid/graphics/Bitmap;	native-runtime	internal
+android.graphics.Bitmap	nativeCreateFromParcel	(Landroid/os/Parcel;)Landroid/graphics/Bitmap;	shadowed-by dev.apksim.surface.ShadowSimBitmap	internal
 android.graphics.Bitmap	nativeErase	(JI)V	native-runtime	internal
 android.graphics.Bitmap	nativeErase	(JJJ)V	native-runtime	internal
 android.graphics.Bitmap	nativeExtractAlpha	(JJ[I)Landroid/graphics/Bitmap;	native-runtime	internal
-android.graphics.Bitmap	nativeExtractGainmap	(J)Landroid/graphics/Gainmap;	native-runtime	internal
+android.graphics.Bitmap	nativeExtractGainmap	(J)Landroid/graphics/Gainmap;	shadowed-by dev.apksim.surface.ShadowSimBitmap	internal
 android.graphics.Bitmap	nativeGenerationId	(J)I	native-runtime	internal
 android.graphics.Bitmap	nativeGetAllocationByteCount	(J)I	native-runtime	internal
 android.graphics.Bitmap	nativeGetAshmemFD	(J)I	native-runtime	internal
@@ -490,7 +490,7 @@ android.graphics.Bitmap	nativeSetPixel	(JIII)V	native-runtime	internal
 android.graphics.Bitmap	nativeSetPixels	(J[IIIIIII)V	native-runtime	internal
 android.graphics.Bitmap	nativeSetPremultiplied	(JZ)V	native-runtime	internal
 android.graphics.Bitmap	nativeSetSourceId	(JJ)V	unshadowed	internal
-android.graphics.Bitmap	nativeWrapHardwareBufferBitmap	(Landroid/hardware/HardwareBuffer;J)Landroid/graphics/Bitmap;	native-runtime	internal
+android.graphics.Bitmap	nativeWrapHardwareBufferBitmap	(Landroid/hardware/HardwareBuffer;J)Landroid/graphics/Bitmap;	shadowed-by dev.apksim.surface.ShadowSimBitmap	internal
 android.graphics.Bitmap	nativeWriteToParcel	(JILandroid/os/Parcel;)Z	native-runtime	internal
 android.graphics.BitmapFactory	nativeDecodeAsset	(JLandroid/graphics/Rect;Landroid/graphics/BitmapFactory$Options;JJ)Landroid/graphics/Bitmap;	native-runtime	internal
 android.graphics.BitmapFactory	nativeDecodeByteArray	([BIILandroid/graphics/BitmapFactory$Options;JJ)Landroid/graphics/Bitmap;	native-runtime	internal
@@ -1433,19 +1433,19 @@ android.hardware.Camera	startSmoothZoom	(I)V	unshadowed	public
 android.hardware.Camera	stopSmoothZoom	()V	unshadowed	public
 android.hardware.Camera	unlock	()V	shadowed-by org.robolectric.shadows.ShadowCamera	public
 android.hardware.HardwareBuffer	nCreateFromGraphicBuffer	(Landroid/graphics/GraphicBuffer;)J	unshadowed	internal
-android.hardware.HardwareBuffer	nCreateHardwareBuffer	(IIIIJ)J	shadowed-by org.robolectric.shadows.ShadowHardwareBuffer	internal
-android.hardware.HardwareBuffer	nEstimateSize	(J)J	unshadowed	internal
-android.hardware.HardwareBuffer	nGetFormat	(J)I	shadowed-by org.robolectric.shadows.ShadowHardwareBuffer	internal
-android.hardware.HardwareBuffer	nGetHeight	(J)I	shadowed-by org.robolectric.shadows.ShadowHardwareBuffer	internal
+android.hardware.HardwareBuffer	nCreateHardwareBuffer	(IIIIJ)J	shadowed-by dev.apksim.surface.ShadowSimHardwareBuffer	internal
+android.hardware.HardwareBuffer	nEstimateSize	(J)J	shadowed-by dev.apksim.surface.ShadowSimHardwareBuffer	internal
+android.hardware.HardwareBuffer	nGetFormat	(J)I	shadowed-by dev.apksim.surface.ShadowSimHardwareBuffer	internal
+android.hardware.HardwareBuffer	nGetHeight	(J)I	shadowed-by dev.apksim.surface.ShadowSimHardwareBuffer	internal
 android.hardware.HardwareBuffer	nGetId	(J)J	unshadowed	internal
-android.hardware.HardwareBuffer	nGetLayers	(J)I	shadowed-by org.robolectric.shadows.ShadowHardwareBuffer	internal
-android.hardware.HardwareBuffer	nGetNativeFinalizer	()J	unshadowed	internal
-android.hardware.HardwareBuffer	nGetUsage	(J)J	shadowed-by org.robolectric.shadows.ShadowHardwareBuffer	internal
-android.hardware.HardwareBuffer	nGetWidth	(J)I	shadowed-by org.robolectric.shadows.ShadowHardwareBuffer	internal
+android.hardware.HardwareBuffer	nGetLayers	(J)I	shadowed-by dev.apksim.surface.ShadowSimHardwareBuffer	internal
+android.hardware.HardwareBuffer	nGetNativeFinalizer	()J	shadowed-by dev.apksim.surface.ShadowSimHardwareBuffer	internal
+android.hardware.HardwareBuffer	nGetUsage	(J)J	shadowed-by dev.apksim.surface.ShadowSimHardwareBuffer	internal
+android.hardware.HardwareBuffer	nGetWidth	(J)I	shadowed-by dev.apksim.surface.ShadowSimHardwareBuffer	internal
 android.hardware.HardwareBuffer	nIsSupported	(IIIIJ)Z	unshadowed	internal
-android.hardware.HardwareBuffer	nReadHardwareBufferFromParcel	(Landroid/os/Parcel;)J	shadowed-by org.robolectric.shadows.ShadowHardwareBuffer	internal
+android.hardware.HardwareBuffer	nReadHardwareBufferFromParcel	(Landroid/os/Parcel;)J	shadowed-by dev.apksim.surface.ShadowSimHardwareBuffer	internal
 android.hardware.HardwareBuffer	nSetSmpte2094_50	(J[BII)V	unshadowed	internal
-android.hardware.HardwareBuffer	nWriteHardwareBufferToParcel	(JLandroid/os/Parcel;)V	shadowed-by org.robolectric.shadows.ShadowHardwareBuffer	internal
+android.hardware.HardwareBuffer	nWriteHardwareBufferToParcel	(JLandroid/os/Parcel;)V	shadowed-by dev.apksim.surface.ShadowSimHardwareBuffer	internal
 android.hardware.OverlayProperties	nCreateDefault	()J	unshadowed	internal
 android.hardware.OverlayProperties	nGetDestructor	()J	unshadowed	internal
 android.hardware.OverlayProperties	nGetLutProperties	(J)[Landroid/hardware/LutProperties;	unshadowed	internal

@@ -258,7 +258,8 @@ Targets: an ImageReader's Surface (Robolectric's native Surface shadow names its
 `ShadowSimImageReader` (a subclass of Robolectric's native ImageReader shadow; readers the camera never wrote to, HWUI's
 included, are Robolectric's): YUV_420_888 as a device's NV21-backed planes (Y, then U and V views of one interleaved
 buffer, pixel stride 2, direct ByteBuffers for native readers), JPEG, RGBA_8888, or PRIVATE without planes, under the
-reader's maxImages (a frame with no free buffer is dropped, as the camera stalls on a device). A TextureView's or
+reader's maxImages (a frame with no free buffer is dropped, as the camera stalls on a device). Native code that asks a window of
+the reader's Surface (`ANativeWindow_fromSurface`) fills it the same way with RGBA frames (rendering.md "SurfaceViews' frames"). A TextureView's or
 SurfaceView's Surface gets a picture through `VideoSurfaces`, as video does. Orientation follows the device: an
 ImageReader's buffer is the scene turned so that the rotation apps compute ((sensor + display) mod 360 front, (sensor -
 display) back) makes it upright; a TextureView shows the buffer as the camera's transform turns it (mirrored for the

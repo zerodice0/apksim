@@ -194,13 +194,22 @@
                 <data android:scheme="apksim" android:host="timer" />
             </intent-filter>
         </activity>
-        <!-- apksim://nativewindow: a SurfaceView drawn in from native code through ANativeWindow_lock (scripts/nativewindow-check.py). -->
+        <!-- apksim://nativewindow: a SurfaceView drawn in from native code through ANativeWindow_lock; `?view=texture` a TextureView, `?view=imagereader` an ImageReader (scripts/nativewindow-check.py). -->
         <activity android:name=".NativeWindowActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="apksim" android:host="nativewindow" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://gltexture: a TextureView drawn into by the app's own EGL14 thread, `?view=surface` a GLSurfaceView (issue 900; scripts/nativewindow-check.py, with GLES on). -->
+        <activity android:name=".GlTextureActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="gltexture" />
             </intent-filter>
         </activity>
         <!-- apksim://idle-zoo?on=a,b,c: one source of "the app still has work" per switch, for `settle` and Espresso's idle wait (scripts/idle-zoo-check.py). -->
