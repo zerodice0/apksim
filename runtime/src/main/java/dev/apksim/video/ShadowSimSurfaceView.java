@@ -185,9 +185,15 @@ public class ShadowSimSurfaceView extends ShadowSurfaceView {
       VideoSurfaces.format(texture, windowFormat);
     }
     @Override public void setKeepScreenOn(boolean screenOn) {}
-    @Override public Canvas lockCanvas() { return null; }
-    @Override public Canvas lockCanvas(Rect dirty) { return null; }
-    @Override public void unlockCanvasAndPost(Canvas canvas) {}
+    // Drawn with a Canvas, as on a device, where the surface has a consumer here (a Mac, outside a test run); null
+    // otherwise, as for a surface that does not exist yet.
+    @Override public Canvas lockCanvas() { return lockCanvas(null); }
+    @Override public Canvas lockCanvas(Rect dirty) {
+      return surface != null && dev.apksim.surface.CanvasWindows.eligible(surface) ? surface.lockCanvas(dirty) : null;
+    }
+    @Override public void unlockCanvasAndPost(Canvas canvas) {
+      if (surface != null && canvas != null) surface.unlockCanvasAndPost(canvas);
+    }
     @Override public Rect getSurfaceFrame() { return new Rect(0, 0, width, height); }
     @Override public Surface getSurface() { return surface; }
   }

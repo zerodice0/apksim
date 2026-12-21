@@ -466,7 +466,7 @@ Built: `native/nativewindow.c` (the window contract of `native/nativewindow.h`, 
 transform, data space and frame rate calls, which accept), `dev.apksim.surface` (`Surfaces`: the registry of consumers;
 `NativeWindows`: the natives), a CALayer per SurfaceView in `simwindow.m` and compositing into captures; native.md,
 rendering.md "SurfaceViews' frames" say how. `AHardwareBuffer_*` and the ImageReader consumer came in phase 2 (below). `Surface.lockCanvas` on a
-SurfaceTexture's Surface came with the platform views (below), for a TextureView's; a SurfaceView's holder still gives no canvas.
+SurfaceTexture's Surface came with the platform views (below), for a TextureView's, and on a SurfaceView's holder after them (rendering.md "Java Canvas into a window").
 
 - **issue 899 as a fixture.** `libnativewindowfixture.so` and `apksim://nativewindow` (`?view=texture` for a TextureView):
   `scripts/nativewindow-check.py` starts a headless instance (port 7420) and reads `shot`: red above, green below, the blue
@@ -525,19 +525,50 @@ SurfaceTexture's Surface came with the platform views (below), for a TextureView
   The fix is `clock_a2d` in `bionic.c` (native.md "Clocks"): Android's `CLOCK_MONOTONIC` is the uptime clock, `CLOCK_BOOTTIME` the
   Mac's `CLOCK_MONOTONIC`. After it, the same runs log 0 clamping lines, the Dart frame count is the same (frame 1440 in the
   10 s run before and after) and the test app's Shader tab holds 120.0 fps.
-  The engine's frame time is still `frameTimeNanos` (seconds since the JVM started) while its `Now()` is the uptime clock
-  (days): every frame looks ten days old to the engine, which only matters for what it reports (frame timings, the
-  profile's jank counts). Proposal, not done (it changes what every app and test run reads): put the Choreographer's frame
-  time on `System.nanoTime`'s base (`nanoTime - simulatedClock` taken once and added to the frame time a
-  `FrameCallback` gets), the base a device's `Choreographer.getFrameTimeNanos` is on. Apps that mix it with
-  `SystemClock.uptimeMillis` (ValueAnimator's start times, `AnimationUtils.currentAnimationTimeMillis`) would then see two bases
-  and Host would need a matching offset on those, so it is a change to make with the clock's owner, not here.
+  The engine's frame time was still `frameTimeNanos` (seconds since the JVM started) minus a delay on the other clock, while its `Now()`
+  is the uptime clock (days): every frame looked ten days old to the engine, which only matters for what it reports (frame timings,
+  the profile's jank counts). In the profile build's `/animation` the delay `VsyncWaiter` passed to `nativeOnVsync` was 893428.455 s
+  (10.3 days) at every frame, which is the uptime clock minus a frame time of the simulated clock, and the two clocks differ by
+  the same amount to within 1-55 us (`System.nanoTime()` against the `ShadowSystemClock.nanoTime()` that framework code reads as
+  `System.nanoTime()`, taken at the call).
+  **Done, narrowly:** the translator sends the delay argument of `FlutterJNI.nativeOnVsync(JJJ)V`, a native whose name JNI keeps in a
+  minified build, through `VsyncClock.delay`, which takes the difference between the two clocks out of it: the delay is then how late
+  the callback ran on the simulated clock (0 here: Host's loop stands on the vsync's line when it runs the frame; clamped at 0 for the
+  1-55 us the two reads are apart), which is what a device reports. No clock moves and no time an app reads changes. The wider ways
+  were left alone, by reading and not by trying them: a `Choreographer.FrameCallback` is handed the same frame time that Compose's
+  `withFrameNanos` clock, ValueAnimator and `AnimationUtils` read, and an app that compares it with `SystemClock.uptimeMillis` is
+  right today, so moving the frame time of every app callback onto `System.nanoTime`'s base would break exactly the callers that mix it
+  with the simulated clock, and nothing in a callback's class says which clock it mixes it with (Compose's callbacks, which drive its
+  animations, are app classes like any other, so "app callbacks only" does not avoid them); and rewriting `System.nanoTime` in
+  `io.flutter.view.VsyncWaiter` by name
+  would miss a minified app. After the change the same 10 s of `/animation`: 0 clamping lines and Dart frame 1440 (as before), and the
+  test app's Shader tab at 119.9 fps; `MainActivityTest`, `ComposeClockStepTest`,
+  `RealTimeClockTest`, `AnimScaleOptionTest` and `DrawerSettleTest`: 16 passed, 10 skipped; `ComposeUiConformanceTest`: 13 passed.
+  The fixture's release build (not run: its Dart code is AOT, track C) has no `VsyncWaiter` by that name any more, and still has
+  `FlutterJNI.onVsync` calling `nativeOnVsync(JJJ)V`, which is why that call is the hook. Not checked: what the engine reports in a
+  profile's timeline.
 - **Typed text reaches Flutter's text field.** `type hello` on `/text` logs `fixture: text "h"` ... `"hello"`, `key DEL`
   `"hell"`: `ShadowSimInputMethodManager` (robolectric-overrides.md) makes `restartInput` and `showSoftInput` create the focused
   view's `InputConnection`, and `isAcceptingText()` true, so `TextInputPlugin.handleKeyEvent` takes the key events `Host.sendChar`
   sends. FlutterView does not say it is a text editor (`onCheckIsTextEditor` is false), so the focused view qualifies too.
   `screenreader on` then `nodes` shows the typed text in the semantics tree: `[32,192,790,304] field ... text="hell" hint="Type here"
   role="EditText"` and `desc="Echo: hell"`.
+
+## Surfaces: Java Canvas into a window (2026-12-21)
+
+- **`Surface.lockCanvas` draws into the consumer.** On a Mac, outside a test run, `lockCanvas`, `unlockCanvasAndPost` and
+  `SurfaceHolder.lockCanvas` on a Surface made of a SurfaceView's or a TextureView's SurfaceTexture, or of an ImageReader, draw with a
+  Java Canvas and queue the result through the same window and buffers a native producer uses, so the SurfaceView shows a layer, the
+  TextureView its picture and the reader an `Image` (rendering.md "Java Canvas into a window"; `dev.apksim.surface.CanvasWindows`).
+  `NativeWindows.postBitmap` and `windowSize` are the two new natives (`nativewindow.c`; `post` shares its row copy). Linux, test runs and
+  a SurfaceTexture nobody consumes are as they were. `lockHardwareCanvas` answers the software Canvas.
+- **Checked.** `apksim://nativewindow?draw=canvas` (SurfaceView, with `&view=texture` a TextureView, with `&view=imagereader` a reader):
+  `scripts/nativewindow-check.py` passes with the three new cases (red above, green below, blue square over them in `shot`; the dirty
+  rectangle widened to the window; a second lock refused; the Image's first pixels; no window or buffer after `back`). The old
+  cases and `NativeLoaderTest`, `GlesTest`, `CameraTest`, `NativeBitmapTest` are unchanged (77 passed, 16 skipped); the stub census
+  table is current.
+- **Not done.** `TextureView.lockCanvas()` (the view's own, over its own native window, not a Surface), a hardware canvas with HARDWARE
+  bitmaps, a canvas into an ImageReader of YUV or JPEG format, and the Linux image.
 
 ## Surfaces: the checks track B was to pass (2026-12-21)
 

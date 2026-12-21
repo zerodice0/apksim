@@ -258,6 +258,23 @@ the one Flutter's software rasterizer needs: it draws only 565 and RGBA_8888 and
   back. Without `--gles on` (Robolectric's stand-in) nothing has pixels, so nothing is shown. `scripts/nativewindow-check.py` checks it on
   `apksim://gltexture` (a TextureView and, with `?view=surface`, a GLSurfaceView, both cleared to (0, 204, 0)): the view is green in
   `shot` and `getBitmap()`'s centre pixel is `#ff00cc00` in the log.
+- **Java Canvas into a window (`Surface.lockCanvas`).** `ShadowSimSurface.lockCanvas`, `unlockCanvasAndPost` and the hardware canvas
+  calls go to `dev.apksim.surface.CanvasWindows` for a Surface whose consumer is a view or an ImageReader (a SurfaceView's holder, a
+  TextureView's SurfaceTexture, an ImageReader's Surface), on a Mac outside a test run. The first lock asks the registry for the
+  Surface's window (`NativeWindows.openWindow`, as `ANativeWindow_fromSurface` does) and keeps it until `Surface.release`. The Surface's
+  own `mCanvas` is set over one ARGB_8888 Bitmap of the window's size, kept between locks and made again when the window's size
+  changes (Skia's order here is BGRA, the order of the window's buffers); `dirty` becomes the whole window, whose old content is
+  there, as on a device. `unlockCanvasAndPost` copies the Bitmap's pixels into memory of its own and `NativeWindows.postBitmap`
+  dequeues a buffer, copies the rows into it and queues it: the SurfaceView shows it as its layer, the TextureView as its picture, the
+  reader as its next Image, as for a native producer. A second lock of a locked Surface throws `IllegalArgumentException`, an unlock of
+  one not locked `IllegalStateException`, and a Surface whose consumer is gone (the post answered `-ENODEV`) refuses the next lock.
+  `SurfaceHolder.lockCanvas()`, `lockCanvas(Rect)` and `unlockCanvasAndPost` are the holder's Surface's. `lockHardwareCanvas` answers
+  the same software Canvas: HWUI has no renderer for such a window, so an app that draws a `Bitmap.Config.HARDWARE` bitmap into it
+  gets Skia's refusal. A SurfaceTexture no view or reader consumes, Linux (no native windows: the holder's `lockCanvas` is null, a
+  Surface's throws) and test runs (Robolectric's holder) are as before; an app that never locks a canvas never loads the class.
+  `scripts/nativewindow-check.py` checks a SurfaceView (`?draw=canvas`), a TextureView (`?view=texture&draw=canvas`) and an ImageReader
+  (`?view=imagereader&draw=canvas`): red above and green below in `shot`, the dirty rectangle widened, a second lock refused, the first
+  Image's pixels, and no window or buffer left after leaving the page.
 
 ## Rules
 - **Native memory counts towards collection** (`NativeMemory`, running instances on macOS via `phys_footprint` and on

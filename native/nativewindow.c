@@ -1610,13 +1610,10 @@ JNIEXPORT jint JNICALL Java_dev_apksim_surface_NativeWindows_setWindowSize(JNIEn
   return apksim_window_is(win) ? apksim_window_set_geometry(win, width, height, 0) : -EINVAL;
 }
 
-// A frame a Java renderer read back (w x h pixels of R, G, B, A, the bottom row first, as glReadPixels answers) is
-// queued as the window's next one: 0, or a negative errno (-ENODEV once the consumer is gone, -EBUSY when no buffer was free).
-JNIEXPORT jint JNICALL Java_dev_apksim_surface_NativeWindows_post(JNIEnv *env, jclass c, jlong window, jobject rgba, jint w, jint h) {
-  (void)c;
-  ANativeWindow *win = (ANativeWindow *)(intptr_t)window;
-  const uint8_t *src = (*env)->GetDirectBufferAddress(env, rgba);
-  if (!apksim_window_is(win) || !src || w < 1 || h < 1 || (*env)->GetDirectBufferCapacity(env, rgba) < (jlong)w * h * 4) return -EINVAL;
+// A frame of w x h pixels is queued as the window's next: `gl` frames are what a Java renderer read back (R, G, B, A, the
+// bottom row first, as glReadPixels answers), the others what a Java Canvas drew (B, G, R, A, the top row first, as Skia
+// lays out a Bitmap here). 0, or a negative errno (-ENODEV once the consumer is gone, -EBUSY when no buffer was free).
+static jint post_frame(ANativeWindow *win, const uint8_t *src, int w, int h, int gl) {
   apksim_buffer *buf;
   int r = apksim_window_dequeue(win, &buf);
   if (r < 0) return r;
@@ -1629,11 +1626,15 @@ JNIEXPORT jint JNICALL Java_dev_apksim_surface_NativeWindows_post(JNIEnv *env, j
   if (dst) {
     int cw = w < buf->width ? w : buf->width, ch = h < buf->height ? h : buf->height;
     for (int y = 0; y < ch; y++) {
-      const uint32_t *from = (const uint32_t *)(src + (size_t)(h - 1 - y) * w * 4);
       uint32_t *to = (uint32_t *)(dst + y * row);
-      for (int x = 0; x < cw; x++) {
-        uint32_t p = from[x];
-        to[x] = (p & 0xff00ff00u) | (p & 0xff) << 16 | (p >> 16 & 0xff);
+      if (gl) {
+        const uint32_t *from = (const uint32_t *)(src + (size_t)(h - 1 - y) * w * 4);
+        for (int x = 0; x < cw; x++) {
+          uint32_t p = from[x];
+          to[x] = (p & 0xff00ff00u) | (p & 0xff) << 16 | (p >> 16 & 0xff);
+        }
+      } else {
+        memcpy(to, src + (size_t)y * w * 4, (size_t)cw * 4);
       }
     }
     buffer_unmap(s, 1);
@@ -1643,6 +1644,35 @@ JNIEXPORT jint JNICALL Java_dev_apksim_surface_NativeWindows_post(JNIEnv *env, j
     return -ENOMEM;
   }
   return apksim_window_queue(win, buf, APKSIM_TIMESTAMP_AUTO);
+}
+
+static jint post_direct(JNIEnv *env, jlong window, jobject pixels, jint w, jint h, int gl) {
+  ANativeWindow *win = (ANativeWindow *)(intptr_t)window;
+  const uint8_t *src = (*env)->GetDirectBufferAddress(env, pixels);
+  if (!apksim_window_is(win) || !src || w < 1 || h < 1 || (*env)->GetDirectBufferCapacity(env, pixels) < (jlong)w * h * 4) return -EINVAL;
+  return post_frame(win, src, w, h, gl);
+}
+
+// A frame a Java renderer read back: R, G, B, A, the bottom row first.
+JNIEXPORT jint JNICALL Java_dev_apksim_surface_NativeWindows_post(JNIEnv *env, jclass c, jlong window, jobject rgba, jint w, jint h) {
+  (void)c;
+  return post_direct(env, window, rgba, w, h, 1);
+}
+
+// A frame a Java Canvas drew: B, G, R, A, the top row first.
+JNIEXPORT jint JNICALL Java_dev_apksim_surface_NativeWindows_postBitmap(JNIEnv *env, jclass c, jlong window, jobject bgra, jint w, jint h) {
+  (void)c;
+  return post_direct(env, window, bgra, w, h, 0);
+}
+
+// The size the window's next buffers have now (a consumer's configure changes it), into `size`; false when it is not a window.
+JNIEXPORT jboolean JNICALL Java_dev_apksim_surface_NativeWindows_windowSize(JNIEnv *env, jclass c, jlong window, jintArray size) {
+  (void)c;
+  ANativeWindow *win = (ANativeWindow *)(intptr_t)window;
+  if (!apksim_window_is(win)) return JNI_FALSE;
+  jint v[2] = {apksim_window_width(win), apksim_window_height(win)};
+  (*env)->SetIntArrayRegion(env, size, 0, 2, v);
+  return JNI_TRUE;
 }
 
 // The pixels of a Java HardwareBuffer (an Image's, from an ImageReader): w x h of R, G, B, A, tightly packed, become what
