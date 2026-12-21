@@ -281,7 +281,12 @@ Robolectric's no bars unless `--status-bar`/`--nav-bar` ask for them, reset at e
 `apksim://systembars` screen shows its insets ("bars: status=48 nav=48") and has buttons that hide the bars each way.
 The Android Keystore (`SimKeyStore`, provider "AndroidKeyStore": KeyStore, AES/HMAC KeyGenerator, EC/RSA
 KeyPairGenerator with KeyGenParameterSpec) is a test keystore: keys persist in the app's data folder in the clear and
-no use restriction is enforced.
+no use restriction is enforced. Its companion provider "AndroidKeyStoreBCWorkaround" (`SimKeyStoreWorkaround`), which
+Android installs with it and libraries name for operations on keystore keys (flutter_secure_storage wraps its AES key
+with `RSA/ECB/PKCS1Padding` from it), has Android's cipher, MAC and signature names; each operation is done by the
+first other provider that takes the key, with Android's defaults where the JDK's differ (`PKCS7Padding`, OAEP's MGF1
+digest SHA-1, PSS with MGF1 of the same digest and a salt as long as it). `KeyStoreWorkaroundTest`. Not done: keys
+from outside the keystore are accepted (a device refuses them), no OID aliases.
 `record` without a Mac window (headless, Linux) writes Motion-JPEG `.avi` (`MjpegRecorder`, 30 fps, Android's JPEG
 encoder); with a window `.mov` H.264, or `.avi` if the file name says so. Configuration changes recreate activities as on a device (state not in
 `rememberSaveable`/`onSaveInstanceState` resets). A command that throws answers `error: ...` instead of ending the app.

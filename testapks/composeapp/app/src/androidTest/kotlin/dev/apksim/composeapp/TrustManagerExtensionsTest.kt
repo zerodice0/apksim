@@ -49,6 +49,27 @@ class TrustManagerExtensionsTest {
     }
   }
 
+  /**
+   * Chromium's network stack (Cronet) always passes "RSA", whose key exchange needs key encipherment; Conscrypt
+   * ignores authType, so a server whose RSA key may only sign is accepted on a device.
+   */
+  @Test
+  fun rsaAuthTypeAcceptsAnRsaLeafThatMayOnlySign() {
+    val ca = cert(KU_CA)
+    val leaf = cert(RSA_SIGN_ONLY)
+    val extensions = X509TrustManagerExtensions(defaultTrustManager(ca))
+    assertEquals(listOf(leaf, ca), extensions.checkServerTrusted(arrayOf(leaf), "RSA", "sign.example"))
+  }
+
+  /** What a device's trust manager does refuse in the leaf: an extended key usage that is not for TLS servers. */
+  @Test
+  fun rsaAuthTypeRefusesALeafForTlsClientsOnly() {
+    val extensions = X509TrustManagerExtensions(defaultTrustManager(cert(KU_CA)))
+    assertThrows(CertificateException::class.java) {
+      extensions.checkServerTrusted(arrayOf(cert(RSA_CLIENT_ONLY)), "RSA", "client.example")
+    }
+  }
+
   @Test
   fun wrapsTheDefaultTrustManagerAndReturnsTheChainToItsAnchor() {
     val ca = cert(CA)
@@ -298,5 +319,73 @@ nHpvK/8L4lICwwBftYK811CHsgFp987pA81TRF21jbRNONR9LeHf
       H/JKGmKxhzjdeWX6fg==
       -----END CERTIFICATE-----
     """
+
+    /** CN=ku-ca.example, self-signed RSA: the issuer of the key-usage leaves below. */
+    const val KU_CA = """
+-----BEGIN CERTIFICATE-----
+MIIC9DCCAdygAwIBAgIJALtMSUqRQcCNMA0GCSqGSIb3DQEBDAUAMBgxFjAUBgNV
+BAMTDWt1LWNhLmV4YW1wbGUwIBcNMTkxMjMxMjM0NzE1WhgPMjEyMDAxMDEyMzQ3
+MTVaMBgxFjAUBgNVBAMTDWt1LWNhLmV4YW1wbGUwggEiMA0GCSqGSIb3DQEBAQUA
+A4IBDwAwggEKAoIBAQCtTlMvvGLNNDmNLusSR38nJXQvldL+TQeK67f0tXPu1h4H
+UQxc5z/3uh3y+wj8D12yhFsEI2AnO0K6ztK3huM2O0OkrmPF577GDGM0hsuV1Y3L
+MWLOiNdpiqmiajOqQW00TWEW4V1Ra9qNH8BMgqEkibSPFxguI9JjxPVzqMqjwvol
+WY39DYyNdWl4Aew4UJJPX4813lw9VuzACih6lUioBnYyhrEIWUDNH4aqEuEQ3myB
+3grLvGI61bK5KooKWTOGaxJzreouMfFfaszxPTKLgZj+WKhA3MOo54knzbrFgSHo
+1Uy7+q5DQEBfAJepbUoKGbia8/OdWR3p2rc0ZQAPAgMBAAGjPzA9MB0GA1UdDgQW
+BBTvXvX8KKKMwYLKj/FZmV5WtK9YTTALBgNVHQ8EBAMCAQYwDwYDVR0TAQH/BAUw
+AwEB/zANBgkqhkiG9w0BAQwFAAOCAQEATRY0QFRzH3N4IysBGhYR3hh201V4vOwJ
+vx9HL/Mo3ki0ERQYpVsBSRWV7o4o3Yt8eJiVfazR4Plvd4DzeouTw7pcLRjmEbAf
+fOIEnVOEdX98mejv0L8r8YJzpkjiJc9NzFUz/GgmNQV9g0O868Vi4WKNn5NBCRwd
+CypVKrDi2KS826lCzRKSWc5IcGGZKIw1SXgUlmhOpJo0eMRYpa+dSVtqylIlxGg1
+eipHLBVsCgGhPBTE/TxKxMc70B0+LSECFGjTw8wBpAeR3J3wWXIj6AQQPkZcMg1z
+R4sBu2KVsinpYiHQfAGKVItZaA1l1ji9Zup0E6QH/FSaCSsdV6PAHg==
+-----END CERTIFICATE-----
+"""
+
+    /** CN=sign.example: an RSA key whose key usage is digital signatures only (serverAuth). */
+    const val RSA_SIGN_ONLY = """
+-----BEGIN CERTIFICATE-----
+MIIDFzCCAf+gAwIBAgIIMznQblhg8o4wDQYJKoZIhvcNAQEMBQAwGDEWMBQGA1UE
+AxMNa3UtY2EuZXhhbXBsZTAgFw0xOTEyMzEyMzQ3MTdaGA8yMTIwMDEwMTIzNDcx
+N1owFzEVMBMGA1UEAxMMc2lnbi5leGFtcGxlMIIBIjANBgkqhkiG9w0BAQEFAAOC
+AQ8AMIIBCgKCAQEArnihnyQcHCzPiCH8hQAosq0E19Ef5FMLw+YGeSCwDIxMFtum
+LKddErsMY2AkF3pzcZoEGR96WImJ2enB6vZ4HxensTfEkS06A9Z8++XuCAEClDWa
+NznZB2GS8NA7z4mAD66UwV/dNrXdeFvaW1TTxrqD3w3dS4whONPofzpdJ8nR6TCC
+WzWJNZsGBXHjO6or/5rMHEX31xBwh1QpputhZvCEQtZ2GqnGa5l2Rf9pxSDo3WiT
+ejXexvNitWzn6Jo4WPy3lkMVOp749FOM0d69TmJYQxvABHCRrIC5tMZi733CmOSA
+plFTX+pILoHm3c4cCaBARGB6HRiXnRBiafpqFQIDAQABo2QwYjAdBgNVHQ4EFgQU
+tiapNIvkgyfcs4zf4Swnxfib6vEwCwYDVR0PBAQDAgeAMB8GA1UdIwQYMBaAFO9e
+9fwooozBgsqP8VmZXla0r1hNMBMGA1UdJQQMMAoGCCsGAQUFBwMBMA0GCSqGSIb3
+DQEBDAUAA4IBAQAuEw3Bf/p46EZcCN5BXIX+OaNbINOhN2f8iRocsCieZV7CwvOP
+YA8gagX03JOlUHfEZgAdrTdgsgftjm0suAv5vDvmGr6ZnrA9fzI34kTL/RFxhUnD
+cAhYKgVSAZs7/jNoW/nyvI+31BdOYYjB64Jk4wV42ExVp6tgRkN+tacXPfbYV/lD
+leXIaPycuzqr8mKYQntR0lFcHnkKvQ+zjR76K0Pw+YhvVbzFfucaVwC+J8Ae6+m5
+u29cQbOSGhYe3rfeQhn39EYLO40SA/m2CsFdJ3wFY3eqYBxYc6QQOnWbfRxfTTdM
+qF9rAh46KqFs2j5nih4OdLwsCZ7XWpGuinGM
+-----END CERTIFICATE-----
+"""
+
+    /** CN=client.example: an RSA key that may sign, for TLS clients only (clientAuth). */
+    const val RSA_CLIENT_ONLY = """
+-----BEGIN CERTIFICATE-----
+MIIDGTCCAgGgAwIBAgIIWBq4GsS/1jwwDQYJKoZIhvcNAQEMBQAwGDEWMBQGA1UE
+AxMNa3UtY2EuZXhhbXBsZTAgFw0xOTEyMzEyMzQ3MTlaGA8yMTIwMDEwMTIzNDcx
+OVowGTEXMBUGA1UEAxMOY2xpZW50LmV4YW1wbGUwggEiMA0GCSqGSIb3DQEBAQUA
+A4IBDwAwggEKAoIBAQC1K8ib3tJFnaiyD4QFo9yYJLqTUjFcYt7H/YH3QcSLPh/M
+S0SudAsnt9R6K3tTGPEBoE4IoI8ulmnb9eFx2SielPginRTMuROeyLFCiRZpkKI6
+84aHmgm3fQ8QeKB6/T7k9gTha2ZYincO5zCaGmj8b/uBAsM1b3DG03wqu9I62LeQ
+SuIFnZXmtDVf2thrhZO2PspoDBgRfwnFKmEJPulWBNQdU17FPjntTk409kPtz/Yw
+LcKpV2+lgW/Y3djgNEDjgCqCYGojwGm6Q3onAfYH7Nbo5KHg7x2bMyzHJ7J8hvOG
+Dm0/RP5a82px2k7TsMQJOMgjouN3OTltQQYsAfi/AgMBAAGjZDBiMB0GA1UdDgQW
+BBT/SM2ADutQ3i9umefJrJh3A8OwFjALBgNVHQ8EBAMCB4AwHwYDVR0jBBgwFoAU
+7171/CiijMGCyo/xWZleVrSvWE0wEwYDVR0lBAwwCgYIKwYBBQUHAwIwDQYJKoZI
+hvcNAQEMBQADggEBAAckpVlQIBI4Hf3njEvAJ33aamhoUHAePEWjrfQCZo//0fiS
+vUWIFb28f5GWZKPVkWdDCCOl5NuLjN60CkFZaKJ9P3xoL844hjQRAQSoWkdnv/OD
+vh/smFz2TQ8F2yJOLjFEmmy6PUAlIHUziqaxUmDztgW+KrvJSfTYddrnrJ+jWrzQ
+jBRsPzLFN4t0ReDr21yixYEkzoK51dgr/FRWzrGT5Rqrq87VfXocpGPXp2z9M+c/
+o1UarvB32Z7e+7oWIneqOLmpKUUpbLsvnVtfHkLn5YhWMjG+Ch0D8yzg8SCiSlvx
+Wqzk+BFVUmI5/lcBydyxRS2PvtU+///ewQepTcE=
+-----END CERTIFICATE-----
+"""
   }
 }

@@ -623,9 +623,14 @@ singleTask/singleTop activity is delivered to its onNewIntent. More of a device'
   (IllegalArgumentException: it wants Conscrypt's or a `checkServerTrusted(chain, authType, host)` overload; #815):
   a trust manager with that overload is called through it, as on a device (made accessible first: ART's reflection
   calls a public method of a private class, the JVM's refuses), any other is checked with the 2-argument
-  check. For a generic authType such as `TLS` the default JDK trust manager reports an unknown type.
-  Retry through that same validator with the leaf key's exchange name, including RSA key encipherment
-  for a key restricted to it (#920). The result is the chain from the leaf to the trust anchor, as Conscrypt returns it (pinning code hashes
+  check. Conscrypt ignores authType; the JDK's trust manager knows only key-exchange names (not a generic `TLS`) and
+  wants the key usage of the exchange it is told (Chromium's network stack, Cronet, always passes `RSA`, which needs
+  key encipherment, so a server whose RSA key may only sign failed with net_error -202). When its end-entity check
+  for TLS servers refuses the chain, the chain is checked again through that same validator with the leaf key's own
+  exchange, including RSA key encipherment for a key restricted to it (#920); the exception class is internal, so the
+  check is told by the frame that threw. A leaf for TLS clients only is refused again, as on a device; a leaf whose
+  key usage fits no TLS exchange is refused here, which a device's trust manager accepts (not checked whether its TLS
+  handshake refuses it). The result is the chain from the leaf to the trust anchor, as Conscrypt returns it (pinning code hashes
   it), built with the JDK's PKIX builder over the accepted issuers (`ShadowSimX509TrustManagerExtensions`,
   `TrustManagerExtensionsTest`). Not done: no network security config (the host changes nothing, every host has the
   same trust configuration), no OCSP or certificate transparency checks, no user CAs (`isUserAddedCertificate` is

@@ -39,7 +39,8 @@ import javax.crypto.spec.SecretKeySpec;
  * AES/HMAC KeyGenerators and EC/RSA KeyPairGenerators taking a KeyGenParameterSpec. Keys are ordinary JCE keys, so
  * the app's Cipher, Mac and Signature work with them, and they persist in the app's data folder like device keys
  * survive restarts. A test keystore: the keys sit in that file in the clear, and no use restriction (user
- * authentication, purposes) is enforced.
+ * authentication, purposes) is enforced. Android's companion provider for operations on keystore keys is
+ * SimKeyStoreWorkaround.
  */
 final class SimKeyStore {
   private static final Map<String, Key> KEYS = new TreeMap<>();
@@ -56,6 +57,7 @@ final class SimKeyStore {
     synchronized (SimKeyStore.class) {
       if (installed) return;
       if (Security.getProvider("AndroidKeyStore") == null) Security.addProvider(new KeyProvider());
+      if (Security.getProvider(SimKeyStoreWorkaround.NAME) == null) Security.addProvider(new SimKeyStoreWorkaround());
       installed = true;
     }
   }

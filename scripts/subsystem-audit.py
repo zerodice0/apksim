@@ -92,7 +92,7 @@ RULES = {
     'biometrics': [('t', r'^Landroid/hardware/biometrics/'), ('t', r'^Landroidx/biometric/'), ('t', r'^Landroid/hardware/fingerprint/'),
                    ('t', r'^Landroidx/core/hardware/fingerprint/'), ('p', r'^android\.permission\.(USE_BIOMETRIC|USE_FINGERPRINT)$'),
                    ('u', r'^android\.hardware\.fingerprint$')],
-    'keystore': [('t', r'^Landroid/security/keystore/'), ('s', r'^AndroidKeyStore$'), ('t', r'^Landroid/security/KeyChain')],
+    'keystore': [('t', r'^Landroid/security/keystore/'), ('s', r'^AndroidKeyStore(BCWorkaround)?$'), ('t', r'^Landroid/security/KeyChain')],
     'mediacodec': [('t', r'^Landroid/media/(MediaCodec|MediaCodecList|MediaCodecInfo|MediaFormat)$'), ('n', r'^AMediaCodec\w*$')],
     'media-other': [('t', r'^Landroid/media/(MediaPlayer|MediaExtractor|MediaMuxer|MediaMetadataRetriever|MediaDrm|MediaCrypto)$')],
     'mediastore': [('t', r'^Landroid/provider/MediaStore(\$\w+)*$|^Landroid/media/MediaScannerConnection$')],

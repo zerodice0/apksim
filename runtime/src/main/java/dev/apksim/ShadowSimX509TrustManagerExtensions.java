@@ -60,7 +60,7 @@ public class ShadowSimX509TrustManagerExtensions {
       trustManager.checkServerTrusted(chain, authType);
     } catch (CertificateException e) {
       if (!trustManager.getClass().getName().equals("sun.security.ssl.X509TrustManagerImpl")
-          || !isUnknownAuthType(e) || chain == null || chain.length == 0 || chain[0] == null) throw e;
+          || !failedOnAuthType(e) || chain == null || chain.length == 0 || chain[0] == null) throw e;
       String mappedAuthType = leafAuthType(chain[0]);
       if (mappedAuthType.equals(authType)) throw e;
       trustManager.checkServerTrusted(chain, mappedAuthType);
@@ -68,10 +68,19 @@ public class ShadowSimX509TrustManagerExtensions {
     return anchoredChain(chain);
   }
 
-  /** Conscrypt accepts any non-empty authType; the JDK's default trust manager only knows key-exchange names. */
-  private static boolean isUnknownAuthType(CertificateException e) {
-    String message = e.getMessage();
-    return message != null && message.startsWith("Unknown authType:");
+  /**
+   * Whether the JDK's trust manager refused the chain in its end-entity check for TLS servers, the only check that
+   * reads authType: it knows only key-exchange names (not a generic "TLS"), and it requires the key usage of the
+   * exchange it names (Chromium's network stack always passes "RSA", which needs key encipherment, for a server whose
+   * RSA key may only sign). Conscrypt ignores authType, so such a chain is checked again with the leaf key's own
+   * exchange. That check runs after the chain is built to a trust anchor, and the check again repeats every other
+   * test (extended key usage included), so a chain refused for another reason is refused again. The JDK's exception
+   * class for it is internal, so the check is told by where it was thrown.
+   */
+  private static boolean failedOnAuthType(CertificateException e) {
+    StackTraceElement[] at = e.getStackTrace();
+    return at.length > 0 && at[0].getClassName().equals("sun.security.validator.EndEntityChecker")
+        && at[0].getMethodName().equals("checkTLSServer");
   }
 
   /** The authType matching the leaf key's signature algorithm, or UNKNOWN for the JDK's generic signature check. */
