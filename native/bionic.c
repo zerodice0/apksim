@@ -1741,6 +1741,13 @@ static ssize_t s_readlink_chk(const char *p, char *b, size_t n, size_t c) {
   if (n > c) fortify_fatal("readlink", n, c);
   return s_readlink(p, b, n);
 }
+static ssize_t s_readlinkat_chk(int fd, const char *p, char *b, size_t n, size_t c) {
+  if (n > c) fortify_fatal("readlinkat", n, c);
+  if (proc_exe(fd, p)) return proc_exe_link(b, n);
+  ssize_t r = readlinkat(fd == -100 ? AT_FDCWD : fd, p, b, n);
+  if (r < 0) bionic_set_errno(errno);
+  return r;
+}
 static void s_fd_set_chk(int fd, fd_set *s, size_t c) { FD_SET(fd, s); }
 static void s_fd_clr_chk(int fd, fd_set *s, size_t c) { FD_CLR(fd, s); }
 static int s_fd_isset_chk(int fd, const fd_set *s, size_t c) { return FD_ISSET(fd, s); }
@@ -1921,7 +1928,7 @@ static const Entry table[] = {
     E("newlocale", s_newlocale), E("setlocale", s_setlocale),
     E("__memchr_chk", s_memchr_chk),
     E("__strncpy_chk2", s_strncpy_chk2), E("__fgets_chk", s_fgets_chk), E("__fread_chk", s_fread_chk), E("__pread_chk", s_pread_chk),
-    E("__pwrite_chk", s_pwrite_chk), E("__readlink_chk", s_readlink_chk), E("readlink", s_readlink),
+    E("__pwrite_chk", s_pwrite_chk), E("__readlink_chk", s_readlink_chk), E("__readlinkat_chk", s_readlinkat_chk), E("readlink", s_readlink),
     E("__gnu_strerror_r", s_gnu_strerror_r), E("__assert2", s_assert2), E("__get_h_errno", s_get_h_errno),
     E("__cxa_finalize", s_cxa_finalize), E("__cxa_atexit", s_cxa_atexit), E("__cxa_thread_atexit_impl", s_cxa_thread_atexit),
     E("dladdr", s_dladdr), E("dl_iterate_phdr", s_dl_iterate_phdr),

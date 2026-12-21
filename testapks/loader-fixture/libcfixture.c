@@ -567,8 +567,6 @@ static const char *check_inotify(const char *base) {
   return "ok";
 }
 
-// The system's font list and its fonts, as an app's own text engine reads them (Flutter's, through Skia's Android
-// font manager): /system/etc/fonts.xml, and the first font file it names, in /system/fonts, a TrueType or OpenType one.
 // /proc/self/exe is a link to the process's binary, which code reads for its own executable (Dart's
 // Platform.resolvedExecutable): lstat says a link, readlink and readlinkat answer an absolute path of that length, and
 // /proc/PID/exe of this process is the same. A Flutter release build's Dart VM crashed where lstat failed.
@@ -587,12 +585,14 @@ static const char *check_proc_exe(void) {
   snprintf(pid, sizeof pid, "/proc/%d/exe", (int)getpid());
   m = readlink(pid, b, sizeof b - 1);
   if (m != n || memcmp(a, b, (size_t)n)) FAIL("readlink(%s) gave %zd, not /proc/self/exe's %s", pid, m, a);
+  m = readlink("/proc/thread-self/exe", b, sizeof b - 1);
+  if (m != n || memcmp(a, b, (size_t)n)) FAIL("readlink(/proc/thread-self/exe) gave %zd, not /proc/self/exe's %s", m, a);
   if (fstatat(AT_FDCWD, "/proc/self/exe", &st, AT_SYMLINK_NOFOLLOW) || !S_ISLNK(st.st_mode)) FAIL("fstatat(/proc/self/exe, AT_SYMLINK_NOFOLLOW) is not a link (errno %d)", errno);
   return "ok";
 }
 
-// A copy of an epoll fd (F_DUPFD_CLOEXEC, as mio's Registry::try_clone takes when tokio's runtime starts, and dup) is
-// the same instance: what one registers, the other waits for, and it outlives the original's close. apksim refused
+// A copy of an epoll fd (F_DUPFD_CLOEXEC, as mio's Registry::try_clone takes when tokio's runtime starts, dup, dup2,
+// dup3, F_DUPFD) is the same instance: what one registers, the other waits for, and it outlives the original's close. apksim refused
 // epoll_ctl on the copy (EINVAL), and a Rust library's tokio runtime panicked.
 static const char *check_epoll_dup(void) {
   int ep = epoll_create1(EPOLL_CLOEXEC), p[2];
@@ -606,13 +606,29 @@ static const char *check_epoll_dup(void) {
   close(ep);
   if (epoll_ctl(other, EPOLL_CTL_ADD, p[0], &ev) != -1 || errno != EEXIST) FAIL("dup's copy after the original's close: ADD of a registered fd was not EEXIST (errno %d)", errno);
   if (epoll_wait(other, &out, 1, 1000) != 1 || out.data.u64 != 7) FAIL("dup's copy did not wait for the registered fd after the original's close");
+  // dup2, dup3 and F_DUPFD copies are the same instance too, and a dup2 over another instance's fd closes that one first.
+  int ep2 = epoll_create1(0);
+  if (ep2 < 0) FAIL("epoll_create1: errno %d", errno);
+  int high = fcntl(other, F_DUPFD, 100), three = dup3(other, high + 1, O_CLOEXEC);
+  if (high < 100 || three != high + 1) FAIL("F_DUPFD or dup3 of an epoll fd: %d, %d (errno %d)", high, three, errno);
+  if (dup2(other, ep2) != ep2) FAIL("dup2 over another epoll fd: errno %d", errno);
+  int fds[] = {high, three, ep2};
+  for (int i = 0; i < 3; i++) {
+    if (epoll_ctl(fds[i], EPOLL_CTL_MOD, p[0], &ev)) FAIL("epoll_ctl MOD on copy %d: errno %d", i, errno);
+    if (epoll_wait(fds[i], &out, 1, 1000) != 1 || out.data.u64 != 7) FAIL("copy %d did not wait for the registered fd", i);
+  }
   close(copy);
   close(other);
+  close(high);
+  close(three);
+  close(ep2);
   close(p[0]);
   close(p[1]);
   return "ok";
 }
 
+// The system's font list and its fonts, as an app's own text engine reads them (Flutter's, through Skia's Android
+// font manager): /system/etc/fonts.xml, and the first font file it names, in /system/fonts, a TrueType or OpenType one.
 static const char *check_system_fonts(void) {
   FILE *f = fopen("/system/etc/fonts.xml", "re");
   if (!f) FAIL("fopen /system/etc/fonts.xml: errno %d", errno);
