@@ -43,7 +43,7 @@ for k in ('ble', 'camera', 'keystore', 'biometrics'):
 for k in ('location-manager', 'background-work', 'camera', 'mediacodec'):
     want(code(k) > 0, '%s: expected code references (the manifest alone does not count)' % k)
 # Not used by the app or its libraries: a hit would send the owner after the wrong stand-in.
-for k in ('nfc', 'usb', 'firebase', 'play-location', 'play-services', 'native-audio'):
+for k in ('nfc', 'usb', 'firebase', 'play-location', 'play-services', 'google-maps', 'native-audio'):
     want(code(k) + subs[k]['manifest'] == 0, '%s: expected unused, found %s (%s)' % (k, subs[k], subs[k]['example']))
 for k in ('telephony-sms', 'microphone', 'webview'):   # library compat code only
     want(subs[k]['app'] == 0, '%s: the app\'s own classes do not use it, found %d' % (k, subs[k]['app']))

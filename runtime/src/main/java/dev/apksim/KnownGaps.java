@@ -34,7 +34,14 @@ public final class KnownGaps {
   private static final Map<String, String> USES = Map.of(
       "webview", "WebView pages do not load: the view stays blank and WebViewClient hears nothing",
       "telephony-sms", "SMS are not sent: there is no radio, and no sent or delivered intent follows",
-      "microphone", "MediaRecorder records silence: there is no microphone");
+      "microphone", "MediaRecorder records silence: there is no microphone",
+      "google-maps", "Google Maps draws no map: there is no Google Play services to load its renderer from, and apps "
+          + "that need real maps run with --engine droidsim");
+
+  /** The Play services and Play Store packages the Maps SDK looks for before it loads its renderer. */
+  private static final String PLAY_SERVICES = "com.google.android.gms";
+  private static final String PLAY_STORE = "com.android.vending";
+  private static final String MAPS_FRAMES = "com.google.android.gms.maps.";
 
   /** The manifest's declarations apksim ignores, collected from AppInfo's parse: its tags in order. */
   static final class Declared {
@@ -139,7 +146,27 @@ public final class KnownGaps {
 
   /** Where the limitations page says more. */
   private static String page(String key) {
-    return key.equals("webview") ? PAGE + "#webview-pages" : PAGE;
+    return switch (key) {
+      case "webview" -> PAGE + "#webview-pages";
+      case "google-maps" -> PAGE + "#google-maps";
+      default -> PAGE;
+    };
+  }
+
+  /**
+   * A PackageManager lookup of {@code packageName} threw NameNotFoundException (the caller rethrows it unchanged). The
+   * Maps SDK looks for the Play Store and then Play services before it asks them for its renderer, and a map that
+   * finds neither draws nothing and throws nothing the app sees: so a lookup of either that fails under a frame of the
+   * SDK's own package is the app's first use of Google Maps. Any other package, and a lookup nobody from the SDK made
+   * (an app's own Play services check), is none, and costs only the name comparison; the stack is read only for the
+   * two packages, and not again once said.
+   */
+  public static void packageMissing(String packageName) {
+    if (!PLAY_SERVICES.equals(packageName) && !PLAY_STORE.equals(packageName)) return;
+    if ((";" + System.getProperty(USED, "")).contains(";google-maps=")) return;
+    boolean fromMaps = StackWalker.getInstance().walk(
+        frames -> frames.anyMatch(f -> f.getClassName().startsWith(MAPS_FRAMES)));
+    if (fromMaps) used("google-maps", "the Maps SDK's Google Play services check");
   }
 
   /** The app used a subsystem of {@link #USES} through {@code call}: one line on stderr, for the first use of a run. */

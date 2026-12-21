@@ -23,7 +23,8 @@ import org.robolectric.shadows.ShadowApplicationPackageManager;
  * {@code PackageManager.checkPermission} of the app's own package answers from that set too (Robolectric: granted,
  * whatever the manifest asks for). It also stamps the app's install
  * times ({@link #stampInstallTime}) and populates the app's own signing certificates lazily from its APK for
- * {@code GET_SIGNATURES}, {@code GET_SIGNING_CERTIFICATES} and {@code hasSigningCertificate} (issue 800).
+ * {@code GET_SIGNATURES}, {@code GET_SIGNING_CERTIFICATES} and {@code hasSigningCertificate} (issue 800). A
+ * getPackageInfo that fails for Play services or the Play Store is reported to KnownGaps (the Maps SDK's check).
  */
 @Implements(value = ApplicationPackageManager.class, isInAndroidSdk = false)
 public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
@@ -34,7 +35,13 @@ public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
   @Override
   protected PackageInfo getPackageInfo(String packageName, int flags) throws PackageManager.NameNotFoundException {
     syncPackageInfo(packageName);
-    PackageInfo pi = super.getPackageInfo(packageName, flags);
+    PackageInfo pi;
+    try {
+      pi = super.getPackageInfo(packageName, flags);
+    } catch (PackageManager.NameNotFoundException e) {
+      dev.apksim.KnownGaps.packageMissing(packageName);
+      throw e;
+    }
     applySignatures(packageName, Integer.toUnsignedLong(flags), pi);
     return pi;
   }
@@ -54,7 +61,13 @@ public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
       @org.robolectric.annotation.ClassName("android.content.pm.PackageManager$PackageInfoFlags") Object flags)
       throws PackageManager.NameNotFoundException {
     syncPackageInfo(packageName);
-    PackageInfo pi = super.getPackageInfo(packageName, flags);
+    PackageInfo pi;
+    try {
+      pi = super.getPackageInfo(packageName, flags);
+    } catch (PackageManager.NameNotFoundException e) {
+      dev.apksim.KnownGaps.packageMissing(packageName);
+      throw e;
+    }
     long flagBits = flags instanceof PackageManager.PackageInfoFlags pif ? pif.getValue() : 0L;
     applySignatures(packageName, flagBits, pi);
     return pi;

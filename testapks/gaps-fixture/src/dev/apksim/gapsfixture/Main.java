@@ -3,6 +3,7 @@ package dev.apksim.gapsfixture;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.FeatureInfo;
+import android.content.pm.PackageManager;
 import android.media.MediaRecorder;
 import android.net.Uri;
 import android.os.Bundle;
@@ -95,6 +96,12 @@ public final class Main extends Activity {
       case "web-post":
         web().postUrl("https://example.com/", new byte[] {1});
         break;
+      case "maps":  // what the Maps SDK does first: a Play services lookup from its own package
+        say("maps check: " + com.google.android.gms.maps.PlayServicesCheck.run(this));
+        break;
+      case "play-services":  // the app's own look for the same packages: not the Maps SDK, so no gap
+        say("play-services check: " + ownPlayServicesCheck());
+        break;
       case "sms":
         SmsManager.getDefault().sendTextMessage("5551234", null, "hello", null, null);
         break;
@@ -120,6 +127,19 @@ public final class Main extends Activity {
         throw new IllegalStateException("thrown by the fixture");
       default:
         say("unknown " + what);
+    }
+  }
+
+  private String ownPlayServicesCheck() {
+    return "Play Store " + lookup("com.android.vending", 8256) + ", Play services " + lookup("com.google.android.gms", 64);
+  }
+
+  private String lookup(String name, int flags) {
+    try {
+      getPackageManager().getPackageInfo(name, flags);
+      return "found";
+    } catch (PackageManager.NameNotFoundException e) {
+      return "missing";
     }
   }
 

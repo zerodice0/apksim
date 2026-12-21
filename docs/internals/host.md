@@ -225,6 +225,18 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   state set after the launch is not replayed; the flight recorder starts empty; an `--adb auto` port changes; crawl.py
   and fleet.py treat the relaunched app as the same instance without knowing it restarted.
 
+- **Virtual displays** (`VirtualDisplays`). Robolectric keeps one list of windows for all displays, so a window on a virtual
+  display (a `Presentation`, Flutter's platform views in virtual display mode) was shown at the top left of the screen and took
+  the screen's touches. `rootViews()` now leaves out a window whose view's display is a virtual display the app made
+  (`ShadowSimVirtualDisplay` notes them as they are made and released; no window is looked at before the first), so the screen's
+  frames, input, `nodes` and the like see only the screen's windows; `destroyActivity` still closes an activity's windows on every
+  display. On a loop turn that may draw (not between a vsync asked for and its frame), each virtual display whose windows changed
+  (one dirty, one added or removed, a new Surface) is drawn on the main thread: its windows in order, each at its place on the
+  display, with `View.draw` into a software Canvas from `CanvasFrames` (rendering.md), so the frame reaches an ImageReader or a
+  TextureView. A display whose Surface has another consumer (MediaCodec, a SurfaceView, none) is not drawn. Checked with the
+  Flutter fixture's `/virtual` (flutter.md "Platform views"). Not done: the windows' hardware-only drawing (as for `CanvasFrames`),
+  a display's rotation, and secure or mirrored displays.
+
 ## Rules
 - Robolectric's looper clock has **1 ms resolution and drops fractions**. Always advance by whole ms (see
   `Host.run`).

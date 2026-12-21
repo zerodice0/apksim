@@ -1,5 +1,5 @@
 // The Flutter fixture apksim runs to find what Flutter apps need: a list that scrolls, a text field, an animation
-// and the two ways an AndroidView is composed. Each screen is a route, reached from the home list or from a link
+// and the three ways an AndroidView is composed. Each screen is a route, reached from the home list or from a link
 // (`flutterfixture://open/<route>`, FlutterActivity's deep linking). docs/internals/flutter.md.
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
@@ -19,7 +19,7 @@ void main() {
   runApp(const FixtureApp());
 }
 
-/// The native view both platform-view screens show: Android's own view of this type, registered in MainActivity.
+/// The native view the platform-view screens show: Android's own view of this type, registered in MainActivity.
 const nativeViewType = 'fixture/two-halves';
 
 const screens = <String, String>{
@@ -28,6 +28,7 @@ const screens = <String, String>{
   '/animation': 'Animation',
   '/hybrid': 'Platform view: Hybrid Composition',
   '/texture': 'Platform view: Texture Layer',
+  '/virtual': 'Platform view: virtual display',
 };
 
 class FixtureApp extends StatelessWidget {
@@ -45,8 +46,9 @@ class FixtureApp extends StatelessWidget {
           '/list' => const ListScreen(),
           '/text' => const TextScreen(),
           '/animation' => const AnimationScreen(),
-          '/hybrid' => const PlatformViewScreen(hybrid: true),
-          '/texture' => const PlatformViewScreen(hybrid: false),
+          '/hybrid' => const PlatformViewScreen(mode: 'hybrid'),
+          '/texture' => const PlatformViewScreen(mode: 'texture'),
+          '/virtual' => const PlatformViewScreen(mode: 'virtual'),
           _ => const HomeScreen(),
         };
         debugPrint('fixture: route $name');
@@ -180,16 +182,17 @@ class _AnimationScreenState extends State<AnimationScreen> with SingleTickerProv
 
 /// An Android view inside Flutter's tree. Hybrid Composition puts the Android view itself in the hierarchy
 /// (`initExpensiveAndroidView`, a FlutterMutatorView over FlutterImageView layers); Texture Layer composition draws it
-/// into a SurfaceTexture Flutter samples (`AndroidView`, falling back to a virtual display where TLHC cannot run).
+/// into a texture Flutter samples (`AndroidView`). `virtual` is the same AndroidView around a view that holds a
+/// SurfaceView, which Texture Layer composition cannot draw: Flutter falls back to a virtual display for it.
 class PlatformViewScreen extends StatelessWidget {
-  const PlatformViewScreen({super.key, required this.hybrid});
+  const PlatformViewScreen({super.key, required this.mode});
 
-  final bool hybrid;
+  final String mode;
 
   @override
   Widget build(BuildContext context) {
-    final params = <String, dynamic>{'mode': hybrid ? 'hybrid' : 'texture'};
-    final Widget view = hybrid
+    final params = <String, dynamic>{'mode': mode};
+    final Widget view = mode == 'hybrid'
         ? PlatformViewLink(
             viewType: nativeViewType,
             surfaceFactory: (context, controller) => AndroidViewSurface(
@@ -208,13 +211,13 @@ class PlatformViewScreen extends StatelessWidget {
               ..addOnPlatformViewCreatedListener(params0.onPlatformViewCreated)
               ..create(),
           )
-        : const AndroidView(
+        : AndroidView(
             viewType: nativeViewType,
-            creationParams: <String, dynamic>{'mode': 'texture'},
-            creationParamsCodec: StandardMessageCodec(),
+            creationParams: params,
+            creationParamsCodec: const StandardMessageCodec(),
           );
     return Scaffold(
-      appBar: AppBar(title: Text(hybrid ? 'Hybrid Composition' : 'Texture Layer')),
+      appBar: AppBar(title: Text(screens['/$mode']!)),
       body: Column(
         children: [
           const Padding(padding: EdgeInsets.all(8), child: Text('Flutter above the native view')),

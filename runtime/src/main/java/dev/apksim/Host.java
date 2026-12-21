@@ -502,6 +502,7 @@ public class Host {
           dev.apksim.trace.PerfettoTracer.instant(null, "apksim", "Host.vsync");
         }
         boolean offVsync = !firstFrame && !ranVsync && ShadowChoreographer.getNextVsyncTimeNanos() != 0;
+        if (VirtualDisplays.any && !offVsync) VirtualDisplays.draw(addedWindows());
         // Its display vsync is used: the next vsync asked for waits for the display's next one (above).
         if (ranVsync && !OFF_VSYNC_FRAMES) frameAtNanos = 0;
         boolean want = !controls.hidden() && (firstFrame ? laidOut(roots) : needsFrame(roots) && capAllowsFrame());
@@ -1881,15 +1882,20 @@ public class Host {
 
   // ---------------------------------------------------------------- input
 
-  @SuppressWarnings("unchecked")
+  /** The windows of the screen, bottom to top: those of a virtual display are its own (VirtualDisplays). */
   static List<View> rootViews() {
-    List<View> added;
+    List<View> added = addedWindows();
+    return stackSubWindows(VirtualDisplays.any ? VirtualDisplays.onScreen(added) : added);
+  }
+
+  /** Every window, of every display, in the order it was added. */
+  @SuppressWarnings("unchecked")
+  private static List<View> addedWindows() {
     try {
-      added = new ArrayList<>((List<View>) Views.FIELD.get(WindowManagerGlobal.getInstance()));
+      return new ArrayList<>((List<View>) Views.FIELD.get(WindowManagerGlobal.getInstance()));
     } catch (IllegalAccessException e) {
       throw new IllegalStateException(e);
     }
-    return stackSubWindows(added);
   }
 
   /** A sub-window's sublayer as WindowManagerPolicy gives it: media below its parent, panels above (0 = not a sub-window); types are the framework's TYPE_APPLICATION_MEDIA 1001, _MEDIA_OVERLAY 1004, _PANEL 1000, _ATTACHED_DIALOG 1003, _SUB_PANEL 1002, _ABOVE_SUB_PANEL 1005. */
@@ -1960,7 +1966,7 @@ public class Host {
     Activity activity = c.get();
     c.destroy();
     WindowManagerGlobal wmg = WindowManagerGlobal.getInstance();
-    for (View v : rootViews()) {
+    for (View v : addedWindows()) {
       android.content.Context ctx = v.getContext();
       while (ctx instanceof android.content.ContextWrapper w && ctx != activity) ctx = w.getBaseContext();
       if (ctx != activity) continue;

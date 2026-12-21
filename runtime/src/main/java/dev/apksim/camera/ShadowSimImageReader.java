@@ -187,16 +187,13 @@ public class ShadowSimImageReader extends ShadowNativeImageReader {
       buffer = s.freeBuffers.poll();
     }
     FakeImage image = new FakeImage(s, format, w, h, timestamp == 0 ? System.nanoTime() : timestamp);
-    if (format == PRIVATE) {
-      image.planes = new Image.Plane[0];
-    } else {
-      buffer = sized(buffer, w * h * 4);
-      buffer.order(ByteOrder.BIG_ENDIAN);
-      buffer.put(rgba.duplicate().clear()).clear();
-      image.planes = new Image.Plane[] {new FakePlane(buffer, w * 4, 4)};
-      image.buffer = buffer;
-      image.pixels = true;
-    }
+    buffer = sized(buffer, w * h * 4);
+    buffer.order(ByteOrder.BIG_ENDIAN);
+    buffer.put(rgba.duplicate().clear()).clear();
+    // A PRIVATE Image has no planes, as a device's opaque buffers have none; its pixels are its HardwareBuffer's.
+    image.planes = format == PRIVATE ? new Image.Plane[0] : new Image.Plane[] {new FakePlane(buffer, w * 4, 4)};
+    image.buffer = buffer;
+    image.pixels = true;
     return publish(r, s, image);
   }
 
@@ -450,7 +447,8 @@ public class ShadowSimImageReader extends ShadowNativeImageReader {
     /** A HardwareBuffer with this Image's pixels, a new one for each call as a device's: Bitmap.wrapHardwareBuffer draws it. */
     @Override public HardwareBuffer getHardwareBuffer() {
       throwISEIfImageIsInvalid();
-      if (!pixels) return super.getHardwareBuffer();
+      // Linux's loader has no native windows (native/nativewindow.c), so no HardwareBuffer of ours to hold the pixels.
+      if (!pixels || !dev.apksim.HostOs.MAC) return super.getHardwareBuffer();
       return dev.apksim.surface.HardwareBuffers.create(buffer, width, height);
     }
 
