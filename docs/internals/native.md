@@ -194,17 +194,26 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   EINVAL), `inotify_add_watch`, `inotify_rm_watch` over kqueue's EVFILT_VNODE, for Dart's `FileSystemEntity.watch`
   (every Flutter engine imports them, and one missing import was one of the four the release fixture still lacked
   beside EGL, GLES and ANativeWindow). An instance is one end of a socket pair, as an eventfd is: events wait in a
-  queue here, the socket holds a byte per queued event (edge-triggered epoll sees each), and ELF code's `read` gives
+  queue here, the socket holds a byte per queued event (edge-triggered epoll sees each; past a full socket buffer,
+  8 KB here, a read that leaves events queued puts a byte back so the fd stays readable), and ELF code's `read` gives
   whole events only (EINVAL when the next does not fit), `ioctl(FIONREAD)` the queued bytes (Dart's watcher reads while
   it is not 0). A thread per instance (`apksim-inotify`) waits on its kqueue. A watched folder and each regular file in
   it are opened with O_EVTONLY (a folder's knote says nothing of its files' contents); a change to the folder's entries
   rescans it and compares names and inodes: IN_CREATE, IN_DELETE (IN_ISDIR for folders), and a rename inside it as
-  IN_MOVED_FROM and IN_MOVED_TO with one cookie (a name renamed over is not also deleted). A file's own writes are
-  IN_MODIFY, attributes IN_ATTRIB; the watched path itself IN_MOVE_SELF, IN_DELETE_SELF then IN_IGNORED. IN_ONESHOT,
+  IN_MOVED_FROM and IN_MOVED_TO with one cookie (a name renamed over is not also deleted). Deletions go out first,
+  then renames, then what is new, so a log rotated between two rescans (`app.log` renamed to `app.log.1` and made
+  again) reads as Linux's order; a new file the rescan finds already written is IN_CREATE then IN_MODIFY (its own note
+  is set only then). A file's own writes are IN_MODIFY, attributes and link counts IN_ATTRIB; the watched path itself
+  IN_MOVE_SELF, IN_DELETE_SELF then IN_IGNORED, but only once no name is left (macOS notes a deletion for each name
+  removed). Files held open for their notes are at most a quarter of the process's descriptors, 4,096, for every
+  instance together (Linux's inotify holds none). IN_ONESHOT,
   IN_ONLYDIR, IN_DONT_FOLLOW, IN_MASK_ADD and IN_MASK_CREATE as Linux; the same path watched twice is one wd; an event
   identical to the last unread one is dropped, and past 16,384 queued events one IN_Q_OVERFLOW stands for the rest.
   Not done: IN_ACCESS, IN_OPEN and IN_CLOSE_* (kqueue has no such notes), a rename between two folders (IN_DELETE in
-  one, IN_CREATE in the other), IN_MODIFY of a folder's files past its first 4,096, and an instance `dup`ed.
+  one, IN_CREATE in the other), IN_MODIFY of files past the descriptors' share, `recv`, `readv` and `pread` of an
+  instance (they read the socket's bytes), an instance `dup`ed, and the queue after IN_Q_OVERFLOW (events are dropped
+  until it is empty; Linux takes them again as soon as there is room). The raw system calls 26 to 28 (Go's
+  x/sys/unix) reach the same functions (`rawsyscalls.c`).
   `libcfixture.c` `inotify` / `NativeLoaderTest.inotifyReportsAFoldersChanges`.
 - `bionic_jit.c` (Mac only; glibc grants it): read-write-execute memory, as a JIT maps its code on Linux (Dart's VM in
   a Flutter debug build: `VirtualMemory::AllocateAligned` maps its code pages `PROT_READ | PROT_WRITE | PROT_EXEC` and

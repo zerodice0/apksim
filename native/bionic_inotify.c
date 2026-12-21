@@ -10,18 +10,24 @@
 // A watched folder is opened with O_EVTONLY and so is each regular file in it (for IN_MODIFY and IN_ATTRIB of the
 // files, which a folder's knote does not report): a change to the folder's entries rescans it and compares the
 // entries by name and inode, which gives IN_CREATE, IN_DELETE, and IN_MOVED_FROM/IN_MOVED_TO pairs with one cookie
-// for a rename inside the folder. A watched file reports IN_MODIFY, IN_ATTRIB, IN_MOVE_SELF and IN_DELETE_SELF.
-// Not done: IN_ACCESS, IN_OPEN and IN_CLOSE_* (kqueue has no such notes), a rename between two folders (IN_DELETE in
-// one, IN_CREATE in the other), and IN_MODIFY of files past the first 4096 in a folder. The check is
-// testapks/loader-fixture's `inotify`.
+// for a rename inside the folder; renames go out before what is new, so a rotated log reads as on Linux, and a new
+// file already written is IN_CREATE then IN_MODIFY. A watched file reports IN_MODIFY, IN_ATTRIB (a link count too),
+// IN_MOVE_SELF and IN_DELETE_SELF (only once no link is left). Files held open are a quarter of the process's
+// descriptors at most, 4096. Not done: IN_ACCESS, IN_OPEN and IN_CLOSE_* (kqueue has no such notes), a rename between
+// two folders (IN_DELETE in one, IN_CREATE in the other), IN_MODIFY of files past the descriptors' share, recv, readv
+// or pread of an instance (they get the socket's bytes), and an instance dup'ed. The check is testapks/loader-fixture's
+// `inotify`.
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/event.h>
+#include <sys/ioctl.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -55,7 +61,6 @@ void bionic_set_errno(int host);
 typedef struct { int32_t wd; uint32_t mask, cookie, len; } AEvent;  // then len bytes of name, NUL-padded
 
 #define MAX_QUEUED 16384  // Linux's default max_queued_events
-#define MAX_CHILDREN 4096
 #define INO_FDS 65536
 
 typedef struct { char *name; ino_t ino; int isdir, fd; } Ent;  // fd: O_EVTONLY on a regular file, else -1
@@ -65,14 +70,14 @@ typedef struct Watch {
   dev_t dev;
   ino_t ino;
   Ent *ents;  // a folder's entries, by name
-  int nents, children;
+  int nents;
   struct Watch *next;
 } Watch;
 typedef struct Inotify {
   int rd, wr, kq, waiters, dead, next_wd;
   uint32_t cookie;
   unsigned char *q;  // queued events, from q + head to q + len
-  size_t head, len, cap;
+  size_t head, len, cap, tail;  // tail: where the last queued event starts
   int queued, overflowed;
   Watch *watches;
   pthread_mutex_t mu;
@@ -90,13 +95,9 @@ static void push_raw(Inotify *in, int wd, uint32_t mask, uint32_t cookie, const 
   size_t size = sizeof(AEvent) + len;
   // Linux drops an event identical to the last one still unread.
   if (in->len > in->head) {
-    size_t at = in->head;
+    size_t at = in->tail;
     AEvent last;
-    for (;;) {
-      memcpy(&last, in->q + at, sizeof last);
-      if (at + sizeof last + last.len >= in->len) break;
-      at += sizeof last + last.len;
-    }
+    memcpy(&last, in->q + at, sizeof last);
     if (last.wd == wd && last.mask == mask && last.cookie == cookie && last.len == len
         && (!len || !strcmp((const char *)in->q + at + sizeof last, name)))
       return;
@@ -106,6 +107,7 @@ static void push_raw(Inotify *in, int wd, uint32_t mask, uint32_t cookie, const 
     if (in->head) {
       memmove(in->q, in->q + in->head, in->len - in->head);
       in->len -= in->head;
+      in->tail -= in->head;
       in->head = 0;
     }
     size_t cap = in->cap ? in->cap : 4096;
@@ -121,6 +123,7 @@ static void push_raw(Inotify *in, int wd, uint32_t mask, uint32_t cookie, const 
   memcpy(in->q + in->len, &e, sizeof e);
   memset(in->q + in->len + sizeof e, 0, len);
   if (nl) memcpy(in->q + in->len + sizeof e, name, nl);
+  in->tail = in->len;
   in->len += size;
   in->queued++;
   ssize_t w = send(in->wr, "", 1, MSG_DONTWAIT);  // a full buffer is still readable
@@ -140,9 +143,22 @@ static void push(Inotify *in, int wd, uint32_t mask, uint32_t cookie, const char
 
 // ---------------------------------------------------------------- watches (under in->mu)
 
+// Files of watched folders held open, in every instance together: at most a quarter of the process's descriptors
+// (Linux's inotify holds none), so a large folder cannot leave the app's own files and sockets without one.
+static _Atomic int child_fds;
+static int child_fd_cap(void) {
+  static int cap;
+  if (!cap) {
+    struct rlimit r;
+    rlim_t n = getrlimit(RLIMIT_NOFILE, &r) || r.rlim_cur == RLIM_INFINITY ? 4096 : r.rlim_cur;
+    cap = n / 4 > 4096 ? 4096 : n / 4 < 16 ? 16 : (int)(n / 4);
+  }
+  return cap;
+}
+
 static void ents_free(Ent *e, int n) {
   for (int i = 0; i < n; i++) {
-    if (e[i].fd >= 0) close(e[i].fd);
+    if (e[i].fd >= 0) close(e[i].fd), atomic_fetch_sub(&child_fds, 1);
     free(e[i].name);
   }
   free(e);
@@ -171,24 +187,26 @@ static int emit(Inotify *in, Watch *w, uint32_t mask, uint32_t cookie, const cha
 
 static int ent_cmp(const void *a, const void *b) { return strcmp(((const Ent *)a)->name, ((const Ent *)b)->name); }
 
-static void child_open(Inotify *in, Watch *w, Ent *e) {
+// Opens a file of a watched folder for its own notes; its size, or -1 when it is not watched (not a regular file, the
+// descriptors' share used up, or IN_MODIFY and IN_ATTRIB not asked for).
+static off_t child_open(Inotify *in, Watch *w, Ent *e) {
   e->fd = -1;
-  if (e->isdir || w->children >= MAX_CHILDREN || !(w->mask & (IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE))) return;
-  int fd = openat(w->fd, e->name, O_EVTONLY | O_NOFOLLOW | O_CLOEXEC);
-  if (fd < 0) return;
-  struct stat st;
-  if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_ino != e->ino) {
-    close(fd);
-    return;
+  if (e->isdir || !(w->mask & (IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE))) return -1;
+  if (atomic_fetch_add(&child_fds, 1) >= child_fd_cap()) {
+    atomic_fetch_sub(&child_fds, 1);
+    return -1;
   }
+  int fd = openat(w->fd, e->name, O_EVTONLY | O_NOFOLLOW | O_CLOEXEC);
+  struct stat st;
   struct kevent k;
-  EV_SET(&k, fd, EVFILT_VNODE, EV_ADD | EV_CLEAR, NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB, 0, (void *)(intptr_t)w->wd);
-  if (kevent(in->kq, &k, 1, NULL, 0, NULL)) {
-    close(fd);
-    return;
+  if (fd >= 0) EV_SET(&k, fd, EVFILT_VNODE, EV_ADD | EV_CLEAR, NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB | NOTE_LINK, 0, (void *)(intptr_t)w->wd);
+  if (fd < 0 || fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_ino != e->ino || kevent(in->kq, &k, 1, NULL, 0, NULL)) {
+    if (fd >= 0) close(fd);
+    atomic_fetch_sub(&child_fds, 1);
+    return -1;
   }
   e->fd = fd;
-  w->children++;
+  return st.st_size;
 }
 
 // A folder's entries now, sorted by name; -1 if it cannot be read.
@@ -270,14 +288,10 @@ static void rescan(Inotify *in, Watch *w) {
       if (pair[k] >= 0 && !strcmp(now[came[k]].name, e->name)) replaced = 1;
     if (!replaced) alive = emit(in, w, IN_DELETE | (e->isdir ? IN_ISDIR : 0), 0, e->name);
   }
+  // Then renames, then what is new: a log rotated (app.log renamed to app.log.1 and made again) reads as on Linux.
   for (int k = 0; alive && k < nc; k++) {
-    Ent *e = &now[came[k]];
-    if (pair[k] < 0) {
-      child_open(in, w, e);
-      alive = emit(in, w, IN_CREATE | (e->isdir ? IN_ISDIR : 0), 0, e->name);
-      continue;
-    }
-    Ent *from = &was[pair[k]];
+    if (pair[k] < 0) continue;
+    Ent *e = &now[came[k]], *from = &was[pair[k]];
     e->fd = from->fd;
     from->fd = -1;
     uint32_t cookie = ++in->cookie ? in->cookie : ++in->cookie;
@@ -294,14 +308,19 @@ static void rescan(Inotify *in, Watch *w) {
       alive = 0;
     }
   }
+  for (int k = 0; alive && k < nc; k++) {
+    if (pair[k] >= 0) continue;
+    Ent *e = &now[came[k]];
+    off_t size = child_open(in, w, e);
+    alive = emit(in, w, IN_CREATE | (e->isdir ? IN_ISDIR : 0), 0, e->name);
+    // Written before its own note could be set (made, written and closed at once): Linux reports that write too.
+    if (alive && size > 0) alive = emit(in, w, IN_MODIFY, 0, e->name);
+  }
   free(gone), free(came), free(pair);
   if (!alive) {  // IN_ONESHOT ended the watch, and freed its old entries: the new ones hold the files moved over
     ents_free(now, n);
     return;
   }
-  int children = 0;
-  for (int k = 0; k < n; k++) children += now[k].fd >= 0;
-  w->children = children;
   ents_free(was, m);
   w->ents = now;
   w->nents = n;
@@ -320,16 +339,20 @@ static void on_note(Inotify *in, Watch *w, int fd, uint32_t notes) {
       if (w->ents[i].fd == fd) name = w->ents[i].name;
     if (!name) return;
     if ((notes & (NOTE_WRITE | NOTE_EXTEND)) && !emit(in, w, IN_MODIFY, 0, name)) return;
-    if (notes & NOTE_ATTRIB) emit(in, w, IN_ATTRIB, 0, name);
+    if (notes & (NOTE_ATTRIB | NOTE_LINK)) emit(in, w, IN_ATTRIB, 0, name);  // a link count is an attribute on Linux
     return;
   }
   int wd = w->wd;
   if (w->isdir && (notes & (NOTE_WRITE | NOTE_LINK))) rescan(in, w);
   if (!(w = watch_by_wd(in, wd))) return;
   if (!w->isdir && (notes & (NOTE_WRITE | NOTE_EXTEND)) && !emit(in, w, IN_MODIFY, 0, NULL)) return;
-  if ((notes & NOTE_ATTRIB) && !emit(in, w, IN_ATTRIB | (w->isdir ? IN_ISDIR : 0), 0, NULL)) return;
+  // macOS notes a deleted name even when the file keeps another link: Linux then reports only the link count.
+  struct stat st;
+  int gone = (notes & NOTE_REVOKE) || ((notes & NOTE_DELETE) && (fstat(w->fd, &st) || st.st_nlink == 0));
+  uint32_t attrib = NOTE_ATTRIB | (w->isdir ? 0 : NOTE_LINK) | (gone ? 0 : NOTE_DELETE);
+  if ((notes & attrib) && !emit(in, w, IN_ATTRIB | (w->isdir ? IN_ISDIR : 0), 0, NULL)) return;
   if ((notes & NOTE_RENAME) && !emit(in, w, IN_MOVE_SELF, 0, NULL)) return;
-  if (notes & (NOTE_DELETE | NOTE_REVOKE)) {
+  if (gone) {
     if ((notes & NOTE_DELETE) && !emit(in, w, IN_DELETE_SELF, 0, NULL)) return;
     push(in, wd, IN_IGNORED, 0, NULL);
     watch_unlink(in, w);
@@ -576,6 +599,12 @@ ssize_t inotify_read(int fd, void *buf, size_t n) {
   }
   if (in->head == in->len) {  // bytes past the count (a send that raced a full buffer) go too
     while (recv(in->rd, drain, sizeof drain, MSG_DONTWAIT) > 0) {
+    }
+  } else {  // events past a full socket buffer had no byte: one keeps the fd readable while any wait
+    int bytes = 0;
+    if (!ioctl(in->rd, FIONREAD, &bytes) && !bytes) {
+      ssize_t w = send(in->wr, "", 1, MSG_DONTWAIT);
+      (void)w;
     }
   }
   put(in);
