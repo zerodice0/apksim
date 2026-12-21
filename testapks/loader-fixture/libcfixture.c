@@ -433,7 +433,7 @@ static const struct inotify_event *ino_next(int fd) {
     last = e;                                                                                                   \
   } while (0)
 static const char *check_inotify(const char *base) {
-  char dir[512], a[600], b[600];
+  char dir[512], a[600], b[600];  // a and b in dir; the rotation's a.1 is a's name plus ".1"
   snprintf(dir, sizeof dir, "%s/inotify-%d", base, getpid());
   snprintf(a, sizeof a, "%s/a", dir);
   snprintf(b, sizeof b, "%s/b", dir);
@@ -471,6 +471,39 @@ static const char *check_inotify(const char *base) {
   if (!cookie || last->cookie != cookie) FAIL("rename's cookies %u and %u", cookie, last->cookie);
   if (unlink(b)) FAIL("unlink: errno %d", errno);
   EXPECT(fd, wd, IN_DELETE, "b");
+  // A log rotated: renamed, then made again and written at once. The rename comes first, then the new file and its
+  // write, whatever the names' order.
+  f = open(a, O_CREAT | O_WRONLY | O_CLOEXEC, 0600);
+  if (f < 0) FAIL("open: errno %d", errno);
+  close(f);
+  EXPECT(fd, wd, IN_CREATE, "a");
+  char a1[700];
+  snprintf(a1, sizeof a1, "%s.1", a);
+  if (rename(a, a1)) FAIL("rename to a.1: errno %d", errno);
+  f = open(a, O_CREAT | O_WRONLY | O_CLOEXEC, 0600);
+  if (f < 0 || write(f, "y", 1) != 1) FAIL("open and write: errno %d", errno);
+  close(f);
+  EXPECT(fd, wd, IN_MOVED_FROM, "a");
+  EXPECT(fd, wd, IN_MOVED_TO, "a.1");
+  EXPECT(fd, wd, IN_CREATE, "a");
+  EXPECT(fd, wd, IN_MODIFY, "a");
+  // A watched file that loses one of its two names is still there: its link count changed, it was not deleted.
+  int wd2 = inotify_add_watch(fd, a1, IN_ATTRIB | IN_DELETE_SELF);
+  if (wd2 < 0 || wd2 == wd) FAIL("inotify_add_watch of a file: %d, errno %d", wd2, errno);
+  if (link(a1, b) || unlink(b)) FAIL("link and unlink: errno %d", errno);
+  int attrib = 0;
+  for (const struct inotify_event *e; (e = ino_next(fd)) && !(e->wd == wd && e->mask == IN_DELETE);) {
+    if (e->wd == wd2 && e->mask == IN_ATTRIB) attrib = 1;
+    else if (e->wd == wd2) FAIL("a file that kept a name had event %#x", e->mask);
+  }
+  if (!attrib) FAIL("no IN_ATTRIB for the watched file's link count");
+  if (inotify_rm_watch(fd, wd2)) FAIL("inotify_rm_watch of the file's watch: errno %d", errno);
+  for (const struct inotify_event *e; (e = ino_next(fd)) && !(e->wd == wd2 && e->mask == IN_IGNORED);)
+    if (e->wd == wd2 && e->mask != IN_ATTRIB) FAIL("event %#x for the file's watch before its IN_IGNORED", e->mask);
+  unlink(a1);
+  EXPECT(fd, wd, IN_DELETE, "a.1");
+  unlink(a);
+  EXPECT(fd, wd, IN_DELETE, "a");
   if (inotify_rm_watch(fd, wd)) FAIL("inotify_rm_watch: errno %d", errno);
   EXPECT(fd, wd, IN_IGNORED, (const char *)NULL);
   if (inotify_rm_watch(fd, wd) != -1 || errno != EINVAL) FAIL("removing a removed watch was not EINVAL (errno %d)", errno);

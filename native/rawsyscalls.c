@@ -471,7 +471,8 @@ static long sleep_until(int clock, int absolute, const struct timespec *t, struc
 typedef struct { const char *name; char args; } Call;
 static const Call calls[] = {
     [19] = {"eventfd", 2}, [20] = {"epoll_create1", 1}, [21] = {"epoll_ctl", 4}, [22] = {"epoll_pwait", 5}, [23] = {"dup", 1},
-    [24] = {"dup3", 3}, [25] = {"fcntl", 3}, [29] = {"ioctl", 3}, [32] = {"flock", 2}, [34] = {"mkdirat", 3}, [35] = {"unlinkat", 3},
+    [24] = {"dup3", 3}, [25] = {"fcntl", 3}, [26] = {"inotify_init1", 1}, [27] = {"inotify_add_watch", 3},
+    [28] = {"inotify_rm_watch", 2}, [29] = {"ioctl", 3}, [32] = {"flock", 2}, [34] = {"mkdirat", 3}, [35] = {"unlinkat", 3},
     [36] = {"symlinkat", 3}, [37] = {"linkat", 5}, [38] = {"renameat", 4}, [43] = {"statfs", 2}, [44] = {"fstatfs", 2},
     [45] = {"truncate", 2}, [46] = {"ftruncate", 2}, [48] = {"faccessat", 3}, [49] = {"chdir", 1}, [50] = {"fchdir", 1},
     [52] = {"fchmod", 2}, [53] = {"fchmodat", 3}, [54] = {"fchownat", 5}, [55] = {"fchown", 3}, [56] = {"openat", 4},
