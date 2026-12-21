@@ -35,6 +35,9 @@ public class ShadowSimInputMethodManager extends ShadowInputMethodManager {
   @Override
   protected void restartInput(View view) {
     super.restartInput(view);
+    // A device's manager restarts only the view it serves, or one with the focus: TextView calls this unasked from
+    // setEnabled, setInputType and setKeyListener, which must not take input from the view typing now.
+    if (view == null || (view != served.get() && !view.hasFocus())) return;
     startInput(view);
   }
 
@@ -58,7 +61,8 @@ public class ShadowSimInputMethodManager extends ShadowInputMethodManager {
   @Implementation
   protected boolean isAcceptingText() {
     View view = served.get();
-    return connected && view != null && view.isAttachedToWindow();
+    // The connection ends with the focus: once the served view has lost it, typing goes elsewhere, as on a device.
+    return connected && view != null && view.isAttachedToWindow() && view.hasFocus();
   }
 
   private static void startInputIfNeeded(View view) {

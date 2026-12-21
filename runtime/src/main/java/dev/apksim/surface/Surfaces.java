@@ -160,7 +160,9 @@ public final class Surfaces {
   static void textureFrame(int id, ByteBuffer pixels, int width, int height) {
     Entry e = BY_ID.get(id);
     if (e == null || e.texture == null) return;
-    synchronized (e) {
+    // The ring has a lock of its own: the copy below runs under it, and the main thread's configChanged, which takes the
+    // entry's, never waits for one.
+    synchronized (e.pictures) {
       if (e.retired) return;
       // The next picture of the ring that the view is not showing: what it shows is never written to.
       if (e.pictures[e.nextPicture] != null && e.pictures[e.nextPicture] == e.shown) e.nextPicture = (e.nextPicture + 1) % e.pictures.length;
@@ -275,7 +277,7 @@ public final class Surfaces {
     }
     NativeWindows.abandon(e.id);
     // The pictures are native memory: freed with the view, not when HotSpot gets to them. A frame queued meanwhile is dropped.
-    synchronized (e) {
+    synchronized (e.pictures) {
       e.retired = true;
       e.shown = null;
       for (int i = 0; i < e.pictures.length; i++) {

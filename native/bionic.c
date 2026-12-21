@@ -1378,9 +1378,10 @@ static long s_sysconf(int name) {
   }
 }
 static unsigned long s_getauxval(unsigned long t) { return t == 6 ? 16384 : 0; }
-// Android's CLOCK_MONOTONIC (also _RAW and _COARSE) does not count time asleep and is the clock System.nanoTime and
-// SystemClock.uptimeMillis read, as on this JVM, whose System.nanoTime is the Mac's uptime clock (CLOCK_UPTIME_RAW).
-// So the loaded code's monotonic time and the app's differ by nothing: an engine that is handed "how long ago" in
+// Android's CLOCK_MONOTONIC (also _RAW and _COARSE) does not count time asleep and is the clock System.nanoTime reads
+// there; on this JVM System.nanoTime is the Mac's uptime clock (CLOCK_UPTIME_RAW), so it is that here. (SystemClock's
+// uptime is Host's simulated clock here, from 0 at the start, on no native clock.) So the loaded code's monotonic time
+// and the app's System.nanoTime differ by nothing: an engine that is handed "how long ago" in
 // System.nanoTime terms (Flutter's frame time: now minus the delay since the Choreographer's frame time) gets a time
 // on its own clock. The Mac's CLOCK_MONOTONIC counts sleep, differs from the uptime clock by the machine's whole
 // sleep and slew history, and is Android's CLOCK_BOOTTIME.
@@ -1389,7 +1390,8 @@ static clockid_t clock_a2d(int id) {
     case 0: case 5: return CLOCK_REALTIME;
     case 2: return CLOCK_PROCESS_CPUTIME_ID;
     case 3: return CLOCK_THREAD_CPUTIME_ID;
-    case 7: return CLOCK_MONOTONIC;
+    case 7: case 9: return CLOCK_MONOTONIC;  // BOOTTIME and BOOTTIME_ALARM: they count sleep
+    case 8: return CLOCK_REALTIME;  // REALTIME_ALARM
     default: return CLOCK_UPTIME_RAW;
   }
 }

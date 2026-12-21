@@ -19,6 +19,6 @@ public class ShadowSimBitmap extends ShadowNativeBitmap {
   protected static Bitmap nativeWrapHardwareBufferBitmap(HardwareBuffer buffer, long colorSpacePtr) {
     int[] argb = HardwareBuffers.argb(buffer);
     if (argb == null) return ShadowNativeBitmap.nativeWrapHardwareBufferBitmap(buffer, colorSpacePtr);
-    return Bitmap.createBitmap(argb, buffer.getWidth(), buffer.getHeight(), Bitmap.Config.ARGB_8888).copy(Bitmap.Config.ARGB_8888, false);
+    return Bitmap.createBitmap(argb, buffer.getWidth(), buffer.getHeight(), Bitmap.Config.ARGB_8888);  // immutable already
   }
 }
