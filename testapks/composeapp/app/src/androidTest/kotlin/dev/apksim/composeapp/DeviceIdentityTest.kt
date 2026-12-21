@@ -82,6 +82,14 @@ class DeviceIdentityTest {
     assertEquals(0, Build.SUPPORTED_32_BIT_ABIS.size)
   }
 
+  // A device's Build fields are fixed before the app's first line: attachBaseContext sees the ones onCreate does.
+  @Test
+  fun theBuildFieldsAreThereInAttachBaseContext() {
+    @Suppress("DEPRECATION")
+    val now = "abis=${Build.SUPPORTED_ABIS.joinToString(",")} time=${Build.TIME} serial=${Build.SERIAL} model=${Build.MODEL}"
+    assertEquals(now, ComposeApp.identityAtAttach)
+  }
+
   @Test
   fun aBuildFieldGivenAtLaunchIsThereBeforeTheApplicationStarts() {
     val model = args.getString("model")

@@ -449,7 +449,10 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   mapping as `bionic_jit.c` does (below; libffi then keeps its closures there, and falls back to dual-mapped ones only
   if that table is full, when the answer is EACCES as on Linux with SELinux), and gives libffi's dual mapping (an RX then an RW `MAP_SHARED` mapping of one unlinked temporary file,
   which macOS refuses RX) an anonymous RW region with an RX alias made by `mach_vm_remap`, handed out as the RW half
-  when that mapping is asked for (at most 64 RX halves waiting for theirs). `elfloader.c` redirects NDK compiler-rt's
+  when that mapping is asked for (at most 64 RX halves waiting for theirs). Checked with JNA 5.17's callbacks (native
+  calling Java through a libffi closure): libc's `qsort` with a `Callback` comparator, interface-mapped and
+  direct-mapped (`Native.register`), 1,000 ints sorted with 9,527 calls back, then 200 more sorts each with a closure of
+  its own, on the Mac (a scratch app, not in the repo). `elfloader.c` redirects NDK compiler-rt's
   `__aarch64_sync_cache_range` and `__clear_cache` to `sys_icache_invalidate`: they read `CTR_EL0`, which macOS traps
   at EL0 (SIGILL after libffi writes a trampoline).
 - `crashnotes.c` (Mac and Linux): what a native crash's summary says besides the signal: a library's unimplemented

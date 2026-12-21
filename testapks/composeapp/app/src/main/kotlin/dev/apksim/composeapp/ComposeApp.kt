@@ -34,6 +34,8 @@ open class ComposeApp : Application() {
   override fun attachBaseContext(base: android.content.Context) {
     super.attachBaseContext(base)
     brightnessAtAttach = try { Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS) } catch (e: Settings.SettingNotFoundException) { null }
+    @Suppress("DEPRECATION")
+    identityAtAttach = "abis=${Build.SUPPORTED_ABIS.joinToString(",")} time=${Build.TIME} serial=${Build.SERIAL} model=${Build.MODEL}"
     if (System.getProperty(CRASH_IN_ATTACH).toBoolean()) throw IllegalStateException("thrown in attachBaseContext")
   }
 
@@ -168,6 +170,8 @@ open class ComposeApp : Application() {
     @Volatile var peerAtCreate = false
     /** ValueAnimator's duration scale in onCreate (AnimScaleOptionTest: apksim's --anim-scale holds from before it). */
     @Volatile var animScaleAtCreate: Float? = null
+    /** The Build fields a device fixes before any app code runs, in attachBaseContext (DeviceIdentityTest). */
+    @Volatile var identityAtAttach: String? = null
     /** A setting every device has, in attachBaseContext (DeviceDefaultsTest); null if there was none. */
     @Volatile var brightnessAtAttach: Int? = null
     /** [describeUi] in onCreate. */
