@@ -232,9 +232,7 @@ class NativeLoaderTest {
   // Native code's liblog calls land in `logcat` as an app's Log calls do (the Dart VM service address a Flutter engine
   // logs, which `flutter attach` reads from `adb logcat -s flutter`): each entry point, from the calling thread and
   // from a thread of the library's own, a priority and a line each for a message of several lines.
-  // The Mac's shim only: the Linux image's (bionic_linux.c) writes them to stderr alone.
   @Test fun nativeLogLinesReachLogcat() {
-    assumeTrue(mac)
     shell("logcat -c")  // the shell's log is kept from a test's first logcat on
     val nonce = "n${System.nanoTime()}"
     assertEquals("ok", LoaderFixture.checkLibc("nativeLog", nonce))

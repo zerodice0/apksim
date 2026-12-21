@@ -67,10 +67,18 @@ static const char *log_level(int p) {
   out[0] = p >= 0 && p < 8 ? l[p] : '?';
   return out;
 }
+// A line of native code's log: to stderr, and to the ring `adb logcat` reads (../nativelog.c), as a device's liblog
+// sends it to logd. The ring takes nothing until something reads the log.
+void native_log_emit(int prio, const char *tag, const char *msg);
+void native_log_flush(int ms);
+static void log_line(int prio, const char *tag, const char *msg) {
+  fprintf(stderr, "%s/%s: %s\n", log_level(prio), tag ? tag : "", msg);
+  native_log_emit(prio, tag, msg);
+}
 static int s_log_vprint(int prio, const char *tag, const char *f, va_list v) {
-  fprintf(stderr, "%s/%s: ", log_level(prio), tag ? tag : "");
-  vfprintf(stderr, f, v);
-  fputc('\n', stderr);
+  char buf[4096];
+  vsnprintf(buf, sizeof buf, f, v);
+  log_line(prio, tag, buf);
   return 1;
 }
 static int s_log_print(int prio, const char *tag, const char *f, ...) {
@@ -81,10 +89,10 @@ static int s_log_print(int prio, const char *tag, const char *f, ...) {
   return r;
 }
 static int s_log_write(int prio, const char *tag, const char *msg) {
-  fprintf(stderr, "%s/%s: %s\n", log_level(prio), tag ? tag : "", msg ? msg : "");
+  log_line(prio, tag, msg ? msg : "");
   return 1;
 }
-// Android's log buffers (main, crash, ...) are all stderr here.
+// Android's log buffers (main, crash, ...) are all one here.
 static int s_log_buf_write(int buf, int prio, const char *tag, const char *msg) { return s_log_write(prio, tag, msg); }
 static int s_log_buf_print(int buf, int prio, const char *tag, const char *f, ...) {
   va_list v;
@@ -94,14 +102,17 @@ static int s_log_buf_print(int buf, int prio, const char *tag, const char *f, ..
   return r;
 }
 static void s_log_assert(const char *cond, const char *tag, const char *f, ...) {
-  fprintf(stderr, "F/%s: assertion failed: %s ", tag ? tag : "", cond ? cond : "");
+  char buf[4096];
   if (f) {
     va_list v;
     va_start(v, f);
-    vfprintf(stderr, f, v);
+    vsnprintf(buf, sizeof buf, f, v);
     va_end(v);
+  } else {
+    snprintf(buf, sizeof buf, "Assertion failed: %s", cond ? cond : "");
   }
-  fputc('\n', stderr);
+  log_line(7, tag, buf);
+  native_log_flush(100);  // the process ends here: let the line reach the log first
   abort();
 }
 
