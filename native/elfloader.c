@@ -536,16 +536,19 @@ static int make_anonymous(uintptr_t from, size_t len) {
   return failed ? -1 : 0;
 }
 
-// Puts a PT_LOAD segment's file bytes at base + vaddr (the arena there is already read-write anonymous memory). On
-// macOS the whole pages of a code segment are mapped from the file instead of copied: pages nothing writes to stay
-// clean file pages the system can drop and read again, rather than dirty memory for the life of the process (most of
-// a large library's code; the rest are the pages whose thread-pointer reads get patched). The file must not be
-// rewritten in place while loaded: ElfLoader replaces libraries by renaming a new file over them.
+// Puts a PT_LOAD segment's file bytes at base + vaddr (the arena there is already read-write anonymous memory). The
+// whole pages of a segment that is not writable (code, read-only data) are mapped from the file instead of copied, as
+// a device's linker maps them: pages nothing writes to stay clean file pages the system can drop and read again, rather
+// than dirty memory for the life of the process (most of a large library's code; the rest are the pages whose
+// thread-pointer reads get patched). It also keeps what a device's library sees after madvise(MADV_DONTNEED) on
+// them: Linux drops the pages, and a file's come back with its bytes where anonymous memory comes back as zeros
+// (Flutter's engine gives back the pages of a Dart snapshot once the VM has read it, libapp.so's or, in a debug build,
+// the one in libflutter.so, and the VM reads parts of it again later). The file must not be rewritten in place while
+// loaded: ElfLoader replaces libraries by renaming a new file over them.
 static void load_segment(uintptr_t base, const Phdr *p, const uint8_t *file, int fd, size_t page) {
   uintptr_t seg = base + p->vaddr, end = seg + p->filesz;
-#ifdef __APPLE__
   uintptr_t from = (seg + page - 1) & ~(page - 1), to = end & ~(page - 1);
-  if ((p->flags & 1) && !(p->flags & 2) && p->offset % page == p->vaddr % page && to > from) {
+  if (!(p->flags & 2) && p->offset % page == p->vaddr % page && to > from) {
     off_t at = (off_t)(p->offset + (from - seg));
     if (mmap((void *)from, to - from, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_FIXED, fd, at) != MAP_FAILED) {
       memcpy((void *)seg, file + p->offset, from - seg);
@@ -555,7 +558,6 @@ static void load_segment(uintptr_t base, const Phdr *p, const uint8_t *file, int
     // A failed MAP_FIXED may have taken the range's old mapping with it.
     mmap((void *)from, to - from, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);
   }
-#endif
   memcpy((void *)seg, file + p->offset, p->filesz);
 }
 
@@ -999,12 +1001,7 @@ static int is_system_lib(const char *n) {
 // Those nothing here implements a function of: dlopen answers as on a device without them (bionic_common.c).
 int elf_system_lib(const char *n) {
   static const char *none[] = {"libvulkan.so", "libaaudio.so", "libOpenSLES.so", "libOpenMAXAL.so", "libmediandk.so", "libcamera2ndk.so",
-                               "libneuralnetworks.so", "libbinder_ndk.so", "libamidi.so", "libicu.so", "libsync.so"
-#ifndef __APPLE__
-                               // The Linux image does not link nativewindow.c: its handle would have no working function.
-                               , "libnativewindow.so"
-#endif
-  };
+                               "libneuralnetworks.so", "libbinder_ndk.so", "libamidi.so", "libicu.so", "libsync.so"};
   if (!is_system_lib(n)) return 0;
   for (size_t i = 0; i < sizeof none / sizeof none[0]; i++) {
     if (!strcmp(n, none[i])) return ELF_SYSTEM_UNIMPLEMENTED;
@@ -1389,7 +1386,7 @@ static Module *load_in(uint64_t space, const char *path, char *err, size_t errle
       // device too). Other writable data that shared such a page was moved (plan_data_move).
 #else
 #ifdef __aarch64__
-      // The code was copied in as data: the instruction cache must not keep stale lines for these addresses.
+      // Code was patched, and its partial pages copied, as data: the instruction cache must not keep stale lines here.
       __builtin___clear_cache((char *)from, (char *)to);
 #endif
       // Linux allows writable+executable pages, so code may share a page with data (4 KB-aligned libraries).

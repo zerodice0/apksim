@@ -26,6 +26,8 @@ static jclass elf_loader;
 static jmethodID load_class, load_from_native;
 static jobject(JNICALL *call_object_method_v)(JNIEnv *, jobject, jmethodID, va_list);
 
+void *elf_loader_class(void) { return elf_loader; }
+
 static jobject JNICALL s_call_object_method_v(JNIEnv *env, jobject o, jmethodID m, va_list args) {
   if (m == load_class) return (*env)->CallStaticObjectMethod(env, elf_loader, load_from_native, o, va_arg(args, jobject));
   return call_object_method_v(env, o, m, args);
