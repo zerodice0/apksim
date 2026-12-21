@@ -443,6 +443,37 @@ SurfaceTexture's Surface (an app drawing a SurfaceView with a Java Canvas) is no
 - **Not done.** A TextureView's ring of three pictures still lets a producer three frames ahead of the main thread write into
   one HWUI has not rasterized yet (the draw records the Bitmap, the raster thread reads it later).
 
+## Surfaces: counting and pacing the engine's frames (2026-12-21)
+
+- **`fps` and `frames` see a native producer's frames.** HWUI draws nothing of a SurfaceView's or TextureView's native frames, so both
+  commands read about 0 fps on the Flutter fixture. Once native code has a window they end with `producers: fps=F frames=N interval p50
+  p95 p99 max, later than 9.5ms: A, than 16.7ms: B | per frame: dequeue=.. draw=.. convert=..`: the frames queued into a view's window
+  since the same command last ran (`fps` and `frames` each keep their own start, so the first call says fps=0.0), the spread of the
+  time between them, how many missed a 120 Hz frame and a 60 Hz one, and the average cost of a frame's dequeue, of the producer's own
+  drawing (between `ANativeWindow_lock` and `unlockAndPost`) and of the conversion in `unlockAndPost`. The counters are in
+  `nativewindow.c` (`pace_*`); a counted frame requests and invalidates nothing. `screen N Hz: new frame on X% of vsyncs` counts a
+  producer's layer swap as a new frame as well (`layerCommits` in `simwindow.m`; the fold animation still waits for HWUI's own commits).
+  The leading `fps=` and `avg=` stay HWUI's, so `bench.py` and the scripts that parse them read what they did.
+- **Measured** (2026-12-21, window `--window background`, the diagnostic profile build on `/animation`, a loaded Mac, load 13-35):
+  135-145 producer frames a second, interval p50 7.5-8.1 ms, p95 10-11 ms, a new frame on 97-99% of the display's vsyncs; headless 133-142.
+  A frame costs 0.6-1.0 ms of drawing and 0.8-1.4 ms of conversion on the engine's raster thread, and a dequeue never waits (0.00-0.04 ms),
+  so neither the software raster, the conversion nor the buffer queue limits the rate: the earlier ~60 a second did not come back in
+  any of the window and headless runs here. The Dart frame counter (`fixture: frame N`) and the queue counter move together (1440 and 1402 in 10.5 s). Under load 35-40
+  the same build gave 77-91 a second and a new frame on 67-74% of vsyncs, with the test app's Shader tab at 116; draws of 1.2-1.5 ms and
+  conversions of 2 ms there. Raising the raster thread's priority the way `ThreadQos` does for the app's drawing threads changed nothing
+  in three interleaved pairs of 15 s runs at load 13-20 (141 a second with it, 139 without), and was not kept.
+- **More than 120.** The loop's turns that ran a Choreographer frame were 100-113 a second while the engine queued 133-145, so some turns
+  run two engine frames (two queues 1.2 ms apart show in a timeline of the queue and the turns); the display replaces the extra ones
+  before it shows them (`replaced before shown` 297 against 961 shown in a 10 s run at load 30). Putting the Choreographer's frame delay on the 120 Hz grid for every
+  frame, as a frame rate cap does, brought it to 114 in one run and 83-88 in the next ones, a new frame on 68-74% of vsyncs: the grid
+  lines of the simulated clock and the display's vsyncs are not in phase, so a frame due on a line just after the wake-up waits for
+  the display's next vsync. Not shipped. A fix would put the frame delay on the display's next vsync (`Host.vsyncFrameAt`), which
+  needs the phase between the two clocks; open.
+- **Track A's window test on this tip.** `origin/flutter/a-egl` merged with this branch (the census header regenerated) passes
+  `GlesTest.nativeEglDrawsIntoAWindow` through the window path (`ok window`: the reader's first row blue, the rest green). The 1x1
+  surface it failed with came from before the ImageReader consumer: the registry had no kind for an ImageReader's Surface, so the
+  window had the default size and no reader to read it.
+
 ## Order and estimates
 
 A, B and C's release half start at once. With one session per track: the diagnostic profile build draws its home

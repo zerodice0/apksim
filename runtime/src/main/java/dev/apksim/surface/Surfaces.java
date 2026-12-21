@@ -302,6 +302,14 @@ public final class Surfaces {
     return NativeWindows.compose(frame, out, w, h) > 0 ? out : frame;
   }
 
+  /**
+   * For `fps` (which 0) and `frames` (1): what producers queued for the screen since the same command last ran. HWUI draws
+   * none of a SurfaceView's or a TextureView's native frames, so its own counters do not see them. Counting adds no frame.
+   */
+  public static String pacing(int which) {
+    return NativeWindows.pacing(which);
+  }
+
   /** For the `video` report: what the native windows hold, or nothing in a process that never made one. */
   public static String report() {
     return " | nativewindows " + NativeWindows.report();

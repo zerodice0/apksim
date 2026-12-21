@@ -37,6 +37,12 @@ static int64_t mono_ms(void) {
   return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
+static int64_t mono_ns(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (int64_t)t.tv_sec * 1000000000LL + t.tv_nsec;
+}
+
 static void cond_init(pthread_cond_t *cv) {
 #ifdef __APPLE__
   pthread_cond_init(cv, NULL);
@@ -101,6 +107,7 @@ struct ANativeWindow {
   uint64_t frames;
   // The lock path: memory the app draws in, kept between locks so a partial redraw sees the last frame.
   Slot *locked;
+  int64_t locked_at_ns;  // when ANativeWindow_lock returned, for the pacing report's drawing time
   uint8_t *scratch;
   size_t scratch_size;
   int scratch_w, scratch_h, scratch_format;
@@ -118,6 +125,50 @@ static ANativeWindow *g_windows;
 static _Atomic uint64_t g_next_buffer = 1;
 static _Atomic long g_buffers;
 static _Atomic(void *) g_presenter;
+
+// ---------------------------------------------------------------- pacing
+
+// What producers queue for the screen (the frames of a SurfaceView or a TextureView), counted for the `fps` and `frames`
+// control commands: HWUI draws none of them, so its own counters see nothing of an app whose engine draws the screen. A
+// frame is counted when it is queued, with the time since the one before it and what its producer spent in dequeue,
+// drawing (between ANativeWindow_lock and unlockAndPost) and in unlockAndPost's conversion. Counting changes nothing
+// the app can see: no frame is requested and nothing is invalidated.
+enum { PACE_RING = 8192, PACE_IDLE_NS = 500000000 };  // a gap this long is the producer stopping, not a slow frame
+static pthread_mutex_t g_pace_mu = PTHREAD_MUTEX_INITIALIZER;
+static uint32_t g_pace_us[PACE_RING];  // the interval before each counted frame that had one
+static uint64_t g_pace_frames, g_pace_intervals;
+static int64_t g_pace_last_ns;
+static uint64_t g_pace_wait_ns, g_pace_draw_ns, g_pace_convert_ns, g_pace_draws;
+// Each report command's own start: `fps` and `frames` each cover the time since their previous call.
+static struct {
+  uint64_t frames, intervals, wait_ns, draw_ns, convert_ns, draws;
+  int64_t ns;
+} g_pace_cursor[2];
+
+static int pace_counted(const ANativeWindow *win) { return win->kind == KIND_SURFACE_VIEW || win->kind == KIND_TEXTURE_VIEW; }
+
+static void pace_frame(void) {
+  int64_t now = mono_ns();
+  pthread_mutex_lock(&g_pace_mu);
+  if (g_pace_frames && now - g_pace_last_ns < PACE_IDLE_NS) {
+    int64_t us = (now - g_pace_last_ns) / 1000;
+    g_pace_us[g_pace_intervals++ % PACE_RING] = us > UINT32_MAX ? UINT32_MAX : (uint32_t)us;
+  }
+  g_pace_frames++;
+  g_pace_last_ns = now;
+  pthread_mutex_unlock(&g_pace_mu);
+}
+
+static void pace_cost(uint64_t *total, int64_t ns) {
+  pthread_mutex_lock(&g_pace_mu);
+  *total += (uint64_t)ns;
+  pthread_mutex_unlock(&g_pace_mu);
+}
+
+static int cmp_u32(const void *a, const void *b) {
+  uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+  return x < y ? -1 : x > y;
+}
 
 // ---------------------------------------------------------------- Java
 
@@ -486,6 +537,7 @@ static Slot *take_free(ANativeWindow *win, int w, int h) {
 int apksim_window_dequeue(ANativeWindow *win, apksim_buffer **out) {
   if (!win || !out) return -EINVAL;
   int64_t deadline = mono_ms() + DEQUEUE_WAIT_MS;
+  int64_t started = pace_counted(win) ? mono_ns() : 0;
   pthread_mutex_lock(&win->mu);
   for (;;) {
     if (win->abandoned) {
@@ -506,6 +558,7 @@ int apksim_window_dequeue(ANativeWindow *win, apksim_buffer **out) {
       s->state = DEQUEUED;
       *out = &s->pub;
       pthread_mutex_unlock(&win->mu);
+      if (started) pace_cost(&g_pace_wait_ns, mono_ns() - started);
       return 0;
     }
     // Nothing free: all three are held (one shown, the others with producers) or the window server still reads them.
@@ -662,6 +715,7 @@ int apksim_window_queue(ANativeWindow *win, apksim_buffer *buf, int64_t timestam
     return -ENODEV;
   }
   win->frames++;
+  if (pace_counted(win)) pace_frame();
   if (copies) return queue_copied(win, s, timestamp_ns);
   // Only the latest is kept: a buffer nobody took yet goes back to the free ones, and a view shows the newest at once.
   int keep = win->kind == KIND_NONE ? QUEUED : FRONT;
@@ -780,6 +834,7 @@ static int a_lock(ANativeWindow *win, WindowBuffer *out, NativeRect *dirty) {
   out->format = format;
   out->bits = win->scratch;
   if (dirty) *dirty = (NativeRect){0, 0, w, h};  // the whole window: what was drawn before is kept in the memory
+  win->locked_at_ns = pace_counted(win) ? mono_ns() : 0;
   pthread_mutex_unlock(&win->mu);
   return 0;
 }
@@ -793,6 +848,7 @@ static int a_unlock_and_post(ANativeWindow *win) {
     return -EINVAL;
   }
   int w = win->scratch_w, h = win->scratch_h, format = win->scratch_format;
+  int64_t locked_at = win->locked_at_ns, converting = locked_at ? mono_ns() : 0;
   pthread_mutex_unlock(&win->mu);
   // The whole frame is converted with no lock held: the buffer is the producer's (DEQUEUED), and the memory it is
   // converted from is not touched while `locked` is set (a lock in the meantime is refused).
@@ -801,6 +857,13 @@ static int a_unlock_and_post(ANativeWindow *win) {
   if (dst) {
     convert_rows(win->scratch, (size_t)w * (format == APKSIM_FORMAT_RGB_565 ? 2 : 4), format, dst, row, w, h);
     buffer_unmap(s, 1);
+  }
+  if (locked_at) {
+    pthread_mutex_lock(&g_pace_mu);
+    g_pace_draw_ns += (uint64_t)(converting - locked_at);
+    g_pace_convert_ns += (uint64_t)(mono_ns() - converting);
+    g_pace_draws++;
+    pthread_mutex_unlock(&g_pace_mu);
   }
   pthread_mutex_lock(&win->mu);
   win->locked = NULL;
@@ -1448,6 +1511,60 @@ JNIEXPORT jstring JNICALL Java_dev_apksim_surface_NativeWindows_report(JNIEnv *e
   for (AHardwareBuffer *b = g_ahbs; b; b = b->next) ahbs++;
   if (ahbs && at < sizeof text - 40) snprintf(text + at, sizeof text - at, " hardwarebuffers=%d", ahbs);
   pthread_mutex_unlock(&g_lock);
+  return (*env)->NewStringUTF(env, text);
+}
+
+// The frames producers queued for the screen since the last call with the same `which` (0: `fps`, 1: `frames`): the rate,
+// the spread of the intervals between them, the ones that missed a 120 Hz frame, and where a frame's time went on
+// average (waiting for a free buffer, the producer's drawing between lock and unlockAndPost, the conversion in
+// unlockAndPost; the last two only for producers that use ANativeWindow_lock).
+JNIEXPORT jstring JNICALL Java_dev_apksim_surface_NativeWindows_pacing(JNIEnv *env, jclass c, jint which) {
+  (void)c;
+  enum { ON_PACE_US = 9500, MISSED_60_US = 16700 };  // 9 ms is still a 120 Hz frame: the clock steps in 1 ms
+  int64_t now = mono_ns();
+  uint32_t *sorted = NULL;
+  uint64_t frames, n_intervals, wait, draw, convert, draws, from;
+  int64_t since;
+  pthread_mutex_lock(&g_pace_mu);
+  from = g_pace_cursor[which].intervals;
+  since = g_pace_cursor[which].ns;
+  frames = g_pace_frames - g_pace_cursor[which].frames;
+  n_intervals = g_pace_intervals - from;
+  wait = g_pace_wait_ns - g_pace_cursor[which].wait_ns;
+  draw = g_pace_draw_ns - g_pace_cursor[which].draw_ns;
+  convert = g_pace_convert_ns - g_pace_cursor[which].convert_ns;
+  draws = g_pace_draws - g_pace_cursor[which].draws;
+  if (n_intervals > PACE_RING) {
+    from = g_pace_intervals - PACE_RING;
+    n_intervals = PACE_RING;
+  }
+  sorted = n_intervals ? malloc(n_intervals * sizeof *sorted) : NULL;
+  for (uint64_t i = 0; sorted && i < n_intervals; i++) sorted[i] = g_pace_us[(from + i) % PACE_RING];
+  g_pace_cursor[which].frames = g_pace_frames;
+  g_pace_cursor[which].intervals = g_pace_intervals;
+  g_pace_cursor[which].wait_ns = g_pace_wait_ns;
+  g_pace_cursor[which].draw_ns = g_pace_draw_ns;
+  g_pace_cursor[which].convert_ns = g_pace_convert_ns;
+  g_pace_cursor[which].draws = g_pace_draws;
+  g_pace_cursor[which].ns = now;
+  pthread_mutex_unlock(&g_pace_mu);
+  char text[400];
+  double secs = since ? (double)(now - since) / 1e9 : 0;
+  int at = snprintf(text, sizeof text, "producers: fps=%.1f frames=%llu", secs > 0 ? (double)frames / secs : 0, (unsigned long long)frames);
+  if (sorted) {
+    qsort(sorted, n_intervals, sizeof *sorted, cmp_u32);
+    uint64_t late = 0, missed = 0;
+    for (uint64_t i = 0; i < n_intervals; i++) {
+      late += sorted[i] > ON_PACE_US;
+      missed += sorted[i] > MISSED_60_US;
+    }
+    at += snprintf(text + at, sizeof text - (size_t)at, " interval p50=%.1fms p95=%.1fms p99=%.1fms max=%.1fms, later than 9.5ms: %llu, than 16.7ms: %llu",
+                   sorted[n_intervals / 2] / 1e3, sorted[n_intervals * 95 / 100] / 1e3, sorted[n_intervals * 99 / 100] / 1e3,
+                   sorted[n_intervals - 1] / 1e3, (unsigned long long)late, (unsigned long long)missed);
+    free(sorted);
+  }
+  if (frames) at += snprintf(text + at, sizeof text - (size_t)at, " | per frame: dequeue=%.2fms", wait / 1e6 / (double)frames);
+  if (draws) snprintf(text + at, sizeof text - (size_t)at, " draw=%.2fms convert=%.2fms", draw / 1e6 / (double)draws, convert / 1e6 / (double)draws);
   return (*env)->NewStringUTF(env, text);
 }
 

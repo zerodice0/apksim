@@ -71,6 +71,9 @@ public final class NativeWindows {
 
   static native String report();
 
+  /** The frames producers queued for the screen since this call last ran with the same {@code which} (0: fps, 1: frames), as text. */
+  static native String pacing(int which);
+
   /** A window for a Surface that Java code renders into (GlWindows), with one reference to close; its size into size. 0: not valid. */
   static native long openWindow(Surface surface, int[] size);
 
