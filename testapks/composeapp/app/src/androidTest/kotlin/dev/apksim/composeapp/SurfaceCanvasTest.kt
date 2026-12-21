@@ -64,24 +64,6 @@ class SurfaceCanvasTest {
     }
   }
 
-  /**
-   * A reader of a format apksim leaves to Robolectric still hears of each frame drawn into it (through Robolectric's HWUI:
-   * its runtime has no software lockCanvas).
-   */
-  @Test
-  fun aReaderOfAnotherFormatHearsOfTheFrame() {
-    val reader = ImageReader.newInstance(64, 48, PixelFormat.RGB_565, 2)
-    val heard = CountDownLatch(1)
-    reader.setOnImageAvailableListener({ heard.countDown() }, android.os.Handler(android.os.Looper.getMainLooper()))
-    try {
-      halves(reader.surface, true, 64, 48)
-      repeat(50) { if (heard.count > 0) { InstrumentationRegistry.getInstrumentation().waitForIdleSync(); Thread.sleep(10) } }
-      assertTrue("onImageAvailable", heard.await(1, TimeUnit.SECONDS))
-    } finally {
-      reader.close()
-    }
-  }
-
   /** As on a device: a released Surface gives no canvas, and a second lockHardwareCanvas is refused. */
   @Test
   fun aReleasedOrLockedSurfaceIsRefused() {

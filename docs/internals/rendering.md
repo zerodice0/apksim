@@ -227,22 +227,46 @@ the one Flutter's software rasterizer needs: it draws only 565 and RGBA_8888 and
   seen). Closing a HardwareBuffer (`ShadowSimHardwareBuffer`) lets go of its AHardwareBuffer. A reader no native code asked a window of,
   and the camera's, are as before.
 - **Java drawing into a consumer's Surface** (`dev.apksim.video.CanvasFrames`, from `ShadowSimSurface.lockCanvas`,
-  `lockHardwareCanvas` and `unlockCanvasAndPost`). When the Surface is an RGBA_8888, RGBX_8888 or PRIVATE ImageReader's, or was made
-  from the SurfaceTexture of a TextureView, the canvas is a software one over an ARGB Bitmap of the consumer's size (for
-  `lockHardwareCanvas` too), the dirty rectangle is the whole surface, and the post delivers the frame on the posting thread: to the
-  reader as `offerWindowFrame` (RGBA, R and B swapped from Skia's native order when a one-pixel probe finds it BGRA, as it is
-  on the Mac and in the Linux image alike), to the TextureView as the next of three pictures
-  (`VideoSurfaces.publish`, the one it shows never drawn into). Before, Robolectric's own HWUI drew such a frame into its own reader,
-  whose `acquireLatestImage` then handed out Images without end on the main thread (Flutter's Texture Layer platform views hung there,
-  exit 11), and a SurfaceTexture's Surface refused both calls. Any other Surface (a SurfaceView's holder, a MediaCodec or
-  MediaRecorder input, HWUI's own reader) is as before, and so is a SurfaceTexture no TextureView shows (still refused); its
-  `unlockCanvasAndPost` still goes through Robolectric's filter of that name, which the override would hide and which tells an
-  ImageReader's listener of the frame. As a device's: the canvas has no density (`DENSITY_NONE`), a second `lockHardwareCanvas`
-  throws `IllegalStateException` and a second `lockCanvas` `IllegalArgumentException`, and a released Surface gives no canvas (the
-  framework's `IllegalStateException`); releasing it while locked leaves the Bitmap drawn into to the collector, and the unlock
-  throws. The registry holds Surfaces and readers weakly (a reader holds its Surface), and a test run empties it between tests.
-  `SurfaceCanvasTest` (an RGBA reader's planes and an empty queue after `acquireLatestImage`, a PRIVATE reader's HardwareBuffer on the
-  Mac, a TextureView's `getBitmap()`, an RGB_565 reader's listener, the locked and released cases) checks it. Not done:
+  `lockHardwareCanvas` (and `lockHardwareWideColorGamutCanvas`) and `unlockCanvasAndPost`). When a Surface's first lock asks, one place
+  (`targetOf`) decides what consumes it, and the answer is kept until the Surface is released:
+  - **an RGBA_8888, RGBX_8888 or PRIVATE ImageReader** (any run, Linux and test runs included): the post delivers the frame as
+    `offerWindowFrame`, the reader's next Image, on the posting thread (RGBA, R and B swapped from Skia's native order when a one-pixel
+    probe finds it BGRA, as it is on the Mac and in the Linux image alike). Readers of other formats are Robolectric's;
+  - **the SurfaceTexture of a TextureView** (any run): the next of three pictures (`VideoSurfaces.publish`, the one it shows never drawn
+    into);
+  - **a SurfaceView's Surface** (the holder's `lockCanvas`; a Mac outside a test run only, `CanvasFrames.windows()`): the first lock asks
+    the registry for the Surface's window (`NativeWindows.openWindow`, as `ANativeWindow_fromSurface` does) and keeps it until the
+    Surface is released, and the post copies the Bitmap's pixels (Skia's order here is BGRA, the window's) into memory of its own and
+    `NativeWindows.postBitmap` dequeues a buffer, copies the rows into it and queues it: the view shows it as its layer, as for a native
+    producer. A Surface whose consumer is gone (the post answered `-ENODEV`, or `windowSize` no longer knows the window) refuses the
+    next lock with `IllegalArgumentException`. Linux (no native windows: the holder's `lockCanvas` is null) and test runs (Robolectric's
+    holder) are as before.
+  The canvas is a software one over an ARGB Bitmap of the consumer's size (for `lockHardwareCanvas` too: HWUI has no renderer for
+  these consumers, so a `Bitmap.Config.HARDWARE` bitmap drawn into a SurfaceView's gets Skia's refusal), and the dirty rectangle is the
+  whole surface; a SurfaceView's Bitmap is kept between locks, so what was drawn last is there, as on a device. Before, Robolectric's own
+  HWUI drew an ImageReader's frame into its own reader, whose `acquireLatestImage` then handed out Images without end on the main thread
+  (Flutter's Texture Layer platform views hung there, exit 11), and a SurfaceTexture's Surface refused both calls. Any other Surface (a
+  MediaCodec or MediaRecorder input, HWUI's own reader) is as before, and so is a SurfaceTexture no view shows (still refused); its
+  `unlockCanvasAndPost` and `release` still go through Robolectric's filters of those names, which the overrides would hide: they tell an
+  ImageReader's listener of a frame the framework drew, and close a reader whose Surface is released. As a device's: the canvas has no
+  density (`DENSITY_NONE`: a Canvas over a Bitmap takes the Bitmap's, which scaled every bitmap drawn with another density), a second
+  `lockHardwareCanvas` throws `IllegalStateException` and a second `lockCanvas` `IllegalArgumentException`, and a released Surface gives
+  no canvas (the framework's `IllegalStateException`); releasing it while locked leaves the Bitmap drawn into to the collector, and the
+  unlock throws. A lock that loses a race with `release` throws `IllegalStateException` too: `release` drops the Surface's target only
+  once the Surface is invalid, and a lock that gets a dropped target finds it released. The registry holds Surfaces and readers weakly (a
+  reader holds its Surface), a SurfaceView's window and pixels are freed by `release` or, for a Surface dropped without it, by a
+  `Cleaner` (thread `apksim-surface-cleaner`, started with the first window), and a test run empties the registry between tests.
+  `SurfaceHolder.lockCanvas()`, `lockCanvas(Rect)` and `unlockCanvasAndPost` are the holder's, as a device's SurfaceView does them (`ShadowSimSurfaceView`):
+  the lock catches every exception from the Surface and answers null (also where `CanvasFrames.windows()` is false), a Canvas is returned
+  with the holder's lock (the device's `mSurfaceLock`) held until `unlockCanvasAndPost`, and the main thread takes the same lock to release
+  the surface when the view leaves its window, after `surfaceDestroyed`: a render thread that does not stop there gets null or waits, and
+  is never in a released Surface.
+  Checked by `SurfaceCanvasTest` (an RGBA reader's planes and an empty queue after `acquireLatestImage`, a PRIVATE reader's HardwareBuffer
+  on the Mac, a TextureView's `getBitmap()`, the locked and released cases), `ImageReaderCanvasTest` (an RGBA reader's and an RGB_565
+  reader's listener hears of a hardware canvas's frame) and `scripts/nativewindow-check.py` (`?draw=canvas` for a SurfaceView, with
+  `&view=texture` a TextureView and with `&view=imagereader` a reader: red above and green below in `shot`, the dirty rectangle widened,
+  density 0, a second lock refused, the reader's first Image; a SurfaceView leaves no window or buffer after leaving the page, a TextureView
+  and a reader never had one; `?view=imagereader&draw=hardware` has the reader's listener called by a hardware canvas). Not done:
   `isHardwareAccelerated()` is false on the canvas, so what needs a hardware canvas (a TextureView, a hardware layer or a HARDWARE
   Bitmap inside the drawn view) draws nothing there or throws.
 - **Windows on a virtual display** (`dev.apksim.VirtualDisplays`, host.md) are drawn into the display's Surface the same way.
@@ -258,36 +282,6 @@ the one Flutter's software rasterizer needs: it draws only 565 and RGBA_8888 and
   back. Without `--gles on` (Robolectric's stand-in) nothing has pixels, so nothing is shown. `scripts/nativewindow-check.py` checks it on
   `apksim://gltexture` (a TextureView and, with `?view=surface`, a GLSurfaceView, both cleared to (0, 204, 0)): the view is green in
   `shot` and `getBitmap()`'s centre pixel is `#ff00cc00` in the log.
-- **Java Canvas into a window (`Surface.lockCanvas`).** `ShadowSimSurface.lockCanvas`, `unlockCanvasAndPost` and the hardware canvas
-  calls go to `dev.apksim.surface.CanvasWindows` for a Surface whose consumer is a view or an ImageReader (a SurfaceView's holder, a
-  TextureView's SurfaceTexture, an ImageReader's Surface), on a Mac outside a test run. The first lock asks the registry for the
-  Surface's window (`NativeWindows.openWindow`, as `ANativeWindow_fromSurface` does) and keeps it until `Surface.release`. The Surface's
-  own `mCanvas` is set over one ARGB_8888 Bitmap of the window's size, kept between locks and made again when the window's size
-  changes (Skia's order here is BGRA, the order of the window's buffers); `dirty` becomes the whole window, whose old content is
-  there, as on a device. `unlockCanvasAndPost` copies the Bitmap's pixels into memory of its own and `NativeWindows.postBitmap`
-  dequeues a buffer, copies the rows into it and queues it: the SurfaceView shows it as its layer, the TextureView as its picture, the
-  reader as its next Image, as for a native producer. A second lock of a locked Surface throws `IllegalArgumentException`, an unlock of
-  one not locked `IllegalStateException`, and a Surface whose consumer is gone (the post answered `-ENODEV`) refuses the next lock.
-  The Canvas has no density (`Bitmap.DENSITY_NONE`, as the native lock leaves it): a Canvas over a Bitmap takes the Bitmap's, which scaled
-  every bitmap drawn with another density. What a Surface keeps (the window, the Bitmap, the pixels) is a `State` its shadow holds, so it
-  goes with the Surface: `release` frees it, and a Surface dropped without `release` has it freed by a `Cleaner` (thread
-  `apksim-surface-cleaner`); a lock that loses a race with `release` throws `IllegalStateException`, as a device's does.
-  `SurfaceHolder.lockCanvas()`, `lockCanvas(Rect)` and `unlockCanvasAndPost` are the holder's, as a device's SurfaceView does them: the
-  lock catches every exception from the Surface and answers null, a Canvas is returned with the holder's lock (the device's
-  `mSurfaceLock`) held until `unlockCanvasAndPost`, and the main thread takes the same lock to release the surface when the view leaves
-  its window, after `surfaceDestroyed`: a render thread that does not stop there gets null or waits, and is never in a released Surface.
-  `lockHardwareCanvas` on a view's Surface answers the same software Canvas: HWUI has no renderer for such a window, so an app that draws
-  a `Bitmap.Config.HARDWARE` bitmap into it gets Skia's refusal. On an ImageReader's Surface it is Robolectric's, as before: its HWUI draws
-  render nodes and HARDWARE bitmaps (Flutter's `PlatformViewWrapper` draws an Android view into a reader's Surface this way) and
-  announces the frame to the reader's listener, but the pixels do not reach what a native consumer of that reader reads (the reader's own
-  `Image`s here are Robolectric's, not the window's). A Surface no view or reader consumes, Linux (no native windows: the holder's
-  `lockCanvas` is null, a Surface's throws) and test runs (Robolectric's holder; a software lock has no native implementation there) are as
-  before, and in them `unlockCanvasAndPost` still runs Robolectric's own, which tells an ImageReader's listener (`ImageReaderCanvasTest`,
-  with a hardware canvas); an app that never locks a canvas never loads the class.
-  `scripts/nativewindow-check.py` checks a SurfaceView (`?draw=canvas`), a TextureView (`?view=texture&draw=canvas`) and an ImageReader
-  (`?view=imagereader&draw=canvas`): red above and green below in `shot`, the dirty rectangle widened, the Canvas's density 0, a second
-  lock refused, the first Image's pixels, and no window or buffer left after leaving the page; `?view=imagereader&draw=hardware` has the
-  reader's listener called by a hardware canvas.
 
 ## Rules
 - **Native memory counts towards collection** (`NativeMemory`, running instances on macOS via `phys_footprint` and on

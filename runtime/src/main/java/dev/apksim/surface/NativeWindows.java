@@ -75,9 +75,9 @@ public final class NativeWindows {
   static native String pacing(int which);
 
   /** A window for a Surface that Java code renders into (GlWindows), with one reference to close; its size into size. 0: not valid. */
-  static native long openWindow(Surface surface, int[] size);
+  public static native long openWindow(Surface surface, int[] size);
 
-  static native void closeWindow(long window);
+  public static native void closeWindow(long window);
 
   /** The size of the window's next buffers. 0, or a negative errno. */
   static native int setWindowSize(long window, int width, int height);
@@ -86,10 +86,10 @@ public final class NativeWindows {
   static native int post(long window, ByteBuffer rgba, int width, int height);
 
   /** Queues a frame of w x h pixels (B, G, R, A, the top row first, as a Bitmap holds them here) as the window's next. 0, or a negative errno. */
-  static native int postBitmap(long window, ByteBuffer bgra, int width, int height);
+  public static native int postBitmap(long window, ByteBuffer bgra, int width, int height);
 
   /** The size the window's next buffers have now, into size. False when the handle is not a window. */
-  static native boolean windowSize(long window, int[] size);
+  public static native boolean windowSize(long window, int[] size);
 
   /** Makes a HardwareBuffer's pixels (w x h of R, G, B, A, tightly packed) what native code reads from its AHardwareBuffer. */
   static native void setHardwareBufferPixels(HardwareBuffer buffer, ByteBuffer rgba, int width, int height);

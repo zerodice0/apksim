@@ -313,13 +313,13 @@ def main():
         if answer.startswith("error"):
             fail(f"open: {answer}")
         canvas_line(log, "canvas textureAvailable")
-        _, _, lines = until(ctl, "no native window for the canvas TextureView", lambda n, b, l: n == 1 and l and "frames=0" not in l[0])
-        if "kind=TextureView" not in lines[0]:
-            fail(f"the window is not the TextureView's: {lines}")
         ctl("settle")
+        # The frame is the view's picture (CanvasFrames), not a native window's: no window exists for it.
         check_shot(ctl, str(shots / "canvas-texture.png"), "canvas texture view", marker=True)
+        n, b, lines = windows(ctl)
+        if n != 0 or b != 0:
+            fail(f"a TextureView drawn with a Canvas has no native window: {lines}")
         ctl("back")
-        until(ctl, "the canvas TextureView's window and buffers were not freed", lambda n, b, l: n == 0 and b == 0)
         print("  no window, no buffer")
 
         print("an ImageReader drawn into with a Java Canvas:")

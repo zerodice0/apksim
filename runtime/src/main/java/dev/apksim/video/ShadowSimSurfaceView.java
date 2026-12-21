@@ -206,7 +206,7 @@ public class ShadowSimSurfaceView extends ShadowSurfaceView {
       Canvas canvas = null;
       try {
         Surface s = surface;
-        if (s != null && dev.apksim.surface.CanvasWindows.eligible(s)) canvas = s.lockCanvas(dirty);
+        if (s != null && CanvasFrames.windows()) canvas = s.lockCanvas(dirty);
       } catch (RuntimeException e) {
         android.util.Log.e("SurfaceHolder", "Exception locking surface", e);
       }
