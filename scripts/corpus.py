@@ -311,12 +311,13 @@ def selftest_baseline(stale_ok=False):
     ok &= not stale or stale_ok
     so = so_imports()
     for mac in (True, False):
-        # One name of each lookup bionic_lookup asks, one the census takes from the host, and GL: only what a table serves.
+        # One name of each lookup bionic_lookup asks, one the census takes from the host, and GL: only what a table
+        # serves (GLES 2 and 3 are, GLES 1's fixed-point calls are not).
         got = so.answered(mac)
-        want = {"__errno", "glGetString", "AndroidBitmap_lockPixels", "AAssetManager_open", "ALooper_pollOnce"}
+        want = {"__errno", "glGetString", "glDrawArrays", "AndroidBitmap_lockPixels", "AAssetManager_open", "ALooper_pollOnce"}
         want |= {"epoll_wait", "__system_property_get", "getaddrinfo"} if mac else set()
-        miss = so.missing({"x.so": ([], ["glGetString", "glDrawArrays", "malloc"], [], set())}, got)
-        good = want <= got and miss == {"x.so": ["glDrawArrays"]}
+        miss = so.missing({"x.so": ([], ["glGetString", "glDrawArrays", "glAlphaFuncx", "malloc"], [], set())}, got)
+        good = want <= got and miss == {"x.so": ["glAlphaFuncx"]}
         print("selftest loader names %-5s %d names: %s" % ("mac" if mac else "linux", len(got), "ok" if good else "WRONG %s %s" % (want - got, miss)))
         ok &= good
     return not ok
