@@ -1220,7 +1220,8 @@ static void ahb_bind_java(JNIEnv *env, AHardwareBuffer *b, jobject jbuf, int own
 
 // The buffer a Java HardwareBuffer stands for: the one tied to it, or a new one of its size, format and usage (its
 // pixels zero) that lives as long as the Java object does. NULL for a description that cannot be allocated.
-static AHardwareBuffer *ahb_of_java(JNIEnv *env, jobject jbuf) {
+// The buffer of ours a Java HardwareBuffer is bound to, or NULL: none is made for it here.
+static AHardwareBuffer *ahb_bound(JNIEnv *env, jobject jbuf) {
   if (!env || !jbuf || !hb_ready(env, jbuf)) return NULL;
   (*env)->GetJavaVM(env, &vm);
   ahb_sweep(env);
@@ -1233,6 +1234,12 @@ static AHardwareBuffer *ahb_of_java(JNIEnv *env, jobject jbuf) {
     }
   }
   pthread_mutex_unlock(&g_lock);
+  return NULL;
+}
+
+static AHardwareBuffer *ahb_of_java(JNIEnv *env, jobject jbuf) {
+  AHardwareBuffer *bound = ahb_bound(env, jbuf);
+  if (bound || !env || !jbuf || !hb_ready(env, jbuf)) return bound;
   HardwareBufferDesc d = {0};
   d.width = (uint32_t)(*env)->CallIntMethod(env, jbuf, hb_width);
   d.height = (uint32_t)(*env)->CallIntMethod(env, jbuf, hb_height);
@@ -1670,7 +1677,8 @@ JNIEXPORT void JNICALL Java_dev_apksim_surface_NativeWindows_setHardwareBufferPi
 // of R, G, B, A, tightly packed, into `rgba`, for Bitmap.wrapHardwareBuffer. False for a buffer with no pixels.
 JNIEXPORT jboolean JNICALL Java_dev_apksim_surface_NativeWindows_getHardwareBufferPixels(JNIEnv *env, jclass c, jobject jbuf, jobject rgba) {
   (void)c;
-  AHardwareBuffer *b = ahb_of_java(env, jbuf);
+  // Only a buffer native code made or wrote has pixels here: one the app made in Java gets no buffer of ours from this.
+  AHardwareBuffer *b = ahb_bound(env, jbuf);
   uint8_t *dst = (*env)->GetDirectBufferAddress(env, rgba);
   if (!b || !dst || b->desc.format == AHB_BLOB) return JNI_FALSE;
   int w = (int)b->desc.width, h = (int)b->desc.height;

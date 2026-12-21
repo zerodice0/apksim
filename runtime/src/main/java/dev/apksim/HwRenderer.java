@@ -162,6 +162,7 @@ final class HwRenderer {
    * while one is composed are taken together.
    */
   private void recaptureLoop() {
+    ThreadQos.ui();  // it composes frames that a viewer, a recording or the flight recorder waits for
     while (true) {
       synchronized (recaptureLock) {
         while (!recapturePending && !closed) {

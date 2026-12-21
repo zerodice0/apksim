@@ -58,7 +58,8 @@ public final class GlWindows {
    * null when nothing here takes its frames.
    */
   public static Window open(Object win) {
-    if (System.getProperty("apksim.instrument") != null) return null;
+    // Linux's loader has no native windows (the image does not link nativewindow.c): its window surfaces stay pbuffers.
+    if (!dev.apksim.HostOs.MAC || System.getProperty("apksim.instrument") != null) return null;
     Surface surface = surfaceOf(win);
     if (surface == null || !surface.isValid() || !Surfaces.consumed(surface)) return null;
     int[] size = new int[2];

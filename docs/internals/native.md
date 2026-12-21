@@ -138,13 +138,15 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   exception's text): before, a native abort ended the process with nothing after the library's own line (issue 477).
   Mac only (Linux has no such line yet). It replaces the JVM's own SIGABRT disposition, so a JVM-internal abort prints it too.
 - **Clocks.** Android's `CLOCK_MONOTONIC` (also `_RAW` and `_COARSE`) is the Mac's `CLOCK_UPTIME_RAW`, and
-  `CLOCK_BOOTTIME` is the Mac's `CLOCK_MONOTONIC`, as on a device, where `System.nanoTime` and `clock_gettime(CLOCK_MONOTONIC)`
+  `CLOCK_BOOTTIME` and `CLOCK_BOOTTIME_ALARM` the Mac's `CLOCK_MONOTONIC` (`CLOCK_REALTIME_ALARM` is `CLOCK_REALTIME`),
+  as on a device, where `System.nanoTime` and `clock_gettime(CLOCK_MONOTONIC)`
   are one clock that does not count sleep. The JVM's `System.nanoTime` is `CLOCK_UPTIME_RAW` here, so what native code
   reads and what the app reads now differ by nothing. Before, the shim read the Mac's `CLOCK_MONOTONIC`, which counts
   sleep and slew: it was 6.2 s behind `System.nanoTime` on a machine up for ten days (and changes with each sleep), so
   Flutter's engine, which takes its frame time as "now minus how long ago the Choreographer's frame was" (now on its
   clock, the delay on the app's), got a frame time that sat that far behind the Choreographer's; see flutter.md
-  "Vsync". Timed waits, `timerfd` and absolute sleeps take the same mapping through `clock_a2d`.
+  "Vsync". Timed waits, `timerfd` and absolute sleeps take the same mapping through `clock_a2d`. `SystemClock`'s uptime
+  is not one of these clocks here: it is Host's simulated clock, from 0 at the start.
 - Unnamed POSIX semaphores (issue 848): `sem_init`, `sem_destroy`, `sem_post`, `sem_wait`, `sem_trywait`,
   `sem_timedwait` (a CLOCK_REALTIME deadline), `sem_timedwait_monotonic_np`, `sem_clockwait` (realtime or monotonic)
   and `sem_getvalue`. Bionic's `sem_t` is 16 bytes and only int-aligned, so it holds a pointer (`shell_of`, as for
