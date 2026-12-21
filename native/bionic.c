@@ -41,7 +41,7 @@ ssize_t events_read(int fd, void *buf, size_t n);
 int inotify_available(int fd);   // bionic_inotify.c
 void *inotify_lookup(const char *name);
 int jit_mapped(void *p, size_t len, int prot);   // bionic_jit.c
-void jit_unmapped(void *p, size_t len);
+void *jit_map_fixed(void *addr, size_t len, int prot, int flags, int fd, off_t off);
 int jit_mprotect(void *p, size_t len, int prot);
 int jit_munmap(void *p, size_t len);
 ssize_t events_write(int fd, const void *buf, size_t n);
@@ -1341,9 +1341,9 @@ static void *s_mmap(void *addr, size_t len, int prot, int flags, int fd, off_t o
     set_errno(ENOMEM);
     return MAP_FAILED;
   }
-  void *p = mmap(addr, len, prot, d, flags & 0x20 ? -1 : fd, off);
-  // What this mapping replaced is not read-write-execute memory any more (only once it did replace it).
-  if (p != MAP_FAILED && (d & MAP_FIXED)) jit_unmapped(p, len);
+  // What a MAP_FIXED mapping replaces is not read-write-execute memory any more (only once it did replace it).
+  void *p = d & MAP_FIXED ? jit_map_fixed(addr, len, prot, d, flags & 0x20 ? -1 : fd, off)
+                          : mmap(addr, len, prot, d, flags & 0x20 ? -1 : fd, off);
   if (p == MAP_FAILED && !(flags & 0x20) && (d & MAP_SHARED) && fd >= 0
       && (prot & PROT_EXEC) && !(prot & PROT_WRITE) && len > 0) {
     void *rw = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
