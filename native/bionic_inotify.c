@@ -5,14 +5,17 @@
 // An instance is the read end of a socket pair, as an eventfd is (bionic_events.c): the events wait in a queue here,
 // and the socket holds a byte per queued event, so poll, select, epoll (edge-triggered too) and ALooper see the fd
 // readable exactly while events wait. read (through events_read) and FIONREAD (through s_ioctl) answer from the queue,
-// whole events only, as Linux does. A thread per instance (apksim-inotify) waits on the instance's kqueue.
+// whole events only, as Linux does. A thread per instance (apksim-inotify) waits on the instance's kqueue. The write
+// end is O_NONBLOCK (a full AF_UNIX stream buffer blocks even a MSG_DONTWAIT send on macOS, which would hold the
+// instance's lock) and SO_NOSIGPIPE (the app may close the read end while the watcher still sends).
 //
 // A watched folder is opened with O_EVTONLY and so is each regular file in it (for IN_MODIFY and IN_ATTRIB of the
 // files, which a folder's knote does not report): a change to the folder's entries rescans it and compares the
 // entries by name and inode, which gives IN_CREATE, IN_DELETE, and IN_MOVED_FROM/IN_MOVED_TO pairs with one cookie
 // for a rename inside the folder; renames go out before what is new, so a rotated log reads as on Linux, and a new
 // file already written is IN_CREATE then IN_MODIFY. A watched file reports IN_MODIFY, IN_ATTRIB (a link count too),
-// IN_MOVE_SELF and IN_DELETE_SELF (only once no link is left). Files held open are a quarter of the process's
+// IN_MOVE_SELF and IN_DELETE_SELF (only once no link is left; a watched folder's removal always is one, as macOS
+// leaves a deleted folder with a link count of 2). Files held open are a quarter of the process's
 // descriptors at most, 4096. Not done: IN_ACCESS, IN_OPEN and IN_CLOSE_* (kqueue has no such notes), a rename between
 // two folders (IN_DELETE in one, IN_CREATE in the other), IN_MODIFY of files past the descriptors' share, recv, readv
 // or pread of an instance (they get the socket's bytes), and an instance dup'ed. The check is testapks/loader-fixture's
@@ -188,7 +191,9 @@ static int emit(Inotify *in, Watch *w, uint32_t mask, uint32_t cookie, const cha
 static int ent_cmp(const void *a, const void *b) { return strcmp(((const Ent *)a)->name, ((const Ent *)b)->name); }
 
 // Opens a file of a watched folder for its own notes; its size, or -1 when it is not watched (not a regular file, the
-// descriptors' share used up, or IN_MODIFY and IN_ATTRIB not asked for).
+// descriptors' share used up, or IN_MODIFY and IN_ATTRIB not asked for). The note is set before the size is read, so
+// a write in between is reported, at worst twice. A link count is not noted: Linux reports the removal of a file in
+// a folder as IN_DELETE alone.
 static off_t child_open(Inotify *in, Watch *w, Ent *e) {
   e->fd = -1;
   if (e->isdir || !(w->mask & (IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE))) return -1;
@@ -197,11 +202,15 @@ static off_t child_open(Inotify *in, Watch *w, Ent *e) {
     return -1;
   }
   int fd = openat(w->fd, e->name, O_EVTONLY | O_NOFOLLOW | O_CLOEXEC);
+  if (fd < 0) {
+    atomic_fetch_sub(&child_fds, 1);
+    return -1;
+  }
   struct stat st;
   struct kevent k;
-  if (fd >= 0) EV_SET(&k, fd, EVFILT_VNODE, EV_ADD | EV_CLEAR, NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB | NOTE_LINK, 0, (void *)(intptr_t)w->wd);
-  if (fd < 0 || fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_ino != e->ino || kevent(in->kq, &k, 1, NULL, 0, NULL)) {
-    if (fd >= 0) close(fd);
+  EV_SET(&k, fd, EVFILT_VNODE, EV_ADD | EV_CLEAR, NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB, 0, (void *)(intptr_t)w->wd);
+  if (kevent(in->kq, &k, 1, NULL, 0, NULL) || fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_ino != e->ino) {
+    close(fd);  // takes the note with it
     atomic_fetch_sub(&child_fds, 1);
     return -1;
   }
@@ -339,16 +348,17 @@ static void on_note(Inotify *in, Watch *w, int fd, uint32_t notes) {
       if (w->ents[i].fd == fd) name = w->ents[i].name;
     if (!name) return;
     if ((notes & (NOTE_WRITE | NOTE_EXTEND)) && !emit(in, w, IN_MODIFY, 0, name)) return;
-    if (notes & (NOTE_ATTRIB | NOTE_LINK)) emit(in, w, IN_ATTRIB, 0, name);  // a link count is an attribute on Linux
+    if (notes & NOTE_ATTRIB) emit(in, w, IN_ATTRIB, 0, name);
     return;
   }
   int wd = w->wd;
   if (w->isdir && (notes & (NOTE_WRITE | NOTE_LINK))) rescan(in, w);
   if (!(w = watch_by_wd(in, wd))) return;
   if (!w->isdir && (notes & (NOTE_WRITE | NOTE_EXTEND)) && !emit(in, w, IN_MODIFY, 0, NULL)) return;
-  // macOS notes a deleted name even when the file keeps another link: Linux then reports only the link count.
+  // macOS notes a deleted name even when the file keeps another link: Linux then reports only the link count. A
+  // removed folder is always gone: macOS answers a link count of 2 for one that something still holds open.
   struct stat st;
-  int gone = (notes & NOTE_REVOKE) || ((notes & NOTE_DELETE) && (fstat(w->fd, &st) || st.st_nlink == 0));
+  int gone = (notes & NOTE_REVOKE) || ((notes & NOTE_DELETE) && (w->isdir || fstat(w->fd, &st) || st.st_nlink == 0));
   uint32_t attrib = NOTE_ATTRIB | (w->isdir ? 0 : NOTE_LINK) | (gone ? 0 : NOTE_DELETE);
   if ((notes & attrib) && !emit(in, w, IN_ATTRIB | (w->isdir ? IN_ISDIR : 0), 0, NULL)) return;
   if ((notes & NOTE_RENAME) && !emit(in, w, IN_MOVE_SELF, 0, NULL)) return;
@@ -424,6 +434,8 @@ static int s_inotify_init1(int flags) {
   }
   fcntl(kq, F_SETFD, FD_CLOEXEC);
   fcntl(p[1], F_SETFD, FD_CLOEXEC);
+  fcntl(p[1], F_SETFL, fcntl(p[1], F_GETFL) | O_NONBLOCK);
+  setsockopt(p[1], SOL_SOCKET, SO_NOSIGPIPE, &(int){1}, sizeof(int));
   if (flags & A_IN_CLOEXEC) fcntl(p[0], F_SETFD, FD_CLOEXEC);
   if (flags & A_IN_NONBLOCK) fcntl(p[0], F_SETFL, fcntl(p[0], F_GETFL) | O_NONBLOCK);
   struct kevent wake;

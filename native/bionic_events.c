@@ -69,7 +69,10 @@ static int s_eventfd(unsigned initval, int flags) {
   if (flags & ~(A_EFD_SEMAPHORE | A_O_NONBLOCK | A_O_CLOEXEC)) { bionic_set_errno(EINVAL); return -1; }
   int p[2];
   if (socketpair(AF_UNIX, SOCK_STREAM, 0, p)) { bionic_set_errno(errno); return -1; }
-  if (p[0] >= EFD_FDS || fd_flags(p[0], flags) || fcntl(p[1], F_SETFD, FD_CLOEXEC) < 0) {
+  // The byte end never blocks: macOS's send ignores MSG_DONTWAIT on a full AF_UNIX stream (8 KB here) and waited,
+  // holding the eventfd's lock, after 8,192 writes nobody had read.
+  if (p[0] >= EFD_FDS || fd_flags(p[0], flags) || fcntl(p[1], F_SETFD, FD_CLOEXEC) < 0
+      || fcntl(p[1], F_SETFL, fcntl(p[1], F_GETFL) | O_NONBLOCK) < 0) {
     int e = p[0] >= EFD_FDS ? EMFILE : errno;
     close(p[0]);
     close(p[1]);

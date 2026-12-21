@@ -145,7 +145,8 @@ class NativeLoaderTest {
   @Test fun epollLevelEdgeAndOneShot() = assertEquals("ok", LoaderFixture.check("epoll"))
 
   // Read-write-execute memory, as Dart's JIT in a Flutter debug build maps its code (macOS refused it): written, run,
-  // rewritten on another thread, made read-execute and read-write-execute again.
+  // rewritten on another thread, made read-execute and read-write-execute again, also 20,000 times while another
+  // thread keeps running it.
   @Test fun readWriteExecuteMemoryRunsWhatIsWrittenThere() = assertEquals("ok", LoaderFixture.check("jitRwx"))
 
   @Test fun systemPropertiesFindAndReadBack() = assertEquals("ok", LoaderFixture.check("properties"))
@@ -197,7 +198,8 @@ class NativeLoaderTest {
   }
 
   // inotify, as Dart's FileSystemEntity.watch uses it (every Flutter engine imports it; macOS has none): a folder's
-  // created, written, renamed and deleted files by name, whole events per read, FIONREAD, epoll and IN_IGNORED.
+  // created, written, renamed and deleted files by name, a removed folder's IN_DELETE_SELF and IN_IGNORED, whole events
+  // per read, FIONREAD, epoll and IN_IGNORED.
   @Test fun inotifyReportsAFoldersChanges() = assertEquals("ok", libc("inotify"))
 
   // /system/etc/fonts.xml and the fonts it names, which Flutter's engine reads for its text (it has no other fonts).

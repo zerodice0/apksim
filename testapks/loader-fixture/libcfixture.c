@@ -507,6 +507,29 @@ static const char *check_inotify(const char *base) {
   if (inotify_rm_watch(fd, wd)) FAIL("inotify_rm_watch: errno %d", errno);
   EXPECT(fd, wd, IN_IGNORED, (const char *)NULL);
   if (inotify_rm_watch(fd, wd) != -1 || errno != EINVAL) FAIL("removing a removed watch was not EINVAL (errno %d)", errno);
+  // A watched folder that is removed with its file: the file's IN_DELETE, then IN_DELETE_SELF (Linux adds IN_ISDIR
+  // for a folder's own) and IN_IGNORED, whatever the files' link counts. Events of other watches are skipped.
+  char sub[600], subf[700];
+  snprintf(sub, sizeof sub, "%s/sub", dir);
+  snprintf(subf, sizeof subf, "%s/f", sub);
+  if (mkdir(sub, 0700)) FAIL("mkdir sub: errno %d", errno);
+  f = open(subf, O_CREAT | O_WRONLY | O_CLOEXEC, 0600);
+  if (f < 0) FAIL("open in sub: errno %d", errno);
+  close(f);
+  int wd3 = inotify_add_watch(fd, sub, IN_DELETE | IN_DELETE_SELF | IN_MODIFY);
+  int wd4 = inotify_add_watch(fd, dir, IN_CREATE | IN_DELETE | IN_DELETE_SELF);
+  if (wd3 < 0 || wd4 < 0) FAIL("inotify_add_watch of a folder in a folder: %d and %d, errno %d", wd3, wd4, errno);
+  if (unlink(subf) || rmdir(sub)) FAIL("unlink and rmdir in sub: errno %d", errno);
+  static const uint32_t order[3] = {IN_DELETE, IN_DELETE_SELF, IN_IGNORED};
+  for (int i = 0; i < 3;) {
+    const struct inotify_event *e = ino_next(fd);
+    if (!e) FAIL("no event where %#x of the removed folder was expected", order[i]);
+    if (e->wd == wd4) continue;
+    if (e->wd != wd3 || (e->mask & ~IN_ISDIR) != order[i] || (i == 0 && (!e->len || strcmp(e->name, "f"))))
+      FAIL("event wd %d mask %#x name \"%s\" where wd %d %#x was expected", e->wd, e->mask, e->len ? e->name : "", wd3, order[i]);
+    i++;
+  }
+  if (inotify_rm_watch(fd, wd4)) FAIL("inotify_rm_watch of the outer folder's second watch: errno %d", errno);
   rmdir(dir);
   close(ep);
   close(fd);
