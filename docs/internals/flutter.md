@@ -349,15 +349,18 @@ flowchart LR
   is written. With the local bypass and the profile build's two diagnostic manifest entries copied into a debug build
   (Impeller needs A's EGL first; the release and debug builds as committed still stop in EGL setup), the fixture's debug
   build logs `fixture: main() mode=debug`, its routes, and on `/animation` 480 frames in 4 s.
-- **Status, hot reload (2026-12-21): works with `--adb` and `--debug-url`.** `./apksim --adb PORT ...`, `adb connect
-  localhost:PORT`, then in `testapks/flutterapp`: `flutter attach -d localhost:PORT --debug-url URL` (the URL the
-  engine logs, `The Dart VM service is listening on ...`). It forwards a port through apksim's adb, makes its DevFS
-  in the app's code cache folder and syncs; `r` on its input reloads: `Reloaded 1 of 733 libraries in 503ms`, and a
-  string changed in `main.dart` (the `fixture: route` line) is the one the running instance logs for the next route.
-  With and without DDS. Not done: `flutter attach` without `--debug-url` waits forever, as it reads the URL from `adb
-  logcat -s flutter` and the engine's native log lines reach stderr only, not the ring `adb logcat` reads (`AdbLog`);
-  native log lines in `adb logcat` would change it for every app, so they are left for a decision. Seen once and not
-  apksim's: SIGUSR1 to the `flutter` tool (its documented hot reload signal) ended its frontend server here.
+- **Status, hot reload (2026-12-21): works with `--adb`, with or without `--debug-url`.** `./apksim --adb PORT ...`,
+  `adb connect localhost:PORT`, then in `testapks/flutterapp`: `flutter attach -d localhost:PORT`. The tool reads the VM
+  service address the engine logs (`The Dart VM service is listening on ...`) from `adb logcat -s flutter`: native log
+  lines reach the ring `adb logcat` reads (native.md `nativelog.c`), so no `--debug-url` is needed (it still works).
+  It forwards a port through apksim's adb, makes its DevFS in the app's code cache folder and syncs; `r` on its input
+  reloads: `Reloaded 1 of 733 libraries in 404ms`, and a string changed in `main.dart` (the `fixture: route` line) is
+  the one the running instance logs for the next route. With and without DDS. Checked: the debug-sw build with
+  `APKSIM_SPIKE_FLUTTER_EGL=1`, `flutter attach` without `--debug-url` connected, a changed string showed in `adb
+  logcat -s flutter` after `open flutterfixture://open/list`; `observer-gate.py` and `adb-check.py` pass. Not done: on
+  the Linux image (`bionic_linux.c` still logs to stderr only, track D), `flutter attach` without `--debug-url` still
+  waits. Seen once and not apksim's: SIGUSR1 to the `flutter` tool (its documented hot reload signal) ended its
+  frontend server here; feed `r` through its stdin instead (a fifo).
 
 ### D. The Linux image, headless (x86_64 and arm64)
 

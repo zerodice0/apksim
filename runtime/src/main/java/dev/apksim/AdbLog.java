@@ -50,6 +50,7 @@ final class AdbLog {
     }
     tee = new PrintStream(new TeeOut(), true, StandardCharsets.UTF_8);
     intercept();
+    NativeLog.adbLogKept();
     Thread t = new Thread(() -> {
       while (true) {
         intercept();
@@ -136,11 +137,29 @@ final class AdbLog {
     return new Batch(out, seq);
   }
 
+  private static final SimpleDateFormat TIME = new SimpleDateFormat("MM-dd HH:mm:ss.SSS", java.util.Locale.ROOT);
+
+  /** A line of the log as logcat's threadtime format shows it. */
+  private static Line make(char level, String tag, String msg, long tid, java.time.Instant at) {
+    String stamp;
+    long wall = at.toEpochMilli();
+    synchronized (TIME) {
+      TIME.setTimeZone(java.util.TimeZone.getDefault());  // the device's zone, as a device's logcat (--timezone)
+      stamp = TIME.format(new Date(wall));
+    }
+    return new Line(level, tag, String.format(java.util.Locale.ROOT, "%s %5d %5d %c %-8s: %s", stamp, PID, tid, level, tag, msg), wall, msg, tid,
+        at.getEpochSecond() * 1_000_000_000L + at.getNano());
+  }
+
+  /** Adds a line native code logged (NativeLog), as the entry the app's own Log call would have made. */
+  static void addNative(char level, String tag, String msg, long tid, long epochNanos) {
+    add(make(level, tag, msg, tid, java.time.Instant.ofEpochSecond(Math.floorDiv(epochNanos, 1_000_000_000L), Math.floorMod(epochNanos, 1_000_000_000L))));
+  }
+
   /** Splits what Robolectric writes ("D/Tag: message", then any stack trace) into lines, one buffer per thread. */
   private static final class TeeOut extends OutputStream {
     private final ThreadLocal<ByteArrayOutputStream> pending = ThreadLocal.withInitial(ByteArrayOutputStream::new);
     private final ThreadLocal<Line> last = new ThreadLocal<>();
-    private final SimpleDateFormat time = new SimpleDateFormat("MM-dd HH:mm:ss.SSS", java.util.Locale.ROOT);
 
     @Override
     public void write(int b) {
@@ -185,16 +204,7 @@ final class AdbLog {
         tag = prev == null ? "System.err" : prev.tag();
         msg = s;
       }
-      String stamp;
-      java.time.Instant now = java.time.Instant.now();
-      long wall = now.toEpochMilli();
-      synchronized (time) {
-        time.setTimeZone(java.util.TimeZone.getDefault());  // the device's zone, as a device's logcat (--timezone)
-        stamp = time.format(new Date(wall));
-      }
-      long tid = Thread.currentThread().getId();
-      Line l = new Line(level, tag, String.format(java.util.Locale.ROOT, "%s %5d %5d %c %-8s: %s", stamp, PID, tid, level, tag, msg), wall, msg, tid,
-          now.getEpochSecond() * 1_000_000_000L + now.getNano());
+      Line l = make(level, tag, msg, Thread.currentThread().getId(), java.time.Instant.now());
       last.set(l);
       add(l);
     }

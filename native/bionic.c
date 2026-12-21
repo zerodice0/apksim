@@ -326,17 +326,26 @@ static const char *log_level(int p) {
   s[0] = p >= 0 && p < 8 ? names[p] : '?';
   return s;
 }
+// A line of native code's log: to stderr, and to the ring `adb logcat` reads (nativelog.c), as a device's liblog sends
+// it to logd. The ring takes nothing until something reads the log.
+void native_log_emit(int prio, const char *tag, const char *msg);
+void native_log_flush(int ms);
+static void log_line(int prio, const char *tag, const char *msg) {
+  fprintf(stderr, "%s/%s: %s\n", log_level(prio), tag ? tag : "", msg);
+  native_log_emit(prio, tag, msg);
+}
 int impl_log_print(int prio, const char *tag, const char *f, AVaList *v) {
   char buf[4096];
   a_vsnprintf(buf, sizeof buf, f, v);
-  fprintf(stderr, "%s/%s: %s\n", log_level(prio), tag ? tag : "", buf);
+  log_line(prio, tag, buf);
   return 1;
 }
 void impl_log_assert(const char *cond, const char *tag, const char *f, AVaList *v) {
   char buf[4096];
   if (f) a_vsnprintf(buf, sizeof buf, f, v);
-  else strcpy(buf, "assertion failed");
-  fprintf(stderr, "F/%s: %s\n", tag ? tag : "", buf);
+  else snprintf(buf, sizeof buf, "Assertion failed: %s", cond ? cond : "");
+  log_line(7, tag, buf);
+  native_log_flush(100);  // the process ends here: let the line reach the log first
   abort();
 }
 int impl_snprintf_chk(char *b, size_t n, int flag, size_t dst, const char *f, AVaList *v) { return a_vsnprintf(b, n, f, v); }
@@ -367,7 +376,7 @@ static int s_log_vprint(int prio, const char *tag, const char *f, AVaList *v) {
   return impl_log_print(prio, tag, f, &c);
 }
 static int s_log_write(int prio, const char *tag, const char *msg) {
-  fprintf(stderr, "%s/%s: %s\n", log_level(prio), tag ? tag : "", msg ? msg : "");
+  log_line(prio, tag, msg ? msg : "");
   return 1;
 }
 #define MAX_SCAN 12
@@ -384,13 +393,13 @@ int impl_fscanf(FILE *in, const char *f, AVaList *v) {
   return fscanf(bionic_file(in), f, p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9], p[10], p[11]);
 }
 THUNK(fscanf_thunk, 2, impl_fscanf)
-// Android's syslog goes to the log; here to stderr, like __android_log_print. libSystem's would read the arguments
-// the Apple way and crash (libwebrtc logs through it).
+// Android's syslog goes to the log; here to stderr and the ring logcat reads, like __android_log_print. libSystem's
+// would read the arguments the Apple way and crash (libwebrtc logs through it).
 void impl_syslog(int prio, const char *f, AVaList *v) {
   char buf[4096];
   a_vsnprintf(buf, sizeof buf, f, v);
   static const char android_prio[8] = {7, 7, 7, 6, 5, 4, 4, 3};  // LOG_EMERG..LOG_DEBUG -> F F F E W I I D
-  fprintf(stderr, "%s/syslog: %s\n", log_level(android_prio[prio & 7]), buf);
+  log_line(android_prio[prio & 7], "syslog", buf);
 }
 THUNK(syslog_thunk, 2, impl_syslog)
 static void s_vsyslog(int prio, const char *f, AVaList *v) {
@@ -398,7 +407,7 @@ static void s_vsyslog(int prio, const char *f, AVaList *v) {
   impl_syslog(prio, f, &c);
 }
 
-// Android's log buffers (main, crash, ...) are all stderr here.
+// Android's log buffers (main, crash, ...) are all one here.
 int impl_log_buf_print(int buf, int prio, const char *tag, const char *f, AVaList *v) { return impl_log_print(prio, tag, f, v); }
 THUNK(log_buf_print_thunk, 4, impl_log_buf_print)
 static int s_log_buf_write(int buf, int prio, const char *tag, const char *msg) { return s_log_write(prio, tag, msg); }

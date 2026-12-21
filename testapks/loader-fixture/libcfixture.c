@@ -5,6 +5,7 @@
 // registers, macOS on the stack) and dlopen's failures. A device passes all of it. NativeLoaderTest runs it.
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <android/log.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <jni.h>
@@ -602,6 +603,31 @@ static const char *probe_unimplemented(void) {
   return "none";
 }
 
+// Native log lines reach `logcat` (what `flutter attach` reads the Dart VM service address from): every liblog entry
+// point, from this thread and from a thread of the library's own, a message of several lines as a line each. The
+// nonce (nativeLog's second argument, in place of a folder) keeps this run's lines apart from others in a device's log.
+static void log_vprint_helper(int prio, const char *tag, const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  __android_log_vprint(prio, tag, fmt, ap);
+  va_end(ap);
+}
+static void *log_thread(void *nonce) {
+  __android_log_buf_print(LOG_ID_MAIN, ANDROID_LOG_ERROR, "loaderfixture", "thread %s buf_print %d", (const char *)nonce, 3);
+  __android_log_buf_write(LOG_ID_MAIN, ANDROID_LOG_FATAL, "loaderfixture", "thread buf_write");
+  return NULL;
+}
+static const char *check_native_log(const char *nonce) {
+  __android_log_print(ANDROID_LOG_INFO, "loaderfixture", "marker %s print %d", nonce, 1);
+  __android_log_write(ANDROID_LOG_WARN, "loaderfixture", "marker write");
+  log_vprint_helper(ANDROID_LOG_VERBOSE, "loaderfixture", "marker %s vprint %.1f", nonce, 2.5);
+  __android_log_print(ANDROID_LOG_DEBUG, "loaderfixture", "multi %s first\nmulti second\n", nonce);
+  pthread_t t;
+  if (pthread_create(&t, NULL, log_thread, (void *)nonce)) FAIL("pthread_create: errno %d", errno);
+  pthread_join(t, NULL);
+  return "ok";
+}
+
 // hostfixture.c
 const char *check_numbers(void);
 const char *check_locale(void);
@@ -633,6 +659,7 @@ JNIEXPORT jstring JNICALL Java_dev_apksim_composeapp_LoaderFixture_checkLibc(JNI
                   : !strcmp(name, "dlopen")       ? check_dlopen(dir)
                   : !strcmp(name, "inotify")      ? check_inotify(dir)
                   : !strcmp(name, "systemFonts")  ? check_system_fonts()
+                  : !strcmp(name, "nativeLog")    ? check_native_log(dir)
                   : !strcmp(name, "unimplemented") ? probe_unimplemented()
                                                   : "no such check";
   (*env)->ReleaseStringUTFChars(env, jname, name);
