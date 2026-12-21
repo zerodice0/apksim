@@ -115,8 +115,12 @@ class NativeLoaderTest {
 
   // The library imports zlib from libz.so: on Linux the JVM keeps its zlib private, so the loader must find the host's (issue 148).
   // AHardwareBuffer_allocate, describe, lock, unlock and the rest, found by dlsym: a buffer's pixels written with the CPU
-  // read back, its stride at least its width, and the usage and lock rules of a device.
-  @Test fun hardwareBuffersAreAllocatedLockedAndDescribed() = assertEquals("ok", LoaderFixture.check("hardwareBuffer"))
+  // read back, its stride at least its width, and the usage and lock rules of a device. The Mac's loader only: the Linux
+  // image does not link the native windows these buffers belong to, so there they are missing, as libnativewindow is.
+  @Test fun hardwareBuffersAreAllocatedLockedAndDescribed() {
+    assumeTrue(mac)
+    assertEquals("ok", LoaderFixture.check("hardwareBuffer"))
+  }
 
   @Test fun zlibRoundTripsThroughTheHostsLibz() = assertEquals("ok", LoaderFixture.check("zlib"))
 
