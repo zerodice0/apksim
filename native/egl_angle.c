@@ -512,6 +512,11 @@ static const char *w_eglQueryString(EGLDisplay d, EGLint name) {
 // Mesa's surfaceless platform has no window configs, and a window here is a pbuffer anyway: where the app asks for windows,
 // or names no surface type (EGL's default is windows), ask for pbuffers, and without EGL_RECORDABLE_ANDROID, which ANGLE and
 // Mesa do not have (dev.apksim.gl.ShadowSimEGL14 does the same).
+// On Linux a config for windows is also asked for without multisampling (EGL_SAMPLES, EGL_SAMPLE_BUFFERS): the copy a window
+// swap makes in a context of its own read Mesa's 4-sample pbuffer as all zeros, resolved or not (Flutter's Impeller asks for
+// 4 samples, and every frame came out transparent black), and a single-sampled one as the app drew it. Mesa's
+// glDiscardFramebufferEXT on the 4-sample pbuffer also crashed (SIGSEGV at 0x46 in libgallium, after Impeller's third
+// frame); single-sampled, it does not. llvmpipe rasterizes on the CPU, where 4 samples cost besides.
 static EGLBoolean w_eglChooseConfig(EGLDisplay d, const EGLint *attribs, EGLConfig *configs, EGLint size, EGLint *num) {
   begin_call();
   EGLBoolean (*f)(EGLDisplay, const EGLint *, EGLConfig *, EGLint, EGLint *) = L.eglChooseConfig;
@@ -527,9 +532,15 @@ static EGLBoolean w_eglChooseConfig(EGLDisplay d, const EGLint *attribs, EGLConf
     return EGL_FALSE;
   }
   size_t out = 0;
-  int surface_type = 0;
+  int surface_type = 0, windows = 1;
+  for (size_t i = 0; i < n; i += 2) {
+    if (attribs[i] == EGL_SURFACE_TYPE) windows = attribs[i + 1] == -1 /* EGL_DONT_CARE */ || (attribs[i + 1] & EGL_WINDOW_BIT);
+  }
   for (size_t i = 0; i < n; i += 2) {
     if (attribs[i] == EGL_RECORDABLE_ANDROID) continue;
+#ifndef __APPLE__
+    if (windows && (attribs[i] == EGL_SAMPLES || attribs[i] == 0x3032 /* EGL_SAMPLE_BUFFERS */)) continue;
+#endif
     list[out++] = attribs[i];
     list[out++] = attribs[i + 1];
     if (attribs[i] == EGL_SURFACE_TYPE) {
