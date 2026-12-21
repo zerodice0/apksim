@@ -79,11 +79,18 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   (`work/runtime/fonts`, the fonts Robolectric's Typeface already draws with) and `/system/etc/fonts.xml` the `fonts.xml`
   in it, whose names are those files (47 of its 249 are not there; Skia's font manager skips a file it cannot open, as
   a device's would). An app's own text engine reads them: Flutter's, through Skia's Android font manager, found none and
-  had no fonts. Named once the native runtime loads (`FastNativeLoader` → `DevicePaths.systemFonts`), so in test runs
+  had no fonts. Skia builds the font folder as `$ANDROID_ROOT/fonts/`, and a Mac or Linux process has no `ANDROID_ROOT`
+  (a device's zygote sets it): the manager read `fonts.xml` (traced: opened, read to its end, closed) and then opened no
+  font, since its folder was `/fonts/`, so every `TextPainter` and `Paragraph` laid out to width 0 and nothing was
+  drawn, in the Impeller and the Skia software builds alike. `nativeSystemFonts` now sets `ANDROID_ROOT=/system` in the
+  process's environment together with the mapping (the fixture's profile build, 'Hello' at 20 px: width 0.0 and height
+  0.0 before, 46.0 and 23.0 after; `sans-serif`, `Roboto` and the default family alike). Named once the native
+  runtime loads (`FastNativeLoader` → `DevicePaths.systemFonts`), so in test runs
   and standbys too, and off with the rest (`-Dapksim.devicePaths=false`, `APKSIM_DEVICE_PATHS=0`). The paths are folded
   first, so `/system/fonts/..` is not the runtime's folder; a running instance's sandbox refuses a write there (a device's
   `/system` is read-only); `realpath` of a font answers its host path. `libcfixture.c` `systemFonts` /
-  `NativeLoaderTest.systemFontListAndFontsAreThere`.
+  `NativeLoaderTest.systemFontListAndFontsAreThere` open the first font from `$ANDROID_ROOT/fonts/` (which it requires
+  to be `/system`, as on a device), the way Skia does; it fails with `ANDROID_ROOT is unset` without the variable.
 - `MediaStoreProvider`: MediaStore, the content provider `media`, over the files of `/sdcard` (in a test run,
   Robolectric's temp folder for it). Robolectric puts its `FakeMediaProvider` there (`robolectric.installFakeMediaProvider`,
   which `SimRunner` now turns off): random file names, a video refused in Downloads, no IS_PENDING, sizes or owners, so

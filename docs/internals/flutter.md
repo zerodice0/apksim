@@ -142,8 +142,10 @@ extensions Impeller uses for `AHardwareBuffer` images. Other libraries: tu-expen
   `--adb` device has both (adb.md), and the service is on the Mac's loopback already. Untested: it needs a debug build
   that runs.
 - **The x86_64 builds on Linux x86_64.** The missing imports are the same; not run.
-- Text: the engine's font manager reads Android's font list; whether a missing list leaves text blank under Impeller
-  was not seen.
+- Text: with the font list mapped but no `ANDROID_ROOT` in the environment, Skia's font manager (Impeller and the
+  software build alike) opened `fonts.xml` and no font, and all text laid out to width 0 (storage-and-device.md,
+  `DevicePaths`). `nativeSystemFonts` now sets `ANDROID_ROOT=/system`: the profile fixture's `TextPainter` 'Hello' at
+  20 px is 46.0 wide and 23.0 high, and `Paragraph` has glyph boxes. Not seen: the glyphs on screen (they need B).
 - `--gles on` and the Java EGL (`ShadowSimEGL14`) were not tried as a backing for native EGL: they are a different
   binding of the same ANGLE, and track A decides whether to share it.
 
