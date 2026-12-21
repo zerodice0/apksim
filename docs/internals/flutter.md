@@ -736,10 +736,8 @@ the Presentation's window at the top of the screen, over the app bar, and it too
   wall=5001 ms`): Dart's clock and the wall's agree. *Test run:* the same route launched by `ActivityScenario` in a throwaway androidTest
   (`--instrument`, the profile build): the animation ended at Dart time 5.0 s with the wall clock at 39-44 ms (105 frames), where the
   delay of the first revision (the old behaviour, tried again) had Dart's time follow the wall: 22,000 frames in 100 s, each 0.2 ms of
-  Dart time, and 4.5 s of Dart time after them. No passing test is committed: after the animation ends `ActivityScenario.launch` does not
-  return in either revision (the main thread's idle never ends, the Choreographer keeps running frames though Dart makes none after
-  the animation; and once the JVM died in the collector's weak-reference pass, 0.9 s after the animation ended; both are not looked
-  into, the engine's test-run support is not done on this branch), so a test of it waits on that.
+  Dart time, and 4.5 s of Dart time after them. No passing test is committed: `ActivityScenario.launch` did not return then (the next
+  section says why and what changed), and the animation does not end in a test run once it does.
 - **`unlockCanvasAndPost` runs Robolectric's filter again.** `ShadowSimSurface.unlockCanvasAndPost` replaced Robolectric's (a filter that
   tells an ImageReader's listener a frame came) like `release` did, so a hardware canvas into an ImageReader's Surface called no
   `onImageAvailable` in a test run or on Linux. Where `CanvasFrames` does not take the frame it calls `super.unlockCanvasAndPost` now. Of the shadows
@@ -758,6 +756,41 @@ the Presentation's window at the top of the screen, over the app bar, and it too
   again, and the two were put together afterwards in favour of the platform views' path): the frame is the reader's next `Image` and its
   listener is called (`?draw=hardware`: `listener=1`), as Flutter's `PlatformViewWrapper` needs, in every run. What Robolectric's HWUI
   would draw there that a software Canvas does not (render nodes, HARDWARE bitmaps) is rendering.md's "Not done".
+
+## Surfaces: a Flutter activity in a test run (2026-12-21)
+
+`ActivityScenario.launch` of the fixture's `MainActivity` (a throwaway androidTest, `--instrument`, the profile build) never returned:
+the main thread ran at 100% CPU (16.7 s of CPU in 17 s) in `ActivityController.visible` -> `ShadowPausedLooper.idle`, and every
+`Choreographer.doFrame` ended in `ViewRootImpl.performTraversals` -> `scheduleTraversals` -> `nativeScheduleVsync`.
+
+- **Mechanism.** The traversal cancelled its draw each time: `ViewRootImpl.mLastPerformTraversalsSkipDrawReason` read
+  `predraw_io.flutter.embedding.android.FlutterActivityAndFragmentDelegate$2`, the pre-draw listener `FlutterActivity` registers to hold
+  every draw of the window until the engine has shown its first frame. A cancelled draw schedules the next traversal at once, which on a
+  device waits for the next vsync and here (a test run's Choreographer is not paused: a frame asked for runs at once and moves the
+  clock 15 ms) never lets `idle()` return. The engine never showed a frame because it never got a surface: `FlutterRenderer.surface` was
+  null and `FlutterSurfaceView.mSurfaceCreated` false. A test run kept Robolectric's `SurfaceView` holder (a fake one that never calls
+  `surfaceCreated`), and apksim's own holder makes its surface in `draw`, which a cancelled draw never reaches.
+- **Fix.** `ShadowSimSurfaceView` has its holder in test runs as well, and in a test run makes the surface from a pre-draw listener (the
+  device's `SurfaceView` updates its surface there too, and every pre-draw listener runs even when one of them cancels the draw), so a
+  layout with a size is enough. Running instances are unchanged (`draw` still does it). `surfaceCreated`, `surfaceChanged` and
+  `surfaceDestroyed` now come in a test run as on a device, for every app with a SurfaceView, GLSurfaceView or VideoView; an app's
+  device test never reached Robolectric's `getFakeSurfaceHolder`, which only a Robolectric-style test could use.
+  *Measured:* the fixture's `/timed` launch returns after 190-245 ms (it did not return in 100 s); `FlutterRenderer.isDisplayingFlutterUi`
+  is true afterwards; `scripts/nativewindow-check.py` and `MainActivityTest`, `ComposeClockStepTest`, `ImageReaderCanvasTest`,
+  `RealTimeClockTest` (with `--realtime-clock`) pass.
+- **Still open: the animation does not advance after the launch.** With the launch returned, a test that sleeps 40 s (the test thread
+  is the main thread, `TestActivities.pumpFor` runs its queue) sees no `fixture: timed done` and no `fixture: frame 120` (the fixture
+  logs frames 1-3 and every 120th); a self-posting `Choreographer.FrameCallback` in the same test ran 150,000 frames a second (15 ms of
+  simulated clock each, 4.4 million ms in 2 s) without a Flutter frame among them being counted, and with `--realtime-clock` (simulated
+  clock at real pace, Choreographer paused) no animation end in 8 s either. A `sample` of the JVM at that time: the engine's raster
+  and IO threads idle in their message loops (`a_poll_once`), no thread in Java but the main one; so the engine is waiting for a vsync it
+  asked for or did not ask for, in both clock modes, and not for a surface or a raster. Not found whether the request or its delivery
+  is missing: the `VsyncWaiter` path from the engine's platform task (`apksim-alooper` posting to the main looper) to
+  `Choreographer.postFrameCallback` is the place to look next. A test that waits for an animation to end waits on that.
+- **The collector crash is not reproduced.** No run without a debugger agent crashed (about ten). Two runs with `--jvm -agentlib:jdwp` died at
+  0.6 s with SIGSEGV in `JvmtiTagMapTable::add` called from `libjdwp`'s `addPreparedClass` (a class being prepared in
+  `FlutterView.attachToFlutterEngine`): a JDWP agent artifact, not the app's or apksim's; attach the debugger after start-up (or use
+  `jstack`, `sample` and the JDI scripts' `suspend=n` with a delay) for a Flutter activity.
 
 ## Surfaces: the two canvas paths made one (2026-12-21)
 

@@ -24,7 +24,9 @@ import org.robolectric.shadows.ShadowSurfaceView;
  * SurfaceTexture registered with {@link VideoSurfaces}, as {@link ShadowSimTextureView}'s is, its callbacks hear
  * surfaceCreated/surfaceChanged once the view has a size and surfaceDestroyed when it leaves the window, and the view
  * draws the latest picture published under that name in its bounds (in the window, where the hole would be).
- * Running instances only: test runs keep Robolectric's holder, which their tests drive (getFakeSurfaceHolder).
+ * A test run has the same holder, as a device test has: the surface comes up after the first layout, from a pre-draw
+ * listener, because a view tree whose draw something cancels (Flutter's FlutterActivity holds every draw until the
+ * engine's first frame, which needs this surface) never reaches {@link #draw}.
  */
 @Implements(SurfaceView.class)
 public class ShadowSimSurfaceView extends ShadowSurfaceView {
@@ -47,23 +49,36 @@ public class ShadowSimSurfaceView extends ShadowSurfaceView {
   // The pixel format the app asked for (SurfaceHolder.setFormat), as native code sees it (WINDOW_FORMAT_*), else 0.
   private int windowFormat;
 
-  /** Test runs keep Robolectric's SurfaceView: an app's tests may drive its fake holder. Read each time: a standby
-   * JVM loads this class before it knows whether its launch is a test run. */
+  /** In a test run the window is not drawn by Host. Read each time: a standby JVM loads this class before it knows
+   * whether its launch is a test run. */
   private static boolean testRun() {
     return System.getProperty("apksim.instrument") != null;
   }
 
+  // Test runs only: before each draw of the window, where the device's SurfaceView updates its surface too, whether or
+  // not another pre-draw listener cancels the draw.
+  private final android.view.ViewTreeObserver.OnPreDrawListener preDraw = () -> {
+    update();
+    return true;
+  };
+  private android.view.ViewTreeObserver preDrawObserver;
+
   @Implementation
   @Override
   protected SurfaceHolder getHolder() {
-    return testRun() ? super.getHolder() : holder;
+    return holder;
   }
 
   @Implementation
   @Override
   protected void onAttachedToWindow() {
     super.onAttachedToWindow();
-    if (!testRun()) real.setWillNotDraw(false);  // SurfaceView skips draw(): the window has a hole there on a device
+    if (testRun()) {
+      preDrawObserver = real.getViewTreeObserver();
+      preDrawObserver.addOnPreDrawListener(preDraw);
+    } else {
+      real.setWillNotDraw(false);  // SurfaceView skips draw(): the window has a hole there on a device
+    }
   }
 
   /** Creates the surface once the view has a size, and reports size changes, as the system does after layout. */
@@ -91,6 +106,10 @@ public class ShadowSimSurfaceView extends ShadowSurfaceView {
 
   @Implementation
   protected void onDetachedFromWindow() {
+    if (preDrawObserver != null) {
+      if (preDrawObserver.isAlive()) preDrawObserver.removeOnPreDrawListener(preDraw);
+      preDrawObserver = null;
+    }
     if (surface != null) {
       for (SurfaceHolder.Callback c : holder.callbacks) c.surfaceDestroyed(holder);
       VideoSurfaces.detach(texture);
@@ -126,8 +145,7 @@ public class ShadowSimSurfaceView extends ShadowSurfaceView {
    * calls the renderer, at the display's rate (ShadowSimEGL14.eglSwapBuffers). What it draws is not shown: a window
    * surface is a pbuffer (docs/internals/rendering.md "GLES"). An object has one shadow, so Robolectric's
    * ShadowGLSurfaceView, which extends its own ShadowSurfaceView, threw ClassCastException from the constructor (issue
-   * 898); it makes onPause and onResume do nothing, which the GL thread here must hear. In a test run no surface comes up
-   * (Robolectric's holder), and the thread waits until the view leaves its window.
+   * 898); it makes onPause and onResume do nothing, which the GL thread here must hear.
    */
   @Implements(android.opengl.GLSurfaceView.class)
   public static class ShadowSimGLSurfaceView extends ShadowSimSurfaceView {}
