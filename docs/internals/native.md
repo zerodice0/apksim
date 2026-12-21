@@ -207,7 +207,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   rescans it and compares names and inodes: IN_CREATE, IN_DELETE (IN_ISDIR for folders), and a rename inside it as
   IN_MOVED_FROM and IN_MOVED_TO with one cookie (a name renamed over is not also deleted). Deletions go out first,
   then renames, then what is new, so a log rotated between two rescans (`app.log` renamed to `app.log.1` and made
-  again) reads as Linux's order; a new file the rescan finds already written is IN_CREATE then IN_MODIFY (its own note
+  again) reads as Linux's order; a new file the rescan finds already written since the folder's last read is IN_CREATE then IN_MODIFY (not a
+  second name linked to a file the folder had; its own note
   is set only then; the note is set before the file's size is read, so a write in between is not missed). A file's
   own writes are IN_MODIFY and its attributes IN_ATTRIB (a file in a watched folder has no link-count note, so its
   removal is IN_DELETE alone, as on Linux); the watched path itself reports IN_ATTRIB for a link count, IN_MOVE_SELF,
@@ -219,7 +220,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   IN_ONLYDIR, IN_DONT_FOLLOW, IN_MASK_ADD and IN_MASK_CREATE as Linux; the same path watched twice is one wd; an event
   identical to the last unread one is dropped, and past 16,384 queued events one IN_Q_OVERFLOW stands for the rest.
   Not done: IN_ACCESS, IN_OPEN and IN_CLOSE_* (kqueue has no such notes), a rename between two folders (IN_DELETE in
-  one, IN_CREATE in the other; a file moved in from another folder with content reads IN_CREATE then IN_MODIFY),
+  one, IN_CREATE in the other; a file moved in from another folder that was written since the folder's last read reads IN_CREATE then IN_MODIFY),
   IN_MODIFY of files past the descriptors' share, `recv`, `readv` and `pread` of an
   instance (they read the socket's bytes), an instance `dup`ed, and the queue after IN_Q_OVERFLOW (events are dropped
   until it is empty; Linux takes them again as soon as there is room). The raw system calls 26 to 28 (Go's
@@ -230,7 +231,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   the engine does not let an app ask for its write-protecting path). macOS never makes a page writable and executable
   at once, so such a page takes turns for the whole process: `mmap` or `mprotect` with both maps it read-write, an
   instruction fetch from it makes it read-execute, a write to it while read-execute makes it read-write again. Each
-  turn is one fault taken by a SIGSEGV/SIGBUS handler in front of HotSpot's (the exception syndrome register tells a
+  turn is one fault taken by a SIGSEGV/SIGBUS handler in front of HotSpot's (only a translation or permission fault, as macOS reports these; the exception syndrome register tells a
   fetch from a write; any other fault goes on to HotSpot's); the pages are the host's 16 KB ones, in a table of 2 GB
   at most. `mprotect` without both, `munmap` and a `MAP_FIXED` mapping take pages out (once the host call has
   succeeded: a failing call leaves the table as it was), so a write to a page the app made read-execute still faults as

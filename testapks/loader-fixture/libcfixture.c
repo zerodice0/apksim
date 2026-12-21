@@ -530,6 +530,36 @@ static const char *check_inotify(const char *base) {
     i++;
   }
   if (inotify_rm_watch(fd, wd4)) FAIL("inotify_rm_watch of the outer folder's second watch: errno %d", errno);
+  // A folder watched for IN_ATTRIB too: a file made and written at once is IN_CREATE then IN_MODIFY; a second name
+  // linked to it is IN_CREATE alone (its link count is the file's own attribute, not the folder's); removing names is
+  // IN_DELETE alone. Events of other watches are skipped.
+  char at[600], atx[700], aty[700];
+  snprintf(at, sizeof at, "%s/attr", dir);
+  snprintf(atx, sizeof atx, "%s/x", at);
+  snprintf(aty, sizeof aty, "%s/y", at);
+  if (mkdir(at, 0700)) FAIL("mkdir attr: errno %d", errno);
+  int wd5 = inotify_add_watch(fd, at, IN_CREATE | IN_DELETE | IN_ATTRIB | IN_MODIFY);
+  if (wd5 < 0) FAIL("inotify_add_watch of attr: errno %d", errno);
+  f = open(atx, O_CREAT | O_WRONLY | O_CLOEXEC, 0600);
+  if (f < 0 || write(f, "z", 1) != 1) FAIL("open and write in attr: errno %d", errno);
+  close(f);
+  static const struct { uint32_t mask; const char *name; } attr_order[] = {
+      {IN_CREATE, "x"}, {IN_MODIFY, "x"}, {IN_CREATE, "y"}, {IN_DELETE, "y"}, {IN_DELETE, "x"}, {IN_IGNORED, NULL}};
+  for (int i = 0; i < 6;) {
+    if (i == 2 && link(atx, aty)) FAIL("link in attr: errno %d", errno);
+    if (i == 3 && unlink(aty)) FAIL("unlink y: errno %d", errno);
+    if (i == 4 && unlink(atx)) FAIL("unlink x: errno %d", errno);
+    if (i == 5 && inotify_rm_watch(fd, wd5)) FAIL("inotify_rm_watch of attr: errno %d", errno);
+    const struct inotify_event *e;
+    do e = ino_next(fd);
+    while (e && e->wd != wd5);
+    if (!e) FAIL("no event where %#x %s in attr was expected", attr_order[i].mask, attr_order[i].name ? attr_order[i].name : "");
+    if (e->mask != attr_order[i].mask || (attr_order[i].name ? !e->len || strcmp(e->name, attr_order[i].name) : e->len != 0))
+      FAIL("event mask %#x name \"%s\" in attr where %#x %s was expected", e->mask, e->len ? e->name : "", attr_order[i].mask,
+           attr_order[i].name ? attr_order[i].name : "");
+    i++;
+  }
+  rmdir(at);
   rmdir(dir);
   close(ep);
   close(fd);
