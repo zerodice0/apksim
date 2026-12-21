@@ -2219,7 +2219,7 @@ modf	m	host-same	host-same
 modff	m	host-same	host-same
 modfl	m	host-differs	host-same/host-differs	mac: long double is 16 bytes, IEEE quad, against 8; x86_64: __float128 (__float128, __float128*) against long double (long double, long double*) noexcept	Mac: Android's long double is IEEE quad; macOS's is a double; x86_64 Linux: Android's long double is IEEE quad; glibc's is the x87's
 mount	c	host-differs	host-same	mac: int (char const*, char const*, char const*, unsigned long, void const*) against int (char const*, char const*, int, void*), MNT_FORCE 1/524288, MS_SYNC 4/16	Mac: another call under the same name
-mprotect	c	host-same	host-same
+mprotect	c	shim	host-same
 mrand48	c	host-same	host-same
 mremap	c	shim	host-same
 msgctl	c	host-differs	host-same	mac: msqid64_ds is 120 bytes against 116, GETALL 13/6, GETNCNT 14/3, GETPID 11/4, GETVAL 12/5 and 3 more; arm64: ipc64_perm.__pad1 (0 bytes at 24 against __seq, 2 at 24); x86_64: ipc64_perm.__pad1 (0 bytes at 24 against __seq, 2 at 24)	Mac: System V IPC: structs and numbers differ, and Android refuses it to apps; Linux: the kernel's struct (statvfs: the fields both have); only reserved fields differ
@@ -2235,7 +2235,7 @@ mtx_trylock	c	missing	host-differs	arm64: declared nowhere; x86_64: declared now
 mtx_unlock	c	missing	host-differs	arm64: declared nowhere; x86_64: declared nowhere	bionic's is its pthread_mutex_t or pthread_cond_t, of another size or alignment than glibc's (as the pthread shims say), and mtx_* are other numbers
 munlock	c	host-same	host-same
 munlockall	c	host-same	host-same
-munmap	c	host-same	host-same
+munmap	c	shim	host-same
 nan	m	host-same	host-same
 nanf	m	host-same	host-same
 nanl	m	host-differs	host-same/host-differs	mac: long double is 16 bytes, IEEE quad, against 8; x86_64: __float128 (char const*) against long double (char const*) noexcept	Mac: Android's long double is IEEE quad; macOS's is a double; x86_64 Linux: Android's long double is IEEE quad; glibc's is the x87's
