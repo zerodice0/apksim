@@ -56,6 +56,9 @@ static int tombs;  // TOMB keys in the table (under `lock`)
 // Set in `want` of a page entered by a call that has not finished (it may still have to take its pages back).
 #define PENDING 0x80u
 static struct sigaction prev[3];  // SIGSEGV, SIGBUS, SIGILL: HotSpot's (or whoever was in front of it)
+// Per thread: the page and table generation of the last fault let go again because the page's protection allowed the
+// access (0: none). Darwin's pthread_getspecific and pthread_setspecific only read and write the thread's own slots.
+static pthread_key_t retried;
 
 static uint64_t slot_of(uint64_t key) { return (key * 0x9E3779B97F4A7C15ull) >> (64 - 17); }
 
@@ -135,13 +138,6 @@ static void settle_locked(uintptr_t lo, uintptr_t hi, int keep) {
   }
 }
 
-static void forget(uintptr_t lo, uintptr_t hi) {
-  if (!atomic_load(&marked)) return;
-  spin();
-  forget_locked(lo, hi);
-  unspin();
-}
-
 // Whether the page holding `addr` allows the access that faulted (fetch or write) by now.
 static int allowed_now(uintptr_t addr, int fetch) {
   mach_vm_address_t start = addr & ~(uintptr_t)(PAGE - 1);
@@ -219,12 +215,26 @@ static void on_fault(int sig, siginfo_t *info, void *context) {
         return;
       }
     }
-    // Not in the table. Another thread may have changed the page between the fault and now (it turned the page,
-    // or the app made it accessible with mprotect): then the access goes again. When nothing allows it and the
-    // table is the same as when this handler started, it is a fault of the app's or HotSpot's own.
-    if (allowed_now(far, fetch) || atomic_load(&gen) != seen) {
+    // Not in the table. Another thread may have changed the page between the fault and now: when the table changed
+    // (it turned the page), the access goes again. When the page's protection allows the access (the app's mprotect
+    // made it accessible), it goes again once: a fault the protection does not explain (a write past the end of a
+    // file cut shorter, SIGBUS) comes back at the same page with the table unchanged, and is the app's or HotSpot's,
+    // as is any fault nothing allows. The protection is read before the counter: a change made in between (the page
+    // turned back and the table changed) then shows in the counter.
+    int allowed = allowed_now(far, fetch);
+    if (atomic_load(&gen) != seen) {
+      pthread_setspecific(retried, NULL);
       errno = saved;
       return;
+    }
+    if (allowed) {
+      uintptr_t mine = (uintptr_t)(far / PAGE) << 28 | (seen & 0xfffffffu);
+      if ((uintptr_t)pthread_getspecific(retried) != mine) {
+        pthread_setspecific(retried, (void *)mine);
+        errno = saved;
+        return;
+      }
+      pthread_setspecific(retried, NULL);
     }
   }
   chain(sig == SIGBUS, sig, info, context);
@@ -234,7 +244,7 @@ static void on_fault(int sig, siginfo_t *info, void *context) {
 static void install(void) {
   keys = mmap(NULL, CAP * sizeof *keys, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
   want = mmap(NULL, CAP * sizeof *want, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-  if (keys == MAP_FAILED || want == MAP_FAILED) {
+  if (keys == MAP_FAILED || want == MAP_FAILED || pthread_key_create(&retried, NULL)) {
     keys = NULL;
     return;
   }
@@ -265,7 +275,18 @@ int jit_mapped(void *p, size_t len, int prot) {
 }
 
 // A mapping with MAP_FIXED has replaced [p, p + len): whatever of it was under this is not any more.
-void jit_unmapped(void *p, size_t len) { forget((uintptr_t)p, (uintptr_t)p + len); }
+// mmap's with MAP_FIXED (and without PROT_WRITE | PROT_EXEC): whatever of [addr, addr + len) was in the table is not
+// any more, in one step with the host call for the handler, as for munmap.
+void *jit_map_fixed(void *addr, size_t len, int prot, int flags, int fd, off_t off) {
+  if (!atomic_load(&marked)) return mmap(addr, len, prot, flags, fd, off);
+  spin();
+  void *p = mmap(addr, len, prot, flags, fd, off);
+  int e = errno;
+  if (p != MAP_FAILED) forget_locked((uintptr_t)p, (uintptr_t)p + len);
+  unspin();
+  errno = e;
+  return p;
+}
 
 // mprotect of ELF code (Linux's PROT_* are the host's). When it fails, the table is as it was.
 int jit_mprotect(void *p, size_t len, int prot) {

@@ -149,6 +149,31 @@ class NativeLoaderTest {
   // thread keeps running it.
   @Test fun readWriteExecuteMemoryRunsWhatIsWrittenThere() = assertEquals("ok", LoaderFixture.check("jitRwx"))
 
+  // A fault the handler for those pages (in front of the JVM's once such memory is mapped) has no part in stays the
+  // JVM's, also where the page's protection allows the access: a write to a mapped file cut shorter is SIGBUS, which
+  // HotSpot turns into an InternalError. The handler once let such a write go again forever. A device's ART ends the
+  // process instead, so the Mac only.
+  @Test fun aFaultThePagesProtectionAllowsStillReachesTheJvm() {
+    assumeTrue(mac)
+    assertEquals("ok", LoaderFixture.check("jitRwx"))
+    val file = java.io.File.createTempFile("cut", null, InstrumentationRegistry.getInstrumentation().targetContext.cacheDir)
+    var thrown: Throwable? = null
+    val writer = Thread {
+      java.io.RandomAccessFile(file, "rw").use { raf ->
+        raf.setLength(32768)
+        val buffer = raf.channel.map(java.nio.channels.FileChannel.MapMode.READ_WRITE, 0, 32768)
+        raf.setLength(0)
+        thrown = runCatching { buffer.put(0, 1) }.exceptionOrNull()
+      }
+    }
+    writer.isDaemon = true
+    writer.start()
+    writer.join(10_000)
+    file.delete()
+    assertTrue("the write still faulting after 10 s", !writer.isAlive)
+    assertTrue("$thrown", thrown is InternalError)
+  }
+
   @Test fun systemPropertiesFindAndReadBack() = assertEquals("ok", LoaderFixture.check("properties"))
 
   // __openat_2, lseek64, malloc_usable_size: bionic names macOS lacks, which Dart's file code calls next.

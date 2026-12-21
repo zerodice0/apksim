@@ -175,7 +175,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `eventhandler_linux.cc: Pipe creation failed`) and Rust's mio need: `pipe2` (O_CLOEXEC, O_NONBLOCK; other flags
   EINVAL); `eventfd` (EFD_SEMAPHORE, EFD_NONBLOCK, EFD_CLOEXEC), a counter kept here behind one end of a socket pair
   that is sent a byte at every write adding to it (an edge for edge-triggered epoll each time, as on Linux: mio's
-  waker writes without reading) and drained when it goes back to zero, so poll, epoll and ALooper see it readable
+  waker writes without reading; past 8,192 writes nobody read, the socket is full, the byte is dropped and such a
+  write makes no new edge) and drained when it goes back to zero, so poll, epoll and ALooper see it readable
   exactly while it is not, and always writable (a pipe's read end never polls writable); the byte end is non-blocking
   (macOS's `send` ignores MSG_DONTWAIT on a full AF_UNIX stream, 8 KB here: 8,192 writes nobody read left the writer
   waiting with the eventfd's lock held); ELF code's `read`, `write`, `__read_chk` and `__write_chk` check
@@ -240,8 +241,11 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   and its host `mprotect`/`munmap` are one step under a spinlock, a page enters the table before it is made read-write,
   the handler takes the same lock to re-read the table and turn the page (so a turn that began before an app
   `mprotect` cannot undo it), and a fault on a page that is not in the table goes again, without reaching HotSpot's
-  handler, when `mach_vm_region` says the page allows the access by now or a counter of table changes moved since the
-  handler started; otherwise (and when the host refuses the turn) it is HotSpot's. A call that needs more table
+  handler, when a counter of table changes moved since the handler started, or once when `mach_vm_region` says the
+  page allows the access by now (a per-thread key remembers the page and counter: a fault the protection does not
+  explain, such as a write past the end of a file cut shorter, SIGBUS, comes back the same and then goes on, where it
+  once went again forever at 100% CPU); otherwise (and when the host refuses the turn) it is HotSpot's. A `MAP_FIXED`
+  mapping takes its pages out of the table under the same lock as its host call. A call that needs more table
   entries than are free fails (`ENOMEM`, or `EACCES` for an anonymous `mmap`, which makes libffi fall back; a
   `MAP_FIXED` one that already replaced a mapping is unmapped and fails with `ENOMEM`) before it changes anything.
   The table is only looked at while its page count is above 0, and when it drops to 0 every key is cleared (removed
