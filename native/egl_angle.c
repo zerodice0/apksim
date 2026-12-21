@@ -9,7 +9,8 @@
 //   own handle is the EGLSurface, so eglMakeCurrent and the queries are the library's. eglSwapBuffers copies what the
 //   pbuffer holds into the window's next buffer (the window contract below) and queues it: on the Mac a flipped blit into
 //   an IOSurface that ANGLE renders to (a render straight into it would be upside down: GL row 0 is the IOSurface's
-//   row 0, and a window buffer's row 0 is the top), on Linux a read-back into the buffer's memory.
+//   row 0, and a window buffer's row 0 is the top), on Linux a read-back into the buffer's memory. A multisampled config's
+//   pbuffer is resolved into a single-sampled texture first (a blit cannot flip or scale a multisampled source).
 // - ANGLE's Metal display is not thread safe (its sampler state cache is an unlocked map): on the Mac every call into the
 //   library takes one lock. Calls that wait for the GPU (glFinish, glClientWaitSync, eglClientWaitSync) flush under it and
 //   wait without it. Code in this file calls the library directly: the lock is not recursive.
@@ -30,13 +31,12 @@
 #include "egl_angle.h"
 #include "nativewindow.h"
 
-// Until nativewindow.c (the window contract's side of the surfaces) is linked in, these stand in: no pointer is a window.
+// Until the surfaces' implementation (nativewindow.h's functions) is linked in, these stand in: no pointer is a window.
 __attribute__((weak)) int apksim_window_is(const void *p) { return 0; }
 __attribute__((weak)) void apksim_window_acquire(ANativeWindow *win) {}
 __attribute__((weak)) void apksim_window_release(ANativeWindow *win) {}
 __attribute__((weak)) int32_t apksim_window_width(ANativeWindow *win) { return 0; }
 __attribute__((weak)) int32_t apksim_window_height(ANativeWindow *win) { return 0; }
-__attribute__((weak)) int apksim_window_set_geometry(ANativeWindow *win, int32_t width, int32_t height, int32_t format) { return -ENODEV; }
 __attribute__((weak)) int apksim_window_dequeue(ANativeWindow *win, apksim_buffer **out) { return -ENODEV; }
 __attribute__((weak)) int apksim_window_queue(ANativeWindow *win, apksim_buffer *buf, int64_t timestamp_ns) { return -ENODEV; }
 __attribute__((weak)) int apksim_window_cancel(ANativeWindow *win, apksim_buffer *buf) { return -ENODEV; }
@@ -63,7 +63,7 @@ enum {
   EGL_PLATFORM_ANGLE_ANGLE = 0x3202, EGL_PLATFORM_ANGLE_TYPE_ANGLE = 0x3203, EGL_PLATFORM_ANGLE_TYPE_METAL_ANGLE = 0x3489,
   EGL_IOSURFACE_ANGLE = 0x3454, EGL_IOSURFACE_PLANE_ANGLE = 0x345A, EGL_TEXTURE_RECTANGLE_ANGLE = 0x345B,
   EGL_TEXTURE_TYPE_ANGLE = 0x345C, EGL_TEXTURE_INTERNAL_FORMAT_ANGLE = 0x345D, EGL_BIND_TO_TEXTURE_TARGET_ANGLE = 0x348D,
-  EGL_TEXTURE_FORMAT = 0x3080, EGL_TEXTURE_TARGET = 0x3081, EGL_TEXTURE_RGBA = 0x305E, EGL_TEXTURE_2D = 0x305F,
+  EGL_TEXTURE_FORMAT = 0x3080, EGL_TEXTURE_TARGET = 0x3081, EGL_TEXTURE_RGBA = 0x305E, EGL_TEXTURE_2D = 0x305F, EGL_SAMPLES = 0x3031,
   EGL_SYNC_FLUSH_COMMANDS_BIT = 1,
 };
 #define EGL_NO_SURFACE ((EGLSurface)0)
@@ -94,30 +94,8 @@ static struct {
   void (*glGetIntegerv)(unsigned, int *);
   void (*glViewport)(int, int, int, int);
   void (*glScissor)(int, int, int, int);
-  unsigned (*glCreateShader)(unsigned);
-  void (*glShaderSource)(unsigned, int, const char *const *, const int *);
-  void (*glCompileShader)(unsigned);
-  void (*glGetShaderiv)(unsigned, unsigned, int *);
-  void (*glDeleteShader)(unsigned);
-  unsigned (*glCreateProgram)(void);
-  void (*glAttachShader)(unsigned, unsigned);
-  void (*glBindAttribLocation)(unsigned, unsigned, const char *);
-  void (*glLinkProgram)(unsigned);
-  void (*glGetProgramiv)(unsigned, unsigned, int *);
-  void (*glUseProgram)(unsigned);
-  int (*glGetUniformLocation)(unsigned, const char *);
-  void (*glUniform1i)(int, int);
-  void (*glDeleteProgram)(unsigned);
-  void (*glGenBuffers)(int, unsigned *);
-  void (*glDeleteBuffers)(int, const unsigned *);
-  void (*glBindBuffer)(unsigned, unsigned);
-  void (*glBufferData)(unsigned, long, const void *, unsigned);
-  void (*glEnableVertexAttribArray)(unsigned);
-  void (*glVertexAttribPointer)(unsigned, int, unsigned, unsigned char, int, const void *);
-  void (*glDrawArrays)(unsigned, int, int);
-  void (*glActiveTexture)(unsigned);
   void (*glTexImage2D)(unsigned, int, int, int, int, int, unsigned, unsigned, const void *);
-  void (*glTexParameteri)(unsigned, unsigned, int);
+  unsigned (*glGetError)(void);
   EGLint (*eglGetError)(void);
   void (*glFlush)(void);
   void (*glFinish)(void);
@@ -182,10 +160,7 @@ static void resolve(void) {
   R(eglGetPlatformDisplayEXT); R(eglGetDisplay); R(eglQueryString); R(eglChooseConfig); R(eglGetConfigAttrib); R(eglCreatePbufferSurface);
   R(eglCreatePbufferFromClientBuffer); R(eglDestroySurface); R(eglCreateContext); R(eglDestroyContext); R(eglMakeCurrent);
   R(eglGetCurrentContext); R(eglGetCurrentDisplay); R(eglGetCurrentSurface); R(eglSwapBuffers); R(eglBindTexImage); R(eglQuerySurface); R(glGetIntegerv); R(glViewport); R(glScissor);
-  R(glCreateShader); R(glShaderSource); R(glCompileShader); R(glGetShaderiv); R(glDeleteShader); R(glCreateProgram);
-  R(glAttachShader); R(glBindAttribLocation); R(glLinkProgram); R(glGetProgramiv); R(glUseProgram); R(glGetUniformLocation);
-  R(glUniform1i); R(glDeleteProgram); R(glGenBuffers); R(glDeleteBuffers); R(glBindBuffer); R(glBufferData);
-  R(glEnableVertexAttribArray); R(glVertexAttribPointer); R(glDrawArrays); R(glActiveTexture); R(glTexImage2D); R(glTexParameteri);
+  R(glTexImage2D); R(glGetError);
   R(eglGetError); R(glFlush); R(glFinish); R(glPixelStorei); R(glReadPixels); R(glGenTextures); R(glDeleteTextures);
   R(glBindTexture); R(glGenFramebuffers); R(glDeleteFramebuffers); R(glBindFramebuffer); R(glFramebufferTexture2D);
   R(glCheckFramebufferStatus); R(glBlitFramebuffer); R(glFenceSync); R(glClientWaitSync); R(glDeleteSync);
@@ -282,6 +257,8 @@ static void *cached_real(void *volatile *slot, const char *name) {
 }
 
 // ---------------------------------------------------------------- the lock
+// GL and EGL callbacks that the library calls synchronously (glDebugMessageCallback's, the blob cache's) run with the lock
+// held, so a callback that calls GL or EGL deadlocks: an app's (Impeller's) only log.
 #ifdef __APPLE__
 static pthread_mutex_t call_mutex = PTHREAD_MUTEX_INITIALIZER;
 void egl_angle_lock(void) { pthread_mutex_lock(&call_mutex); }
@@ -302,6 +279,9 @@ void gles_flush_locked(void) {
 // What eglGetError answers ahead of the library's: failures that never reached it (a window it knows nothing of).
 static __thread EGLint our_error;
 
+// Every EGL call starts here: EGL's error is the last call's, so ours must not outlive it.
+static void begin_call(void) { our_error = 0; }
+
 static void no_library(void) { our_error = atomic_load(&state) == LOADED ? EGL_BAD_ACCESS : EGL_NOT_INITIALIZED; }
 
 static EGLint w_eglGetError(void) {
@@ -321,6 +301,7 @@ static EGLint w_eglGetError(void) {
 // A name the library lacks fails like one that cannot work here: 0 and an error. QUIET ones set none.
 #define EGL_PASS_(RET, NAME, PARAMS, ARGS, QUIET) \
   static RET w_##NAME PARAMS { \
+    our_error = 0; \
     static void *volatile fn_; \
     RET (*f_) PARAMS = (RET (*) PARAMS)fn_; \
     if (!f_) fn_ = (void *)(f_ = (RET (*) PARAMS)egl_angle_real(#NAME)); \
@@ -374,6 +355,7 @@ EGL_PASS(EGLClientBuffer, eglGetNativeClientBufferANDROID, (const void *b), (b))
 
 // ---------------------------------------------------------------- waits: the flush under the lock, the wait without it
 static EGLint client_wait_sync(void *volatile *slot, const char *name, EGLDisplay d, EGLSync s, EGLint flags, EGLTime timeout) {
+  begin_call();
   EGLint (*f)(EGLDisplay, EGLSync, EGLint, EGLTime) = (EGLint (*)(EGLDisplay, EGLSync, EGLint, EGLTime))cached_real(slot, name);
   if (!f) {
     no_library();
@@ -413,6 +395,7 @@ static EGLDisplay default_display(void) {
 }
 
 static EGLDisplay w_eglGetDisplay(void *native) {
+  begin_call();
   if (!egl_angle_open(NULL) || !(L.eglGetDisplay || L.eglGetPlatformDisplayEXT)) {
     no_library();
     return EGL_NO_DISPLAY;
@@ -421,6 +404,7 @@ static EGLDisplay w_eglGetDisplay(void *native) {
 }
 
 static EGLDisplay platform_display(EGLenum platform, void *native, const void *attribs, int wide) {
+  begin_call();
   if (!egl_angle_open(NULL)) {
     no_library();
     return EGL_NO_DISPLAY;
@@ -439,9 +423,13 @@ static EGLDisplay platform_display(EGLenum platform, void *native, const void *a
 static EGLDisplay w_eglGetPlatformDisplay(EGLenum p, void *n, const EGLAttrib *a) { return platform_display(p, n, a, 1); }
 static EGLDisplay w_eglGetPlatformDisplayEXT(EGLenum p, void *n, const EGLint *a) { return platform_display(p, n, a, 0); }
 
-static EGLBoolean w_eglTerminate(EGLDisplay d) { return EGL_TRUE; }
+static EGLBoolean w_eglTerminate(EGLDisplay d) {
+  begin_call();
+  return EGL_TRUE;
+}
 
 static const char *w_eglQueryString(EGLDisplay d, EGLint name) {
+  begin_call();
   if (!d) egl_angle_open(NULL);  // the client extensions need no display
   const char *(*f)(EGLDisplay, EGLint) = L.eglQueryString;
   if (!f || atomic_load(&state) != LOADED) {
@@ -459,6 +447,7 @@ static const char *w_eglQueryString(EGLDisplay d, EGLint name) {
 // or names no surface type (EGL's default is windows), ask for pbuffers, and without EGL_RECORDABLE_ANDROID, which ANGLE and
 // Mesa do not have (dev.apksim.gl.ShadowSimEGL14 does the same).
 static EGLBoolean w_eglChooseConfig(EGLDisplay d, const EGLint *attribs, EGLConfig *configs, EGLint size, EGLint *num) {
+  begin_call();
   EGLBoolean (*f)(EGLDisplay, const EGLint *, EGLConfig *, EGLint, EGLint *) = L.eglChooseConfig;
   if (!f || atomic_load(&state) != LOADED) {
     no_library();
@@ -496,6 +485,7 @@ static EGLBoolean w_eglChooseConfig(EGLDisplay d, const EGLint *attribs, EGLConf
 
 // Every pbuffer config can be the one of a window surface.
 static EGLBoolean w_eglGetConfigAttrib(EGLDisplay d, EGLConfig c, EGLint attr, EGLint *value) {
+  begin_call();
   EGLBoolean (*f)(EGLDisplay, EGLConfig, EGLint, EGLint *) = L.eglGetConfigAttrib;
   if (!f || atomic_load(&state) != LOADED) {
     no_library();
@@ -518,15 +508,15 @@ typedef struct {
 } Cached;
 enum { CACHE = 8 };
 
-// An IOSurface that holds RGBA bytes is drawn into with a program that swaps red and blue (see swap_window): the program, its
-// two triangles, and a texture of the window's size that the app's pbuffer is copied to first.
+// A multisampled pbuffer cannot be the source of a blit that flips or scales: it is resolved into a texture of its size first.
 typedef struct {
-  unsigned program, buffer, texture, framebuffer;
-  int location, width, height;
-} Swizzle;
+  unsigned texture, framebuffer;
+  int width, height;
+} Resolve;
 
 typedef struct Window {
   struct Window *next;
+  int refs;  // under registry_mutex: the registry's, and one for every thread using the window (find_window)
   EGLSurface pbuffer;  // the app's surface: the pbuffer itself
   EGLDisplay display;
   EGLConfig config;
@@ -537,16 +527,19 @@ typedef struct Window {
   Cached cache[CACHE];
   int cache_width, cache_height, cache_format;  // what the cached buffers are: a window that is resized or reformatted gets new ones
   int evict;
-  Swizzle swizzle;
+  int samples;  // the config's EGL_SAMPLES: above 0, the copy resolves the pbuffer first
+  Resolve resolve;
 } Window;
 
 static pthread_mutex_t registry_mutex = PTHREAD_MUTEX_INITIALIZER;
 static Window *windows;
 
+// The window of a surface with a reference for the caller, who gives it back with window_unref; NULL for any other surface.
 static Window *find_window(EGLSurface s) {
   pthread_mutex_lock(&registry_mutex);
   Window *w = windows;
   while (w && w->pbuffer != s) w = w->next;
+  if (w) w->refs++;
   pthread_mutex_unlock(&registry_mutex);
   return w;
 }
@@ -613,6 +606,7 @@ static void size_from_attribs(EGLSurface s, const EGLint *attribs) {
 }
 
 static EGLSurface w_eglCreatePbufferSurface(EGLDisplay d, EGLConfig c, const EGLint *attribs) {
+  begin_call();
   if (!L.eglCreatePbufferSurface || atomic_load(&state) != LOADED) {
     no_library();
     return EGL_NO_SURFACE;
@@ -625,6 +619,7 @@ static EGLSurface w_eglCreatePbufferSurface(EGLDisplay d, EGLConfig c, const EGL
 }
 
 static EGLSurface w_eglCreatePbufferFromClientBuffer(EGLDisplay d, EGLenum type, EGLClientBuffer buffer, EGLConfig c, const EGLint *attribs) {
+  begin_call();
   if (!L.eglCreatePbufferFromClientBuffer || atomic_load(&state) != LOADED) {
     no_library();
     return EGL_NO_SURFACE;
@@ -637,6 +632,7 @@ static EGLSurface w_eglCreatePbufferFromClientBuffer(EGLDisplay d, EGLenum type,
 }
 
 static EGLBoolean w_eglQuerySurface(EGLDisplay d, EGLSurface s, EGLint attr, EGLint *value) {
+  begin_call();
   if (!L.eglQuerySurface || atomic_load(&state) != LOADED) {
     no_library();
     return EGL_FALSE;
@@ -686,6 +682,7 @@ static void started_forget(EGLContext c) {
 }
 
 static EGLBoolean w_eglMakeCurrent(EGLDisplay d, EGLSurface draw, EGLSurface read, EGLContext c) {
+  begin_call();
   if (!L.eglMakeCurrent || atomic_load(&state) != LOADED) {
     no_library();
     return EGL_FALSE;
@@ -706,27 +703,49 @@ static EGLBoolean w_eglMakeCurrent(EGLDisplay d, EGLSurface draw, EGLSurface rea
   return r;
 }
 
+static void drop_copy(Window *w);
+static void restore_state(EGLDisplay display, EGLContext context, EGLSurface draw, EGLSurface read);
+static EGLContext current_context(EGLDisplay *display, EGLSurface *draw, EGLSurface *read);
+
 static EGLBoolean w_eglDestroyContext(EGLDisplay d, EGLContext c) {
+  begin_call();
   if (!L.eglDestroyContext || atomic_load(&state) != LOADED) {
     no_library();
     return EGL_FALSE;
   }
   started_forget(c);
   egl_angle_lock();
+  // A window's copy context shares with the app's context that last swapped it: with that one gone, a context made later
+  // under the same handle value must not find the copy in the old share group.
+  EGLDisplay now_display = EGL_NO_DISPLAY;
+  EGLSurface now_draw = EGL_NO_SURFACE, now_read = EGL_NO_SURFACE;
+  EGLContext now_context = EGL_NO_CONTEXT;
+  int saved = 0;
+  pthread_mutex_lock(&registry_mutex);
+  for (Window *w = windows; w; w = w->next) {
+    if (!w->copy_context || w->copy_share != c) continue;
+    if (!saved) {
+      now_context = current_context(&now_display, &now_draw, &now_read);
+      saved = 1;
+    }
+    drop_copy(w);
+  }
+  pthread_mutex_unlock(&registry_mutex);
+  if (saved) restore_state(d, now_context, now_draw, now_read);
   EGLBoolean r = L.eglDestroyContext(d, c);
   egl_angle_unlock();
   return r;
 }
 
 static EGLSurface create_window_surface(EGLDisplay d, EGLConfig c, void *native, const EGLAttrib *attribs, const EGLint *attribs32) {
+  begin_call();
   ANativeWindow *win = native;
   if (!native || !apksim_window_is(native)) {
     our_error = EGL_BAD_NATIVE_WINDOW;
     return EGL_NO_SURFACE;
   }
-  // A device's EGL gives the window its config's format (EGL_NATIVE_VISUAL_ID): every config here is RGBA 8888. A
-  // SurfaceView's starts as RGB_565. (On the Mac a buffer's memory is BGRA whatever the window's format.)
-  apksim_window_set_geometry(win, 0, 0, APKSIM_FORMAT_RGBA_8888);
+  // The window's format follows its consumer; a device's EGL sets the config's format (RGBA_8888 for alpha > 0, RGBX_8888
+  // for alpha 0, RGB_565), which needs a format-only setter in the window contract.
   int width = apksim_window_width(win), height = apksim_window_height(win);
   if (width <= 0 || height <= 0) {
     our_error = EGL_BAD_NATIVE_WINDOW;
@@ -749,7 +768,10 @@ static EGLSurface create_window_surface(EGLDisplay d, EGLConfig c, void *native,
     }
   }
   list[n] = EGL_NONE;
+  EGLint samples = 0;
   egl_angle_lock();
+  // Asked before the pbuffer is made: a call that succeeds would clear the library's error for a failed creation.
+  L.eglGetConfigAttrib(d, c, EGL_SAMPLES, &samples);
   EGLSurface pb = L.eglCreatePbufferSurface(d, c, list);
   egl_angle_unlock();
   if (!pb) return EGL_NO_SURFACE;
@@ -765,6 +787,8 @@ static EGLSurface create_window_surface(EGLDisplay d, EGLConfig c, void *native,
   w->display = d;
   w->config = c;
   w->native = win;
+  w->refs = 1;
+  w->samples = samples;
   apksim_window_acquire(win);  // as a device's EGL holds the window while the surface lives
   w->width = width;
   w->height = height;
@@ -795,13 +819,10 @@ static void cache_free(Window *w, Cached *c) {
 }
 
 // Under the lock, with the copy context current.
-static void swizzle_free(Window *w) {
-  Swizzle *z = &w->swizzle;
-  if (z->framebuffer) L.glDeleteFramebuffers(1, &z->framebuffer);
-  if (z->texture) L.glDeleteTextures(1, &z->texture);
-  if (z->buffer) L.glDeleteBuffers(1, &z->buffer);
-  if (z->program) L.glDeleteProgram(z->program);
-  memset(z, 0, sizeof *z);
+static void resolve_free(Resolve *r) {
+  if (r->framebuffer) L.glDeleteFramebuffers(1, &r->framebuffer);
+  if (r->texture) L.glDeleteTextures(1, &r->texture);
+  memset(r, 0, sizeof *r);
 }
 
 // Under the lock. The app's current context and surfaces, to give back.
@@ -813,16 +834,21 @@ typedef struct {
 
 static Current current_state(void) {
   Current c;
-  c.display = L.eglGetCurrentDisplay();
-  c.context = L.eglGetCurrentContext();
-  c.draw = L.eglGetCurrentSurface(EGL_DRAW);
-  c.read = L.eglGetCurrentSurface(EGL_READ);
+  c.context = current_context(&c.display, &c.draw, &c.read);
   return c;
 }
 
-static void restore_state(Window *w, Current c) {
-  if (c.context) L.eglMakeCurrent(c.display, c.draw, c.read, c.context);
-  else L.eglMakeCurrent(w->display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+static EGLContext current_context(EGLDisplay *display, EGLSurface *draw, EGLSurface *read) {
+  *display = L.eglGetCurrentDisplay();
+  *draw = L.eglGetCurrentSurface(EGL_DRAW);
+  *read = L.eglGetCurrentSurface(EGL_READ);
+  return L.eglGetCurrentContext();
+}
+
+// `display` is the one to leave current-less when there was no context.
+static void restore_state(EGLDisplay display, EGLContext context, EGLSurface draw, EGLSurface read) {
+  if (context) L.eglMakeCurrent(display, draw, read, context);
+  else L.eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
 }
 
 // Under the lock. Frees what the cache made, with the copy context current to delete it (a context made with the app's own
@@ -830,11 +856,11 @@ static void restore_state(Window *w, Current c) {
 // goes), then the copy context. Leaves nothing current.
 static void drop_copy(Window *w) {
   if (!w->copy_context) return;
-  int any = w->swizzle.program != 0;
+  int any = w->resolve.texture != 0;
   for (int i = 0; i < CACHE; i++) any |= w->cache[i].surface != NULL;
   int current = any && L.eglMakeCurrent(w->display, w->pbuffer, w->pbuffer, w->copy_context);
-  if (current) swizzle_free(w);
-  else memset(&w->swizzle, 0, sizeof w->swizzle);
+  if (current) resolve_free(&w->resolve);
+  else memset(&w->resolve, 0, sizeof w->resolve);
   for (int i = 0; i < CACHE; i++) {
     if (!w->cache[i].surface) continue;
     if (current) cache_free(w, &w->cache[i]);
@@ -849,7 +875,30 @@ static void drop_copy(Window *w) {
   w->copy_share = NULL;
 }
 
+// Gives back a reference to the window. The last one frees it: the copy context, the pbuffer and the hold on the native
+// window go with it, so a thread that is still swapping never meets a window that is gone.
+static void window_unref(Window *w) {
+  pthread_mutex_lock(&registry_mutex);
+  int last = --w->refs == 0;
+  pthread_mutex_unlock(&registry_mutex);
+  if (!last) return;
+  egl_angle_lock();
+  Current now = current_state();
+  drop_copy(w);
+  restore_state(w->display, now.context, now.draw, now.read);
+  L.eglDestroySurface(w->display, w->pbuffer);
+  egl_angle_unlock();
+  apksim_window_release(w->native);
+  free(w);
+}
+
 static EGLBoolean w_eglDestroySurface(EGLDisplay d, EGLSurface s) {
+  begin_call();
+  EGLBoolean (*f)(EGLDisplay, EGLSurface) = L.eglDestroySurface;
+  if (!f) {
+    no_library();
+    return EGL_FALSE;
+  }
   Window *w = NULL;
   pthread_mutex_lock(&registry_mutex);
   for (Window **p = &windows; *p; p = &(*p)->next) {
@@ -861,28 +910,23 @@ static EGLBoolean w_eglDestroySurface(EGLDisplay d, EGLSurface s) {
   }
   pthread_mutex_unlock(&registry_mutex);
   size_forget(s);
-  EGLBoolean (*f)(EGLDisplay, EGLSurface) = L.eglDestroySurface;
-  if (!f) {
-    no_library();
-    return EGL_FALSE;
+  if (w) {
+    // The registry's reference: the pbuffer goes with the last one, after a swap in another thread is done with it.
+    window_unref(w);
+    return EGL_TRUE;
   }
   egl_angle_lock();
-  if (w) {
-    Current now = current_state();
-    drop_copy(w);
-    restore_state(w, now);
-  }
   EGLBoolean r = f(d, s);
   egl_angle_unlock();
-  if (w) apksim_window_release(w->native);
-  free(w);
   return r;
 }
 
 static EGLBoolean w_eglPresentationTimeANDROID(EGLDisplay d, EGLSurface s, EGLnsecsANDROID ns) {
+  begin_call();
   Window *w = find_window(s);
   if (w) {
     w->presentation_ns = ns;
+    window_unref(w);
     return EGL_TRUE;
   }
   static void *volatile fn;
@@ -892,6 +936,38 @@ static EGLBoolean w_eglPresentationTimeANDROID(EGLDisplay d, EGLSurface s, EGLns
   EGLBoolean r = f(d, s, ns);
   egl_angle_unlock();
   return r;
+}
+
+// Under the lock, with the copy context current. Leaves as the read framebuffer what the copy reads: the pbuffer, or, for a
+// multisampled config, its resolve (a blit that flips or scales cannot read a multisampled framebuffer; one that only
+// resolves has to keep the rectangle and the size).
+static void bind_source(Window *w) {
+  L.glBindFramebuffer(0x8CA8 /* GL_READ_FRAMEBUFFER */, 0);
+  if (w->samples <= 0) return;
+  Resolve *r = &w->resolve;
+  if (!r->texture || r->width != w->width || r->height != w->height) {
+    resolve_free(r);
+    L.glGenTextures(1, &r->texture);
+    L.glBindTexture(0x0DE1 /* GL_TEXTURE_2D */, r->texture);
+    L.glTexImage2D(0x0DE1, 0, 0x8058 /* GL_RGBA8 */, w->width, w->height, 0, 0x1908 /* GL_RGBA */, 0x1401 /* GL_UNSIGNED_BYTE */, NULL);
+    L.glBindTexture(0x0DE1, 0);
+    L.glGenFramebuffers(1, &r->framebuffer);
+    L.glBindFramebuffer(0x8CA9 /* GL_DRAW_FRAMEBUFFER */, r->framebuffer);
+    L.glFramebufferTexture2D(0x8CA9, 0x8CE0 /* GL_COLOR_ATTACHMENT0 */, 0x0DE1, r->texture, 0);
+    r->width = w->width;
+    r->height = w->height;
+  }
+  L.glBindFramebuffer(0x8CA9, r->framebuffer);
+  L.glBlitFramebuffer(0, 0, w->width, w->height, 0, 0, w->width, w->height, 0x4000 /* GL_COLOR_BUFFER_BIT */, 0x2600 /* GL_NEAREST */);
+  L.glBindFramebuffer(0x8CA8, r->framebuffer);
+}
+
+// Under the lock, with the copy context current: whether the library's GL has an error pending (and clears them).
+static int gl_errors(void) {
+  int any = 0;
+  // A lost context answers its error until it is reported once: a few rounds are enough to clear what a copy left.
+  for (int i = 0; i < 8 && L.glGetError() != 0; i++) any = 1;
+  return any;
 }
 
 #ifdef IOSURFACE_BUFFERS
@@ -908,7 +984,8 @@ static Cached *cache_entry(Window *w, const apksim_buffer *b) {
   for (int i = 0; i < CACHE; i++) {
     if (w->cache[i].surface && w->cache[i].id == b->id) return &w->cache[i];
   }
-  if (b->format != APKSIM_FORMAT_BGRA_8888 && b->format != APKSIM_FORMAT_RGBA_8888 && b->format != APKSIM_FORMAT_RGBX_8888) return NULL;
+  // A window's buffer on the Mac holds BGRA whatever the window's format (nativewindow.h): another one cannot be copied into.
+  if (b->format != APKSIM_FORMAT_BGRA_8888) return NULL;
   Cached *c = NULL;
   for (int i = 0; i < CACHE && !c; i++) {
     if (!w->cache[i].surface) c = &w->cache[i];
@@ -921,8 +998,8 @@ static Cached *cache_entry(Window *w, const apksim_buffer *b) {
   EGLint target = 0;
   L.eglGetConfigAttrib(w->display, w->config, EGL_BIND_TO_TEXTURE_TARGET_ANGLE, &target);
   unsigned gl_target = target == EGL_TEXTURE_RECTANGLE_ANGLE ? 0x84F5 /* GL_TEXTURE_RECTANGLE_ANGLE */ : 0x0DE1 /* GL_TEXTURE_2D */;
-  // GL_BGRA_EXT is the only internal format ANGLE takes for an 8-bit IOSurface (GL_RGBA is refused), whatever bytes the surface
-  // holds: it writes B, G, R, A. An RGBA buffer is written with red and blue swapped to come out right (swizzle_prepare).
+  // GL_BGRA_EXT is the only internal format ANGLE takes for an 8-bit IOSurface (GL_RGBA is refused): it writes B, G, R, A,
+  // which is what a window's buffer holds.
   const EGLint attribs[] = {EGL_WIDTH, b->width, EGL_HEIGHT, b->height, EGL_IOSURFACE_PLANE_ANGLE, 0, EGL_TEXTURE_TARGET,
                             target ? target : EGL_TEXTURE_2D, EGL_TEXTURE_INTERNAL_FORMAT_ANGLE, 0x80E1 /* GL_BGRA_EXT */,
                             EGL_TEXTURE_FORMAT, EGL_TEXTURE_RGBA, EGL_TEXTURE_TYPE_ANGLE, 0x1401 /* GL_UNSIGNED_BYTE */, EGL_NONE};
@@ -947,97 +1024,14 @@ static Cached *cache_entry(Window *w, const apksim_buffer *b) {
   return c;
 }
 
-static unsigned compile_shader(unsigned type, const char *source) {
-  unsigned shader = L.glCreateShader(type);
-  int ok = 0;
-  L.glShaderSource(shader, 1, &source, NULL);
-  L.glCompileShader(shader);
-  L.glGetShaderiv(shader, 0x8B81 /* GL_COMPILE_STATUS */, &ok);
-  if (!ok) {
-    L.glDeleteShader(shader);
-    return 0;
-  }
-  return shader;
-}
-
-// Under the lock, with the window's copy context current: what drawing an RGBA copy needs, made once (the program and its
-// triangles) or again when the window's size changed (the texture the app's pbuffer is copied into first).
-static int swizzle_prepare(Window *w) {
-  Swizzle *z = &w->swizzle;
-  if (!z->program) {
-    // The quad's texture coordinates run from the top, since row 0 of the IOSurface is the top of the window and GL's first
-    // row is its bottom; the fragment's blue and red are swapped because ANGLE stores a color as B, G, R, A.
-    static const char vertex[] = "attribute vec2 p; varying vec2 uv; void main() { gl_Position = vec4(p, 0.0, 1.0); uv = vec2(p.x, -p.y) * 0.5 + 0.5; }";
-    static const char fragment[] = "precision mediump float; varying vec2 uv; uniform sampler2D t; void main() { gl_FragColor = texture2D(t, uv).bgra; }";
-    static const float quad[] = {-1, -1, 1, -1, -1, 1, 1, 1};
-    unsigned vs = compile_shader(0x8B31 /* GL_VERTEX_SHADER */, vertex), fs = compile_shader(0x8B30 /* GL_FRAGMENT_SHADER */, fragment);
-    int linked = 0;
-    z->program = L.glCreateProgram();
-    if (vs && fs) {
-      L.glAttachShader(z->program, vs);
-      L.glAttachShader(z->program, fs);
-      L.glBindAttribLocation(z->program, 0, "p");
-      L.glLinkProgram(z->program);
-      L.glGetProgramiv(z->program, 0x8B82 /* GL_LINK_STATUS */, &linked);
-    }
-    if (vs) L.glDeleteShader(vs);
-    if (fs) L.glDeleteShader(fs);
-    if (!linked) {
-      L.glDeleteProgram(z->program);
-      z->program = 0;
-      return 0;
-    }
-    z->location = L.glGetUniformLocation(z->program, "t");
-    L.glGenBuffers(1, &z->buffer);
-    L.glBindBuffer(0x8892 /* GL_ARRAY_BUFFER */, z->buffer);
-    L.glBufferData(0x8892, sizeof quad, quad, 0x88E4 /* GL_STATIC_DRAW */);
-  }
-  if (!z->texture || z->width != w->width || z->height != w->height) {
-    if (z->framebuffer) L.glDeleteFramebuffers(1, &z->framebuffer);
-    if (z->texture) L.glDeleteTextures(1, &z->texture);
-    L.glGenTextures(1, &z->texture);
-    L.glBindTexture(0x0DE1, z->texture);
-    L.glTexImage2D(0x0DE1, 0, 0x8058 /* GL_RGBA8 */, w->width, w->height, 0, 0x1908 /* GL_RGBA */, 0x1401 /* GL_UNSIGNED_BYTE */, NULL);
-    L.glTexParameteri(0x0DE1, 0x2802 /* GL_TEXTURE_WRAP_S */, 0x812F /* GL_CLAMP_TO_EDGE */);
-    L.glTexParameteri(0x0DE1, 0x2803 /* GL_TEXTURE_WRAP_T */, 0x812F);
-    L.glGenFramebuffers(1, &z->framebuffer);
-    L.glBindFramebuffer(0x8CA9 /* GL_DRAW_FRAMEBUFFER */, z->framebuffer);
-    L.glFramebufferTexture2D(0x8CA9, 0x8CE0 /* GL_COLOR_ATTACHMENT0 */, 0x0DE1, z->texture, 0);
-    z->width = w->width;
-    z->height = w->height;
-    if (L.glCheckFramebufferStatus(0x8CA9) != 0x8CD5 /* GL_FRAMEBUFFER_COMPLETE */) return 0;
-  }
-  return 1;
-}
-
 // Under the lock, with the copy context current. The buffer is the window's pbuffer, copied in: flipped (the top of the window is
 // row 0), and scaled with GL_LINEAR when the buffer is of another size than the pbuffer (a window that was resized: its
 // producer, Flutter's engine, makes a new surface for it, so this only has to be something sensible meanwhile).
-static int copy_to_iosurface(Window *w, const apksim_buffer *b, Cached *c) {
+static void copy_to_iosurface(Window *w, const apksim_buffer *b, Cached *c) {
   int scaled = b->width != w->width || b->height != w->height;
-  L.glBindFramebuffer(0x8CA8 /* GL_READ_FRAMEBUFFER */, 0);
-  if (b->format == APKSIM_FORMAT_BGRA_8888) {
-    L.glBindFramebuffer(0x8CA9 /* GL_DRAW_FRAMEBUFFER */, c->framebuffer);
-    L.glBlitFramebuffer(0, 0, w->width, w->height, 0, b->height, b->width, 0, 0x4000 /* GL_COLOR_BUFFER_BIT */, scaled ? 0x2601 /* GL_LINEAR */ : 0x2600 /* GL_NEAREST */);
-    return 1;
-  }
-  if (!swizzle_prepare(w)) return 0;
-  Swizzle *z = &w->swizzle;
-  L.glBindFramebuffer(0x8CA9, z->framebuffer);
-  L.glBlitFramebuffer(0, 0, w->width, w->height, 0, 0, w->width, w->height, 0x4000, 0x2600);
-  L.glBindFramebuffer(0x8CA9, c->framebuffer);
-  L.glViewport(0, 0, b->width, b->height);
-  L.glUseProgram(z->program);
-  L.glActiveTexture(0x84C0 /* GL_TEXTURE0 */);
-  L.glBindTexture(0x0DE1, z->texture);
-  L.glTexParameteri(0x0DE1, 0x2801 /* GL_TEXTURE_MIN_FILTER */, scaled ? 0x2601 : 0x2600);
-  L.glTexParameteri(0x0DE1, 0x2800 /* GL_TEXTURE_MAG_FILTER */, scaled ? 0x2601 : 0x2600);
-  L.glUniform1i(z->location, 0);
-  L.glBindBuffer(0x8892 /* GL_ARRAY_BUFFER */, z->buffer);
-  L.glEnableVertexAttribArray(0);
-  L.glVertexAttribPointer(0, 2, 0x1406 /* GL_FLOAT */, 0, 0, NULL);
-  L.glDrawArrays(0x0005 /* GL_TRIANGLE_STRIP */, 0, 4);
-  return 1;
+  bind_source(w);
+  L.glBindFramebuffer(0x8CA9 /* GL_DRAW_FRAMEBUFFER */, c->framebuffer);
+  L.glBlitFramebuffer(0, 0, w->width, w->height, 0, b->height, b->width, 0, 0x4000 /* GL_COLOR_BUFFER_BIT */, scaled ? 0x2601 /* GL_LINEAR */ : 0x2600 /* GL_NEAREST */);
 }
 #endif
 
@@ -1059,6 +1053,7 @@ static EGLBoolean swap_window(Window *w) {
   if (now.context) L.glFlush();
 #else
   if (now.context) {
+    L.glFlush();
     egl_angle_unlock();
     L.glFinish();
     egl_angle_lock();
@@ -1074,10 +1069,15 @@ static EGLBoolean swap_window(Window *w) {
   if (w->copy_context && L.eglMakeCurrent(w->display, w->pbuffer, w->pbuffer, w->copy_context)) {
 #ifdef IOSURFACE_BUFFERS
     Cached *c = cache_entry(w, buf);
-    if (c && copy_to_iosurface(w, buf, c)) {
-      if (now.context) fence = L.glFenceSync(0x9117 /* GL_SYNC_GPU_COMMANDS_COMPLETE */, 0);
-      L.glFlush();
-      ok = 1;
+    if (c) {
+      gl_errors();  // what making the entry left is not the copy's
+      copy_to_iosurface(w, buf, c);
+      // An error means the copy is not what the app drew: the buffer is not shown.
+      if (!gl_errors()) {
+        if (now.context) fence = L.glFenceSync(0x9117 /* GL_SYNC_GPU_COMMANDS_COMPLETE */, 0);
+        L.glFlush();
+        ok = 1;
+      }
     }
 #else
     // The buffer is memory: read the rows (the bottom one first) into it, then turn them over. A buffer of another size than the
@@ -1087,7 +1087,9 @@ static EGLBoolean swap_window(Window *w) {
     int width = buf->width, height = buf->height;
     size_t row = (size_t)buf->stride * 4;
     unsigned texture = 0, framebuffer = 0;
+    gl_errors();
     if (buf->bits && (buf->format == APKSIM_FORMAT_RGBA_8888 || buf->format == APKSIM_FORMAT_RGBX_8888 || buf->format == APKSIM_FORMAT_BGRA_8888)) {
+      bind_source(w);
       if (scaled) {
         L.glGenTextures(1, &texture);
         L.glBindTexture(0x0DE1, texture);
@@ -1095,9 +1097,8 @@ static EGLBoolean swap_window(Window *w) {
         L.glGenFramebuffers(1, &framebuffer);
         L.glBindFramebuffer(0x8CA9 /* GL_DRAW_FRAMEBUFFER */, framebuffer);
         L.glFramebufferTexture2D(0x8CA9, 0x8CE0 /* GL_COLOR_ATTACHMENT0 */, 0x0DE1, texture, 0);
-        L.glBindFramebuffer(0x8CA8 /* GL_READ_FRAMEBUFFER */, 0);
         L.glBlitFramebuffer(0, 0, w->width, w->height, 0, height, width, 0, 0x4000 /* GL_COLOR_BUFFER_BIT */, 0x2601 /* GL_LINEAR */);
-        L.glBindFramebuffer(0x8CA8, framebuffer);
+        L.glBindFramebuffer(0x8CA8 /* GL_READ_FRAMEBUFFER */, framebuffer);
       }
       L.glPixelStorei(0x0D02 /* GL_PACK_ROW_LENGTH */, buf->stride);
       L.glPixelStorei(0x0D05 /* GL_PACK_ALIGNMENT */, 4);
@@ -1128,16 +1129,18 @@ static EGLBoolean swap_window(Window *w) {
         }
         ok = 1;
       }
+      if (ok && gl_errors()) ok = 0;
     }
 #endif
     if (ok && !now.context) {
       // Nothing of the app's to wait on its fence: wait here, with the copy context still current.
+      L.glFlush();
       egl_angle_unlock();
       L.glFinish();
       egl_angle_lock();
     }
   }
-  restore_state(w, now);
+  restore_state(w->display, now.context, now.draw, now.read);
   egl_angle_unlock();
   if (fence) {
     // The buffer's reader (a layer, a CPU map) does not wait for Metal: the thread that swaps waits for the GPU here, where a
@@ -1163,12 +1166,17 @@ static EGLBoolean swap_window(Window *w) {
 }
 
 static EGLBoolean swap_buffers(EGLDisplay d, EGLSurface s) {
+  begin_call();
   if (!L.eglSwapBuffers) {
     no_library();
     return EGL_FALSE;
   }
   Window *w = find_window(s);
-  if (w) return swap_window(w);
+  if (w) {
+    EGLBoolean r = swap_window(w);
+    window_unref(w);
+    return r;
+  }
   egl_angle_lock();
   EGLBoolean r = L.eglSwapBuffers(d, s);
   egl_angle_unlock();
@@ -1205,6 +1213,7 @@ static void *our_proc(const char *n) {
 const void *egl_angle_proc(const char *n) { return our_proc(n); }
 
 static void *w_eglGetProcAddress(const char *n) {
+  begin_call();
   if (!egl_angle_open(NULL)) return NULL;
   void *p = our_proc(n);
   // The library's own function is not serialized: that is the app's choice of a name this file does not wrap.
@@ -1245,6 +1254,7 @@ void *egl_lookup(const char *name) {
       E("eglWaitSyncKHR", w_eglWaitSyncKHR),
 #undef E
   };
+  if (name[0] != 'e' && name[0] != 'g') return NULL;  // not an EGL or GL name: skip the table walk
   for (size_t i = 0; i < sizeof egl_table / sizeof egl_table[0]; i++) {
     if (!strcmp(name, egl_table[i].name)) return egl_table[i].fn;
   }

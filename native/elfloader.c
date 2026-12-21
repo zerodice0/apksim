@@ -2,6 +2,7 @@
 // Linux. The CPU is the same, so code runs natively; what needs translating is the loader, the C library (bionic.c
 // on macOS, linux/bionic_linux.c on Linux), the thread pointer on arm64 and, on macOS, the variadic ABI.
 #include "elfloader.h"
+#include "egl_angle.h"
 
 #include <dlfcn.h>
 #include <errno.h>
@@ -1275,6 +1276,16 @@ static Module *load_in(uint64_t space, const char *path, char *err, size_t errle
   for (const uint64_t *e = d; e[0] != DT_NULL; e += 2) {
     if (e[0] != DT_NEEDED) continue;
     const char *dep = m->strtab + e[1];
+    // Without a GLES library every EGL call fails, and Impeller then goes on with an invalid config and crashes in
+    // libflutter (#845). Refuse only the engine that needs native EGL: merely packaging Flutter or using Java EGL is harmless.
+    if (!strcmp(base_name, "libflutter.so") && !strcmp(dep, "libEGL.so") && !egl_angle_open(NULL)) {
+      snprintf(err, errlen, APK_ENTRY " needs native EGL (eglGetDisplay, eglInitialize) for Flutter rendering, which needs "
+               "ANGLE (the Android SDK's emulator/lib64/gles_angle, or APKSIM_GLES_DIR) on a Mac or Mesa's libEGL and "
+               "libGLESv2 on Linux, and none could be loaded", base_name);
+      // ReLinker catches UnsatisfiedLinkError and can replace it with a misleading missing-library message.
+      fprintf(stderr, "[apksim] %s\n", err);
+      goto dep_failed;
+    }
     char dep_path[1200];
     int system = elf_system_lib(dep);
     if (space && system != ELF_SYSTEM) {

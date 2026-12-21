@@ -45,6 +45,8 @@ JNIEXPORT jstring JNICALL Java_dev_apksim_composeapp_LoaderFixture_glVersion(JNI
 
 static char err[256];
 #define FAIL(...) do { snprintf(err, sizeof err, __VA_ARGS__); return err; } while (0)
+// FAIL for egl_window: the window reference is released first.
+#define FAIL_WINDOW(...) do { if (window) release(window); FAIL(__VA_ARGS__); } while (0)
 
 // Native EGL as an engine uses it (Flutter's Impeller): the default display, an ES 3 config for windows, a window
 // surface over the Surface given (an ImageReader's: the test reads the frame back from it), cleared to green with its
@@ -59,20 +61,20 @@ static const char *egl_window(JNIEnv *env, jobject surface, int w, int h, int *w
   ANativeWindow *window = from_surface && release ? from_surface(env, surface) : NULL;
   *windowed = window != NULL;
   EGLDisplay dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
-  if (dpy == EGL_NO_DISPLAY) FAIL("eglGetDisplay: no display");
+  if (dpy == EGL_NO_DISPLAY) FAIL_WINDOW("eglGetDisplay: no display");
   EGLint major = 0, minor = 0;
-  if (!eglInitialize(dpy, &major, &minor)) FAIL("eglInitialize: 0x%x", eglGetError());
+  if (!eglInitialize(dpy, &major, &minor)) FAIL_WINDOW("eglInitialize: 0x%x", eglGetError());
   const EGLint attribs[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RED_SIZE, 8,
                             EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_NONE};
   EGLConfig config;
   EGLint count = 0;
-  if (!eglChooseConfig(dpy, attribs, &config, 1, &count) || count < 1) FAIL("eglChooseConfig: %d configs, 0x%x", count, eglGetError());
+  if (!eglChooseConfig(dpy, attribs, &config, 1, &count) || count < 1) FAIL_WINDOW("eglChooseConfig: %d configs, 0x%x", count, eglGetError());
   EGLint type = 0;
   eglGetConfigAttrib(dpy, config, EGL_SURFACE_TYPE, &type);
-  if (!(type & EGL_WINDOW_BIT)) FAIL("the config's surface types 0x%x have no window", type);
+  if (!(type & EGL_WINDOW_BIT)) FAIL_WINDOW("the config's surface types 0x%x have no window", type);
   const EGLint version[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
   EGLContext context = eglCreateContext(dpy, config, EGL_NO_CONTEXT, version);
-  if (context == EGL_NO_CONTEXT) FAIL("eglCreateContext: 0x%x", eglGetError());
+  if (context == EGL_NO_CONTEXT) FAIL_WINDOW("eglCreateContext: 0x%x", eglGetError());
   const EGLint size[] = {EGL_WIDTH, w, EGL_HEIGHT, h, EGL_NONE};
   EGLSurface s = window ? eglCreateWindowSurface(dpy, config, window, NULL) : eglCreatePbufferSurface(dpy, config, size);
   const char *r = NULL;
