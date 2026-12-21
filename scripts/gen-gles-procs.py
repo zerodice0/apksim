@@ -100,15 +100,13 @@ CHANGED = []  # the wrappers that have an e_ adapter
 
 
 # Where GL_TEXTURE_EXTERNAL_OES (a target) or GL_TEXTURE_BINDING_EXTERNAL_OES (a query) is an argument, and what maps it
-# while the external-texture extension is emulated: (argument index, mapping function in OES_PRELUDE).
+# while the external-texture extension is emulated: (argument index, mapping function in OES_PRELUDE). glBindTexture and
+# glGetTexParameter* map theirs in wrapper(), which answers more for them.
 OES_ARG_MAP = {
-    "glBindTexture": [(0, "oes_target")],
     "glTexParameteri": [(0, "oes_target")],
     "glTexParameterf": [(0, "oes_target")],
     "glTexParameteriv": [(0, "oes_target")],
     "glTexParameterfv": [(0, "oes_target")],
-    "glGetTexParameteriv": [(0, "oes_target")],
-    "glGetTexParameterfv": [(0, "oes_target")],
     "glEGLImageTargetTexture2DOES": [(0, "oes_target")],
     "glEGLImageTargetTexStorageEXT": [(0, "oes_target")],
     "glGetBooleanv": [(0, "oes_pname")],
@@ -398,10 +396,33 @@ def wrapper(name, ret, params):
                 "    egl_angle_lock();\n    f(a0, a1, (const char *const *)strs, lens);\n    egl_angle_unlock();\n"
                 "    oes_free_sources(a1, (const char *const *)a2, strs, lens);\n    return;\n  }\n"
                 "  egl_angle_lock();\n  f(a0, a1, a2, a3);\n  egl_angle_unlock();\n}\n")
+    if name == "glBindTexture":
+        return (head + lookup + "  if (!f) return;\n"
+                "  if (a0 != OES_TEXTURE_EXTERNAL || !a1 || !oes_emulated()) {\n"
+                "    egl_angle_lock();\n    f(a0, a1);\n    egl_angle_unlock();\n    return;\n  }\n"
+                "  // An external texture starts with linear filtering and edge clamping, where a 2D one starts with a mipmapped\n"
+                "  // filter and repeat: without that, an image's texture (no mipmaps) an app never set filters on would sample\n"
+                "  // as incomplete, black. A name becomes a texture at its first bind, which is when the defaults are set.\n"
+                "  static void *volatile is_fn, *volatile param_fn;\n"
+                "  unsigned char (*is_texture)(unsigned) = (unsigned char (*)(unsigned))is_fn;\n"
+                "  void (*param)(unsigned, unsigned, int) = (void (*)(unsigned, unsigned, int))param_fn;\n"
+                "  if (!is_texture) is_fn = (void *)(is_texture = (unsigned char (*)(unsigned))egl_angle_real(\"glIsTexture\"));\n"
+                "  if (!param) param_fn = (void *)(param = (void (*)(unsigned, unsigned, int))egl_angle_real(\"glTexParameteri\"));\n"
+                "  egl_angle_lock();\n  int fresh = is_texture && param && !is_texture(a1);\n  f(GL_TEXTURE_2D_ENUM, a1);\n"
+                "  if (fresh) {\n"
+                "    param(GL_TEXTURE_2D_ENUM, 0x2801 /* GL_TEXTURE_MIN_FILTER */, 0x2601 /* GL_LINEAR */);\n"
+                "    param(GL_TEXTURE_2D_ENUM, 0x2802 /* GL_TEXTURE_WRAP_S */, 0x812F /* GL_CLAMP_TO_EDGE */);\n"
+                "    param(GL_TEXTURE_2D_ENUM, 0x2803 /* GL_TEXTURE_WRAP_T */, 0x812F);\n  }\n"
+                "  egl_angle_unlock();\n}\n")
+    if name in ("glGetTexParameteriv", "glGetTexParameterfv"):
+        one = "1.0f" if name.endswith("fv") else "1"
+        return (head + lookup + "  if (!f) return;\n"
+                "  if (a0 == OES_TEXTURE_EXTERNAL && a1 == OES_REQUIRED_TEXTURE_IMAGE_UNITS && a2 && oes_emulated()) {\n"
+                f"    *a2 = {one};  // a 2D texture's sampler reads one unit\n    return;\n  }}\n"
+                "  a0 = oes_target(a0);\n  egl_angle_lock();\n  f(a0, a1, a2);\n  egl_angle_unlock();\n}\n")
     if name == "glGetIntegerv":
         return (head + lookup + "  if (!f) return;\n"
-                "  if (a1 && (a0 == OES_REQUIRED_TEXTURE_IMAGE_UNITS || a0 == GL_NUM_EXTENSIONS_ENUM) && oes_emulated()) {\n"
-                "    if (a0 == OES_REQUIRED_TEXTURE_IMAGE_UNITS) {\n      *a1 = 1;  // a 2D texture's sampler reads one unit\n      return;\n    }\n"
+                "  if (a1 && a0 == GL_NUM_EXTENSIONS_ENUM && oes_emulated()) {\n"
                 "    // The library leaves the answer alone when it has none (an ES 2 context): put that back.\n"
                 "    int old = *a1;\n    *a1 = INT32_MIN;\n    egl_angle_lock();\n    f(a0, a1);\n    egl_angle_unlock();\n"
                 "    if (*a1 == INT32_MIN) *a1 = old;\n    else *a1 += OES_EXTENSION_COUNT;\n    return;\n  }\n"

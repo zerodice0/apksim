@@ -14,6 +14,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -203,13 +204,22 @@ class GlesTest {
   @Test
   fun nativeGlStackArgumentsArrive() = assertEquals("ok", LoaderFixture.check("glStackArgs"))
 
-  /** An ESSL shader using samplerExternalOES compiles, links and samples a texture bound from an EGLImage, from ELF code. */
+  /**
+   * From ELF code, ESSL shaders using samplerExternalOES compile and link, a new external texture has the extension's
+   * defaults, and it samples a GL texture's EGLImage where the display can make one (ANGLE's Metal display cannot).
+   */
   @Test
   fun externalTexturesCompileAndSample() = assertEquals("ok", LoaderFixture.check("externalOes"))
 
-  /** An AHardwareBuffer the CPU filled red imports as an EGLImage and samples red through a GL_TEXTURE_EXTERNAL_OES texture. */
+  /**
+   * An AHardwareBuffer the CPU filled red imports as an EGLImage and samples red through a GL_TEXTURE_EXTERNAL_OES
+   * texture. The Mac's loader only: apksim on Linux has no hardware buffers.
+   */
   @Test
-  fun hardwareBufferImportsAsAnExternalTexture() = assertEquals("ok", LoaderFixture.check("ahbImport"))
+  fun hardwareBufferImportsAsAnExternalTexture() {
+    assumeTrue(System.getProperty("os.name").orEmpty().startsWith("Mac"))
+    assertEquals("ok", LoaderFixture.check("ahbImport"))
+  }
 
   /**
    * The same calls through android.opengl in an ES 3 context: glBlitFramebuffer, glTexSubImage3D and glColorMask take

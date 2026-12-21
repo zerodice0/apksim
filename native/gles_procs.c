@@ -492,9 +492,28 @@ static void w_glBindTexture(GLenum a0, GLuint a1) {
   void (*f)(GLenum, GLuint) = (void (*)(GLenum, GLuint))fn;
   if (!f) fn = (void *)(f = (void (*)(GLenum, GLuint))egl_angle_real("glBindTexture"));
   if (!f) return;
-  a0 = oes_target(a0);
+  if (a0 != OES_TEXTURE_EXTERNAL || !a1 || !oes_emulated()) {
+    egl_angle_lock();
+    f(a0, a1);
+    egl_angle_unlock();
+    return;
+  }
+  // An external texture starts with linear filtering and edge clamping, where a 2D one starts with a mipmapped
+  // filter and repeat: without that, an image's texture (no mipmaps) an app never set filters on would sample
+  // as incomplete, black. A name becomes a texture at its first bind, which is when the defaults are set.
+  static void *volatile is_fn, *volatile param_fn;
+  unsigned char (*is_texture)(unsigned) = (unsigned char (*)(unsigned))is_fn;
+  void (*param)(unsigned, unsigned, int) = (void (*)(unsigned, unsigned, int))param_fn;
+  if (!is_texture) is_fn = (void *)(is_texture = (unsigned char (*)(unsigned))egl_angle_real("glIsTexture"));
+  if (!param) param_fn = (void *)(param = (void (*)(unsigned, unsigned, int))egl_angle_real("glTexParameteri"));
   egl_angle_lock();
-  f(a0, a1);
+  int fresh = is_texture && param && !is_texture(a1);
+  f(GL_TEXTURE_2D_ENUM, a1);
+  if (fresh) {
+    param(GL_TEXTURE_2D_ENUM, 0x2801 /* GL_TEXTURE_MIN_FILTER */, 0x2601 /* GL_LINEAR */);
+    param(GL_TEXTURE_2D_ENUM, 0x2802 /* GL_TEXTURE_WRAP_S */, 0x812F /* GL_CLAMP_TO_EDGE */);
+    param(GL_TEXTURE_2D_ENUM, 0x2803 /* GL_TEXTURE_WRAP_T */, 0x812F);
+  }
   egl_angle_unlock();
 }
 
@@ -3480,11 +3499,7 @@ static void w_glGetIntegerv(GLenum a0, GLint * a1) {
   void (*f)(GLenum, GLint *) = (void (*)(GLenum, GLint *))fn;
   if (!f) fn = (void *)(f = (void (*)(GLenum, GLint *))egl_angle_real("glGetIntegerv"));
   if (!f) return;
-  if (a1 && (a0 == OES_REQUIRED_TEXTURE_IMAGE_UNITS || a0 == GL_NUM_EXTENSIONS_ENUM) && oes_emulated()) {
-    if (a0 == OES_REQUIRED_TEXTURE_IMAGE_UNITS) {
-      *a1 = 1;  // a 2D texture's sampler reads one unit
-      return;
-    }
+  if (a1 && a0 == GL_NUM_EXTENSIONS_ENUM && oes_emulated()) {
     // The library leaves the answer alone when it has none (an ES 2 context): put that back.
     int old = *a1;
     *a1 = INT32_MIN;
@@ -4306,6 +4321,10 @@ static void w_glGetTexParameterfv(GLenum a0, GLenum a1, GLfloat * a2) {
   void (*f)(GLenum, GLenum, GLfloat *) = (void (*)(GLenum, GLenum, GLfloat *))fn;
   if (!f) fn = (void *)(f = (void (*)(GLenum, GLenum, GLfloat *))egl_angle_real("glGetTexParameterfv"));
   if (!f) return;
+  if (a0 == OES_TEXTURE_EXTERNAL && a1 == OES_REQUIRED_TEXTURE_IMAGE_UNITS && a2 && oes_emulated()) {
+    *a2 = 1.0f;  // a 2D texture's sampler reads one unit
+    return;
+  }
   a0 = oes_target(a0);
   egl_angle_lock();
   f(a0, a1, a2);
@@ -4317,6 +4336,10 @@ static void w_glGetTexParameteriv(GLenum a0, GLenum a1, GLint * a2) {
   void (*f)(GLenum, GLenum, GLint *) = (void (*)(GLenum, GLenum, GLint *))fn;
   if (!f) fn = (void *)(f = (void (*)(GLenum, GLenum, GLint *))egl_angle_real("glGetTexParameteriv"));
   if (!f) return;
+  if (a0 == OES_TEXTURE_EXTERNAL && a1 == OES_REQUIRED_TEXTURE_IMAGE_UNITS && a2 && oes_emulated()) {
+    *a2 = 1;  // a 2D texture's sampler reads one unit
+    return;
+  }
   a0 = oes_target(a0);
   egl_angle_lock();
   f(a0, a1, a2);

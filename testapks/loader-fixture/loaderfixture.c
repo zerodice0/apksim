@@ -2058,7 +2058,7 @@ static const char *check_external_oes(void) {
   const char *r = NULL;
   GLuint source = 0, external = 0, prog3 = 0, prog2 = 0;
   void *image = NULL;
-  int skipped = 0;
+  GLint filter = 0, wrap = 0, units = 0;
   unsigned char px[4] = {0};
   GLenum error;
   create_image_fn create_image = (create_image_fn)eglGetProcAddress("eglCreateImageKHR");
@@ -2094,6 +2094,16 @@ static const char *check_external_oes(void) {
   glGenTextures(1, &external);
   glActiveTexture(GL_TEXTURE0);
   glBindTexture(EXTERNAL_OES_TARGET, external);
+  // A new external texture filters linearly and clamps (a 2D one would want mipmaps and repeat), and asks one unit.
+  glGetTexParameteriv(EXTERNAL_OES_TARGET, GL_TEXTURE_MIN_FILTER, &filter);
+  glGetTexParameteriv(EXTERNAL_OES_TARGET, GL_TEXTURE_WRAP_S, &wrap);
+  glGetTexParameteriv(EXTERNAL_OES_TARGET, 0x8D68 /* GL_REQUIRED_TEXTURE_IMAGE_UNITS_OES */, &units);
+  if (filter != GL_LINEAR || wrap != GL_CLAMP_TO_EDGE || units != 1) {
+    snprintf(err, sizeof err, "a new external texture has min filter 0x%x, wrap 0x%x and %d units, not GL_LINEAR, "
+             "GL_CLAMP_TO_EDGE and 1", filter, wrap, units);
+    r = err;
+    goto done;
+  }
   glTexParameteri(EXTERNAL_OES_TARGET, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
   glTexParameteri(EXTERNAL_OES_TARGET, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
   glTexParameteri(EXTERNAL_OES_TARGET, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -2105,14 +2115,9 @@ static const char *check_external_oes(void) {
       r = err;
       goto done;
     }
-  } else {
-    // No EGLImage from a GL texture (ANGLE's Metal display lacks EGL_KHR_gl_texture_2D_image). Upload to the external
-    // target instead: apksim's emulation makes it a 2D texture, so the upload works and the sampling is checked below.
-    // On a device external textures cannot be uploaded to (a GL error), so only compile and link are checked there.
-    while (glGetError() != GL_NO_ERROR) {}
-    glTexImage2D(EXTERNAL_OES_TARGET, 0, GL_RGBA, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, red);
-    skipped = glGetError() != GL_NO_ERROR;
   }
+  // Without an EGLImage of a GL texture (ANGLE's Metal display has no EGL_KHR_gl_texture_2D_image) nothing can back the
+  // external texture here, so only compiling and linking are checked; the ahbImport check samples one from a buffer.
   while (glGetError() != GL_NO_ERROR) {}
 
   // (c) ESSL 3.00 and 1.00 programs sampling a samplerExternalOES compile and link.
@@ -2126,7 +2131,7 @@ static const char *check_external_oes(void) {
   glUseProgram(prog3);
   glUniform1i(glGetUniformLocation(prog3, "t"), 0);
   glDrawArrays(GL_TRIANGLES, 0, 3);
-  if (!skipped) {
+  if (image) {
     if ((error = glGetError()) != GL_NO_ERROR) {
       snprintf(err, sizeof err, "drawing with the external texture: GL error 0x%x", error);
       r = err;
@@ -2155,8 +2160,8 @@ done:
 }
 
 // An AHardwareBuffer the CPU filled imports as an EGLImage (EGL_ANDROID_image_native_buffer) and samples through a
-// GL_TEXTURE_EXTERNAL_OES texture. libandroid's AHardwareBuffer functions are looked up, not imported: an apksim build
-// without them (no hardware buffers yet) must still load this library, and then there is nothing to check here.
+// GL_TEXTURE_EXTERNAL_OES texture, with the filters a new external texture has. libandroid's AHardwareBuffer functions
+// are looked up, not imported: apksim on Linux has none, and this library must still load there.
 typedef struct {  // AHardwareBuffer_Desc
   uint32_t width, height, layers, format;
   uint64_t usage;
@@ -2179,7 +2184,7 @@ static const char *check_ahb_import(void) {
   ahb_unlock_fn unlock = android ? (ahb_unlock_fn)dlsym(android, "AHardwareBuffer_unlock") : NULL;
   ahb_release_fn release = android ? (ahb_release_fn)dlsym(android, "AHardwareBuffer_release") : NULL;
   ahb_describe_fn describe = android ? (ahb_describe_fn)dlsym(android, "AHardwareBuffer_describe") : NULL;
-  if (!allocate || !lock || !unlock || !release || !describe) return "ok";  // no hardware buffers in this build
+  if (!allocate || !lock || !unlock || !release || !describe) return "AHardwareBuffer_* are missing from libandroid";
 
   EGLDisplay dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
   if (dpy == EGL_NO_DISPLAY) FAIL("eglGetDisplay: no display");
@@ -2286,10 +2291,6 @@ static const char *check_ahb_import(void) {
   glGenTextures(1, &external);
   glActiveTexture(GL_TEXTURE0);
   glBindTexture(EXTERNAL_OES_TARGET, external);
-  glTexParameteri(EXTERNAL_OES_TARGET, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-  glTexParameteri(EXTERNAL_OES_TARGET, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-  glTexParameteri(EXTERNAL_OES_TARGET, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-  glTexParameteri(EXTERNAL_OES_TARGET, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
   while (glGetError() != GL_NO_ERROR) {}
   image_target(EXTERNAL_OES_TARGET, image);
   if ((error = glGetError()) != GL_NO_ERROR) {
