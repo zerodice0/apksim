@@ -190,7 +190,11 @@ static void on_fault(int sig, siginfo_t *info, void *context) {
   }
   uint32_t esr = uc->uc_mcontext->__es.__esr, ec = esr >> 26;
   uintptr_t far = (uintptr_t)uc->uc_mcontext->__es.__far;
-  int fetch = ec == 0x20, store = ec == 0x24 && (esr & (1u << 6));
+  // Translation and permission faults only (fault status 0b0001xx and 0b0011xx: macOS reports a write to a
+  // read-execute page as the former, a fetch from a read-write one as the latter). An alignment fault and the like
+  // are not a turn's to settle, and turning the page would only fault again; an unmapped page makes mprotect fail.
+  int permission = (esr & 0x3c) == 0x04 || (esr & 0x3c) == 0x0c;
+  int fetch = permission && ec == 0x20, store = permission && ec == 0x24 && (esr & (1u << 6));
   if (fetch || store) {
     uint32_t seen = atomic_load(&gen);
     if (atomic_load_explicit(&marked, memory_order_relaxed) && find(far / PAGE) >= 0) {
@@ -266,6 +270,10 @@ void jit_unmapped(void *p, size_t len) { forget((uintptr_t)p, (uintptr_t)p + len
 // mprotect of ELF code (Linux's PROT_* are the host's). When it fails, the table is as it was.
 int jit_mprotect(void *p, size_t len, int prot) {
   uintptr_t lo = (uintptr_t)p, hi = lo + len;
+  if (lo & (PAGE - 1)) {  // the host refuses it too; the table must not change first
+    bionic_set_errno(EINVAL);
+    return -1;
+  }
   if ((prot & PROT_WRITE) && (prot & PROT_EXEC)) {
     if (!ready()) {
       bionic_set_errno(ENOMEM);
@@ -310,6 +318,10 @@ int jit_mprotect(void *p, size_t len, int prot) {
 // munmap: the pages leave the table once they are gone, and in the same step, so that a mapping another thread makes
 // there at once is not taken for them.
 int jit_munmap(void *p, size_t len) {
+  if ((uintptr_t)p & (PAGE - 1)) {
+    bionic_set_errno(EINVAL);
+    return -1;
+  }
   int e = 0;
   if (atomic_load(&marked)) {
     spin();

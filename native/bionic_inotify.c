@@ -13,7 +13,7 @@
 // files, which a folder's knote does not report): a change to the folder's entries rescans it and compares the
 // entries by name and inode, which gives IN_CREATE, IN_DELETE, and IN_MOVED_FROM/IN_MOVED_TO pairs with one cookie
 // for a rename inside the folder; renames go out before what is new, so a rotated log reads as on Linux, and a new
-// file already written is IN_CREATE then IN_MODIFY. A watched file reports IN_MODIFY, IN_ATTRIB (a link count too),
+// file already written since the last read of the folder is IN_CREATE then IN_MODIFY. A watched file reports IN_MODIFY, IN_ATTRIB (a link count too),
 // IN_MOVE_SELF and IN_DELETE_SELF (only once no link is left; a watched folder's removal always is one, as macOS
 // leaves a deleted folder with a link count of 2). Files held open are a quarter of the process's
 // descriptors at most, 4096. Not done: IN_ACCESS, IN_OPEN and IN_CLOSE_* (kqueue has no such notes), a rename between
@@ -33,6 +33,7 @@
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 void bionic_set_errno(int host);
@@ -72,6 +73,7 @@ typedef struct Watch {
   uint32_t mask;
   dev_t dev;
   ino_t ino;
+  struct timespec scanned;  // when the folder's entries were last read
   Ent *ents;  // a folder's entries, by name
   int nents;
   struct Watch *next;
@@ -188,13 +190,18 @@ static int emit(Inotify *in, Watch *w, uint32_t mask, uint32_t cookie, const cha
   return 0;
 }
 
+static int ino_cmp(const void *a, const void *b) {
+  ino_t x = *(const ino_t *)a, y = *(const ino_t *)b;
+  return x < y ? -1 : x > y;
+}
+
 static int ent_cmp(const void *a, const void *b) { return strcmp(((const Ent *)a)->name, ((const Ent *)b)->name); }
 
 // Opens a file of a watched folder for its own notes; its size, or -1 when it is not watched (not a regular file, the
 // descriptors' share used up, or IN_MODIFY and IN_ATTRIB not asked for). The note is set before the size is read, so
 // a write in between is reported, at worst twice. A link count is not noted: Linux reports the removal of a file in
 // a folder as IN_DELETE alone.
-static off_t child_open(Inotify *in, Watch *w, Ent *e) {
+static off_t child_open(Inotify *in, Watch *w, Ent *e, struct timespec *mtime) {
   e->fd = -1;
   if (e->isdir || !(w->mask & (IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE))) return -1;
   if (atomic_fetch_add(&child_fds, 1) >= child_fd_cap()) {
@@ -215,6 +222,7 @@ static off_t child_open(Inotify *in, Watch *w, Ent *e) {
     return -1;
   }
   e->fd = fd;
+  if (mtime) *mtime = st.st_mtimespec;
   return st.st_size;
 }
 
@@ -249,6 +257,8 @@ static int scan(Watch *w, Ent **out) {
 // The folder's entries changed: what was removed, added or renamed, as Linux reports it.
 static void rescan(Inotify *in, Watch *w) {
   Ent *now;
+  struct timespec before = w->scanned;
+  clock_gettime(CLOCK_REALTIME, &w->scanned);
   int n = scan(w, &now);
   if (n < 0) return;
   Ent *was = w->ents;
@@ -317,14 +327,23 @@ static void rescan(Inotify *in, Watch *w) {
       alive = 0;
     }
   }
+  // The inodes the folder had: a new name for one of them is a link, not a file just written.
+  ino_t *had = m ? malloc(m * sizeof *had) : NULL;
+  for (int i = 0; had && i < m; i++) had[i] = was[i].ino;
+  if (had) qsort(had, m, sizeof *had, ino_cmp);
   for (int k = 0; alive && k < nc; k++) {
     if (pair[k] >= 0) continue;
     Ent *e = &now[came[k]];
-    off_t size = child_open(in, w, e);
+    struct timespec mtime = {0, 0};
+    off_t size = child_open(in, w, e, &mtime);
     alive = emit(in, w, IN_CREATE | (e->isdir ? IN_ISDIR : 0), 0, e->name);
-    // Written before its own note could be set (made, written and closed at once): Linux reports that write too.
-    if (alive && size > 0) alive = emit(in, w, IN_MODIFY, 0, e->name);
+    // Written before its own note could be set (made, written and closed at once): Linux reports that write too. Not
+    // a link to a file the folder had, nor a file written before the last read of the folder (moved in from another).
+    int linked = had && bsearch(&e->ino, had, m, sizeof *had, ino_cmp);
+    int written = mtime.tv_sec > before.tv_sec || (mtime.tv_sec == before.tv_sec && mtime.tv_nsec >= before.tv_nsec);
+    if (alive && size > 0 && !linked && written) alive = emit(in, w, IN_MODIFY, 0, e->name);
   }
+  free(had);
   free(gone), free(came), free(pair);
   if (!alive) {  // IN_ONESHOT ended the watch, and freed its old entries: the new ones hold the files moved over
     ents_free(now, n);
@@ -516,7 +535,7 @@ static int s_inotify_add_watch(int fd, const char *path, uint32_t mask) {
     // Files in the folder are opened only while their events are asked for.
     if (w->isdir && !(before & (IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE)))
       for (int i = 0; i < w->nents; i++)
-        if (w->ents[i].fd < 0) child_open(in, w, &w->ents[i]);
+        if (w->ents[i].fd < 0) child_open(in, w, &w->ents[i], NULL);
     int wd = w->wd;
     put(in);
     return wd;
@@ -539,10 +558,11 @@ static int s_inotify_add_watch(int fd, const char *path, uint32_t mask) {
   w->ino = st.st_ino;
   k.udata = (void *)(intptr_t)w->wd;
   if (w->isdir) {
+    clock_gettime(CLOCK_REALTIME, &w->scanned);
     int n = scan(w, &w->ents);
     w->nents = n < 0 ? 0 : n;
     if (n < 0) w->ents = NULL;
-    for (int i = 0; i < w->nents; i++) child_open(in, w, &w->ents[i]);
+    for (int i = 0; i < w->nents; i++) child_open(in, w, &w->ents[i], NULL);
   }
   if (kevent(in->kq, &k, 1, NULL, 0, NULL)) {
     int e = errno;
