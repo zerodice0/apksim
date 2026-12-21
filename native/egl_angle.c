@@ -1039,6 +1039,9 @@ static void copy_to_iosurface(Window *w, const apksim_buffer *b, Cached *c) {
 static EGLBoolean swap_window(Window *w) {
   apksim_buffer *buf = NULL;
   int rc = apksim_window_dequeue(w->native, &buf);
+  // Every buffer still being read by the window server after the window's wait: this frame is dropped, as a compositor
+  // drops one, and the app goes on (a failed swap would make it treat the surface as lost).
+  if (rc == -EBUSY) return EGL_TRUE;
   if (rc < 0 || !buf) {
     our_error = rc == -ENODEV ? EGL_BAD_NATIVE_WINDOW : EGL_BAD_ALLOC;
     return EGL_FALSE;
