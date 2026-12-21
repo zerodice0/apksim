@@ -193,6 +193,13 @@ class NativeLoaderTest {
   }
 
   // dlopen of a library that does not exist is NULL with a dlerror, so an app's probe falls back as on a device.
+  // inotify, as Dart's FileSystemEntity.watch uses it (every Flutter engine imports it; macOS has none): a folder's
+  // created, written, renamed and deleted files by name, whole events per read, FIONREAD, epoll and IN_IGNORED.
+  @Test fun inotifyReportsAFoldersChanges() = assertEquals("ok", libc("inotify"))
+
+  // /system/etc/fonts.xml and the fonts it names, which Flutter's engine reads for its text (it has no other fonts).
+  @Test fun systemFontListAndFontsAreThere() = assertEquals("ok", libc("systemFonts"))
+
   @Test fun dlopenFailsForALibraryThatIsNotThere() = assertEquals("ok", libc("dlopen"))
 
   // System libraries apksim has nothing of (Vulkan, AAudio, OpenSL ES, NNAPI) are not there for a probe either.

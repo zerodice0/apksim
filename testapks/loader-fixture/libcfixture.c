@@ -15,6 +15,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <poll.h>
+#include <sys/epoll.h>
+#include <sys/inotify.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -397,6 +401,113 @@ static const char *check_dlopen(const char *dir) {
   return "ok";
 }
 
+// inotify as Dart's FileSystemEntity.watch uses it (every Flutter engine imports it): a watched folder reports a file
+// created, written, renamed (one cookie for both halves) and deleted, each with the file's name; read gives whole
+// events only (EINVAL for a buffer too small for the next one); FIONREAD counts the queued bytes; epoll sees the fd
+// readable; removing the watch queues IN_IGNORED.
+static unsigned char ino_buf[4096];
+static size_t ino_have, ino_at;
+// The next event, waiting up to 2 s for one: NULL when none came.
+static const struct inotify_event *ino_next(int fd) {
+  if (ino_at >= ino_have) {
+    ino_at = ino_have = 0;
+    struct pollfd p = {fd, POLLIN, 0};
+    if (poll(&p, 1, 2000) != 1) return NULL;
+    ssize_t n = read(fd, ino_buf, sizeof ino_buf);
+    if (n <= 0) return NULL;
+    ino_have = (size_t)n;
+  }
+  const struct inotify_event *e = (const struct inotify_event *)(ino_buf + ino_at);
+  ino_at += sizeof *e + e->len;
+  return e;
+}
+#define EXPECT(fd, wd_, mask_, name_)                                                                             \
+  do {                                                                                                          \
+    const struct inotify_event *e = ino_next(fd);                                                               \
+    if (!e) FAIL("no event where %s %s was expected", #mask_, name_ ? name_ : "");                              \
+    if (e->wd != (wd_) || e->mask != (mask_) || (name_ ? !e->len || strcmp(e->name, name_ ? name_ : "")         \
+                                                       : e->len != 0))                                          \
+      FAIL("event wd %d mask %#x name \"%s\" where wd %d %s %s was expected", e->wd, e->mask, e->len ? e->name : "", \
+           (int)(wd_), #mask_, name_ ? name_ : "");                                                             \
+    if (e->len % sizeof(struct inotify_event)) FAIL("name length %u is not a multiple of the header's", e->len);    \
+    last = e;                                                                                                   \
+  } while (0)
+static const char *check_inotify(const char *base) {
+  char dir[512], a[600], b[600];
+  snprintf(dir, sizeof dir, "%s/inotify-%d", base, getpid());
+  snprintf(a, sizeof a, "%s/a", dir);
+  snprintf(b, sizeof b, "%s/b", dir);
+  unlink(a), unlink(b), rmdir(dir);
+  if (mkdir(dir, 0700)) FAIL("mkdir: errno %d", errno);
+  ino_have = ino_at = 0;
+  const struct inotify_event *last = NULL;
+  if (inotify_init1(0x1234) != -1 || errno != EINVAL) FAIL("inotify_init1(bad flags) was not EINVAL (errno %d)", errno);
+  int fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+  if (fd < 0) FAIL("inotify_init1: errno %d", errno);
+  if (!(fcntl(fd, F_GETFD) & FD_CLOEXEC)) FAIL("IN_CLOEXEC: no FD_CLOEXEC");
+  int wd = inotify_add_watch(fd, dir, IN_CREATE | IN_DELETE | IN_MODIFY | IN_MOVED_FROM | IN_MOVED_TO | IN_DELETE_SELF);
+  if (wd < 0) FAIL("inotify_add_watch: errno %d", errno);
+  if (inotify_add_watch(fd, a, IN_MODIFY) != -1 || errno != ENOENT) FAIL("a watch of a missing file was not ENOENT (errno %d)", errno);
+  char tiny[8];
+  if (read(fd, tiny, sizeof tiny) != -1 || errno != EAGAIN) FAIL("read with nothing queued was not EAGAIN (errno %d)", errno);
+  int ep = epoll_create1(EPOLL_CLOEXEC);
+  struct epoll_event ev = {.events = EPOLLIN, .data.u64 = 7};
+  if (ep < 0 || epoll_ctl(ep, EPOLL_CTL_ADD, fd, &ev)) FAIL("epoll_ctl of an inotify fd: errno %d", errno);
+  int f = open(a, O_CREAT | O_WRONLY | O_CLOEXEC, 0600);
+  if (f < 0) FAIL("open: errno %d", errno);
+  struct epoll_event got;
+  if (epoll_wait(ep, &got, 1, 2000) != 1 || got.data.u64 != 7 || !(got.events & EPOLLIN)) FAIL("epoll did not see the fd readable");
+  int avail = 0;
+  if (ioctl(fd, FIONREAD, &avail) || avail < (int)(sizeof(struct inotify_event) + 2)) FAIL("FIONREAD answered %d", avail);
+  if (read(fd, tiny, sizeof tiny) != -1 || errno != EINVAL) FAIL("a read too small for the event was not EINVAL (errno %d)", errno);
+  EXPECT(fd, wd, IN_CREATE, "a");
+  if (write(f, "x", 1) != 1) FAIL("write: errno %d", errno);
+  close(f);
+  EXPECT(fd, wd, IN_MODIFY, "a");
+  if (rename(a, b)) FAIL("rename: errno %d", errno);
+  EXPECT(fd, wd, IN_MOVED_FROM, "a");
+  uint32_t cookie = last->cookie;
+  EXPECT(fd, wd, IN_MOVED_TO, "b");
+  if (!cookie || last->cookie != cookie) FAIL("rename's cookies %u and %u", cookie, last->cookie);
+  if (unlink(b)) FAIL("unlink: errno %d", errno);
+  EXPECT(fd, wd, IN_DELETE, "b");
+  if (inotify_rm_watch(fd, wd)) FAIL("inotify_rm_watch: errno %d", errno);
+  EXPECT(fd, wd, IN_IGNORED, (const char *)NULL);
+  if (inotify_rm_watch(fd, wd) != -1 || errno != EINVAL) FAIL("removing a removed watch was not EINVAL (errno %d)", errno);
+  rmdir(dir);
+  close(ep);
+  close(fd);
+  return "ok";
+}
+
+// The system's font list and its fonts, as an app's own text engine reads them (Flutter's, through Skia's Android
+// font manager): /system/etc/fonts.xml, and the first font file it names, in /system/fonts, a TrueType or OpenType one.
+static const char *check_system_fonts(void) {
+  FILE *f = fopen("/system/etc/fonts.xml", "re");
+  if (!f) FAIL("fopen /system/etc/fonts.xml: errno %d", errno);
+  static char xml[1 << 16];
+  size_t n = fread(xml, 1, sizeof xml - 1, f);
+  fclose(f);
+  xml[n] = 0;
+  if (!strstr(xml, "<familyset")) FAIL("/system/etc/fonts.xml has no <familyset> in its first %zu bytes", n);
+  const char *font = strstr(xml, "<font ");
+  const char *start = font ? strchr(font, '>') : NULL, *end = start ? strchr(start, '<') : NULL;
+  if (!end) FAIL("/system/etc/fonts.xml names no font");
+  start++;
+  while (start < end && (*start == ' ' || *start == '\n' || *start == '\t')) start++;
+  while (end > start && (end[-1] == ' ' || end[-1] == '\n' || end[-1] == '\t')) end--;
+  char path[300];
+  snprintf(path, sizeof path, "/system/fonts/%.*s", (int)(end - start), start);
+  int fd = open(path, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) FAIL("open %s: errno %d", path, errno);
+  unsigned char magic[4];
+  ssize_t r = read(fd, magic, 4);
+  close(fd);
+  if (r != 4 || !(!memcmp(magic, "\0\1\0\0", 4) || !memcmp(magic, "OTTO", 4) || !memcmp(magic, "ttcf", 4) || !memcmp(magic, "true", 4)))
+    FAIL("%s is not a TrueType or OpenType font", path);
+  return "ok";
+}
+
 // Whether a probe for a system library apksim has nothing of finds it (a device has these).
 static const char *probe_unimplemented(void) {
   static const char *libs[] = {"libvulkan.so", "libaaudio.so", "libOpenSLES.so", "libneuralnetworks.so", "/system/lib64/libvulkan.so"};
@@ -434,6 +545,8 @@ JNIEXPORT jstring JNICALL Java_dev_apksim_composeapp_LoaderFixture_checkLibc(JNI
                   : !strcmp(name, "text")         ? check_text(dir)
                   : !strcmp(name, "transfers")    ? check_transfers(dir)
                   : !strcmp(name, "dlopen")       ? check_dlopen(dir)
+                  : !strcmp(name, "inotify")      ? check_inotify(dir)
+                  : !strcmp(name, "systemFonts")  ? check_system_fonts()
                   : !strcmp(name, "unimplemented") ? probe_unimplemented()
                                                   : "no such check";
   (*env)->ReleaseStringUTFChars(env, jname, name);

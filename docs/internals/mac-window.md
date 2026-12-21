@@ -89,7 +89,10 @@ NAME[=false]` (repeatable, after the defaults: `=false` takes one away, a defaul
 `--build FIELD=VALUE` (repeatable: any public static Build or Build.VERSION field, `MODEL=Pixel 9`,
 `VERSION.SECURITY_PATCH=...`, typed by the field; not VERSION.SDK_INT, and leave FINGERPRINT alone in test runs,
 see "Instrumentation tests"; Robolectric resets them between tests, and they are set again for each). `Build.TIME` is
-the API 37 image's (Robolectric's was before 1970) unless `--build TIME=` says otherwise, and the
+the API 37 image's (Robolectric's was before 1970) unless `--build TIME=` says otherwise; the ABIs are a 64-bit-only
+device's of the host's architecture (`arm64-v8a` on a Mac and in the arm64 image, `x86_64` in the x86_64 one: `CPU_ABI`,
+`SUPPORTED_ABIS`, `SUPPORTED_64_BIT_ABIS`, no 32-bit ones, and the `ro.product.cpu.abi*` properties they come from; it was
+Robolectric's `armeabi-v7a`, which FlutterLoader printed as the ABI it looked for), and the
 configuration's `fontWeightAdjustment` is 0 from the start (no bold text; it was undefined, `Integer.MAX_VALUE`). `DeviceIdentityTest`
 checks them (CI runs it with the options). `--setting global|secure|system:KEY=VALUE` (repeatable) puts a Settings value
 before onCreate, as `adb shell settings put` before a first launch would (`SlotDevice`; kept with the slot, and in test

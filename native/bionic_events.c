@@ -157,9 +157,12 @@ static ssize_t efd_write(EventFd *e, const void *buf, size_t n) {
 }
 
 int timerfd_settled(int fd);  // bionic.c
+ssize_t inotify_read(int fd, void *buf, size_t n);  // bionic_inotify.c
 ssize_t events_read(int fd, void *buf, size_t n) {
   EventFd *e = efd_get(fd);
   if (e) return efd_read(e, buf, n);
+  ssize_t in = inotify_read(fd, buf, n);
+  if (in != -2) return in;
   ssize_t r = read(fd, buf, n);
   if (r < 0 && errno == EAGAIN) {
     if (timerfd_settled(fd)) return read(fd, buf, n);
@@ -423,13 +426,16 @@ static int s_epoll_pwait(int epfd, AEpollEvent *events, int maxevents, int timeo
 
 // ---------------------------------------------------------------- table
 
+void inotify_closing(int fd);  // bionic_inotify.c
+
 // From the close shim (bionic_net.c's net_close, which every close of ELF code goes through).
 void events_closing(int fd) {
   eventfd_closing(fd);
+  inotify_closing(fd);
   ep_closing(fd);
 }
 
-// dup2 over an eventfd or an epoll fd (or a watched one) closes it, as close does.
+// dup2 over an eventfd, an inotify or an epoll fd (or a watched one) closes it, as close does.
 static int s_dup2(int oldfd, int newfd) {
   if (bionic_keeps_output(oldfd, newfd)) return newfd;
   if (oldfd != newfd && fcntl(oldfd, F_GETFD) >= 0) events_closing(newfd);

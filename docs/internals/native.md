@@ -190,6 +190,28 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   socket, and epoll does not follow it), EPOLLPRI, EPOLLEXCLUSIVE and EPOLLWAKEUP (ignored), the signal mask of
   `epoll_pwait` (the JVM's), EPOLLHUP for an fd registered without EPOLLIN. `loaderfixture.c` `pipe2`,
   `eventfd`, `epoll` / `NativeLoaderTest.pipe2TakesLinuxFlags`, `eventfdCountsLikeLinux`, `epollLevelEdgeAndOneShot`.
+- `bionic_inotify.c` (Mac only; Linux has glibc's): `inotify_init`/`init1` (IN_NONBLOCK, IN_CLOEXEC; other flags
+  EINVAL), `inotify_add_watch`, `inotify_rm_watch` over kqueue's EVFILT_VNODE, for Dart's `FileSystemEntity.watch`
+  (every Flutter engine imports them, and one missing import was one of the four the release fixture still lacked
+  beside EGL, GLES and ANativeWindow). An instance is one end of a socket pair, as an eventfd is: events wait in a
+  queue here, the socket holds a byte per queued event (edge-triggered epoll sees each), and ELF code's `read` gives
+  whole events only (EINVAL when the next does not fit), `ioctl(FIONREAD)` the queued bytes (Dart's watcher reads while
+  it is not 0). A thread per instance (`apksim-inotify`) waits on its kqueue. A watched folder and each regular file in
+  it are opened with O_EVTONLY (a folder's knote says nothing of its files' contents); a change to the folder's entries
+  rescans it and compares names and inodes: IN_CREATE, IN_DELETE (IN_ISDIR for folders), and a rename inside it as
+  IN_MOVED_FROM and IN_MOVED_TO with one cookie (a name renamed over is not also deleted). A file's own writes are
+  IN_MODIFY, attributes IN_ATTRIB; the watched path itself IN_MOVE_SELF, IN_DELETE_SELF then IN_IGNORED. IN_ONESHOT,
+  IN_ONLYDIR, IN_DONT_FOLLOW, IN_MASK_ADD and IN_MASK_CREATE as Linux; the same path watched twice is one wd; an event
+  identical to the last unread one is dropped, and past 16,384 queued events one IN_Q_OVERFLOW stands for the rest.
+  Not done: IN_ACCESS, IN_OPEN and IN_CLOSE_* (kqueue has no such notes), a rename between two folders (IN_DELETE in
+  one, IN_CREATE in the other), IN_MODIFY of a folder's files past its first 4,096, and an instance `dup`ed.
+  `libcfixture.c` `inotify` / `NativeLoaderTest.inotifyReportsAFoldersChanges`.
+- `poll`'s family (Mac): `ppoll` and `ppoll64` (macOS has none: `poll` with the timeout in whole ms, rounded up, and
+  the signal mask ignored as `epoll_pwait`'s), and FORTIFY's `__poll_chk` (Dart 3.11 and later import it),
+  `__ppoll_chk` and `__ppoll64_chk`, which abort as bionic does when the pollfds would not fit in the caller's array.
+  Linux's image has glibc's, except `ppoll64` and `__ppoll64_chk`. Still missing on the Mac of FORTIFY's:
+  `__getcwd_chk`, `__mempcpy_chk`, `__memrchr_chk`, `__pread64_chk`, `__pwrite64_chk`, `__readlinkat_chk`,
+  `__recvfrom_chk`, `__sendto_chk`, `__umask_chk` (no app in the corpus imports them).
 - Also for Flutter (Mac only): `__system_property_find` answers NULL for every name, as `__system_property_get`
   answers "" (no property has a value; Linux's shim did so already), and `__system_property_read_callback`/`_read` take
   the NULL (before, the stub's -1 came back as a pointer); `sched_setaffinity` succeeds and changes nothing,

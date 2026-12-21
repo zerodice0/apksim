@@ -548,9 +548,9 @@ __p_secstodate	c	missing	missing
 __p_time	c	missing	missing
 __p_type	c	missing	missing
 __p_type_syms	c	missing	missing
-__poll_chk	c	missing	host-same	arm64: declared nowhere; x86_64: declared nowhere	FORTIFY's: glibc has the same arguments
-__ppoll64_chk	c	missing	missing
-__ppoll_chk	c	missing	host-same	arm64: declared nowhere; x86_64: declared nowhere	FORTIFY's: glibc has the same arguments
+__poll_chk	c	shim	host-same	arm64: declared nowhere; x86_64: declared nowhere	FORTIFY's: glibc has the same arguments
+__ppoll64_chk	c	shim	missing
+__ppoll_chk	c	shim	host-same	arm64: declared nowhere; x86_64: declared nowhere	FORTIFY's: glibc has the same arguments
 __pread64_chk	c	missing	host-same	arm64: declared nowhere; x86_64: declared nowhere	FORTIFY's: glibc has the same arguments
 __pread_chk	c	shim	shim
 __progname	c	host-same	host-same	mac: declared nowhere; arm64: declared nowhere; x86_64: declared nowhere	Mac: not declared, the same; Linux: undeclared on one side; the same arguments, structs and numbers
@@ -2016,10 +2016,10 @@ inflateValidate	z	host-same	host-same
 init_module	c	missing	host-same	arm64: declared nowhere; x86_64: declared nowhere	undeclared on one side; the same arguments, structs and numbers
 initgroups	c	host-same	host-same
 initstate	c	host-same	host-same
-inotify_add_watch	c	missing	host-same
-inotify_init	c	missing	host-same
-inotify_init1	c	missing	host-same
-inotify_rm_watch	c	missing	host-same
+inotify_add_watch	c	shim	host-same
+inotify_init	c	shim	host-same
+inotify_init1	c	shim	host-same
+inotify_rm_watch	c	shim	host-same
 insque	c	host-same	host-same
 ioctl	c	shim	host-same	arm64: not in the NDK's headers; x86_64: not in the NDK's headers	undeclared on one side; the same arguments, structs and numbers
 isalnum	c	shim	shim
@@ -2344,8 +2344,8 @@ posix_spawnp	c	host-same	host-differs	mac: EAGAIN 11/35, EDEADLK 35/11, ENOSYS 3
 pow	m	host-same	host-same
 powf	m	host-same	host-same
 powl	m	host-differs	host-same/host-differs	mac: long double is 16 bytes, IEEE quad, against 8; x86_64: __float128 (__float128, __float128) against long double (long double, long double) noexcept	Mac: Android's long double is IEEE quad; macOS's is a double; x86_64 Linux: Android's long double is IEEE quad; glibc's is the x87's
-ppoll	c	missing	host-same	arm64: int (pollfd*, unsigned int, timespec const*, sigset_t const*) against int (pollfd*, unsigned long, timespec const*, __sigset_t const*); x86_64: int (pollfd*, unsigned int, timespec const*, unsigned long const*) against int (pollfd*, unsigned long, timespec const*, __sigset_t const*)	glibc hands the kernel 8 bytes of its sigset_t, the size of bionic's
-ppoll64	c	missing	missing
+ppoll	c	shim	host-same	arm64: int (pollfd*, unsigned int, timespec const*, sigset_t const*) against int (pollfd*, unsigned long, timespec const*, __sigset_t const*); x86_64: int (pollfd*, unsigned int, timespec const*, unsigned long const*) against int (pollfd*, unsigned long, timespec const*, __sigset_t const*)	glibc hands the kernel 8 bytes of its sigset_t, the size of bionic's
+ppoll64	c	shim	missing
 prctl	c	shim	host-same
 pread	c	host-same	host-same
 pread64	c	shim	host-same

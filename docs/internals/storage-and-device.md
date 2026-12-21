@@ -75,6 +75,15 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `/files`), before and after. `apksim://slot`'s "paths:" and "fileops:" lines (mkdir, write, rename, list, copy,
   canonical and real paths, the parent and `..`, a SQLite database, delete in external storage), `scripts/slot-check.sh`
   (also with `APKSIM_DEVICE_PATHS=0`).
+  The same library answers the system's fonts at a device's paths: `/system/fonts` is the runtime's fonts folder
+  (`work/runtime/fonts`, the fonts Robolectric's Typeface already draws with) and `/system/etc/fonts.xml` the `fonts.xml`
+  in it, whose names are those files (47 of its 249 are not there; Skia's font manager skips a file it cannot open, as
+  a device's would). An app's own text engine reads them: Flutter's, through Skia's Android font manager, found none and
+  had no fonts. Named once the native runtime loads (`FastNativeLoader` → `DevicePaths.systemFonts`), so in test runs
+  and standbys too, and off with the rest (`-Dapksim.devicePaths=false`, `APKSIM_DEVICE_PATHS=0`). The paths are folded
+  first, so `/system/fonts/..` is not the runtime's folder; a running instance's sandbox refuses a write there (a device's
+  `/system` is read-only); `realpath` of a font answers its host path. `libcfixture.c` `systemFonts` /
+  `NativeLoaderTest.systemFontListAndFontsAreThere`.
 - `MediaStoreProvider`: MediaStore, the content provider `media`, over the files of `/sdcard` (in a test run,
   Robolectric's temp folder for it). Robolectric puts its `FakeMediaProvider` there (`robolectric.installFakeMediaProvider`,
   which `SimRunner` now turns off): random file names, a video refused in Downloads, no IS_PENDING, sizes or owners, so

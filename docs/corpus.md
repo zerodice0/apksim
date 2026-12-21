@@ -273,18 +273,24 @@ say how each is handled. What stops each now:
 | wikipedia | Views + Kotlin, R8, 3 DEX | 13,092 | 0 | 0 | 52 in 3 libraries |
 | homeassistant | Kotlin + Compose, R8, 9 DEX | 50,377 | 0 | 5 | 11 in 1 |
 | florisboard | Compose, Rust library | 6,217 | 0 | 0 | 5 in 1 |
-| localsend | Flutter | 3,022 | 0 | 0 | 39 in 2 |
+| localsend | Flutter | 3,022 | 0 | 0 | 131 in 1 (2026-12-21) |
 | jitsi | React Native, WebRTC | 9,686 | 0 | 55 | 71 in 6 |
 | gramophone | Media3 | 5,545 | 0 | 0 | 1 in 1 |
 | wireguard | Go library | 2,099 | 0 | 0 | 3 in 2 (2 in 2 since `setresuid`, `setresgid`) |
 | mpv | libmpv, FFmpeg | 1,293 | 0 | 0 | 74 in 4 |
 | fossify-gallery | Views, image codecs | 7,237 | 0 | 0 | 13 in 2 |
-| trudido | Flutter | 4,194 | 0 | 0 | 33 in 1 |
-| tu-expense | Flutter | 2,002 | 0 | 0 | 47 in 5 |
-| sossoldi | Flutter | 4,435 | 0 | 0 | 33 in 1 |
+| trudido | Flutter | 4,194 | 0 | 0 | 131 in 1 (2026-12-21) |
+| tu-expense | Flutter | 2,002 | 0 | 0 | 138 in 3 (2026-12-21) |
+| sossoldi | Flutter | 4,435 | 0 | 0 | 131 in 1 (2026-12-21) |
 | demodulate | React Native | 7,375 | 0 | 43 | 16 in 5 |
 | syncup | React Native | 27,429 | 0 | 5 | 42 in 13 |
 | luanti | native C++ on GLES | 4,559 | 0 | 0 | 42 in 1 |
+
+The Flutter rows' missing imports (`corpus.py --imports-only`, macOS, 2026-12-21, after `inotify_*` and `__poll_chk`,
+flutter.md track C): `libflutter.so` lacks the same 131 names in all four, nothing but what flutter.md's tracks A and B
+provide (19 EGL, 105 GLES 2 and 7 `ANativeWindow_*`); tu-expense's other two libraries lack Vulkan
+(`libllama_jni.so`, 6) and `sched_getcpu` (`libomp.so`). With the ABIs a 64-bit device's (flutter.md), FlutterLoader no
+longer says `Looked for: [armeabi-v7a]`: it loads `libflutter.so`, and the loader's refusal for native EGL is the error.
 
 Link errors:
 
