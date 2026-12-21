@@ -154,7 +154,7 @@ static void watch_unlink(Inotify *in, Watch *w) {
       *p = w->next;
       break;
     }
-  close(w->fd);  // takes its knote, and each child's with it
+  close(w->fd);  // takes its knote; the files' go with their fds in ents_free
   ents_free(w->ents, w->nents);
   free(w);
 }
@@ -370,9 +370,6 @@ static void put(Inotify *in) {
 static void *watcher(void *arg) {
   Inotify *in = arg;
   pthread_setname_np("apksim-inotify");
-  pthread_mutex_lock(&in->mu);
-  in->waiters++;
-  pthread_mutex_unlock(&in->mu);
   for (;;) {
     struct kevent ev[32];
     int n = kevent(in->kq, NULL, 0, ev, 32, NULL);
@@ -423,6 +420,7 @@ static int s_inotify_init1(int flags) {
   in->next_wd = 1;
   pthread_mutex_init(&in->mu, NULL);
   pthread_cond_init(&in->cv, NULL);
+  in->waiters = 1;  // the watcher's, taken before it starts: a close before then must not free the instance under it
   pthread_t t;
   pthread_attr_t a;
   pthread_attr_init(&a);
