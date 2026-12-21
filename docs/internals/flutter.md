@@ -1,0 +1,324 @@
+# Flutter: the spike (2026-12-21) and the plan for running Flutter apps
+
+Agent reference notes. This is the exploration that comes before any of the work: what a Flutter app does in apksim
+today, measured on a fixture and five real apps, and how the work splits into tracks that can run in parallel, with
+the contract between them. Nothing here is built yet. It takes over track C of the gaps plan (`docs/gaps-plan.md`,
+pull request 772) and widens it: debug builds with hot reload, the Linux image and platform views are in scope, and
+the renderer is the real one (Impeller on GLES, on ANGLE), not Skia's software rasterizer.
+
+State checked: `origin/main` 4c7b8ef9, macOS 27.2 on an M1 Max, Flutter 3.35.7 (engine 035316565a, Dart 3.9.2) for
+the fixture and Flutter 3.50.0 (engine 371f77202a) for the comparison build.
+
+## Result in one paragraph
+
+A release or profile build's Dart VM already runs here: with the loader's EGL refusal turned off locally and the
+engine told to use Skia's software rasterizer (a diagnostic only, below), the fixture's `main()` runs, routes change on
+a tap and on a link, and the animation screen produces about 120 Dart frames a second off the Java `Choreographer`.
+Nothing reaches the screen: every frame stops at `ANativeWindow_fromSurface` (NULL) and `ANativeWindow_lock`. So the
+work is the graphics stack (native EGL and GLES on ANGLE, the surface the engine draws into, its composition with
+HWUI's frame), not the VM. Release builds with Impeller stop earlier, in EGL setup (issue 845). Debug builds stop in
+the Dart VM's first code allocation: an anonymous read-write-execute `mmap` that macOS refuses. Both platform-view
+modes (Hybrid Composition and Texture Layer) hang the main thread in `ImageReader`. Flutter 3.50 behaves the same as
+3.35 at every point.
+
+## The fixture
+
+`testapks/flutterapp` (package `dev.apksim.flutterapp`; `build.sh` builds the six APKs: arm64-v8a and x86_64, each
+release, profile and debug; `FLUTTER=path/to/flutter testapks/flutterapp/build.sh`; the APKs are not committed, each
+is 16-73 MB). Screens are routes, opened from the home list or by `flutterfixture://open/<route>` (FlutterActivity's
+deep linking: the link's path is the route):
+
+| Route | What it checks |
+|---|---|
+| `/` | first frame, a list of the other screens (a tap test: the second row opens `/text`) |
+| `/list` | `ListView.builder`, 1,000 rows of 64 dp: scrolling |
+| `/text` | an autofocused `TextField` that echoes; logs `fixture: text "..."` per change: the IME path |
+| `/animation` | a repeating `RotationTransition` and an indeterminate `LinearProgressIndicator`: frames off vsync |
+| `/hybrid` | an Android view in `PlatformViewLink` + `initExpensiveAndroidView` (Hybrid Composition) |
+| `/texture` | the same view in `AndroidView` (Texture Layer composition, a virtual display where TLHC cannot run) |
+
+The Android view (`TwoHalvesFactory` in `MainActivity.kt`) draws its top half red and its bottom half green, as
+issue 899's repro does, so a screenshot shows where it was composed. The Dart side logs `fixture: main() mode=...`,
+`fixture: route NAME` and `fixture: frame N` (frames 1-3, then every 120th), so a headless run tells how far the engine
+got without a screenshot.
+
+**The diagnostic profile build.** `android/app/src/profile/AndroidManifest.xml` alone sets
+`io.flutter.embedding.android.EnableImpeller=false` (the application's meta-data: FlutterLoader does not read the
+activity's) and `dev.apksim.flutterapp.SoftwareRendering=true`, which `MainActivity.getFlutterShellArgs` turns into
+`--enable-software-rendering` (the engine reads that switch only from the intent's extras; Flutter 3.35 and 3.50 have
+no manifest key for it). Skia's software path draws with `ANativeWindow_lock`/`unlockAndPost` and needs no EGL
+calls, so it separates the VM's problems from the renderer's. It is not a product path: nothing in the runtime may
+choose it for an app, and release and debug builds of the fixture use Impeller as an app would.
+
+**The local refusal bypass.** `elf_load` refuses `libflutter.so` because it needs `libEGL.so` (issue 845). To see what
+comes after, the spike ran with this one-line change, not committed (each track that needs it before track A lands
+applies it locally):
+
+```diff
+-    if (!strcmp(base_name, "libflutter.so") && !strcmp(dep, "libEGL.so")) {
++    if (!strcmp(base_name, "libflutter.so") && !strcmp(dep, "libEGL.so") && !getenv("APKSIM_SPIKE_FLUTTER_EGL")) {
+```
+
+then `scripts/build-native.sh` and runs with `APKSIM_SPIKE_FLUTTER_EGL=1` in the environment. Track A deletes the
+refusal for good once native EGL exists.
+
+## Observed
+
+Every run: `APKSIM_STANDBY=0 APKSIM_LOGCAT=1 ./apksim --no-defaults --headless --timeout 20 --fresh APK`, one at a
+time, the bypass only where it says so; `--control PORT` and `scripts/drive.py` for the driven runs.
+
+| Build | Without the bypass | With the bypass |
+|---|---|---|
+| fixture release arm64, 3.35 and 3.50 | exit 10: the loader's "needs native EGL" line, then FlutterLoader's `Could not find 'libflutter.so'. Looked for: [armeabi-v7a], but only found: [arm64-v8a]` | exit 134: `dlopen("libvulkan.so")` fails, `eglGetDisplay`, `eglInitialize`, `eglGetError` are missing, Impeller logs "Could not create context with invalid EGL display", SIGSEGV in `libflutter.so` (address 0x18) during `FlutterJNI.attachToNative`, before Dart runs |
+| fixture release x86_64 | exit 10: `Looked for: [armeabi-v7a], but only found: [x86_64]` (the Mac runs arm64 libraries only) | not run |
+| fixture profile arm64 + software flags, 3.35 and 3.50 | exit 10 as release | runs until the timeout (exit 124): `main()`, route `/`, frames 1-3; `ANativeWindow_fromSurface` and `ANativeWindow_lock` "unsupported" on the first frame; the window shows the launch theme only |
+| fixture debug arm64 | exit 10 as release | exit 134: `virtual_memory_posix.cc: 89: error: mmap failed: 13 (Permission denied)` while the VM isolate starts, after `kernel_blob.bin`, `vm_snapshot_data` and `isolate_snapshot_data` were extracted; Dart never runs |
+| corpus: localsend, trudido, tu-expense, sossoldi (arm64 only, Dart 3.9.2 to 3.13.0, no EnableImpeller key) | exit 10, same lines, `--gles on` changes nothing | exit 134, the release fixture's crash (each its own offset in its own engine) |
+| the owner's app (private notes) | exit 10 | exit 134, the release fixture's crash |
+
+Driven runs of the profile build with the bypass (`--control`):
+- **Input works.** `tap 200 300` on the home list opened `/text` (`fixture: route /text`, then the autofocused field
+  logged `fixture: text ""`). Touch goes through `FlutterView.onTouchEvent` to the engine as on a device.
+- **Links work.** `open flutterfixture://open/animation` reached `MainActivity.onNewIntent` and pushed the route.
+- **Vsync works, through Java.** On `/animation` the Dart side counted frame 360 about 3 s after the route opened:
+  the engine's `VsyncWaiter` falls back to `Choreographer.postFrameCallback` (`AChoreographer_*` are looked up with
+  `dlsym` and are missing). Each run logs a few `Reported frame time is older than the last one; clamping` (2-6 ms):
+  the frame time comes from Host's clock, which the engine compares with `CLOCK_MONOTONIC` from the shim.
+- **apksim's own counters see nothing**: `frames` answers "no frames" and `fps` 0.3: HWUI draws only the
+  `FlutterSurfaceView`'s hole. `nodes` is empty (Flutter's accessibility bridge sends nothing until accessibility is
+  on).
+- **Platform views hang the main thread** (exit 11, `--anr-timeout 5`), each a second after its view was created
+  (`platform view 0 created` logged):
+  - Hybrid Composition: `PlatformViewsController.onEndFrame` → `FlutterView.acquireLatestImageViewFrame` →
+    `FlutterImageView.acquireLatestImage` → `ImageReader.nativeImageSetup` (Robolectric's) never returns.
+  - Texture Layer: `FlutterRenderer$ImageReaderSurfaceProducer` hears `onImageAvailable` and its
+    `acquireLatestImage` keeps allocating `Image`s on the main thread.
+  Both are `ImageReader` consumers of a surface nothing produces into: on API 29 and up Flutter's `SurfaceProducer`
+  is an `ImageReader`, not a `SurfaceTexture`.
+- The engine's Dart VM service listened on `http://127.0.0.1:PORT/...` on the Mac's own loopback (profile build):
+  no port forward is needed for tools to reach it.
+- Skia's font manager found none of `/system/etc/fonts.xml`, `system_fonts.xml`, `fallback_fonts.xml`; text was not
+  visible to check.
+
+**The ABI in the message is wrong, the cause is not the ABI.** `Looked for: [armeabi-v7a]` is ReLinker's (bundled in
+FlutterLoader) wording after `System.loadLibrary` failed; the ABI list it prints is `Build.SUPPORTED_ABIS`, which is
+Robolectric's `build.prop` (`ro.product.cpu.abilist=armeabi-v7a`). apksim sets the device's ABI only for `adb shell
+getprop` (`AdbShell`, `HostOs.apkAbi()`). The corpus's first Linux run (2026-12-19, corpus.md) failed with the same
+line for the same reason: the EGL refusal is in `elfloader.c`, which both hosts build.
+
+### Missing imports
+
+`scripts/so-imports.py` lists every import an APK's libraries do not provide themselves; the missing ones are those
+the loader does not answer either (`so-imports.py`'s `missing()` with `answered()`, or `corpus.py --imports-only`).
+For `libflutter.so` they are the same in every build and every app checked, Mac and Linux:
+
+| Group | Count | Names |
+|---|---|---|
+| EGL | 19 | `eglChooseConfig`, `eglCreateContext`, `eglCreateImageKHR`, `eglCreatePbufferSurface`, `eglCreateWindowSurface`, `eglDestroyContext`, `eglDestroyImageKHR`, `eglDestroySurface`, `eglGetCurrentDisplay`, `eglGetCurrentSurface`, `eglGetDisplay`, `eglGetError`, `eglGetProcAddress`, `eglInitialize`, `eglMakeCurrent`, `eglQueryString`, `eglQuerySurface`, `eglSwapBuffers`, `eglTerminate` |
+| GLES 2 | 105 | the GLES 2.0 core plus `glEGLImageTargetTexture2DOES` |
+| ANativeWindow | 7 | `fromSurface`, `getFormat`, `getHeight`, `getWidth`, `lock`, `release`, `unlockAndPost` |
+| Mac only | 3-4 | `inotify_init1`, `inotify_add_watch`, `inotify_rm_watch` (Dart's `FileSystemEntity.watch`); `__poll_chk` in Dart 3.11 and later |
+
+Besides the imports, the engine looks up with `dlsym` (all missing today, and it copes with each): `AChoreographer_*`,
+`AHardwareBuffer_*` (`allocate`, `describe`, `fromHardwareBuffer`, `lock`, `acquire`, `release`, ...),
+`ASurfaceControl_*` and `ASurfaceTransaction_*`, `ANativeWindow_acquire`; and through `eglGetProcAddress` the
+extensions Impeller uses for `AHardwareBuffer` images. Other libraries: tu-expense's llama.cpp needs `vk*` and
+`sched_getcpu`; the owner's app's CameraX libraries need five `ANativeWindow_*` each (`setBuffersGeometry` among them).
+
+## Not checked, and what is only a hypothesis
+
+- **The Impeller GLES path past EGL.** Whether Impeller's GLES backend accepts ANGLE's ES 3.0 on Metal (its
+  capability checks, shader compiles, `EGL_KHR_*` it requires) is unknown until track A binds the names. droidsim
+  drawing HWUI through SkiaGL on ANGLE on Metal (gaps plan) says ANGLE is enough for Skia's GL backend, not for
+  Impeller's.
+- **Debug JIT, the cause.** Dart's `kShouldWriteProtectCodeByDefault` is true only where the VM itself runs on macOS
+  or iOS (`runtime/vm/code_patcher.cc`), so on Android code pages are mapped read-write-execute at once
+  (`VirtualMemory::AllocateAligned` in `virtual_memory_posix.cc`, prot `PROT_READ|PROT_WRITE|PROT_EXEC`). The shim's
+  `s_mmap` turns macOS's refusal into EACCES on purpose (libffi's fallback test) and Dart's `Map` treats anything but
+  ENOMEM as fatal. Flutter's engine refuses `--write-protect-code`
+  in `--dart-flags` (an allow-list in `switches.cc`), so the app cannot ask for the mprotect path. Not tried: any fix.
+- **Debug JIT on Linux.** glibc grants anonymous read-write-execute memory, so a debug build on the Linux image may
+  start where the Mac's stops. Not run (Colima was off; the image was not built in this spike).
+- **Hot reload.** `flutter attach` finds a device's VM service through `adb logcat` and forwards a port; apksim's
+  `--adb` device has both (adb.md), and the service is on the Mac's loopback already. Untested: it needs a debug build
+  that runs.
+- **The x86_64 builds on Linux x86_64.** The missing imports are the same; not run.
+- Text: the engine's font manager reads Android's font list; whether a missing list leaves text blank under Impeller
+  was not seen.
+- `--gles on` and the Java EGL (`ShadowSimEGL14`) were not tried as a backing for native EGL: they are a different
+  binding of the same ANGLE, and track A decides whether to share it.
+
+## Tracks
+
+Five tracks, each owning its files. Where two tracks meet, the contract below is the interface; a track that needs the
+other side before it lands writes against the contract with a stand-in of its own and does not edit the other track's
+files. Common to every track: native names go in `scripts/native-census.tsv` (each track sets its own rows, then
+`scripts/native-census.py --update`; after a rebase, regenerate `native_census.h` rather than merging it), a new
+launcher option gets a row in `scripts/launch-options.tsv`, and code that runs for every app references only JDK and
+framework types (AGENTS.md).
+
+```mermaid
+flowchart LR
+  A[A: EGL/GLES on ANGLE] --> F[first Impeller frame on screen]
+  B[B: surfaces, ANativeWindow, compose, vsync] --> F
+  C1[C: Dart guest, release] --> F
+  B --> E[E: platform views]
+  A --> E
+  C1 --> C2[C: debug JIT, hot reload]
+  F --> D[D: Linux image legs]
+```
+
+### A. Native EGL and GLES on ANGLE (the Impeller GLES path)
+
+- **Owns:** a new `native/egl_angle.c` (and its Linux counterpart over Mesa's libEGL), the EGL/GLES rows of the
+  census, the removal of the `libflutter.so`/`libEGL.so` refusal in `elfloader.c` (only those lines), `dev.apksim.gl`
+  where it shares the ANGLE loading.
+- **Provides:** `libEGL.so` and `libGLESv2.so` names answered for ELF code: `eglGetDisplay(EGL_DEFAULT_DISPLAY)` is
+  ANGLE's Metal display (as `ShadowSimEGL14` already asks for, for the reasons in rendering.md "GLES"); configs that
+  report `EGL_WINDOW_BIT` and the ES 2/3 bits; `eglCreateWindowSurface(dpy, cfg, ANativeWindow*, attrs)` for a window
+  from track B; `eglSwapBuffers` that hands the drawn buffer to B; `eglGetProcAddress` for the extensions Impeller
+  asks for (`EGL_ANDROID_get_native_client_buffer`, `EGL_KHR_image_base`, `EGL_ANDROID_image_native_buffer`) mapped
+  to ANGLE's IOSurface client buffers; `eglPresentationTimeANDROID` accepted. The `Gl.call` lock rules of
+  rendering.md apply to the shared display.
+- **Receives from B:** the window contract (below): a window's size and format, and a queue of buffers that are
+  IOSurfaces on the Mac.
+- **First failing fixture:** a `loader-fixture` case `eglWindow` (C, through the NDK headers): default display,
+  initialize, an ES 3 window config, a window surface over a window B's stand-in hands out (until B lands: a pbuffer
+  of the same size), clear to green, swap, read back the buffer: green. Today: `eglGetDisplay` is a stub (0).
+  Then the fixture's release build with `--headless` reaching `fixture: frame 1` without a crash.
+- **Done when:** the fixture's release build (arm64, Impeller, no bypass) shows its home screen in `shot`, and the
+  `/animation` route holds 120 fps in `fps` with the window open; `GlesTest` still passes; a census check passes.
+- **Depends on:** nothing to start; B for the window surface (the stand-in above until then).
+- **Estimate:** 2 weeks.
+
+### B. Surfaces: `ANativeWindow_*`, SurfaceView, TextureView and ImageReader composition, vsync, input (issues 899, 900)
+
+- **Owns:** a new `native/nativewindow.c` (asked in `bionic_lookup` ahead of the platform's names, as issue 899's local
+  build did), a new `dev.apksim.surface` package (a registry of producer buffers per `Surface`), the changes to
+  `ShadowSimSurfaceView`, `ShadowSimTextureView`, `ShadowSimSurface`, `VideoSurfaces`, `ShadowSimImageReader`, the
+  window's composition in `simwindow.m`, and the capture side (`shot`, `wshot`, `record`, `FrameStream`).
+- **Provides (the window contract, C, used by A and by any NDK code):**
+  - `ANativeWindow *` is a struct of ours holding a global reference to the `Surface`, its consumer (SurfaceView,
+    TextureView, ImageReader, MediaCodec or nothing), size, format, and a queue of 2-3 buffers.
+  - `apksim_window_dequeue(win, &buf)` / `apksim_window_queue(win, buf, timestamp_ns)` / `apksim_window_cancel`: a
+    buffer is an `IOSurfaceRef` on the Mac (width, height, BGRA or RGBA 8888, stride) and a plain memory block on
+    Linux. A's `eglSwapBuffers` queues; `ANativeWindow_lock` dequeues and maps; `unlockAndPost` queues.
+  - `ANativeWindow_fromSurface`, `release`, `acquire`, `getWidth/Height/Format`, `setBuffersGeometry`, `lock`,
+    `unlockAndPost`, and for `dlsym` `AHardwareBuffer_*` over the same buffers.
+- **Provides (Java):** a `Surface` from a SurfaceView, TextureView, `SurfaceTexture` or `ImageReader` is registered with
+  its consumer; a queued buffer reaches its consumer: a SurfaceView's composes into the window (the proposal below), a
+  TextureView's becomes the picture `VideoSurfaces` gives the view, an ImageReader's becomes the next `Image` (its
+  `getHardwareBuffer()` a stand-in `Bitmap.wrapHardwareBuffer` can draw).
+- **Vsync:** the Choreographer's frame time and the shim's `CLOCK_MONOTONIC` agree (the clamping lines above), and
+  nothing but Host's loop moves the clock (AGENTS.md). `AChoreographer_*` may stay missing: the engine's Java path
+  works.
+- **Input:** already reaches the engine (above). Left: the IME path for `/text` (Flutter's `TextInputPlugin` over
+  `InputConnection`), `nodes` through Flutter's accessibility bridge (`screenreader on`).
+- **First failing fixtures:** issue 899's two-halves app as a `loader-fixture` case (red and green halves in a headless
+  `shot`, again after the surface is recreated); issue 900's TextureView app (EGL with A, or the stand-in pbuffer
+  until then); and the Flutter fixture's diagnostic profile build, which draws through `ANativeWindow_lock` and needs
+  no EGL: its home screen in `shot` is B's end-to-end check, independent of A.
+- **Done when:** the three fixtures above pass, `scripts/observer-gate.py` still passes (an observer must not change
+  what it observes), the test app's `bench.py` and `fps` are unchanged, and `record` shows a SurfaceView's frames.
+- **Depends on:** nothing to start. A and E use its contract.
+- **Estimate:** 2-3 weeks.
+
+### C. The Dart VM as a guest: release AOT, then debug JIT and hot reload
+
+- **Owns:** `bionic.c`'s `s_mmap`/`s_mprotect` and anything new for JIT memory, a new `native/bionic_inotify.c` (Mac:
+  kqueue `EVFILT_VNODE`; Linux has glibc's), `__poll_chk`, the device files the engine reads (`DevicePaths`/`SysFiles`:
+  `/system/etc/fonts.xml` and the fonts it names, from the runtime's own fonts), `Build.SUPPORTED_ABIS` from the
+  framework's `ro.product.cpu.abilist*` (the misleading message above; `HostOs.apkAbi()`), and the Flutter rows of
+  corpus.md.
+- **Provides:** a release or profile engine that runs with nothing missing but A's and B's names; a debug engine whose
+  VM starts; `flutter attach` against an apksim instance.
+- **Receives:** nothing from A or B for the release half (the diagnostic profile build runs without them).
+- **Debug JIT, the options to try in order:** (1) `s_mmap` maps an anonymous read-write-execute request `MAP_JIT`
+  (the JVM has the entitlement for its own JIT) and the threads that touch it switch with
+  `pthread_jit_write_protect_np`: a write fault on a JIT page in execute mode switches the faulting thread to write,
+  and an execute fault switches it back (a signal per switch; Dart writes code in bursts, so few); (2) set
+  `FLAG_write_protect_code` in the loaded engine before `Dart_Initialize` (find the flag through the Dart flag table
+  by name), which takes Dart's own mprotect path; (3) both on Linux are unnecessary if the Linux image runs it as is
+  (the hypothesis above). Each with a `loader-fixture` case first.
+- **First failing fixtures:** `loader-fixture` `jitRwx`: an anonymous mapping with Linux's `PROT_READ|PROT_WRITE|
+  PROT_EXEC` and `MAP_PRIVATE|MAP_ANONYMOUS`, write `mov w0, #42; ret`, call it, expect 42, then rewrite it to 43 on
+  another thread and call it from the first (today: EACCES); `inotify` (a watched folder, a file created in it, one
+  `IN_CREATE` read; today: missing); the fixture's debug build reaching `fixture: main() mode=debug`.
+- **Done when:** the fixture's debug build runs `/animation`, and `flutter attach --debug-url` (or through `--adb`)
+  hot-reloads a changed string in `main.dart` into a running instance; the release fixture logs no missing import
+  but A's and B's.
+- **Depends on:** nothing for release and JIT; hot reload needs a debug build that draws (A and B) to be useful.
+- **Estimate:** release half 3-4 days; debug JIT 1-2 weeks; hot reload 3-5 days after.
+
+### D. The Linux image, headless (x86_64 and arm64)
+
+- **Owns:** `native/linux/` and `bionic_linux.c` changes the tracks above need there, the `ci-smoke.sh` leg for the
+  fixture (`SMOKE_PARTS`), the image's Flutter SDK-free use of committed or downloaded fixture APKs, corpus.md's Linux
+  rows.
+- **Provides:** the fixture's release build, both ABIs, to a first frame in the image; the corpus's Flutter apps in the
+  weekly launch run.
+- **Receives:** A's EGL on Mesa (surfaceless, pbuffers; the window buffer is memory, so each swap reads back:
+  acceptable headless, measure it), B's contract with memory buffers, C's ABI fix.
+- **First failing fixture:** the fixture's release build in the image today: the EGL refusal and the `armeabi-v7a`
+  message (the corpus's line). Then the x86_64 debug build, to test C's Linux hypothesis early.
+- **Done when:** a `ci-smoke.sh` leg runs the fixture's arm64 and x86_64 release builds to `fixture: frame 1` and a
+  `shot` of the home screen within the leg's time; the corpus run's Flutter rows are `ok`.
+- **Depends on:** C's ABI fix to start; A and B for frames. The x86_64 debug check can run as soon as the image is
+  built.
+- **Estimate:** 1 week, after A and B.
+
+### E. Platform views, WebView and Google Maps
+
+- **Owns:** what the two platform-view modes need on the Java side beyond B's ImageReader consumer (Flutter's
+  `PlatformViewWrapper` drawing an Android view into a `Surface` with `lockHardwareCanvas`: `ShadowSimSurface` refuses
+  that today for a SurfaceTexture's surface), the virtual display fallback, and the feasibility answers below.
+- **Provides:** `/hybrid` and `/texture` show the red and green halves between the two text lines, take touches, and
+  do not hang.
+- **Receives:** B's ImageReader and HardwareBuffer stand-ins; A's EGL images from `AHardwareBuffer` for Impeller's
+  texture import.
+- **WebView:** the gaps plan's F1 (`android.webkit.WebView` over WKWebView, its layer through B's surface). A Flutter
+  `webview_flutter` view is a platform view around it, so E needs F1, and F1 needs B. Not part of this plan's
+  estimate.
+- **Google Maps:** the Maps SDK (`com.google.android.gms.maps`) loads its renderer from Google Play services at run
+  time (a dynamite module in the services APK); apksim has no Play services, and shipping Google's binaries is not
+  allowed (gaps plan G0's reading applies). Options, for the owner to choose: a `MapView` stand-in that draws a
+  placeholder and reports the gap (`gaps`), days; a stand-in that draws OpenStreetMap tiles through the same API
+  surface (markers, camera, gestures), weeks; or the droidsim engine (`--engine droidsim`) for apps that need real maps.
+- **First failing fixture:** the fixture's `/hybrid` and `/texture` (today: exit 11, the stacks above).
+- **Done when:** both routes pass on the Mac and in the image; WebView and Maps as decided.
+- **Depends on:** B (ImageReader), A (Impeller's texture import).
+- **Estimate:** 1-2 weeks after B, without WebView and Maps.
+
+## Surfaces after B0's no-go: a proposal
+
+B0 (hwui-gpu-spike.md) kept HWUI on its CPU pipeline: a GPU pipeline cost 37-132 MB more and a later first frame.
+Flutter does not need HWUI on the GPU: the engine draws its own frames into a `Surface`, and HWUI only has to leave
+room for them. So:
+
+- **One buffer type.** Every graphic buffer a producer outside HWUI fills (an `ANativeWindow` buffer, an
+  `AHardwareBuffer`, an `ImageReader` image, a `SurfaceTexture` frame) is an IOSurface on the Mac and memory on Linux,
+  in B's queue. ANGLE renders into an IOSurface without a copy (`EGL_ANGLE_iosurface_client_buffer`), and the CPU
+  maps it without a GPU readback, which B0 measured at 9-11 ms through ANGLE.
+- **A SurfaceView is a layer of the window, not a bitmap in HWUI's frame.** On a device a SurfaceView's buffers go to
+  the compositor, below the window with a hole punched (or above with `setZOrderOnTop`). `simwindow.m` does the same:
+  a `CALayer` per visible SurfaceView, its contents the latest queued IOSurface, placed at the view's window rectangle
+  and z-order, beside the layer HWUI's frames already go to. Nothing is copied per frame on the screen path, and
+  `FlutterActivity`'s default render mode is a SurfaceView, so this is Flutter's path.
+- **A TextureView's frames go through HWUI**, as video does today (`VideoSurfaces.publish`): the view can be
+  transformed, faded and clipped, which a layer of the window cannot follow. One copy per frame (a phone-size frame
+  is 5.9 MB) on the producer's thread.
+- **Captures compose on demand.** `shot`, `record`, `FrameStream` and headless runs have no `CALayer`s: they compose
+  HWUI's frame with the mapped SurfaceView buffers on the CPU when they take a frame, so an instance that nobody
+  watches pays nothing. The observer gate covers it.
+- **The Linux image** has no window: memory buffers, composed only for captures, and A's swap reads the pbuffer back
+  into the queued buffer.
+
+What this does not change: HWUI, `HwRenderer` and the CPU pipeline stay as they are; the Metal paths of rendering.md
+are untouched; a process that never makes a Surface pays nothing.
+
+## Order and estimates
+
+A, B and C's release half start at once. With one session per track: the diagnostic profile build draws its home
+screen when B lands (2-3 weeks); a release build with Impeller draws when A and B both have (about 3 weeks); debug
+builds and hot reload follow C's second half (3-4 weeks in); D and E start as A and B land (4-5 weeks in) and take
+1-2 weeks each. WebView (F1) and real maps are outside these estimates.
