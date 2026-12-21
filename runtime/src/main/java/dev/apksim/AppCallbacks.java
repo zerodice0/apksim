@@ -272,7 +272,7 @@ final class AppCallbacks {
           try {
             Storage.appDataSlot();  // the serial is the slot's; a failure is reported where the slot is used
           } catch (java.io.IOException e) {
-            // Host.usePersistentDataDir tries again and stops the launch with the reason
+            // Host.usePersistentDataDir stops the launch with the reason (Storage keeps the failure)
           }
         }
         DeviceIdentity.beforeAttach();

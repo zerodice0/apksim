@@ -1488,6 +1488,7 @@ public class Host {
     SlotDevice.flush();
     ClassCache.flush();
     if (code == 0 && System.getProperty("apksim.prewarmShaders") != null) dev.apksim.gpu.ShaderProfile.finish();
+    NativeLog.flush(200);  // native code's last lines, for the log a `rec save` keeps
     FlightRecorder.awaitSaves(60_000);  // a `rec save` still writing reads checkpoints from the scratch folder
     Storage.deleteScratch();
     Standby.halt(code);

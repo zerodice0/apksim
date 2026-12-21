@@ -947,6 +947,7 @@ public final class Bundles {
    * 20,000 lines of the process.
    */
   private static String logcat() throws InterruptedException {
+    NativeLog.flush(200);  // native code's last lines, before the failure, are this test's
     AdbLog.Batch batch = AdbLog.since(logFrom, 0);
     long end = batch.next();
     long total = end - logFrom;

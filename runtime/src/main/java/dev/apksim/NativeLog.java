@@ -15,7 +15,7 @@ import java.nio.charset.StandardCharsets;
 final class NativeLog {
   private static boolean logKept;
   private static boolean libraryLoaded;
-  private static boolean started;
+  private static volatile boolean started;
 
   private NativeLog() {}
 
@@ -52,7 +52,16 @@ final class NativeLog {
         continue;
       }
       add(ByteBuffer.wrap(records).order(ByteOrder.LITTLE_ENDIAN));
+      nativeAck();
     }
+  }
+
+  /**
+   * Waits (up to [ms]) until every line native code has logged so far is in AdbLog: before a test's failure bundle
+   * reads the test's lines, and before the process ends. Nothing when the ring is not kept.
+   */
+  static void flush(int ms) {
+    if (started) nativeFlush(ms);
   }
 
   /** The records nativelog.c lays out: length, priority, tag length, thread, epoch nanoseconds, tag, message. */
@@ -78,6 +87,11 @@ final class NativeLog {
   }
 
   private static native void nativeStart();
+
+  /** The records of the last drain are in AdbLog. */
+  private static native void nativeAck();
+
+  private static native void nativeFlush(int ms);
 
   /** The records waiting, in one array; blocks until there are some. */
   private static native byte[] nativeDrain();
