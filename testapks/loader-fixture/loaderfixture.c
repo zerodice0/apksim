@@ -2154,6 +2154,183 @@ done:
   return r;
 }
 
+// An AHardwareBuffer the CPU filled imports as an EGLImage (EGL_ANDROID_image_native_buffer) and samples through a
+// GL_TEXTURE_EXTERNAL_OES texture. libandroid's AHardwareBuffer functions are looked up, not imported: an apksim build
+// without them (no hardware buffers yet) must still load this library, and then there is nothing to check here.
+typedef struct {  // AHardwareBuffer_Desc
+  uint32_t width, height, layers, format;
+  uint64_t usage;
+  uint32_t stride, rfu0;
+  uint64_t rfu1;
+} ahb_desc;
+typedef int (*ahb_allocate_fn)(const ahb_desc *, void **);
+typedef int (*ahb_lock_fn)(void *, uint64_t, int32_t, const void *, void **);
+typedef int (*ahb_unlock_fn)(void *, int32_t *);
+typedef void (*ahb_release_fn)(void *);
+typedef void (*ahb_describe_fn)(const void *, ahb_desc *);
+typedef void *(*native_client_buffer_fn)(const void *);
+#define EGL_NATIVE_BUFFER_ANDROID_TARGET 0x3140
+#define EGL_IMAGE_PRESERVED_ATTRIB 0x30D2
+
+static const char *check_ahb_import(void) {
+  void *android = dlopen("libandroid.so", RTLD_NOW);
+  ahb_allocate_fn allocate = android ? (ahb_allocate_fn)dlsym(android, "AHardwareBuffer_allocate") : NULL;
+  ahb_lock_fn lock = android ? (ahb_lock_fn)dlsym(android, "AHardwareBuffer_lock") : NULL;
+  ahb_unlock_fn unlock = android ? (ahb_unlock_fn)dlsym(android, "AHardwareBuffer_unlock") : NULL;
+  ahb_release_fn release = android ? (ahb_release_fn)dlsym(android, "AHardwareBuffer_release") : NULL;
+  ahb_describe_fn describe = android ? (ahb_describe_fn)dlsym(android, "AHardwareBuffer_describe") : NULL;
+  if (!allocate || !lock || !unlock || !release || !describe) return "ok";  // no hardware buffers in this build
+
+  EGLDisplay dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+  if (dpy == EGL_NO_DISPLAY) FAIL("eglGetDisplay: no display");
+  EGLint major = 0, minor = 0;
+  if (!eglInitialize(dpy, &major, &minor)) FAIL("eglInitialize: 0x%x", eglGetError());
+  const EGLint attribs[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RED_SIZE, 8,
+                            EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_NONE};
+  EGLConfig config;
+  EGLint count = 0;
+  if (!eglChooseConfig(dpy, attribs, &config, 1, &count) || count < 1) FAIL("eglChooseConfig: %d configs, 0x%x", count, eglGetError());
+  const EGLint size[] = {EGL_WIDTH, 16, EGL_HEIGHT, 16, EGL_NONE};
+  EGLSurface surface = eglCreatePbufferSurface(dpy, config, size);
+  if (surface == EGL_NO_SURFACE) FAIL("eglCreatePbufferSurface: 0x%x", eglGetError());
+  const EGLint version[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
+  EGLContext context = eglCreateContext(dpy, config, EGL_NO_CONTEXT, version);
+  if (context == EGL_NO_CONTEXT) {
+    snprintf(err, sizeof err, "eglCreateContext: 0x%x", eglGetError());
+    eglDestroySurface(dpy, surface);
+    return err;
+  }
+  if (!eglMakeCurrent(dpy, surface, surface, context)) {
+    snprintf(err, sizeof err, "eglMakeCurrent: 0x%x", eglGetError());
+    eglDestroyContext(dpy, context);
+    eglDestroySurface(dpy, surface);
+    return err;
+  }
+
+  static const char *const vs3 =
+      "#version 300 es\n"
+      "void main() {\n"
+      "  vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));\n"
+      "  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n"
+      "}\n";
+  static const char *const fs3 =
+      "#version 300 es\n"
+      "#extension GL_OES_EGL_image_external_essl3 : require\n"
+      "precision mediump float;\n"
+      "uniform mediump samplerExternalOES t;\n"
+      "out vec4 c;\n"
+      "void main() { c = texture(t, vec2(0.5)); }\n";
+
+  const char *r = NULL;
+  GLuint external = 0, prog = 0;
+  void *buffer = NULL, *image = NULL;
+  unsigned char px[4] = {0};
+  GLenum error;
+  native_client_buffer_fn native_client_buffer = (native_client_buffer_fn)eglGetProcAddress("eglGetNativeClientBufferANDROID");
+  create_image_fn create_image = (create_image_fn)eglGetProcAddress("eglCreateImageKHR");
+  destroy_image_fn destroy_image = (destroy_image_fn)eglGetProcAddress("eglDestroyImageKHR");
+  image_target_fn image_target = (image_target_fn)eglGetProcAddress("glEGLImageTargetTexture2DOES");
+  if (!native_client_buffer || !create_image || !destroy_image || !image_target) {
+    r = "eglGetNativeClientBufferANDROID, eglCreateImageKHR, eglDestroyImageKHR or glEGLImageTargetTexture2DOES is missing";
+    goto done;
+  }
+
+  // (a) A 4x4 RGBA_8888 buffer the GPU samples and the CPU writes, filled red through a lock.
+  const ahb_desc want = {.width = 4, .height = 4, .layers = 1, .format = 1, .usage = 0x100 | 0x30};
+  int status = allocate(&want, &buffer);
+  if (status != 0 || !buffer) {
+    snprintf(err, sizeof err, "AHardwareBuffer_allocate: %d", status);
+    r = err;
+    buffer = NULL;
+    goto done;
+  }
+  ahb_desc got = {0};
+  describe(buffer, &got);
+  void *bits = NULL;
+  if ((status = lock(buffer, 0x30, -1, NULL, &bits)) != 0 || !bits) {
+    snprintf(err, sizeof err, "AHardwareBuffer_lock for CPU writes: %d", status);
+    r = err;
+    goto done;
+  }
+  // The stride counts pixels and may exceed the width.
+  uint32_t stride = got.stride >= 4 ? got.stride : 4;
+  for (uint32_t y = 0; y < 4; y++) {
+    unsigned char *row = (unsigned char *)bits + (size_t)y * stride * 4;
+    for (uint32_t x = 0; x < 4; x++) {
+      row[x * 4] = 255;
+      row[x * 4 + 1] = 0;
+      row[x * 4 + 2] = 0;
+      row[x * 4 + 3] = 255;
+    }
+  }
+  if ((status = unlock(buffer, NULL)) != 0) {
+    snprintf(err, sizeof err, "AHardwareBuffer_unlock: %d", status);
+    r = err;
+    goto done;
+  }
+
+  // (b) An EGLImage of the buffer, bound to an external texture.
+  const void *client_buffer = native_client_buffer(buffer);
+  if (!client_buffer) {
+    snprintf(err, sizeof err, "eglGetNativeClientBufferANDROID: no client buffer (EGL error 0x%x)", eglGetError());
+    r = err;
+    goto done;
+  }
+  const EGLint image_attribs[] = {EGL_IMAGE_PRESERVED_ATTRIB, EGL_TRUE, EGL_NONE};
+  image = create_image(dpy, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID_TARGET, (EGLClientBuffer)client_buffer, image_attribs);
+  if (!image) {
+    snprintf(err, sizeof err, "eglCreateImageKHR(EGL_NATIVE_BUFFER_ANDROID): EGL error 0x%x", eglGetError());
+    r = err;
+    goto done;
+  }
+  glGenTextures(1, &external);
+  glActiveTexture(GL_TEXTURE0);
+  glBindTexture(EXTERNAL_OES_TARGET, external);
+  glTexParameteri(EXTERNAL_OES_TARGET, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+  glTexParameteri(EXTERNAL_OES_TARGET, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  glTexParameteri(EXTERNAL_OES_TARGET, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  glTexParameteri(EXTERNAL_OES_TARGET, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  while (glGetError() != GL_NO_ERROR) {}
+  image_target(EXTERNAL_OES_TARGET, image);
+  if ((error = glGetError()) != GL_NO_ERROR) {
+    snprintf(err, sizeof err, "glEGLImageTargetTexture2DOES(GL_TEXTURE_EXTERNAL_OES): GL error 0x%x", error);
+    r = err;
+    goto done;
+  }
+
+  // (c) An ESSL 3.00 program samples it into the pbuffer: the buffer's red.
+  if ((r = build_program("ESSL 3.00", vs3, fs3, &prog))) goto done;
+  glViewport(0, 0, 16, 16);
+  glClearColor(0, 0, 0, 1);
+  glClear(GL_COLOR_BUFFER_BIT);
+  glUseProgram(prog);
+  glUniform1i(glGetUniformLocation(prog, "t"), 0);
+  glDrawArrays(GL_TRIANGLES, 0, 3);
+  if ((error = glGetError()) != GL_NO_ERROR) {
+    snprintf(err, sizeof err, "drawing with the hardware buffer's texture: GL error 0x%x", error);
+    r = err;
+    goto done;
+  }
+  glReadPixels(8, 8, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+  if (px[0] != 255 || px[1] != 0 || px[2] != 0 || px[3] != 255) {
+    snprintf(err, sizeof err, "the hardware buffer samples %d,%d,%d,%d, not 255,0,0,255", px[0], px[1], px[2], px[3]);
+    r = err;
+    goto done;
+  }
+  r = "ok";
+
+done:
+  glUseProgram(0);
+  if (prog) glDeleteProgram(prog);
+  if (external) glDeleteTextures(1, &external);
+  if (image) destroy_image(dpy, image);
+  if (buffer) release(buffer);
+  eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+  eglDestroyContext(dpy, context);
+  eglDestroySurface(dpy, surface);
+  return r;
+}
+
 JNIEXPORT jstring JNICALL Java_dev_apksim_composeapp_LoaderFixture_check(JNIEnv *env, jobject self, jstring jname) {
   (void)self;
   const char *name = (*env)->GetStringUTFChars(env, jname, NULL);
@@ -2185,6 +2362,7 @@ JNIEXPORT jstring JNICALL Java_dev_apksim_composeapp_LoaderFixture_check(JNIEnv 
                   : !strcmp(name, "hardwareBuffer") ? check_hardware_buffer()
                   : !strcmp(name, "glStackArgs") ? check_gl_stack_args()
                   : !strcmp(name, "externalOes") ? check_external_oes()
+                  : !strcmp(name, "ahbImport") ? check_ahb_import()
                                               : "no such check";
   (*env)->ReleaseStringUTFChars(env, jname, name);
   return (*env)->NewStringUTF(env, r);
