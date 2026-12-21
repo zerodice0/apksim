@@ -136,6 +136,10 @@ A4, 2026-12-13, ~147 MB on `v0.88.0`, ~350 MB before 2026-11-14).
 - `-Dapksim.prewarmShaders=record|true` passes through the launcher to a standby. Host reads it after
   hand-off, with the APK known, before starting the first activity (rendering.md). A waiting standby
   never reads another APK's shader profile.
+- `--no-network` also gives the JVM `-Dapksim.noNetwork=true` (WebKit's network processes are outside the sandbox, so
+  the WebView blocks its pages' loads itself: webview.md "The network"). The launcher adds it at the final `exec`, not
+  as an `EXTRA` option, so it does not make a launch cold; the standby's name has the `n` flag, so a `--no-network`
+  launch is only ever handed to a standby that booted with the property, and a standby spawned for it gets it.
 - One standby per apksim folder and sandbox flags (`--no-network`, `--no-sandbox`, and `b` for `apksim beam`'s
   instances, which the agent starts itself: docs/beam.md "The beam sandbox"), not per working directory.
   Instances start the next one 1 s after their first frame (`--spawn-standby`, inside their own sandbox) or on exit.

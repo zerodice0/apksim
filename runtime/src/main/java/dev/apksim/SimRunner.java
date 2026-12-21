@@ -483,6 +483,8 @@ public class SimRunner extends RobolectricTestRunner {
       if (isLoaded(loader, "dev.apksim.camera.FakeCamera")) dev.apksim.camera.FakeCamera.reset();
       if (isLoaded(loader, "dev.apksim.VirtualDisplays")) VirtualDisplays.reset();
       if (isLoaded(loader, "dev.apksim.video.CanvasFrames")) dev.apksim.video.CanvasFrames.reset();
+      // Robolectric resets only its own providers' shadows, and CookieManager's is apksim's (the cookie jar starts empty).
+      if (isLoaded(loader, "dev.apksim.web.ShadowSimCookieManager")) dev.apksim.web.ShadowSimCookieManager.reset();
       if (mediaCodecInstalled) {
         mediaCodecInstalled = false;
         dev.apksim.video.ShadowSimMediaCodec.resetInstalled();
@@ -699,7 +701,8 @@ public class SimRunner extends RobolectricTestRunner {
       {"android.window.WindowMetricsController", "dev.apksim.ShadowSimWindowMetricsController", "0"},
       {"android.view.InsetsController", "dev.apksim.SkinShape$ShadowSimInsetsController", "0"},
       {"android.app.ApplicationPackageManager", "dev.apksim.health.ShadowSimPackageManager", "0"},
-      {"android.webkit.WebView", "dev.apksim.ShadowKnownGaps$ShadowAnnouncedWebView", "0"},
+      {"android.webkit.WebView", "dev.apksim.web.ShadowSimWebView", "0"},
+      {"android.webkit.CookieManager", "dev.apksim.web.ShadowSimCookieManager", "0"},
       {"android.telephony.SmsManager", "dev.apksim.ShadowKnownGaps$ShadowAnnouncedSmsManager", "0"},
       {"android.media.MediaRecorder", "dev.apksim.ShadowKnownGaps$ShadowAnnouncedMediaRecorder", "0"},
       {"android.content.pm.PackageParser", "dev.apksim.ShadowSimPackageParser", "0"},

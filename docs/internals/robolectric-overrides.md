@@ -75,11 +75,12 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
     old entry needs nothing. `apksim compat` words the same finding (`compat.py` `declared`); `-Dapksim.quiet=true`
     leaves this line and the next kind's out, not the one after the exit line.
   - The first real use in a run of a subsystem with only a silent stand-in, one line (`KnownGaps.used`): a WebView page
-    (`loadUrl`, `loadData`, `loadDataWithBaseURL`, `postUrl`; not `about:` or `javascript:`, nor creating the view),
+    where there is no WebKit (Linux, a test run, `-Dapksim.webview=false`, the library not loading; on a Mac pages load,
+    webview.md) through `ShadowSimWebView`'s stand-in path (`loadUrl`, `loadData`, `loadDataWithBaseURL`, `postUrl`; not `about:` or `javascript:`, nor creating the view),
     `SmsManager.sendTextMessage`/`sendMultipartTextMessage`, `MediaRecorder.start` with audio (now writes silence, issue 940). Each was first seen to do nothing
     and say nothing on `testapks/gaps-fixture`. Left out, not tried there: `AudioRecord`
     (Robolectric's shadow is final, so it needs another way in), `SpeechRecognizer`, classic Bluetooth sockets, the legacy
-    camera, data and multimedia messages. A new entry needs a `missing` row in `subsystem-audit.py`'s STATUS.
+    camera, data and multimedia messages. A new entry needs a `missing` row in `subsystem-audit.py`'s STATUS (WebView's is `partial`: it works on a Mac).
   - Google Maps (`google-maps`): the Maps SDK's lookup of the Play Store and Play services fails with
     `NameNotFoundException`; `ShadowSimPackageManager.getPackageInfo` hands that to `KnownGaps.packageMissing`, which says
     so when a frame under `com.google.android.gms.maps.` is on the stack (flutter.md "E. Platform views, WebView and

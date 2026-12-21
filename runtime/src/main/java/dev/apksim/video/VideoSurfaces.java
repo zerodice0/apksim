@@ -118,6 +118,9 @@ public final class VideoSurfaces {
     b.append(" | listed").append(ShadowSimMediaCodec.listedReport());
     b.append(" | codecs").append(ShadowSimMediaCodec.liveReport());
     if (dev.apksim.WindowLayers.nativeWindows()) b.append(dev.apksim.surface.Surfaces.report());
+    java.util.function.Supplier<String> pages = pagesReport;
+    String page = pages == null ? null : pages.get();
+    if (page != null) b.append(" | ").append(page);
     b.append(" | views");
     for (Entry e : ENTRIES.values()) {
       Bitmap p = e.picture;
@@ -128,13 +131,27 @@ public final class VideoSurfaces {
     return b.toString();
   }
 
-  static void attach(SurfaceTexture surface, View view) {
+  public static void attach(SurfaceTexture surface, View view) {
     Entry e = new Entry(view);
     ENTRIES.put(surface, e);
     watchFor(surface, e);
   }
 
-  static void detach(SurfaceTexture surface) {
+  /** A surface whose producer is known to be there (a WebView's page): no codec is waited for, and none is warned about. */
+  public static void attachProduced(SurfaceTexture surface, View view) {
+    Entry e = new Entry(view);
+    e.producer = true;
+    ENTRIES.put(surface, e);
+  }
+
+  /** What the `video` report says of WebView pages (dev.apksim.web), once its library is loaded: a line, or null for no page. */
+  public static void pagesReport(java.util.function.Supplier<String> report) {
+    pagesReport = report;
+  }
+
+  private static volatile java.util.function.Supplier<String> pagesReport;
+
+  public static void detach(SurfaceTexture surface) {
     ENTRIES.remove(surface);
   }
 
@@ -164,7 +181,7 @@ public final class VideoSurfaces {
   }
 
   /** Notes the buffer size [surface] was given (ShadowSimSurfaceTexture); 0 forgets it. */
-  static void bufferSize(SurfaceTexture surface, int width, int height) {
+  public static void bufferSize(SurfaceTexture surface, int width, int height) {
     Entry e = surface == null ? null : ENTRIES.get(surface);
     if (e == null) return;
     e.bufferSize = width > 0 && height > 0 && width <= 16384 && height <= 16384 ? (long) width << 32 | height : 0;
@@ -172,7 +189,7 @@ public final class VideoSurfaces {
   }
 
   /** Notes the format a SurfaceView's holder was asked for, as a WINDOW_FORMAT_* value. */
-  static void format(SurfaceTexture surface, int windowFormat) {
+  public static void format(SurfaceTexture surface, int windowFormat) {
     Entry e = surface == null ? null : ENTRIES.get(surface);
     if (e == null) return;
     e.format = windowFormat;

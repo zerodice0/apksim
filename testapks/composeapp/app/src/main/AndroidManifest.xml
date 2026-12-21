@@ -203,6 +203,15 @@
                 <data android:scheme="apksim" android:host="nativewindow" />
             </intent-filter>
         </activity>
+        <!-- apksim://webview: a WebView showing a page of the app's own, with a JavaScript interface (scripts/webview-check.py); `?load=data` a loadData page, `?url=URL` any page. -->
+        <activity android:name=".WebViewActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="webview" />
+            </intent-filter>
+        </activity>
         <!-- apksim://gltexture: a TextureView drawn into by the app's own EGL14 thread, `?view=surface` a GLSurfaceView (issue 900; scripts/nativewindow-check.py, with GLES on). -->
         <activity android:name=".GlTextureActivity" android:exported="true">
             <intent-filter>

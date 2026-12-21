@@ -5,7 +5,7 @@ apksim has only a silent stand-in for (the Maps SDK's Play services check, from 
 SDK's package, and the same lookups from the app's own code, which are none). An app that declares and uses none of it (gaps-fixture-quiet.apk) says nothing.
 
     scripts/known-gaps-check.py --static          no launch: `apksim compat`'s words, the keys of KnownGaps.USES
-    scripts/known-gaps-check.py                   and the launches, on this checkout
+    scripts/known-gaps-check.py                   and the launches, on this checkout (on a Mac with WebKit's WebView off: the stand-in)
     APKSIM="docker run --init ... -v DIR:/work IMAGE" OUTDIR=DIR scripts/known-gaps-check.py    in the Linux image
 
 The launch line must be word for word what `apksim compat` says of the same APK. Native crashes: the summary names the
@@ -57,7 +57,9 @@ def static():
           and all(table[k].startswith(v) for k, v in USES.items()), str(table))
     for key in table:
         status = compat.audit.STATUS.get(key, ("absent",))[0]
-        check(f"{key} is `missing` in subsystem-audit.py's table", status == "missing", status)
+        # WebView works on a Mac; the line is for where it does not (Linux, test runs), so its row is `partial`.
+        want = "partial" if key == "webview" else "missing"
+        check(f"{key} is `{want}` in subsystem-audit.py's table", status == want, status)
     page = (ROOT / "website/pages/limitations.md").read_text()
     for anchor in ("## One process per app", "## WebView pages", "## Google Maps"):
         check(f"the limitations page has the section a line points to: {anchor[3:]}", f"\n{anchor}\n" in page)
@@ -72,7 +74,9 @@ def launches():
     mac = sys.platform == "darwin" and platform.machine() == "arm64" and not image
 
     def launch(name, *features, apk="gaps-fixture.apk", jvm=None):
-        args = ["--exit-after-first-frame"] + (["--jvm", jvm] if jvm else []) + [a for f in features for a in ("--feature", "gapsfixture." + f)]
+        # On a Mac WebViews are WebKit's; the stand-in these lines are about is what -Dapksim.webview=false keeps.
+        jvms = ([jvm] if jvm else []) + (["-Dapksim.webview=false"] if mac else [])
+        args = ["--exit-after-first-frame"] + [a for j in jvms for a in ("--jvm", j)] + [a for f in features for a in ("--feature", "gapsfixture." + f)]
         cmd = [*shlex.split(image), *args, apk] if image else [str(ROOT / "apksim"), "--headless", *args, str(out / apk)]
         r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=300)
         (out / (name + ".log")).write_text(r.stdout)

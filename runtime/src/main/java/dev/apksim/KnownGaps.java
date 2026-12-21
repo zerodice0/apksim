@@ -18,7 +18,8 @@ import java.util.Set;
  * launch makes anyway (AppInfo.load), so there is nothing to keep in the APK's cache and nothing there to go stale.
  *
  * <p>scripts/compat.py words the same findings before a launch ({@code declared}); scripts/known-gaps-check.py holds
- * the two to the same text, and each key of {@link #USES} to a `missing` row of scripts/subsystem-audit.py's STATUS.
+ * the two to the same text, and each key of {@link #USES} to a `missing` row of scripts/subsystem-audit.py's STATUS (a
+ * `partial` one for WebView, which works where WebKit is: the line is for the stand-in).
  */
 public final class KnownGaps {
   private KnownGaps() {}
@@ -170,7 +171,7 @@ public final class KnownGaps {
   }
 
   /** The app used a subsystem of {@link #USES} through {@code call}: one line on stderr, for the first use of a run. */
-  static synchronized void used(String key, String call) {
+  public static synchronized void used(String key, String call) {
     String before = System.getProperty(USED, "");
     if ((";" + before).contains(";" + key + "=")) return;
     System.setProperty(USED, before + key + "=" + call + ";");

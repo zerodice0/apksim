@@ -19,6 +19,9 @@ in the log, and in a test run fails the test it happened in unless it ran `apksi
 `--network-profile` and the `network` command set conditions (offline, 3g, lossy, latency, bandwidth), and
 `--network-host H=ADDR:PORT` points an address compiled into the app at a fixture server (`--network-trust CERT` for
 its certificate). Any option turns it on; without one, the hooks cost one static read.
+- **A WebView's page loads are outside all of this** (webview.md "The network"): WebKit's Networking process makes them,
+  so the tap, record, replay, the conditions' rates and the launcher's `--no-network` sandbox rule do not see them. What
+  reaches them is offline: `Net.offline()` and `--no-network` block every http(s) and ws(s) load of the pages.
 - **Observing and intervening are separate (redesigned 2026-11-15; docs/network.md "Two mechanisms").** Until then
   every capture (a recording, `--rec net`, the inspector) put all of the app's connections through `NetEngine`, a
   proxy that ended the app's TLS and spoke only HTTP/1.1: no ALPN, so gRPC never connected (issues 367, 387), a
