@@ -438,6 +438,8 @@ static void install_table(JNIEnv *env, jclass cls) {
   (*jvmti)->SetJNIFunctionTable(jvmti, copy);
 }
 
+void *elf_loader_class(void) { return elf_loader; }
+
 static char search[1024];
 const char *elf_search_dir(void) { return search; }
 

@@ -38,6 +38,8 @@ public class ShadowSimSurfaceView extends ShadowSurfaceView {
   // The buffer size the app asked for (SurfaceHolder.setFixedSize), else 0: the view's size.
   private int fixedWidth;
   private int fixedHeight;
+  // The pixel format the app asked for (SurfaceHolder.setFormat), as native code sees it (WINDOW_FORMAT_*), else 0.
+  private int windowFormat;
 
   /** Test runs keep Robolectric's SurfaceView: an app's tests may drive its fake holder. Read each time: a standby
    * JVM loads this class before it knows whether its launch is a test run. */
@@ -66,6 +68,9 @@ public class ShadowSimSurfaceView extends ShadowSurfaceView {
       texture = new SurfaceTexture(false);
       VideoSurfaces.attach(texture, real);
       surface = new Surface(texture);
+      // Set before surfaceCreated: native code that asks for the surface's size there (ANativeWindow_fromSurface) gets it.
+      VideoSurfaces.bufferSize(texture, w, h);
+      if (windowFormat != 0) VideoSurfaces.format(texture, windowFormat);
       for (SurfaceHolder.Callback c : holder.callbacks) c.surfaceCreated(holder);
     }
     // The buffers' size: the fixed size, else the view's own (CameraX's PreviewView lays its SurfaceView out at the
@@ -83,6 +88,7 @@ public class ShadowSimSurfaceView extends ShadowSurfaceView {
     if (surface != null) {
       for (SurfaceHolder.Callback c : holder.callbacks) c.surfaceDestroyed(holder);
       VideoSurfaces.detach(texture);
+      if (dev.apksim.WindowLayers.nativeWindows()) dev.apksim.surface.Surfaces.abandonTexture(texture);
       surface.release();
       surface = null;
       texture = null;
@@ -98,6 +104,8 @@ public class ShadowSimSurfaceView extends ShadowSurfaceView {
       return;
     }
     update();
+    // Frames a native producer queues into the surface (ANativeWindow) are the window's own layer, not this view's.
+    if (surface != null && dev.apksim.WindowLayers.composing()) dev.apksim.surface.Surfaces.drawn(surface, real, canvas);
     Bitmap picture = texture == null ? null : VideoSurfaces.picture(texture);
     if (picture != null) canvas.drawBitmap(picture, null, new Rect(0, 0, real.getWidth(), real.getHeight()), FILTER);
   }
@@ -162,7 +170,18 @@ public class ShadowSimSurfaceView extends ShadowSurfaceView {
       fixedWidth = fixedHeight = 0;
       real.post(ShadowSimSurfaceView.this::update);
     }
-    @Override public void setFormat(int format) {}
+    // What native code sees of it: OPAQUE is RGB 565 for a SurfaceView (as on a device, whose default format it is),
+    // the transparent and translucent ones RGBA.
+    @Override public void setFormat(int format) {
+      if (format == PixelFormat.RGBA_8888 || format == PixelFormat.TRANSLUCENT || format == PixelFormat.TRANSPARENT) {
+        windowFormat = 1;  // WINDOW_FORMAT_RGBA_8888
+      } else if (format == PixelFormat.RGBX_8888 || format == PixelFormat.RGB_888) {
+        windowFormat = 2;  // _RGBX_8888
+      } else {
+        windowFormat = 4;  // OPAQUE, RGB_565: _RGB_565
+      }
+      VideoSurfaces.format(texture, windowFormat);
+    }
     @Override public void setKeepScreenOn(boolean screenOn) {}
     @Override public Canvas lockCanvas() { return null; }
     @Override public Canvas lockCanvas(Rect dirty) { return null; }

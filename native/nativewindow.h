@@ -26,7 +26,9 @@ extern "C" {
 typedef struct ANativeWindow ANativeWindow;
 
 // Buffer formats: Android's AHARDWAREBUFFER_FORMAT_* (and WINDOW_FORMAT_*) values. A SurfaceView's window starts in
-// RGBX_8888 and every other in RGBA_8888, as on a device; apksim_window_set_geometry changes it for the next dequeue.
+// RGB_565 (or what its holder's setFormat asked for) and every other in RGBA_8888, as on a device;
+// apksim_window_set_geometry changes it for the next dequeue. A buffer's own `format` is what its memory holds, which
+// on the Mac is BGRA_8888 whatever the window's format: ANativeWindow_lock converts on unlockAndPost.
 enum {
   APKSIM_FORMAT_RGBA_8888 = 1,  // bytes R, G, B, A
   APKSIM_FORMAT_RGBX_8888 = 2,  // bytes R, G, B, then one ignored

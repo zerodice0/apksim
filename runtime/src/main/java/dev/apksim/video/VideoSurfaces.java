@@ -25,6 +25,8 @@ public final class VideoSurfaces {
     volatile boolean producer;
     /** The surface's buffer size (setDefaultBufferSize; a SurfaceView's fixed size or its own), packed, or 0. */
     volatile long bufferSize;
+    /** The format of the surface's buffers as native code sees it (WINDOW_FORMAT_*, from SurfaceHolder.setFormat), or 0. */
+    volatile int format;
 
     Entry(View view) {
       this.view = view;
@@ -112,7 +114,9 @@ public final class VideoSurfaces {
     b.append(" | audiotrack opened=").append(ShadowSimAudioTrack.STATS.get(0)).append(" frames=").append(ShadowSimAudioTrack.STATS.get(1))
         .append(" underrunsOfClosed=").append(ShadowSimAudioTrack.STATS.get(2)).append(SimAudio.available() ? "" : " (no sound here)");
     b.append(" | listed").append(ShadowSimMediaCodec.listedReport());
-    b.append(" | codecs").append(ShadowSimMediaCodec.liveReport()).append(" | views");
+    b.append(" | codecs").append(ShadowSimMediaCodec.liveReport());
+    if (dev.apksim.WindowLayers.nativeWindows()) b.append(dev.apksim.surface.Surfaces.report());
+    b.append(" | views");
     for (Entry e : ENTRIES.values()) {
       Bitmap p = e.picture;
       b.append(" [").append(e.view.getWidth()).append('x').append(e.view.getHeight())
@@ -162,6 +166,21 @@ public final class VideoSurfaces {
     Entry e = surface == null ? null : ENTRIES.get(surface);
     if (e == null) return;
     e.bufferSize = width > 0 && height > 0 && width <= 16384 && height <= 16384 ? (long) width << 32 | height : 0;
+    if (dev.apksim.WindowLayers.nativeWindows()) dev.apksim.surface.Surfaces.configChanged(surface);
+  }
+
+  /** Notes the format a SurfaceView's holder was asked for, as a WINDOW_FORMAT_* value. */
+  static void format(SurfaceTexture surface, int windowFormat) {
+    Entry e = surface == null ? null : ENTRIES.get(surface);
+    if (e == null) return;
+    e.format = windowFormat;
+    if (dev.apksim.WindowLayers.nativeWindows()) dev.apksim.surface.Surfaces.configChanged(surface);
+  }
+
+  /** The format native code sees [surface]'s buffers in (WINDOW_FORMAT_*), or 0 when none was asked for. */
+  public static int format(SurfaceTexture surface) {
+    Entry e = surface == null ? null : ENTRIES.get(surface);
+    return e == null ? 0 : e.format;
   }
 
   /** [surface]'s buffer size, {width, height}, or null when nothing set one. */

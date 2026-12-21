@@ -70,6 +70,10 @@ static int nextSurface;
 static int devW, devH;
 static float deviceScale;
 static CALayer *frameLayer;
+// The app's frame, once a SurfaceView's layer must show beneath it (the SurfaceView block below): before that the frame
+// is the root layer's own contents. Every place that sets or reads the frame goes through contentLayer().
+static CALayer *appLayer;
+static CALayer *contentLayer(void) { return appLayer ?: frameLayer; }
 static long commits;
 // A skin (Skinning.java): the frame drawn around the screen. Sizes in device pixels; the screen is devW x devH at
 // skinScreen in a frame of skinOuterW x skinOuterH. The window's content is then the frame, the screen view inside it.
@@ -650,9 +654,9 @@ static int androidMeta(NSEventModifierFlags f) {
 - (void)windowWillStartLiveResize:(NSNotification *)n {
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
-  frameLayer.contentsScale = deviceScale;
+  contentLayer().contentsScale = deviceScale;
   // Gravity is in the layer's own coordinates, and this one is top-down (the view is flipped): visually top left.
-  frameLayer.contentsGravity = frameLayer.contentsAreFlipped ? kCAGravityBottomLeft : kCAGravityTopLeft;
+  contentLayer().contentsGravity = frameLayer.contentsAreFlipped ? kCAGravityBottomLeft : kCAGravityTopLeft;
   [CATransaction commit];
 }
 - (void)windowDidResize:(NSNotification *)n { [self postResize:!(self.window.inLiveResize || scriptedLive)]; }
@@ -705,6 +709,188 @@ JNIEXPORT void JNICALL Java_dev_apksim_SimWindow_nativeCursor(JNIEnv *env, jclas
     }
     [CATransaction commit];
   });
+}
+
+// ---------------------------------------------------------------- SurfaceViews' layers
+
+// What an app's native code draws into a SurfaceView's surface (nativewindow.c) is a layer of its own, as on a device,
+// where a SurfaceView's buffers go to the compositor beside the window's: beneath the app's frame, whose pixels the view
+// punched out (a hole), or above it (setZOrderOnTop). The layer's contents are the producer's latest IOSurface, so nothing
+// is copied. The app's frame moves into a layer of its own (appLayer) the first time a view has a frame to show.
+// svs is guarded by svLock (a recording reads it from another thread); the layers themselves are the main thread's.
+enum { SV_PRESENT = 1, SV_PLACE = 2, SV_REMOVE = 3, SV_ON_TOP = 1, SV_OPAQUE = 2 };
+typedef struct {
+  int id;  // 0: free
+  IOSurfaceRef surface;  // retained
+  int x, y, w, h;  // device pixels
+  int onTop, opaque;
+} SurfaceLayer;
+#define SURFACE_LAYERS 16
+static SurfaceLayer svs[SURFACE_LAYERS];
+static pthread_mutex_t svLock = PTHREAD_MUTEX_INITIALIZER;
+static NSMutableDictionary<NSNumber *, CALayer *> *svLayers;
+static CGSize svBounds;  // the root layer's size when the layers were last laid out
+
+static CGRect svFrame(const SurfaceLayer *sv) {
+  CGSize b = frameLayer.bounds.size;
+  CGFloat kx = devW ? b.width / devW : 1, ky = devH ? b.height / devH : 1;
+  return CGRectMake(sv->x * kx, sv->y * ky, sv->w * kx, sv->h * ky);
+}
+
+// With the app's frame in a layer above the views' and below the bars, the keyboard and the fingers (zPosition).
+static void ensureAppLayer(void) {
+  if (appLayer || !frameLayer) return;
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
+  appLayer = [CALayer layer];
+  appLayer.frame = frameLayer.bounds;
+  appLayer.contentsGravity = frameLayer.contentsGravity;
+  appLayer.contentsScale = frameLayer.contentsScale;
+  appLayer.contents = frameLayer.contents;
+  appLayer.zPosition = 0;
+  frameLayer.contents = nil;
+  [frameLayer insertSublayer:appLayer atIndex:0];
+  svBounds = frameLayer.bounds.size;
+  svLayers = [NSMutableDictionary dictionary];
+  [CATransaction commit];
+}
+
+// The window changed size or zoom: the app's layer and the views' layers follow the root layer.
+static void syncAppLayer(void) {
+  if (!appLayer) return;
+  CGSize b = frameLayer.bounds.size;
+  if (CGSizeEqualToSize(b, svBounds)) return;
+  svBounds = b;
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
+  appLayer.frame = frameLayer.bounds;
+  pthread_mutex_lock(&svLock);
+  for (int i = 0; i < SURFACE_LAYERS; i++) {
+    CALayer *layer = svs[i].id ? svLayers[@(svs[i].id)] : nil;
+    if (layer) layer.frame = svFrame(&svs[i]);
+  }
+  pthread_mutex_unlock(&svLock);
+  [CATransaction commit];
+}
+
+static void applySurfaceLayer(int windowId) {
+  if (!frameLayer) return;
+  SurfaceLayer sv = {0};
+  pthread_mutex_lock(&svLock);
+  for (int i = 0; i < SURFACE_LAYERS; i++) {
+    if (svs[i].id == windowId) sv = svs[i];
+  }
+  pthread_mutex_unlock(&svLock);
+  CALayer *layer = svLayers[@(windowId)];
+  if (!sv.id) {
+    [layer removeFromSuperlayer];
+    [svLayers removeObjectForKey:@(windowId)];
+    return;
+  }
+  ensureAppLayer();
+  syncAppLayer();
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
+  if (!layer) {
+    layer = [CALayer layer];
+    layer.contentsGravity = kCAGravityResize;
+    layer.hidden = YES;
+    svLayers[@(windowId)] = layer;
+  }
+  // Below or above the app's frame: by zPosition, and in the sublayer order too, which renderInContext (a display image)
+  // follows instead.
+  CGFloat z = sv.onTop ? 5 : -1;
+  if (layer.superlayer != frameLayer || layer.zPosition != z) {
+    [layer removeFromSuperlayer];
+    layer.zPosition = z;
+    if (sv.onTop) [frameLayer insertSublayer:layer above:appLayer];
+    else [frameLayer insertSublayer:layer below:appLayer];
+  }
+  layer.contents = (__bridge id)sv.surface;
+  layer.opaque = sv.opaque;
+  layer.hidden = sv.w <= 0 || sv.h <= 0;
+  layer.frame = svFrame(&sv);
+  [CATransaction commit];
+}
+
+// nativewindow.c's presenter (SimWindow.nativeSurfacePresenter): a frame to show, a place to show it, or the view's end.
+// From any thread; `surface` is not kept past the call without a retain.
+static void surfaceOp(int op, int id, void *surface, int x, int y, int w, int h, int flags) {
+  IOSurfaceRef old = NULL;
+  pthread_mutex_lock(&svLock);
+  SurfaceLayer *at = NULL, *free_ = NULL;
+  for (int i = 0; i < SURFACE_LAYERS; i++) {
+    if (svs[i].id == id) at = &svs[i];
+    else if (!svs[i].id && !free_) free_ = &svs[i];
+  }
+  if (op == SV_REMOVE) {
+    if (at) {
+      old = at->surface;
+      memset(at, 0, sizeof *at);
+    }
+  } else {
+    if (!at) at = free_;
+    if (at) {
+      at->id = id;
+      at->x = x;
+      at->y = y;
+      at->w = w;
+      at->h = h;
+      at->onTop = flags & SV_ON_TOP;
+      at->opaque = (flags & SV_OPAQUE) != 0;
+      if (op == SV_PRESENT && surface) {
+        old = at->surface;
+        at->surface = (IOSurfaceRef)CFRetain((IOSurfaceRef)surface);
+      }
+    }
+  }
+  pthread_mutex_unlock(&svLock);
+  if (old) CFRelease(old);
+  if (!at) return;
+  onMain(^{ applySurfaceLayer(id); });
+  // A window recording takes a frame whenever one reaches the screen, whichever layer it came from.
+  if (op == SV_PRESENT && recWriter) recordFrame(surfaces[(nextSurface + SURFACES - 1) % SURFACES]);
+}
+
+JNIEXPORT jlong JNICALL Java_dev_apksim_SimWindow_nativeSurfacePresenter(JNIEnv *env, jclass c) { return (jlong)(intptr_t)&surfaceOp; }
+
+// The pixel of a view's frame at a place in a recorded frame, over or under what is there (premultiplied B, G, R, A).
+static inline uint32_t over32(uint32_t s, uint32_t d) {
+  uint32_t a = s >> 24;
+  if (a == 255) return s;
+  if (a == 0) return d;
+  uint32_t ia = 255 - a, out = 0;
+  for (int shift = 0; shift < 32; shift += 8) {
+    uint32_t v = ((s >> shift) & 0xff) + (((d >> shift) & 0xff) * ia + 127) / 255;
+    out |= (v > 255 ? 255 : v) << shift;
+  }
+  return out;
+}
+
+// The views' frames into a recorded frame (dst: devW x devH): beneath the app's pixels, which are over them, or above.
+// With svLock held.
+static void blendSurfaceLayers(uint8_t *dst, size_t dstRow) {
+  for (int pass = 0; pass < 2; pass++) {
+    for (int i = 0; i < SURFACE_LAYERS; i++) {
+      const SurfaceLayer *sv = &svs[i];
+      if (!sv->id || !sv->surface || sv->w <= 0 || sv->h <= 0 || sv->onTop != pass) continue;
+      IOSurfaceRef s = sv->surface;
+      if (IOSurfaceLock(s, kIOSurfaceLockReadOnly, NULL)) continue;
+      const uint8_t *src = IOSurfaceGetBaseAddress(s);
+      size_t srcRow = IOSurfaceGetBytesPerRow(s), sw = IOSurfaceGetWidth(s), sh = IOSurfaceGetHeight(s);
+      uint32_t force = sv->opaque ? 0xff000000u : 0;
+      int x0 = MAX(sv->x, 0), y0 = MAX(sv->y, 0), x1 = MIN(sv->x + sv->w, devW), y1 = MIN(sv->y + sv->h, devH);
+      for (int y = y0; y < y1; y++) {
+        const uint32_t *srow = (const uint32_t *)(src + (size_t)((int64_t)(y - sv->y) * sh / sv->h) * srcRow);
+        uint32_t *drow = (uint32_t *)(dst + (size_t)y * dstRow);
+        for (int x = x0; x < x1; x++) {
+          uint32_t p = srow[(int64_t)(x - sv->x) * sw / sv->w] | force;
+          drow[x] = pass ? over32(p, drow[x]) : over32(drow[x], p);
+        }
+      }
+      IOSurfaceUnlock(s, kIOSurfaceLockReadOnly, NULL);
+    }
+  }
 }
 
 // Where the window's content opens (screen points, from the bottom left), when a launch says: a restarted app's.
@@ -764,7 +950,7 @@ static void openWindow(int w, int h, float scale, NSString *title, int xOffset, 
   view.wantsLayer = YES;
   frameLayer = [CALayer layer];
   frameLayer.frame = view.bounds;
-  frameLayer.contentsGravity = kCAGravityResize;
+  contentLayer().contentsGravity = kCAGravityResize;
   frameLayer.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
   frameLayer.opaque = YES;
   frameLayer.geometryFlipped = NO;
@@ -862,14 +1048,15 @@ JNIEXPORT void JNICALL Java_dev_apksim_SimWindow_nativePresent(JNIEnv *env, jcla
   onMain(^{
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    frameLayer.contents = (__bridge id)s;
+    syncAppLayer();
+    contentLayer().contents = (__bridge id)s;
     // The new size's first frame fills the layer again, once the layer is that frame's size: not while a drag moves
     // the window on, nor between a drag's end and the resize that follows it (a frame of the last size applied would
     // be stretched over the size the window was let go at).
     if (pinnedForResize && !(simWindow.inLiveResize || scriptedLive)) {
       CGSize b = frameLayer.bounds.size;
       if (skinOn || (fabs(b.width * deviceScale - devW) <= 2 && fabs(b.height * deviceScale - devH) <= 2)) {
-        frameLayer.contentsGravity = kCAGravityResize;
+        contentLayer().contentsGravity = kCAGravityResize;
         pinnedForResize = NO;
       }
     }
@@ -904,6 +1091,11 @@ static void recordFrame(IOSurfaceRef s) {
         size_t ds = CVPixelBufferGetBytesPerRow(pb), ss = IOSurfaceGetBytesPerRow(s);
         for (int y = 0; y < devH; y++) memcpy(dst + y * ds, src + y * ss, (size_t)devW * 4);
         IOSurfaceUnlock(s, kIOSurfaceLockReadOnly, NULL);
+        if (appLayer) {
+          pthread_mutex_lock(&svLock);
+          blendSurfaceLayers(dst, ds);
+          pthread_mutex_unlock(&svLock);
+        }
         CVPixelBufferUnlockBaseAddress(pb, 0);
         recLast = CMTimeMake((int64_t)(now - recStartNanos), 1000000000);
         [recAdaptor appendPixelBuffer:pb withPresentationTime:recLast];
@@ -1204,7 +1396,7 @@ static void sizeWindow(BOOL actualSize) {
   selfResizing = YES;
   [win setFrame:frame display:YES animate:NO];
   selfResizing = NO;
-  frameLayer.contentsGravity = kCAGravityResize;
+  contentLayer().contentsGravity = kCAGravityResize;
 }
 
 // ---------------------------------------------------------------- rotation
@@ -1231,11 +1423,11 @@ JNIEXPORT void JNICALL Java_dev_apksim_SimWindow_nativeResize(JNIEnv *env, jclas
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     sizeWindow(actualSize);
-    frameLayer.contentsScale = deviceScale;
+    contentLayer().contentsScale = deviceScale;
     // The last frame stays up, pinned top left at its own size, until the first frame of the new size is presented
     // (nativePresent): cleared here, the window was black from each resize to that frame, ten times a second
     // through a drag of its edge.
-    frameLayer.contentsGravity = frameLayer.contentsAreFlipped ? kCAGravityBottomLeft : kCAGravityTopLeft;
+    contentLayer().contentsGravity = frameLayer.contentsAreFlipped ? kCAGravityBottomLeft : kCAGravityTopLeft;
     pinnedForResize = YES;
     layoutAfterZoom();
     [CATransaction commit];
@@ -1316,6 +1508,7 @@ static void layoutAfterZoom(void) {
   [CATransaction setDisableActions:YES];
   layoutSkin();  // the screen view into the frame, or back as the window's content
   if (!skinOn) frameLayer.frame = NSMakeRect(0, 0, devW / deviceScale, devH / deviceScale);
+  syncAppLayer();
   [barsLayer removeFromSuperlayer];
   barsLayer = nil;
   darkStatusIcons = darkHandle = -1;
@@ -1392,7 +1585,7 @@ static CGImageRef blackImage(size_t w, size_t h) {
 // The device as the window shows it now, in device pixels: the screen's picture (or, !lit, the screen off), inside the
 // skin's frame when one is on (black glass behind it, the screen clipped to its corners), transparent outside the device.
 static CGImageRef deviceImage(BOOL lit) {
-  CGImageRef screen = lit ? surfaceImage((__bridge IOSurfaceRef)frameLayer.contents) : blackImage(devW, devH);
+  CGImageRef screen = lit ? surfaceImage((__bridge IOSurfaceRef)contentLayer().contents) : blackImage(devW, devH);
   if (!screen || !skinOn || !skinFrame) return screen;
   size_t W = skinOuterW, H = skinOuterH;
   CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
@@ -1760,7 +1953,7 @@ JNIEXPORT void JNICALL Java_dev_apksim_SimWindow_nativeFoldRun(JNIEnv *env, jcla
         return;
       }
       polls++;
-      if ((commits >= from + 2 && frameLayer.contents) || polls > 36) {
+      if ((commits >= from + 2 && contentLayer().contents) || polls > 36) {
         [t invalidate];
         foldPlay(closing, ms / 1000.0);
       }

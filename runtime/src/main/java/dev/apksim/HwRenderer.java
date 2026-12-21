@@ -93,10 +93,14 @@ final class HwRenderer {
       long t1 = System.nanoTime();
       Image next = reader.acquireNextImage();
       if (next != null) {
-        SimWindow.present(next.getPlanes()[0].getBuffer());
-        if (FrameStream.active()) FrameStream.frame(next.getPlanes()[0].getBuffer(), next.getWidth(), next.getHeight());
-        if (SharedSurface.active()) SharedSurface.frame(next.getPlanes()[0].getBuffer(), next.getWidth(), next.getHeight());
-        if (FlightRecorder.screen) FlightRecorder.frame(next.getPlanes()[0].getBuffer(), next.getWidth(), next.getHeight());
+        ByteBuffer pixels = next.getPlanes()[0].getBuffer();
+        // What a capture takes has a SurfaceView's frame in the hole the view punched (the window shows it as a layer).
+        ByteBuffer captured = WindowLayers.composing() && WindowLayers.capturing()
+            ? dev.apksim.surface.Surfaces.compose(pixels, next.getWidth(), next.getHeight()) : pixels;
+        SimWindow.present(pixels, captured);
+        if (FrameStream.active()) FrameStream.frame(captured, next.getWidth(), next.getHeight());
+        if (SharedSurface.active()) SharedSurface.frame(captured, next.getWidth(), next.getHeight());
+        if (FlightRecorder.screen) FlightRecorder.frame(captured, next.getWidth(), next.getHeight());
         synchronized (frameLock) {
           if (current != null) current.close();
           current = next;

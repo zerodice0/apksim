@@ -212,7 +212,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   census, in `bionic_lookup`). Every other name without a shim is a missing import: its typed stub, the load line, the
   crash summary, and for `dlsym` NULL with a `dlerror` and no line on stderr. Before, `bionic_lookup` ended in
   `dlsym(RTLD_DEFAULT)`, so whatever macOS, the JVM or Robolectric's library exported was bound without a word: `sem_init`
-  (issue 848), `glGetString` (811), `ANativeWindow_fromSurface` (899, a crash in libandroid_runtime; now NULL). On the
+  (issue 848), `glGetString` (811), `ANativeWindow_fromSurface` (899, a crash in libandroid_runtime; NULL until `nativewindow.c` made it a window of its own). On the
   Mac a `host-same` name comes from libSystem, libz, libc++ or libiconv by handle, since RTLD_DEFAULT answered from
   another library with a copy (`open_memstream` from CoreImage, `reallocarray` from libcrypto). On Linux it is
   RTLD_DEFAULT, where `libdevicepaths.so` is in front, then the image's libz and libstdc++.
@@ -294,8 +294,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   order: a loaded library of that base name; the APK's own; a handle for the NDK's public libraries (`is_system_lib`; by
   name, or under /system or /apex), whose `dlsym` finds the shim's and host's functions ahead of an app library's of the
   same name. `RTLD_NOLOAD` (4) loads nothing. Libraries nothing here implements a function of
-  (`elf_system_lib`: Vulkan, AAudio, OpenSL ES, OpenMAX AL, NNAPI, media, camera2, AMidi, binder, ICU, sync,
-  nativewindow) are NULL to dlopen, with a line on stderr, since an app that probes for one has another path, and still
+  (`elf_system_lib`: Vulkan, AAudio, OpenSL ES, OpenMAX AL, NNAPI, media, camera2, AMidi, binder, ICU, sync) are NULL to dlopen, with a line on stderr, since an app that probes for one has another path, and still
   load as a DT_NEEDED, with stubs (the APK's own copy first). Before, every name gave a handle. EGL and GLES keep
   theirs (`glGetString` and `eglGetCurrentContext` work). `libcfixture.c` `dlopen`,
   `unimplemented`.
@@ -351,6 +350,10 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
 - `crashnotes.c` (Mac and Linux): what a native crash's summary says besides the signal: a library's unimplemented
   imports, the last of them called, and on macOS the line for a library's own system call (host.md "Fatal signals").
 - `jnigraphics.c` (Mac and Linux): libjnigraphics' `AndroidBitmap_*` for ELF code, through `NativeBitmaps` (see "Video").
+- `nativewindow.c` (Mac; written for Linux too, which does not link it yet): libandroid's `ANativeWindow_*` for ELF code, over
+  a queue of three buffers per Surface (the contract is `native/nativewindow.h`; flutter.md "Surfaces: phase 1",
+  rendering.md "SurfaceViews' frames"). Asked first in `bionic_lookup`. `libnativewindow.so` is no longer one of the libraries
+  nothing is implemented of (its `AHardwareBuffer_*` rows stay `missing`).
 - `atrace.c` (Mac and Linux): libandroid's `<android/trace.h>` (`ATrace_isEnabled`, `ATrace_beginSection`, `ATrace_endSection`, `ATrace_beginAsyncSection`, `ATrace_endAsyncSection`, `ATrace_setCounter`), through `NativeTrace` into `PerfettoTracer`; `ATrace_isEnabled` is a single atomic load when tracing is off.
 
 ## Libraries that make their own system calls

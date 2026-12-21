@@ -170,6 +170,34 @@ a pbuffer. Either way **the view stays blank**: nothing reads a window surface b
 - Not done: `EGLContext.getGL()` is null, so an OpenGL ES 1 renderer that uses its `GL10` argument fails.
 `scripts/replaced-class-check.sh`.
 
+## SurfaceViews' frames (native producers)
+A Surface that ELF code asks `ANativeWindow_fromSurface` for gets a window (`native/nativewindow.c`) with a queue of three
+buffers and the consumer the Java side found for it (`dev.apksim.surface.Surfaces`: the SurfaceView or TextureView whose
+SurfaceTexture the Surface was made from, `VideoSurfaces.textureOf`). A buffer is an IOSurface on the Mac, 'BGRA' always, which
+Core Animation shows and ANGLE wraps as it is; `ANativeWindow_lock` gives the app memory in the window's own format (RGBA,
+RGBX or 565) and `unlockAndPost` converts it into a free buffer, so no format is shown differently from a device. A SurfaceView's
+window is RGB 565 until its holder is asked for another format (`SurfaceHolder.setFormat`; the default of a device's SurfaceView, and
+the one Flutter's software rasterizer needs: it draws only 565 and RGBA_8888 and left the window empty with RGBX); a TextureView's is RGBA.
+- **A SurfaceView's frames are not drawn by HWUI.** The view punches a hole in its window's frame (`PorterDuff.CLEAR`, its
+  bounds from `getLocationOnScreen`; none for `setZOrderOnTop`) from its first queued frame on, and `simwindow.m` shows the
+  producer's latest buffer as a CALayer under the app's frame (above it for `setZOrderOnTop`). The first view moves the app's
+  frame into a layer of its own (`appLayer`; before that it is the root layer's contents, so an app with no native window pays
+  nothing). The layer's contents are the IOSurface, with nothing copied per frame; `nativePresent` of the app's frame is as it was.
+  A hidden (INVISIBLE or GONE) view keeps its last frame on screen: not done.
+- **A TextureView's frames** are copied on each queue into one of three ARGB Bitmaps and published as the view's picture
+  (`VideoSurfaces.publish`), so HWUI draws them with the view's transform and alpha; one copy, plus one into memory of the
+  window's own so Java reads it after the window's lock is let go.
+- **Captures compose.** `shot`, `Host.screen()`, `shot --skin`, headless `record` (the AVI), `FrameStream`, `SharedSurface` and the flight
+  recorder take the app's frame over the views' latest buffers (`Surfaces.compose` over `nativewindow_compose`: the views below, then
+  the frame, then the views above; nearest-neighbour when a buffer is not the view's size) as the frame is rasterized or read;
+  with no native producer `WindowLayers.composing()` is false and nothing of it runs. The window's own `record` blends the layers
+  in `recordFrame` (simwindow.m). `shot --display` and `wshot` read the window's layers, where the views are layers of their own;
+  `shot --display`'s sublayers are ordered as well as given a zPosition, since `renderInContext` follows the order.
+- `video` ends its first block with `nativewindows windows=N buffers=M [id=.. kind=.. WxH format=.. buffers=.. refs=.. frames=..
+  placed ..]`; a window is freed when its view lets go of the Surface (`onDetachedFromWindow`, `releaseSurfaceTexture`) and the app
+  has dropped its references (`scripts/nativewindow-check.py`).
+- A producer that queues faster than the window server lets go of buffers waits up to 100 ms in dequeue (`IOSurfaceIsInUse`).
+
 ## Rules
 - **Native memory counts towards collection** (`NativeMemory`, running instances on macOS via `phys_footprint` and on
   Linux via `RssAnon` from `/proc/self/status` plus `HeapTrim.trimMalloc()`, from 2 s after the
