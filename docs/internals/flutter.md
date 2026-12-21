@@ -201,9 +201,8 @@ flowchart LR
   `fps` counts HWUI's frames only, and pacing to 120 is B's vsync). No text is drawn, with Impeller and with the Skia
   software profile build alike, so not an EGL matter (C's fonts, or the engine's font manager: not traced).
   `GlesTest.nativeEglDrawsIntoAWindow` (`loaderfixture.c` `eglWindow`) failed before with "eglGetDisplay: no display";
-  alone it passes as "ok pbuffer"; with B it takes the window path and fails with "the surface is 1x1, not 64x48":
-  B's ImageReader consumer (not done there) gives the window no size. It checks the ImageReader's frame (blue top
-  quarter, green below) once it does.
+  alone it passes as "ok pbuffer"; with B (e8be05cd) it takes the window path and reads the ImageReader's frame (blue
+  top quarter, green below).
   - *Shared with Java.* `dev.apksim.gl.Gl` no longer loads the library itself: `Native.open` asks egl_angle.c to load it
     (the same search as before: `-Dapksim.gles.dir`/`$APKSIM_GLES_DIR`, `work/runtime/gles`, the SDK's emulator, Mesa on
     Linux; the first caller's choice stays, and native code that loads first does not see `-Dapksim.gles.dir`), and
