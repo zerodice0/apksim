@@ -58,6 +58,20 @@ public final class CanvasFrames {
     }
   }
 
+  /** Whether an ARGB_8888 Bitmap's bytes are B, G, R, A: asked of one red pixel at the first frame, not assumed of a host. */
+  private static final class Order {
+    static final boolean BGRA = probe();
+
+    private static boolean probe() {
+      Bitmap probe = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
+      probe.eraseColor(0xffff0000);
+      ByteBuffer b = ByteBuffer.allocate(4);
+      probe.copyPixelsToBuffer(b);
+      probe.recycle();
+      return b.get(0) == 0;
+    }
+  }
+
   /** By Surface, weakly: an app that drops a Surface without releasing it leaves nothing here. */
   private static final Map<Surface, Target> TARGETS = new WeakHashMap<>();
 
@@ -121,8 +135,8 @@ public final class CanvasFrames {
       if (t.rgba == null || t.rgba.capacity() != w * h * 4) t.rgba = ByteBuffer.allocateDirect(w * h * 4);
       ByteBuffer rgba = t.rgba.order(ByteOrder.nativeOrder()).clear();
       b.copyPixelsToBuffer(rgba);
-      // The Bitmap's bytes are Skia's native order: B, G, R, A on the Mac, R, G, B, A on Linux. The reader takes R, G, B, A.
-      if (dev.apksim.HostOs.MAC) {
+      // The Bitmap's bytes are in Skia's native order, B, G, R, A in apksim's builds; the reader takes R, G, B, A.
+      if (Order.BGRA) {
         java.nio.IntBuffer px = rgba.clear().asIntBuffer();
         for (int i = 0, n = w * h; i < n; i++) {
           int p = px.get(i);

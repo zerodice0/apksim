@@ -230,7 +230,8 @@ the one Flutter's software rasterizer needs: it draws only 565 and RGBA_8888 and
   `lockHardwareCanvas` and `unlockCanvasAndPost`). When the Surface is an RGBA_8888, RGBX_8888 or PRIVATE ImageReader's, or was made
   from the SurfaceTexture of a TextureView, the canvas is a software one over an ARGB Bitmap of the consumer's size (for
   `lockHardwareCanvas` too), the dirty rectangle is the whole surface, and the post delivers the frame on the posting thread: to the
-  reader as `offerWindowFrame` (RGBA, R and B swapped from Skia's BGRA on the Mac), to the TextureView as the next of three pictures
+  reader as `offerWindowFrame` (RGBA, R and B swapped from Skia's native order when a one-pixel probe finds it BGRA, as it is
+  on the Mac and in the Linux image alike), to the TextureView as the next of three pictures
   (`VideoSurfaces.publish`, the one it shows never drawn into). Before, Robolectric's own HWUI drew such a frame into its own reader,
   whose `acquireLatestImage` then handed out Images without end on the main thread (Flutter's Texture Layer platform views hung there,
   exit 11), and a SurfaceTexture's Surface refused both calls. Any other Surface (a SurfaceView's holder, a MediaCodec or
