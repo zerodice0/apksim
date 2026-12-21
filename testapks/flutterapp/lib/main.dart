@@ -46,6 +46,7 @@ class FixtureApp extends StatelessWidget {
           '/list' => const ListScreen(),
           '/text' => const TextScreen(),
           '/animation' => const AnimationScreen(),
+          '/timed' => const TimedScreen(),
           '/hybrid' => const PlatformViewScreen(mode: 'hybrid'),
           '/texture' => const PlatformViewScreen(mode: 'texture'),
           '/virtual' => const PlatformViewScreen(mode: 'virtual'),
@@ -174,6 +175,56 @@ class _AnimationScreenState extends State<AnimationScreen> with SingleTickerProv
             const SizedBox(height: 32),
             const SizedBox(width: 240, child: LinearProgressIndicator()),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// An animation that ends: five seconds of Dart time (the frame timestamps the engine hands the framework), then one log line
+/// with how long that took by the Dart clock and by the wall clock. In a run on a display the two agree; in a test run the
+/// frames' clock is the simulated one, which jumps over idle time (`flutterfixture://open/timed`; docs/internals/flutter.md
+/// "Vsync clock"). Not in the home list.
+class TimedScreen extends StatefulWidget {
+  const TimedScreen({super.key});
+
+  @override
+  State<TimedScreen> createState() => _TimedScreenState();
+}
+
+class _TimedScreenState extends State<TimedScreen> with SingleTickerProviderStateMixin {
+  final wall = Stopwatch()..start();
+  Duration? firstFrame;
+  // `preserve`: a test run's animation scale of 0 makes Flutter shorten an animation to nothing otherwise.
+  late final AnimationController controller =
+      AnimationController(vsync: this, duration: const Duration(seconds: 5), animationBehavior: AnimationBehavior.preserve);
+
+  @override
+  void initState() {
+    super.initState();
+    controller.addListener(() => firstFrame ??= WidgetsBinding.instance.currentFrameTimeStamp);
+    controller.addStatusListener((status) {
+      if (status != AnimationStatus.completed) return;
+      final dartMs = (WidgetsBinding.instance.currentFrameTimeStamp - firstFrame!).inMilliseconds;
+      debugPrint('fixture: timed done dart=$dartMs ms wall=${wall.elapsedMilliseconds} ms');
+    });
+    controller.forward();
+  }
+
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Timed animation')),
+      body: Center(
+        child: SizedBox(
+          width: 240,
+          child: AnimatedBuilder(animation: controller, builder: (context, _) => LinearProgressIndicator(value: controller.value)),
         ),
       ),
     );

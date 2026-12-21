@@ -248,6 +248,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   CountDownTimer fired after ~30 s, most likely this). `ShadowRealSleep` makes it a real sleep outside test runs; on the main thread it also moves the clock by the time
   slept (Host's loop cannot meanwhile, and a deadline loop there would never end), which Host then does not add again. `stats` clockAheadMs
   shows drift; `scripts/timer-check.py` checks it.
+- Each time the loop moves the clock (`looper.idleFor`) it tells `VsyncClock.clockMoved` how far the app's `System.nanoTime()` is ahead of
+  the clock's new time; a Flutter app's vsync delay is corrected by it (flutter.md "Vsync clock, revised"). Nothing else reads it.
 - Vsync uses `ShadowChoreographer.setPaused(true)` + frame delay 1 ms. The loop only advances the clock to 120 Hz
   grid lines while a frame is wanted (`lineAtOrBefore`). Unpaused Robolectric vsync spins forever on infinite
   animations. Line k is at k * 1000 / hz ms rounded down, and `ms * hz / 1000` rounded down is not its inverse (8 ms

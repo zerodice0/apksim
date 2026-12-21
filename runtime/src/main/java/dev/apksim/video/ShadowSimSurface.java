@@ -54,13 +54,32 @@ public class ShadowSimSurface extends ShadowNativeSurface {
 
   @RealObject private Surface real;
 
-  /** The app has drawn into this Surface with lockCanvas (CanvasWindows), which is loaded only then. */
-  private boolean canvasUsed;
+  // What the app's lockCanvas calls keep for this Surface: a CanvasWindows state, made by the first lock and ended by
+  // release (typed Object so that this class loads without CanvasWindows, which a process whose app never locks a canvas
+  // never loads). The guard orders the first lock against release: a lock that loses the race throws, as a device's does,
+  // where it would otherwise open a window for a Surface that is already gone.
+  private final Object canvasGuard = new Object();
+  private Object canvasState;
+  private boolean surfaceReleased;
 
   /** Whether lockCanvas on this Surface draws into its consumer's window (CanvasWindows): not when the Surface is released. */
   private boolean canvasWindow() {
     long handle = ReflectionHelpers.getField(real, "mNativeObject");
     return handle != 0 && dev.apksim.surface.CanvasWindows.eligible(real);
+  }
+
+  private Object canvasStateToLock() {
+    synchronized (canvasGuard) {
+      if (surfaceReleased) throw new IllegalStateException("Surface has already been released.");
+      if (canvasState == null) canvasState = dev.apksim.surface.CanvasWindows.newState(real);
+      return canvasState;
+    }
+  }
+
+  private Object canvasStateIfAny() {
+    synchronized (canvasGuard) {
+      return canvasState;
+    }
   }
 
   /**
@@ -73,8 +92,7 @@ public class ShadowSimSurface extends ShadowNativeSurface {
     Canvas c = CanvasFrames.lock(real, dirty, false);
     if (c != null) return c;
     if (!canvasWindow()) return reflector(SurfaceCanvasReflector.class, real).lockCanvas(dirty);
-    canvasUsed = true;
-    return dev.apksim.surface.CanvasWindows.lock(real, dirty);
+    return dev.apksim.surface.CanvasWindows.lock(canvasStateToLock(), real, dirty);
   }
 
   @Implementation
@@ -97,8 +115,9 @@ public class ShadowSimSurface extends ShadowNativeSurface {
   @Implementation
   public void unlockCanvasAndPost(Canvas canvas) {
     if (CanvasFrames.post(real, canvas)) return;
-    if (canvasUsed && dev.apksim.surface.CanvasWindows.locked(real)) {
-      dev.apksim.surface.CanvasWindows.unlockAndPost(real, canvas);
+    Object state = canvasStateIfAny();
+    if (state != null && dev.apksim.surface.CanvasWindows.locked(state)) {
+      dev.apksim.surface.CanvasWindows.unlockAndPost(state, real, canvas);
       return;
     }
     reflector(SurfaceCanvasReflector.class, real).unlockCanvasAndPost(canvas);
@@ -109,7 +128,12 @@ public class ShadowSimSurface extends ShadowNativeSurface {
   @Implementation
   public void release() {
     CanvasFrames.released(real);
-    if (canvasUsed) dev.apksim.surface.CanvasWindows.released(real);
+    Object state;
+    synchronized (canvasGuard) {
+      surfaceReleased = true;
+      state = canvasState;
+    }
+    if (state != null) dev.apksim.surface.CanvasWindows.released(state);
     if (dev.apksim.WindowLayers.nativeWindows()) dev.apksim.surface.Surfaces.released(real);
     reflector(SurfaceReleaseReflector.class, real).release();
     // Robolectric's own release (an ImageReader's Surface closes its reader) is a filter that this override replaces.
