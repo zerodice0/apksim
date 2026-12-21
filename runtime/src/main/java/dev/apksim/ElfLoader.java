@@ -75,6 +75,8 @@ final class ElfLoader {
       // Natives follow `network offline` too (native/bionic_net.c). Linux's shim has no network layer of its own.
       nativeSetOffline(dev.apksim.net.Net.offline());
       dev.apksim.net.Net.onOfflineChange(ElfLoader::nativeSetOffline);
+      // Native log lines go to the log `adb logcat` reads once it is kept (NativeLog).
+      NativeLog.libraryLoaded();
     }
     libDir = dir;
     return dir;

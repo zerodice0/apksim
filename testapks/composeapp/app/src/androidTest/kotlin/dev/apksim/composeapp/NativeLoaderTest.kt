@@ -1,6 +1,7 @@
 package dev.apksim.composeapp
 
 import android.graphics.SurfaceTexture
+import android.os.ParcelFileDescriptor
 import android.view.Surface
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -226,6 +227,38 @@ class NativeLoaderTest {
   // created, written, renamed and deleted files by name, a removed folder's IN_DELETE_SELF and IN_IGNORED, whole events
   // per read, FIONREAD, epoll and IN_IGNORED.
   @Test fun inotifyReportsAFoldersChanges() = assertEquals("ok", libc("inotify"))
+
+  // Native code's liblog calls land in `logcat` as an app's Log calls do (the Dart VM service address a Flutter engine
+  // logs, which `flutter attach` reads from `adb logcat -s flutter`): each entry point, from the calling thread and
+  // from a thread of the library's own, a priority and a line each for a message of several lines.
+  @Test fun nativeLogLinesReachLogcat() {
+    shell("logcat -c")  // the shell's log is kept from a test's first logcat on
+    val nonce = "n${System.nanoTime()}"
+    assertEquals("ok", LoaderFixture.checkLibc("nativeLog", nonce))
+    val want = listOf(
+      "I loaderfixture: marker $nonce print 1",
+      "W loaderfixture: marker write",
+      "V loaderfixture: marker $nonce vprint 2.5",
+      "D loaderfixture: multi $nonce first",
+      "D loaderfixture: multi second",
+      "E loaderfixture: thread $nonce buf_print 3",
+      "F loaderfixture: thread buf_write",
+    )
+    // The lines of a native thread may arrive a moment after the call returns.
+    var lines = emptyList<String>()
+    val end = System.nanoTime() + 10_000_000_000L
+    do {
+      lines = shell("logcat -d -s loaderfixture:V").lines().map { it.trim() }
+      if (want.all { w -> lines.any { it.endsWith(" $w") } }) return
+      Thread.sleep(100)
+    } while (System.nanoTime() < end)
+    assertTrue("missing from the log: ${want.filter { w -> lines.none { it.endsWith(" $w") } }}\n${lines.joinToString("\n")}", false)
+  }
+
+  private fun shell(command: String): String {
+    val pfd = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command)
+    return ParcelFileDescriptor.AutoCloseInputStream(pfd).use { it.readBytes().decodeToString() }
+  }
 
   // /system/etc/fonts.xml and the fonts it names, which Flutter's engine reads for its text (it has no other fonts).
   @Test fun systemFontListAndFontsAreThere() = assertEquals("ok", libc("systemFonts"))

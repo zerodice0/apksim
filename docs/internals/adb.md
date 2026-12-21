@@ -49,7 +49,9 @@ Not done: the dumps' device-wide sections, `dumpsys meminfo|battery|display|...`
 than `activities` and `top`. `scripts/adb-check.py` checks the activity, window, package and notification formats, and the alarm and job entries after the Settings tab's Background button.
 `adb logcat` reads `AdbLog`: ShadowLog.stream is replaced by a
 tee that timestamps lines into a 20k-line ring and still passes them on (`logcat on` keeps working; a watcher puts the
-tee back when the stream is reassigned); supports `-d -c -t N|TIME -T N|TIME -s -e`, `TAG:LEVEL` and `*:S`.
+tee back when the stream is reassigned). Native code's liblog lines (`__android_log_print` and the rest, as a Flutter
+engine logs the Dart VM service address `flutter attach` reads from `logcat -s flutter`) join the ring too, through
+`NativeLog` and native/nativelog.c once the ring is kept (native.md; Mac only); supports `-d -c -t N|TIME -T N|TIME -s -e`, `TAG:LEVEL` and `*:S`.
 Formats (issue 880, `LogcatFormat`): `-v brief|process|tag|thread|raw|time|threadtime|long` with `epoch`, `usec`, `nsec`,
 `uid`, `year`, `zone` and a zone's name, worded as AOSP's logprint.cpp (`epoch` right-aligned in 19 columns, `%19lld`;
 `uid` as getpwuid names it, `u0_a1`, when that fits 5 columns, else the number, then `:` before the pid, a space in
