@@ -505,13 +505,12 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
 - `crashnotes.c` (Mac and Linux): what a native crash's summary says besides the signal: a library's unimplemented
   imports, the last of them called, and on macOS the line for a library's own system call (host.md "Fatal signals").
 - `jnigraphics.c` (Mac and Linux): libjnigraphics' `AndroidBitmap_*` for ELF code, through `NativeBitmaps` (see "Video").
-- `nativewindow.c` (Mac; written for Linux too, which does not link it yet): libandroid's `ANativeWindow_*` for ELF code, over
-  a queue of three buffers per Surface (the contract is `native/nativewindow.h`; flutter.md "Surfaces: phase 1",
-  rendering.md "SurfaceViews' frames"). Asked first in `bionic_lookup`. `libnativewindow.so` is one of the libraries
-  nothing is implemented of only on Linux (`elf_system_lib`: the image does not link `nativewindow.c`, and a handle with no
-  working function is what `dlopen` must not answer; the census has its `*` row for that, and its symbols keep their rows). Its `AHardwareBuffer_*` (`allocate`, `acquire`, `release`, `describe`, `getId`, `isSupported`, `lock`,
-  `lockAndGetInfo`, `lockPlanes`, `unlock`, `fromHardwareBuffer`, `toHardwareBuffer`) are `shim` on the Mac, in `ahb_lookup`; the rest stay
-  `missing`. A buffer's memory is what the app locks (its own format; the stride is a multiple of 16 pixels, as a device's rows are not the
+- `nativewindow.c` (Mac and Linux): libandroid's `ANativeWindow_*` for ELF code, over a queue of three buffers per
+  Surface (the contract is `native/nativewindow.h`; flutter.md "Surfaces: phase 1", rendering.md "SurfaceViews'
+  frames"). Asked first in `bionic_lookup` on both hosts; on Linux a window's buffers are memory (B, G, R, A) and are
+  composed only into captures (there is no window). Its `AHardwareBuffer_*` (`allocate`, `acquire`, `release`,
+  `describe`, `getId`, `isSupported`, `lock`, `lockAndGetInfo`, `lockPlanes`, `unlock`, `fromHardwareBuffer`,
+  `toHardwareBuffer`) are `shim`, in `ahb_lookup`; the rest stay `missing`. A buffer's memory is what the app locks (its own format; the stride is a multiple of 16 pixels, as a device's rows are not the
   width), and unlock after a write converts it into an IOSurface of the same size. The Java `HardwareBuffer` of a buffer is tied to it by
   `mNativeObject` (Robolectric's HardwareBuffer has no memory of its own): `toHardwareBuffer` makes one with `HardwareBuffer.create`,
   `fromHardwareBuffer` makes a buffer for one it does not know, and each holds a reference until the Java object is closed
@@ -616,10 +615,16 @@ rewriting a particular reference will succeed or whether a missing import will b
   like adrp. Each review of the move found another class. `--skip-library NAME` makes the app's
   `System.loadLibrary(NAME)` throw without trying (`ElfLoader.skipped`; not DT_NEEDED or dlopen). Every loader error
   names the library's APK entry (`lib/arm64-v8a/NAME.so`) (issue 137).
-- A `.so`'s code pages are mapped from the extracted file (`elfloader.c` `load_segment`), not copied, so pages nothing
-  patches stay clean (a large app's WebRTC library: 6.1 of 10.9 MB). macOS refuses `mmap(PROT_EXEC)` of a file but
-  allows `mprotect` to read+execute of a private file mapping; if refused, the range is copied as before. Never rewrite
-  an extracted `.so` in place (ElfLoader renames a new file over it).
+- A `.so`'s code and read-only data pages are mapped from the extracted file (`elfloader.c` `load_segment`), not
+  copied, so pages nothing patches stay clean (a large app's WebRTC library: 6.1 of 10.9 MB). macOS refuses
+  `mmap(PROT_EXEC)` of a file but allows `mprotect` to read+execute of a private file mapping; if refused, the range is
+  copied as before. Both hosts, as a device's linker: `madvise(MADV_DONTNEED)` on a file's pages gives its bytes back
+  at the next read, on anonymous memory zeros (Linux; macOS's leaves them). Flutter's engine gives back a Dart
+  snapshot's pages once the VM has read it (libapp.so's isolate snapshot data; in a debug build the snapshot inside
+  libflutter.so) and the VM reads them again later: with the pages copied, the Linux image read zeros there (a profile
+  build's SIGSEGV in a binary search of an empty instructions table, a debug build's "Unexpected tag 0" in kernel
+  reading, each wherever the VM first read a given page again; flutter.md "D"). Never rewrite an extracted `.so` in
+  place (ElfLoader renames a new file over it).
 - Nothing may change the process locale once the JVM runs threads: macOS's `setlocale` swaps the global locale under
   any thread in `vsnprintf` (a JIT compiler thread crashed in `localeconv_l` while a standby booted, under load). The
   launcher sets `LC_NUMERIC=en_US.UTF-8` on macOS, the value libandroid_runtime's `JNI_OnLoad` sets, so its

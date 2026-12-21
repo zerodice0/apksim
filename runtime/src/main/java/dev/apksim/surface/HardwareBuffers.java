@@ -41,8 +41,7 @@ public final class HardwareBuffers {
    * (BLOB, depth) or a buffer native code never made or wrote.
    */
   public static int[] argb(HardwareBuffer buffer) {
-    // Linux's loader has no native windows, so no buffers of ours: Robolectric's answer, as before.
-    if (!dev.apksim.HostOs.MAC || buffer == null || buffer.isClosed()) return null;
+    if (buffer == null || buffer.isClosed()) return null;
     int format = buffer.getFormat();
     if (format != RGBA_8888 && format != RGBX_8888 && format != 3 && format != 4) return null;
     int width = buffer.getWidth(), height = buffer.getHeight();

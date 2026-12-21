@@ -71,8 +71,8 @@ def check_imports():
     mac, linux = compat["so"].answered(True), compat["so"].answered(False)
     assert {"malloc", "strtold", "sqrt"} <= mac & linux and "sqrtl" in linux - mac, (len(mac), len(linux))
     assert not {"setitimer", "JVM_Halt"} & (mac | linux)
-    # The Mac's shim has a window for a Surface (nativewindow.c); the Linux image's does not yet.
-    assert "ANativeWindow_fromSurface" in mac and "ANativeWindow_fromSurface" not in linux
+    # Both shims have a window for a Surface (nativewindow.c).
+    assert "ANativeWindow_fromSurface" in mac and "ANativeWindow_fromSurface" in linux
 
 
 def check_inputs(apk, tmp, launcher):

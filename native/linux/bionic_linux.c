@@ -691,6 +691,8 @@ static const Entry table[] = {
 
 void *bionic_lookup(const char *name) {
   if (!a_ctype['a' + 1]) init_ctype();
+  void *window = nativewindow_lookup(name);
+  if (window) return window;
   void *common = common_lookup(name);
   if (common) return common;
   void *wide = wchar_lookup(name);  // glibc's convert by the process's locale, "C" in the image
