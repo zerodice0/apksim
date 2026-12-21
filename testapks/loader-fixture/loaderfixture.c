@@ -1957,6 +1957,203 @@ done:
   return r;
 }
 
+// GL_OES_EGL_image_external: a samplerExternalOES shader must compile and link, and an external texture made from an
+// EGLImage must sample. ANGLE's Metal display has no external images; apksim emulates them with 2D ones, so this
+// checks the emulation (a real device passes it natively). Own context, as in check_gl_stack_args.
+typedef void *(*create_image_fn)(EGLDisplay, EGLContext, EGLenum, EGLClientBuffer, const EGLint *);
+typedef EGLBoolean (*destroy_image_fn)(EGLDisplay, void *);
+typedef void (*image_target_fn)(GLenum, void *);
+#define EXTERNAL_OES_TARGET 0x8D65
+#define GL_TEXTURE_2D_IMAGE_SOURCE 0x30B1  // EGL_GL_TEXTURE_2D_KHR
+#define GL_TEXTURE_LEVEL_ATTRIB 0x30BC     // EGL_GL_TEXTURE_LEVEL_KHR
+
+// Whether the space-separated extension list holds exactly `name` (not a longer name it prefixes).
+static int has_extension(const char *list, const char *name) {
+  size_t n = strlen(name);
+  for (const char *p = list; p && (p = strstr(p, name)); p += n) {
+    if ((p == list || p[-1] == ' ') && (p[n] == ' ' || p[n] == '\0')) return 1;
+  }
+  return 0;
+}
+
+// Compiles and links a program; returns NULL on success, else a message (in err) holding the info log.
+static const char *build_program(const char *what, const char *vs, const char *fs, GLuint *program) {
+  GLuint shader[2] = {glCreateShader(GL_VERTEX_SHADER), glCreateShader(GL_FRAGMENT_SHADER)};
+  const char *source[2] = {vs, fs};
+  *program = glCreateProgram();
+  for (int i = 0; i < 2; i++) {
+    GLint ok = 0;
+    glShaderSource(shader[i], 1, &source[i], NULL);
+    glCompileShader(shader[i]);
+    glGetShaderiv(shader[i], GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+      char log[160] = "";
+      glGetShaderInfoLog(shader[i], sizeof log, NULL, log);
+      snprintf(err, sizeof err, "%s %s shader does not compile: %s", what, i ? "fragment" : "vertex", log);
+      return err;
+    }
+    glAttachShader(*program, shader[i]);
+  }
+  GLint ok = 0;
+  glLinkProgram(*program);
+  glGetProgramiv(*program, GL_LINK_STATUS, &ok);
+  if (!ok) {
+    char log[160] = "";
+    glGetProgramInfoLog(*program, sizeof log, NULL, log);
+    snprintf(err, sizeof err, "%s program does not link: %s", what, log);
+    return err;
+  }
+  glDeleteShader(shader[0]);
+  glDeleteShader(shader[1]);
+  return NULL;
+}
+
+static const char *check_external_oes(void) {
+  EGLDisplay dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+  if (dpy == EGL_NO_DISPLAY) FAIL("eglGetDisplay: no display");
+  EGLint major = 0, minor = 0;
+  if (!eglInitialize(dpy, &major, &minor)) FAIL("eglInitialize: 0x%x", eglGetError());
+  const EGLint attribs[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RED_SIZE, 8,
+                            EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_NONE};
+  EGLConfig config;
+  EGLint count = 0;
+  if (!eglChooseConfig(dpy, attribs, &config, 1, &count) || count < 1) FAIL("eglChooseConfig: %d configs, 0x%x", count, eglGetError());
+  const EGLint size[] = {EGL_WIDTH, 16, EGL_HEIGHT, 16, EGL_NONE};
+  EGLSurface surface = eglCreatePbufferSurface(dpy, config, size);
+  if (surface == EGL_NO_SURFACE) FAIL("eglCreatePbufferSurface: 0x%x", eglGetError());
+  const EGLint version[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
+  EGLContext context = eglCreateContext(dpy, config, EGL_NO_CONTEXT, version);
+  if (context == EGL_NO_CONTEXT) {
+    snprintf(err, sizeof err, "eglCreateContext: 0x%x", eglGetError());
+    eglDestroySurface(dpy, surface);
+    return err;
+  }
+  if (!eglMakeCurrent(dpy, surface, surface, context)) {
+    snprintf(err, sizeof err, "eglMakeCurrent: 0x%x", eglGetError());
+    eglDestroyContext(dpy, context);
+    eglDestroySurface(dpy, surface);
+    return err;
+  }
+
+  static const char *const vs3 =
+      "#version 300 es\n"
+      "void main() {\n"
+      "  vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));\n"  // a triangle covering the viewport
+      "  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n"
+      "}\n";
+  static const char *const fs3 =
+      "#version 300 es\n"
+      "#extension GL_OES_EGL_image_external_essl3 : require\n"
+      "precision mediump float;\n"
+      "uniform mediump samplerExternalOES t;\n"
+      "out vec4 c;\n"
+      "void main() { c = texture(t, vec2(0.5)); }\n";
+  static const char *const vs2 = "void main() { gl_Position = vec4(0.0); }\n";
+  static const char *const fs2 =
+      "#extension GL_OES_EGL_image_external : require\n"
+      "precision mediump float;\n"
+      "uniform mediump samplerExternalOES t;\n"
+      "void main() { gl_FragColor = texture2D(t, vec2(0.5)); }\n";
+
+  const char *r = NULL;
+  GLuint source = 0, external = 0, prog3 = 0, prog2 = 0;
+  void *image = NULL;
+  int skipped = 0;
+  unsigned char px[4] = {0};
+  GLenum error;
+  create_image_fn create_image = (create_image_fn)eglGetProcAddress("eglCreateImageKHR");
+  destroy_image_fn destroy_image = (destroy_image_fn)eglGetProcAddress("eglDestroyImageKHR");
+  image_target_fn image_target = (image_target_fn)eglGetProcAddress("glEGLImageTargetTexture2DOES");
+
+  // (a) The extension is advertised.
+  if (!has_extension((const char *)glGetString(GL_EXTENSIONS), "GL_OES_EGL_image_external")) {
+    r = "GL_OES_EGL_image_external is not in GL_EXTENSIONS";
+    goto done;
+  }
+  if (!create_image || !destroy_image || !image_target) {
+    r = "eglCreateImageKHR, eglDestroyImageKHR or glEGLImageTargetTexture2DOES is missing";
+    goto done;
+  }
+
+  // (b) A red 2x2 texture, an EGLImage of it, and an external texture backed by the image.
+  unsigned char red[2 * 2 * 4];
+  for (int i = 0; i < 4; i++) {
+    red[i * 4] = 255;
+    red[i * 4 + 1] = 0;
+    red[i * 4 + 2] = 0;
+    red[i * 4 + 3] = 255;
+  }
+  glGenTextures(1, &source);
+  glBindTexture(GL_TEXTURE_2D, source);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, red);
+  glFinish();
+  const EGLint image_attribs[] = {GL_TEXTURE_LEVEL_ATTRIB, 0, EGL_NONE};
+  image = create_image(dpy, context, GL_TEXTURE_2D_IMAGE_SOURCE, (EGLClientBuffer)(uintptr_t)source, image_attribs);
+  glGenTextures(1, &external);
+  glActiveTexture(GL_TEXTURE0);
+  glBindTexture(EXTERNAL_OES_TARGET, external);
+  glTexParameteri(EXTERNAL_OES_TARGET, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+  glTexParameteri(EXTERNAL_OES_TARGET, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  glTexParameteri(EXTERNAL_OES_TARGET, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  glTexParameteri(EXTERNAL_OES_TARGET, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  if (image) {
+    image_target(EXTERNAL_OES_TARGET, image);
+    if ((error = glGetError()) != GL_NO_ERROR) {
+      snprintf(err, sizeof err, "glEGLImageTargetTexture2DOES(GL_TEXTURE_EXTERNAL_OES): GL error 0x%x", error);
+      r = err;
+      goto done;
+    }
+  } else {
+    // No EGLImage from a GL texture (ANGLE's Metal display lacks EGL_KHR_gl_texture_2D_image). Upload to the external
+    // target instead: apksim's emulation makes it a 2D texture, so the upload works and the sampling is checked below.
+    // On a device external textures cannot be uploaded to (a GL error), so only compile and link are checked there.
+    while (glGetError() != GL_NO_ERROR) {}
+    glTexImage2D(EXTERNAL_OES_TARGET, 0, GL_RGBA, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, red);
+    skipped = glGetError() != GL_NO_ERROR;
+  }
+  while (glGetError() != GL_NO_ERROR) {}
+
+  // (c) ESSL 3.00 and 1.00 programs sampling a samplerExternalOES compile and link.
+  if ((r = build_program("ESSL 3.00", vs3, fs3, &prog3))) goto done;
+  if ((r = build_program("ESSL 1.00", vs2, fs2, &prog2))) goto done;
+
+  // (d) The ESSL 3.00 program samples the external texture on unit 0 into the pbuffer.
+  glViewport(0, 0, 16, 16);
+  glClearColor(0, 0, 0, 1);
+  glClear(GL_COLOR_BUFFER_BIT);
+  glUseProgram(prog3);
+  glUniform1i(glGetUniformLocation(prog3, "t"), 0);
+  glDrawArrays(GL_TRIANGLES, 0, 3);
+  if (!skipped) {
+    if ((error = glGetError()) != GL_NO_ERROR) {
+      snprintf(err, sizeof err, "drawing with the external texture: GL error 0x%x", error);
+      r = err;
+      goto done;
+    }
+    glReadPixels(8, 8, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    if (px[0] != 255 || px[1] != 0 || px[2] != 0 || px[3] != 255) {
+      snprintf(err, sizeof err, "the external texture samples %d,%d,%d,%d, not 255,0,0,255", px[0], px[1], px[2], px[3]);
+      r = err;
+      goto done;
+    }
+  }
+  r = "ok";
+
+done:
+  glUseProgram(0);
+  if (prog3) glDeleteProgram(prog3);
+  if (prog2) glDeleteProgram(prog2);
+  if (external) glDeleteTextures(1, &external);
+  if (source) glDeleteTextures(1, &source);
+  if (image) destroy_image(dpy, image);
+  eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+  eglDestroyContext(dpy, context);
+  eglDestroySurface(dpy, surface);
+  return r;
+}
+
 JNIEXPORT jstring JNICALL Java_dev_apksim_composeapp_LoaderFixture_check(JNIEnv *env, jobject self, jstring jname) {
   (void)self;
   const char *name = (*env)->GetStringUTFChars(env, jname, NULL);
@@ -1987,6 +2184,7 @@ JNIEXPORT jstring JNICALL Java_dev_apksim_composeapp_LoaderFixture_check(JNIEnv 
                   : !strcmp(name, "looperJavaRemove") ? looper_java_remove()
                   : !strcmp(name, "hardwareBuffer") ? check_hardware_buffer()
                   : !strcmp(name, "glStackArgs") ? check_gl_stack_args()
+                  : !strcmp(name, "externalOes") ? check_external_oes()
                                               : "no such check";
   (*env)->ReleaseStringUTFChars(env, jname, name);
   return (*env)->NewStringUTF(env, r);

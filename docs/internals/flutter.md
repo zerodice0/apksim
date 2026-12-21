@@ -251,8 +251,15 @@ flowchart LR
   - *Not done.* Display extensions are the library's: ANGLE's Metal display has `EGL_KHR_image_base`, not
     `EGL_ANDROID_get_native_client_buffer`/`EGL_ANDROID_image_native_buffer` (E's texture import needs B's
     `AHardwareBuffer`s first). EGL's stream, `eglLockSurfaceKHR`, `eglSetDamageRegionKHR` and the NV time functions are
-    missing (ANGLE lacks them). ANGLE's Metal contexts lack `GL_OES_EGL_image_external(_essl3)`, so Impeller's
-    `TiledTextureFillExternal` pipeline does not compile (logged at start; E's external textures need it). GL and EGL
+    missing (ANGLE lacks them). ANGLE's Metal contexts lack `GL_OES_EGL_image_external(_essl3)`, which Impeller's
+    `TiledTextureFillExternal` pipeline and imported images need: where the library lacks it, gles_procs.c emulates it
+    with 2D textures (a shader's `#extension` line dropped and `samplerExternalOES` made `sampler2D`,
+    `GL_TEXTURE_EXTERNAL_OES` and its binding query made 2D's, the names added to the extension strings); a unit with a
+    2D and an external texture bound at once sees only the last. `GlesTest.externalTexturesCompileAndSample` (failed
+    before: not in `GL_EXTENSIONS`) compiles ESSL 1 and 3 external shaders and samples one; Impeller's pipeline now
+    compiles. ANGLE's Metal display cannot make an EGLImage of a GL texture (`EGL_GL_TEXTURE_2D_KHR`); E's
+    `AHardwareBuffer` import (`EGL_NATIVE_BUFFER_ANDROID` to an `EGL_METAL_TEXTURE_ANGLE` image of the buffer's
+    IOSurface) waits for B's `AHardwareBuffer`s and a function that gives a buffer's IOSurface (proposed). GL and EGL
     callbacks the library calls synchronously (`glDebugMessageCallback`, blob cache) run under the lock: one that calls GL
     would deadlock (Impeller's only log). Linux: compiled for syntax with the NDK's clang only; track D runs it.
 
