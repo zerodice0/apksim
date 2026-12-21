@@ -2,3 +2,6 @@
 # bodies and allocate registers as in a release app: register reuse across types is what the checks need.
 -keep class fixture.** { *; }
 -dontobfuscate
+# The vsync check: a FlutterJNI whose private nativeOnVsync stays a separate method, and the stand-in clock.
+-keep class io.flutter.embedding.engine.FlutterJNI { *; }
+-keep class dev.apksim.VsyncClock { *; }

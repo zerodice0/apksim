@@ -31,6 +31,19 @@ public final class TranslatorCheck {
     ClassLoader parent = TranslatorCheck.class.getClassLoader();
     ClassLoader loader = new ClassLoader(parent) {
       @Override
+      protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+        // The runtime's VsyncClock reads Robolectric's clock, which a plain JVM has not set up: a fixture that brings its
+        // own class of that name gets it ahead of the runtime's, so the translator's call of it can be run.
+        if (name.equals("dev.apksim.VsyncClock") && index.containsKey("dev/apksim/VsyncClock")) {
+          synchronized (getClassLoadingLock(name)) {
+            Class<?> c = findLoadedClass(name);
+            return c != null ? c : findClass(name);
+          }
+        }
+        return super.loadClass(name, resolve);
+      }
+
+      @Override
       protected Class<?> findClass(String name) throws ClassNotFoundException {
         Integer at = index.get(name.replace('.', '/'));
         if (at == null) throw new ClassNotFoundException(name);

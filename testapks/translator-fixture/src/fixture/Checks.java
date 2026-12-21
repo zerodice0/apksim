@@ -125,6 +125,16 @@ public final class Checks {
     } catch (ReflectiveOperationException | RuntimeException e) {
       out.append("Reflect threw ").append(e).append('\n');
     }
+    try {
+      // Flutter's engine takes the vsync's delay on the frame time's clock: only that argument goes through the clock.
+      io.flutter.embedding.engine.FlutterJNI jni = new io.flutter.embedding.engine.FlutterJNI();
+      jni.onVsync(7L, 8_000_000_000L, 9L);
+      expect(out, "nativeOnVsync delay goes through VsyncClock.delay", 15L, jni.delay);
+      expect(out, "nativeOnVsync refresh period unchanged", 8_000_000_000L, jni.refreshPeriod);
+      expect(out, "nativeOnVsync cookie unchanged", 9L, jni.cookie);
+    } catch (RuntimeException | LinkageError e) {
+      out.append("FlutterJNI threw ").append(e).append('\n');
+    }
     return out.toString();
   }
 

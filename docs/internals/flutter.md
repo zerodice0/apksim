@@ -547,6 +547,32 @@ SurfaceTexture's Surface came with the platform views (below), for a TextureView
   The fixture's release build (not run: its Dart code is AOT, track C) has no `VsyncWaiter` by that name any more, and still has
   `FlutterJNI.onVsync` calling `nativeOnVsync(JJJ)V`, which is why that call is the hook. Not checked: what the engine reports in a
   profile's timeline.
+  **Why the translator, and not the runtime.** Each way on the runtime's side was looked at against the APKs, none run:
+  - *A shadow of `FlutterJNI` or `VsyncWaiter`:* shadows apply only to the framework, which is instrumented ahead of time
+    (`FrameworkFlattener`, `shadowedTargets=662`, all `android.*`); `AppClasses` defines an app's classes straight from the
+    translated DEX in the system class loader, so Robolectric never sees them and there is nothing to shadow.
+  - *The Choreographer's frame time:* the callback class is unrecognisable. The caller of `FlutterJNI.onVsync` is
+    `io.flutter.view.VsyncWaiter$FrameCallback` in the fixture's debug and profile builds, but `io.flutter.view.r` in its release
+    build, localsend and trudido, `io.flutter.view.o$c` in sossoldi and `wu0` in the root package in tu-expense, so neither a
+    class name nor a package says it is Flutter's; Compose's and every other app callback are app classes as well, and they want
+    the simulated clock (above).
+  - *The native's registration:* libflutter binds its natives in `JNI_OnLoad` with `RegisterNatives` (no `Java_io_flutter_...`
+    symbol in the library; `nativeOnVsync` is in its method table next to `asyncWaitForVsync`), which `s_register_natives` in
+    `jnibridge.c` already sees, with the class, name, signature and address. A wrapper around that one address, calling
+    `VsyncClock.delay` over JNI before the real function, would work. It was not done: it adds an upcall to every vsync and the
+    same wrapper twice (`jnibridge.c` and `linux/jnibridge_linux.c`, which do not share code), against one `if` at the
+    translator's call site that the JIT compiles to a static call. Both hooks name the same
+    class and method, and `FlutterJNI` and `nativeOnVsync` are the two names every minified build keeps, because JNI looks them
+    up (all seven Flutter APKs checked: the fixture's three builds, localsend, trudido, tu-expense, sossoldi; the class also keeps
+    `onVsync`).
+  `scripts/translate-all.java` on this branch and on the commit before it gives the same sha1 for every class but `FlutterJNI` in
+  each of the seven Flutter APKs (the fixture's release, profile and debug builds, localsend, trudido, tu-expense, sossoldi) and for
+  all of the test app's 34,872 classes.
+  `testapks/translator-fixture` has the case (`src/io/flutter/embedding/engine/FlutterJNI.java`, a private `nativeOnVsync(JJJ)V`
+  called by a public `onVsync`, as `invoke-direct` as in the engine): the translated call passes the delay through the clock and the
+  other two arguments on unchanged. The runtime's `VsyncClock` needs Robolectric's clock, so the fixture brings a stand-in of that
+  name which `TranslatorCheck` loads ahead of the runtime's. Run on the commit before the translator change it fails (`expected 15,
+  got 7`); on this one it passes.
 - **Typed text reaches Flutter's text field.** `type hello` on `/text` logs `fixture: text "h"` ... `"hello"`, `key DEL`
   `"hell"`: `ShadowSimInputMethodManager` (robolectric-overrides.md) makes `restartInput` and `showSoftInput` create the focused
   view's `InputConnection`, and `isAcceptingText()` true, so `TextInputPlugin.handleKeyEvent` takes the key events `Host.sendChar`
