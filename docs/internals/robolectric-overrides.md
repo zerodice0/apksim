@@ -166,10 +166,13 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
     `mMessages` empty, which `settle`, the crawler and `Host` read, so `settle` answered while a message was due.
   - `ShadowSimViewConfiguration`: the framework's own timeouts, and no permanent menu key.
   - `ShadowSimInputMethodManager`: `restartInput` and `showSoftInput` ask the focused (or editor) view for its
-    `InputConnection` (`onCreateInputConnection`), and `isAcceptingText()` is true while that view is attached, as on a
-    device. Robolectric's manager does neither, so Flutter's `TextInputPlugin.handleKeyEvent` (which needs both) never
-    saw a typed key. No input method runs: the connection only exists, and key events still take their own path
-    (TextView and Compose handle theirs). A view that has a connection keeps it across `showSoftInput`.
+    `InputConnection` (`onCreateInputConnection`), and `isAcceptingText()` is true while that view is attached and has
+    the focus, as on a device. Robolectric's manager does neither, so Flutter's `TextInputPlugin.handleKeyEvent` (which
+    needs both) never saw a typed key. `restartInput` starts input only for the view it serves or one with the focus,
+    as a device's manager does: TextView calls it unasked from `setEnabled`, `setInputType` and `setKeyListener`, which
+    must not take input from the view typing now. No input method runs: the connection only exists, and key events
+    still take their own path (TextView and Compose handle theirs). A view that has a connection keeps it across
+    `showSoftInput`.
   - `CppAssetManager2.Theme.SetTo` between two AssetManagers maps cookies and package ids and leaves out what the
     destination cannot resolve, as AOSP has since Android 11 (`setToAcrossAssetManagers`); both managers first take the
     framework's packages as they are now, or a copy into the first context of a second language lost every framework
