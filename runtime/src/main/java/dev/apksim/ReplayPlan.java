@@ -424,7 +424,7 @@ public final class ReplayPlan {
     String name = m.get("apk") != null ? String.valueOf(m.get("apk")) : null;
     String recordedSigners = (String) m.get("apkSigners");
     if (apkArg != null) {
-      Path apk = Path.of(apkArg).toAbsolutePath().normalize();
+      Path apk = Storage.apkPath(apkArg);
       if (!Files.isRegularFile(apk)) throw new Refused("no APK at " + apk);
       if (sha != null && sha.equals(sha256(apk))) return apk;
       // Another build: the checkpoint's data is the app's, so it goes only to a build Android would update in place.
@@ -461,7 +461,7 @@ public final class ReplayPlan {
     String other = null;
     for (Path p : tries) {
       if (!Files.isRegularFile(p)) continue;
-      if (sha == null || sha.equals(sha256(p))) return p.toAbsolutePath().normalize();
+      if (sha == null || sha.equals(sha256(p))) return Storage.apkPath(p.toString());
       other = p.toString();
     }
     if (other != null) {

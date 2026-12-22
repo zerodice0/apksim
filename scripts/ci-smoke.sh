@@ -78,7 +78,9 @@ python3 "$ROOT/scripts/visual-conformance-check.py"
 app_first_checks() {
   docker run --rm --platform "$PLATFORM" -v "$OUT:/work" "$IMAGE" compat --json app.apk > "$OUT/compat.json"
   python3 "$ROOT/scripts/compat-check.py" "$APK" "$OUT/compat.json"
-  docker run --rm --platform "$PLATFORM" -v "$OUT:/work" "$IMAGE" --exit-after-first-frame --shot first.png --jvm -Xlog:cds app.apk \
+  # Named with ".." (the image's folder is /work): a path the runtime rewrites in one place only fails to launch
+  # ("Failed adding asset path").
+  docker run --rm --platform "$PLATFORM" -v "$OUT:/work" "$IMAGE" --exit-after-first-frame --shot first.png --jvm -Xlog:cds ../work/app.apk \
     > "$OUT/first.log" 2>&1 || { cat "$OUT/first.log"; exit 1; }
   grep first-frame "$OUT/first.log"
   # Where the startup cache was mapped (the launcher's ArchiveRelocationMode=0 asks for the address it was built for, so

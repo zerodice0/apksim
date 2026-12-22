@@ -19,7 +19,7 @@ import java.util.stream.Stream;
  * instance of an app gets its normal data, and further concurrent instances get their own. Everything
  * else is scratch, removed on exit and swept on the next launch if a process was killed.
  */
-final class Storage {
+public final class Storage {
   private static FileLock held; // Kept for the life of the process.
   private static volatile String heldSlot;
 
@@ -125,6 +125,23 @@ final class Storage {
    */
   static Path absolute(String path) {
     return Path.of(System.getProperty("user.dir")).resolve(path);
+  }
+
+  /**
+   * An APK (or a folder of splits) from a command, as the app and the framework are given it: absolute and with no "."
+   * or "..", as a device's ApplicationInfo.sourceDir. The folder is resolved by the file system, not by cutting the
+   * text: ".." after a link is the parent of the link's target. The file keeps its own name, a link or not. A path
+   * with neither, or one whose folder cannot be resolved, is kept.
+   */
+  public static Path apkPath(String path) {
+    Path p = absolute(path);
+    if (p.equals(p.normalize())) return p;
+    String name = p.getFileName().toString();
+    try {
+      return name.equals(".") || name.equals("..") ? p.toRealPath() : p.getParent().toRealPath().resolve(name);
+    } catch (IOException e) {
+      return p;  // the launch fails on it and names what was asked for
+    }
   }
 
   /**

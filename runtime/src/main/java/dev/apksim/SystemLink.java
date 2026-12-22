@@ -47,10 +47,12 @@ final class SystemLink {
 
   /**
    * Another app the system runs: its package, APK, label, its exported activities and services, and the class names of
-   * its services that are not exported (binding one is refused with a SecurityException, as on a device).
+   * its services that are not exported (binding one is refused with a SecurityException, as on a device). {@code apk}
+   * is the string the system named it with, which lines for it give back: the shell finds the app by that string.
+   * {@code sourceDir} is the same file as the app sees it and opens it (Storage.apkPath).
    */
-  record Peer(String pkg, String apk, String label, List<PeerActivity> activities, List<PeerActivity> services,
-      List<String> privateServices, List<PeerProvider> providers, List<String> permissions) {}
+  record Peer(String pkg, String apk, String sourceDir, String label, List<PeerActivity> activities,
+      List<PeerActivity> services, List<String> privateServices, List<PeerProvider> providers, List<String> permissions) {}
 
   /**
    * A content provider of another app, as its manifest declares it: its authorities, whether other apps may reach it
@@ -68,7 +70,7 @@ final class SystemLink {
 
   /** `system peer APK`: another app the system runs. Answers "ok PACKAGE visible|hidden". */
   static String addPeer(Application app, String apk) throws Exception {
-    Peer p = parse(Path.of(apk));
+    Peer p = parse(apk);
     if (p.pkg().equals(app.getPackageName())) return "ok " + p.pkg() + " self";
     PEERS.put(p.pkg(), p);
     boolean visible = visible(app, p);
@@ -217,7 +219,7 @@ final class SystemLink {
     ApplicationInfo ai = new ApplicationInfo();
     ai.packageName = p.pkg();
     ai.nonLocalizedLabel = p.label();
-    ai.sourceDir = ai.publicSourceDir = p.apk();
+    ai.sourceDir = ai.publicSourceDir = p.sourceDir();
     ai.flags |= ApplicationInfo.FLAG_INSTALLED;
     ai.enabled = true;
     PackageInfo pi = new PackageInfo();
@@ -279,8 +281,9 @@ final class SystemLink {
     return false;
   }
 
-  private static Peer parse(Path apk) throws Exception {
-    Element root = manifest(apk);
+  private static Peer parse(String apk) throws Exception {
+    Path file = Storage.apkPath(apk);
+    Element root = manifest(file);
     String pkg = root.getAttribute("package");
     int target = 0;
     NodeList sdk = root.getElementsByTagName("uses-sdk");
@@ -329,7 +332,7 @@ final class SystemLink {
         (service ? services : activities).add(new PeerActivity(new ComponentName(pkg, name), filters));
       }
     }
-    return new Peer(pkg, apk.toString(), label, activities, services, privateServices, providers, permissions);
+    return new Peer(pkg, apk, file.toString(), label, activities, services, privateServices, providers, permissions);
   }
 
   private static IntentFilter filter(Element f) {

@@ -1,5 +1,6 @@
 package dev.apksim.serve;
 
+import dev.apksim.Storage;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -148,7 +149,7 @@ final class Catalog {
     Files.createDirectories(uploads);
     Files.createDirectories(downloads);
     for (String s : sources) {
-      Path p = Path.of(s).toAbsolutePath().normalize();
+      Path p = Storage.apkPath(s);
       if (Files.isDirectory(p)) {
         try (DirectoryStream<Path> d = Files.newDirectoryStream(p, "*.apk")) {
           List<Path> apks = new ArrayList<>();
