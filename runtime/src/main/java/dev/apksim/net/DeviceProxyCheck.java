@@ -192,12 +192,12 @@ final class DeviceProxyCheck {
 
     // Another app's connections: carried, never listed, never answered with the CA.
     mine = false;
-    int rows = Inspector.eventsForCheck().size(), others = proxy.others.get();
+    int rows = events().size(), others = proxy.others.get();
     r = get(client(proxy, withoutCa, HttpClient.Version.HTTP_1_1), base + "/theirs");
     check(r.statusCode() == 200 && r.body().equals("served /theirs"), "another app's HTTPS is carried with the server's own certificate: " + r.statusCode());
     r = get(client(proxy, null, HttpClient.Version.HTTP_1_1), plain + "/theirs");
     check(r.statusCode() == 200 && r.body().equals("served /theirs"), "another app's plain HTTP is carried: " + r.statusCode());
-    check(Inspector.eventsForCheck().size() == rows && proxy.others.get() == others + 2, "neither is a row");
+    check(events().size() == rows && proxy.others.get() == others + 2, "neither is a row");
     mine = true;
 
     // A server this machine cannot verify: the app's own TLS decides, end to end.
@@ -255,13 +255,22 @@ final class DeviceProxyCheck {
     System.exit(failures == 0 ? 0 : 1);
   }
 
+  /**
+   * The inspector's rows, once every exchange a client already has the answer to is among them: the engine sends an
+   * HTTP/1.1 answer on before it records the exchange, so a look right after the answer can miss its row.
+   */
+  private static List<String> events() {
+    Net.drain(10_000);
+    return Inspector.eventsForCheck();
+  }
+
   private static String row(String url) {
-    for (String e : Inspector.eventsForCheck()) if (e.contains(Inspector.q(url).replace("\"", ""))) return e;
+    for (String e : events()) if (e.contains(Inspector.q(url).replace("\"", ""))) return e;
     return null;
   }
 
   private static String lastRow() {
-    List<String> e = Inspector.eventsForCheck();
+    List<String> e = events();
     return e.isEmpty() ? "" : e.get(e.size() - 1);
   }
 
