@@ -266,10 +266,15 @@ public class Host {
         long framesAtTurnStart = frames;
         if (lastIdleSleepMs > 0) {
           // Catch the simulated clock up to the time elapsed in idleWait before input, TimeTick or `stats` reads it.
+          // A message that ended the sleep may ask for a vsync (a Flutter engine's, from a thread of its own). Inside the
+          // catch-up its frame would run at once, so it runs first, and after a short sleep the step below moves the
+          // clock, where the frame waits for its vsync like any other (a longer sleep is caught up here all the same: the
+          // step drops what is over MAX_CATCH_UP_MS).
+          runDueMessages(looper);
           last += ShadowRealSleep.takeMainAdvancedMs() * 1_000_000L;
           long catchMs = Math.min((System.nanoTime() - last) / 1_000_000L, lastIdleSleepMs + MAX_CATCH_UP_MS);
           lastIdleSleepMs = 0;
-          if (catchMs > 0) {
+          if (catchMs > 0 && (catchMs > MAX_CATCH_UP_MS || ShadowChoreographer.getNextVsyncTimeNanos() == 0)) {
             last += catchMs * 1_000_000L;
             VsyncClock.clockMoved(last - (SystemClock.uptimeMillis() + catchMs) * 1_000_000L);
             looper.idleFor(Duration.ofMillis(catchMs));
@@ -393,6 +398,15 @@ public class Host {
           }
           cmd.finish(reply);
         }
+        boolean boosting = fastTransitionMs > 0 && !firstFrame && pendingScript.isEmpty() && drag == null;
+        if (boosting && ShadowChoreographer.getNextVsyncTimeNanos() == 0 && !needsFrame(rootViews())
+            && dueMessage(SystemClock.uptimeMillis() + 300) == null) {
+          fastTransitionMs = 0;
+          boosting = false;
+        }
+        long looperStart = System.nanoTime();
+        // Before the clock is read: what these messages take, or sleep, is part of this turn's step.
+        if (!boosting && !firstFrame) runDueMessages(looper);
         // Robolectric's looper clock moves in whole milliseconds and drops any fraction, so advance only
         // by whole milliseconds and leave the remainder for next time, or simulated time runs slow.
         // Time a main-thread SystemClock.sleep already gave the clock (ShadowRealSleep) is not given again.
@@ -400,23 +414,11 @@ public class Host {
         long availableMs = (System.nanoTime() - last) / 1_000_000;
         long nowMs = SystemClock.uptimeMillis();
         long stepMs = availableMs;
-        boolean boosting = fastTransitionMs > 0 && !firstFrame && pendingScript.isEmpty() && drag == null;
         if (boosting) {
-          List<View> preRoots = rootViews();
-          if (ShadowChoreographer.getNextVsyncTimeNanos() != 0 || needsFrame(preRoots) || dueMessage(nowMs + 300) != null) {
-            stepMs = Math.min(40L, fastTransitionMs);
-            fastTransitionMs -= stepMs;
-            last = System.nanoTime();
-          } else {
-            fastTransitionMs = 0;
-            boosting = false;
-          }
+          stepMs = Math.min(40L, fastTransitionMs);
+          fastTransitionMs -= stepMs;
+          last = System.nanoTime();
         }
-        // A vsync that a message posted since the last turn asks for (a Flutter engine's, from a thread of its own) is taken
-        // in before the clock moves, so that the frame waits for its vsync like any other. Asked for inside the step below,
-        // its frame ran at once, between two of the display's vsyncs: 155 frames a second on a 120 Hz display, a quarter of
-        // them replaced before they were shown.
-        if (!boosting && !firstFrame && ShadowChoreographer.getNextVsyncTimeNanos() == 0) looper.idle();
         if (!boosting && ShadowChoreographer.getNextVsyncTimeNanos() != 0) {
           if (frameAtNanos == 0 && !firstFrame && !OFF_VSYNC_FRAMES) {
             // A vsync asked for since the last frame ran (by input dispatched above, or a message): it waits for the
@@ -444,12 +446,8 @@ public class Host {
             if (firstFrame && stepMs == 0) stepMs = lineAtOrBefore(nowMs, 120) + 1000 / 120 + 1 - nowMs;
           }
         }
-        long looperStart = System.nanoTime();
         long vsyncDue = ShadowChoreographer.getNextVsyncTimeNanos();
-        if (!firstFrame && gridHz() < 120) {
-          if (postInputFrames > 0 || fastTransitionMs > 0) ShadowChoreographer.setFrameDelay(Duration.ofMillis(1));
-          else alignFrameDelay();
-        }
+        if (!firstFrame && gridHz() < 120) setCapFrameDelay();
         if (!boosting && availableMs > MAX_CATCH_UP_MS) {
           // A long stall: time spent stalled is not replayed.
           last += (availableMs - MAX_CATCH_UP_MS) * 1_000_000;
@@ -975,6 +973,24 @@ public class Host {
     } else {
       alignFrameDelay();
     }
+  }
+
+  /**
+   * With no vsync pending, runs the messages that are due, before the loop moves the clock: a vsync one of them asks for
+   * (a Flutter engine's, posted from a thread of its own) is then pending when the clock moves, and its frame waits for
+   * its vsync like any other. Asked for inside the step, the frame ran at once, between two of the display's vsyncs: 155
+   * frames a second on a 120 Hz display, a quarter of them replaced before they were shown.
+   */
+  private void runDueMessages(ShadowLooper looper) {
+    if (ShadowChoreographer.getNextVsyncTimeNanos() != 0) return;
+    if (gridHz() < 120) setCapFrameDelay();
+    looper.idle();
+  }
+
+  /** Under a cap: the frame delay for a vsync asked for from here on, 1 ms after input and in a transition. */
+  private void setCapFrameDelay() {
+    if (postInputFrames > 0 || fastTransitionMs > 0) ShadowChoreographer.setFrameDelay(Duration.ofMillis(1));
+    else alignFrameDelay();
   }
 
   /**

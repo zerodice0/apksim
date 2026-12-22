@@ -250,6 +250,11 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   shows drift; `scripts/timer-check.py` checks it.
 - Each time the loop moves the clock (`looper.idleFor`) it tells `VsyncClock.clockMoved` how far the app's `System.nanoTime()` is ahead of
   the clock's new time; a Flutter app's vsync delay is corrected by it (flutter.md "Vsync clock, revised"). Nothing else reads it.
+- **With no vsync pending, due messages run before the clock moves** (`runDueMessages`: at the start of a turn's step, and
+  before the catch-up after an idle sleep, which a short sleep then leaves to the step). A vsync that a message asks for
+  (a Flutter engine's, from its own thread) is then pending when the clock moves, and its frame waits for that vsync;
+  asked for inside the step, it ran at once, between two of the display's vsyncs. Under a frame rate cap the frame delay
+  is set before them as after (1 ms after input). `scripts/frame-request-check.py` checks it.
 - Vsync uses `ShadowChoreographer.setPaused(true)` + frame delay 1 ms. The loop only advances the clock to 120 Hz
   grid lines while a frame is wanted (`lineAtOrBefore`). Unpaused Robolectric vsync spins forever on infinite
   animations. Line k is at k * 1000 / hz ms rounded down, and `ms * hz / 1000` rounded down is not its inverse (8 ms

@@ -36,8 +36,6 @@ public final class Surfaces {
   public static final int NONE = 0, SURFACE_VIEW = 1, TEXTURE_VIEW = 2, IMAGE_READER = 3;
   /** WINDOW_FORMAT_RGBA_8888 and _RGB_565: a SurfaceView's buffers are RGB 565 until its holder is asked for another format. */
   private static final int RGBA_8888 = 1, RGB_565 = 4;
-  /** SurfaceView's sub-layer of a window that is on top of its window (APPLICATION_PANEL_SUBLAYER). */
-  private static final int PANEL_SUBLAYER = 1;
 
   private Surfaces() {}
 
@@ -51,7 +49,8 @@ public final class Surfaces {
     volatile boolean produced;
     int x, y, w, h;
     boolean onTop;
-    boolean placed;
+    /** The view has been drawn, so the window shows the layer (read by the producer's thread). */
+    volatile boolean placed;
     /** The layer's place among the placed layers, bottom first ({@link #order}). */
     int order;
     final Bitmap[] pictures = new Bitmap[3];
@@ -166,7 +165,8 @@ public final class Surfaces {
       e.produced = true;
       dev.apksim.WindowLayers.composing(true);
       e.view.postInvalidate();
-    } else if (dev.apksim.WindowLayers.capturing()) {
+    } else if (e.placed && dev.apksim.WindowLayers.capturing()) {
+      // Not placed (a hidden or off-screen view), the frame is not in a capture, which would only be taken again.
       dev.apksim.WindowLayers.recapture();
     }
   }
@@ -376,9 +376,14 @@ public final class Surfaces {
     return -1;
   }
 
+  /**
+   * Above its window: a positive sub-layer (setZOrderOnTop), as SurfaceView.isZOrderedOnTop. The sub-layer the app asked
+   * for, since mSubLayer follows it only where the framework makes a surface of its own; setZOrderMediaOverlay's is
+   * negative, below the window as the default is.
+   */
   private static boolean isOnTop(View view) {
     try {
-      return (int) ReflectionHelpers.getField(view, "mSubLayer") == PANEL_SUBLAYER;
+      return (int) ReflectionHelpers.getField(view, "mRequestedSubLayer") > 0;
     } catch (RuntimeException e) {
       return false;
     }

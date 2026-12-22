@@ -735,7 +735,9 @@ SurfaceTexture's Surface came with the platform views (below), for a TextureView
   the display's vsyncs. With no vsync pending Host now runs the queued messages before the clock moves (`looper.idle()`), so such a
   request waits for the display's next vsync (the next grid line without one) like any other. After: 120 `onVsync`s and 121 frames a
   second, 14 replaced, a new frame on 99% of vsyncs; headless 122 a second (133-142 before); the test app's Shader tab stays at 120
-  (1 replaced). A request that arrives while the step itself runs still gets its frame in that step. Putting the Choreographer's frame
+  (1 replaced). The catch-up after an idle sleep, which a message ends, runs the queued messages first in the same way, and after a
+  sleep of up to 50 ms leaves the frame to the step: a request 3 ms after the last frame had run it inside the catch-up (host.md
+  "Rules"). A request that arrives while the step itself runs still gets its frame in that step. Putting the Choreographer's frame
   delay on the 120 Hz grid for every frame, tried before, gave 83-114 a second: the simulated clock's grid lines and the display's
   vsyncs are not in phase.
 - **Track A's window test on this tip.** `origin/flutter/a-egl` merged with this branch (the census header regenerated) passes
@@ -842,7 +844,9 @@ the main thread ran at 100% CPU (16.7 s of CPU in 17 s) in `ActivityController.v
   device's `SurfaceView` updates its surface there too, and every pre-draw listener runs even when one of them cancels the draw), so a
   layout with a size is enough. A running instance has the listener too (2026-12-22; until then only `draw` made the surface there, so a
   view in an INVISIBLE parent, or a ViewPager's off-screen page, had none until it was first drawn). The producer's layer is placed by
-  `draw` (`Surfaces.drawn`), so it stays off screen until the view is drawn. `surfaceCreated`, `surfaceChanged` and
+  `draw` (`Surfaces.drawn`), so it stays off screen until the view is drawn. It moves only when the view is drawn again: a page that
+  was first drawn as its edge came in, during a drag, can keep that place while its parent scrolls it (not done: placing it from the
+  pre-draw listener as well). `surfaceCreated`, `surfaceChanged` and
   `surfaceDestroyed` now come in a test run as on a device, for every app with a SurfaceView, GLSurfaceView or VideoView; an app's
   device test never reached Robolectric's `getFakeSurfaceHolder`, which only a Robolectric-style test could use.
   *Measured:* the fixture's `/timed` launch returns after 190-245 ms (it did not return in 100 s); `FlutterRenderer.isDisplayingFlutterUi`
@@ -901,9 +905,13 @@ Surface" describe each).
   posted replay came after it. `surfaceChanged` follows `surfaceCreated` and is sent once for a size.
 - **The holder's canvas works everywhere:** without a native window the frames are the view's pictures; `lockHardwareCanvas` is the
   software Canvas, and a null lock waits 100 ms.
+- **`setZOrderOnTop` shows the layer above the app's frame:** `Surfaces` reads SurfaceView's `mRequestedSubLayer`. The `mSubLayer`
+  it read before follows it only where the framework makes a surface of its own, so every view counted as below its window.
+  `scripts/nativewindow-check.py` checks it (`?ontop=1`).
 - **The surface goes as on a device:** when the view or its window stops being visible, and when the activity stops (Robolectric
-  preserves a stopped activity's window, so `Instrumentation.callActivityOnStop` tells the SurfaceViews of all its windows, dialogs
-  included, before `onStop` as a device's `Activity.performStop` does). A surface is made for a view that is itself VISIBLE in a visible window, whatever its parents' visibility,
+  preserves a stopped activity's window, so `Instrumentation.callActivityOnStop` tells the SurfaceViews of the windows with the
+  activity's token, its dialogs' too, and their popups, before `onStop` as a device's `Activity.performStop` does; an overlay
+  window keeps its surfaces). A surface is made for a view that is itself VISIBLE in a visible window, whatever its parents' visibility,
   as on a device. The holder's lock is fair, so a drawing thread that locks again at once does not hold the main thread out of a
   surface's release.
 - **Checked.** `scripts/replaced-class-check.sh` (in its test run a GLSurfaceView hears `surfaceCreated` and `onSurfaceCreated` once,
