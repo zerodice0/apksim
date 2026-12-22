@@ -338,6 +338,9 @@ END_MATCH_US = 15000
 GAP_MATCH_US = 15000
 # The Opus stream's own rule (OpusTap.JOIN_US): it keeps its timeline while a write is at most this late.
 JOIN_US = 30000
+# How long before a write that set the stream's times again its first packet can start: the packet then in progress
+# takes the new times, so under 20 ms of samples in it, plus the 32 input samples the resampler holds (4 ms at 8 kHz).
+RETIME_LEAD_US = 25000
 
 
 def _parse_u_chunk(line):
@@ -474,10 +477,23 @@ def pcm_track_gaps(chunks):
 def stream_lag(chunks, start_us, end_us):
     """How far behind the track's times an Opus stream that began at start_us is when the track's sound stops at end_us.
     `OpusTap` joins writes up to 30 ms late without moving the stream's times, so its last sound is named that much
-    earlier than the track played it: each short underrun since the stream's start adds to the gap at its end."""
-    first = min(range(len(chunks)), key=lambda i: abs(chunks[i][0] - start_us), default=None)
-    if first is None or abs(chunks[first][0] - start_us) > START_MATCH_US:
+    earlier than the track played it: each short underrun since the stream's times were set adds to the gap at its end.
+    They are set by the write that begins a stream (start_us is its time) and set again by a write over 30 ms late,
+    joined ones counted: the stream then breaks up to RETIME_LEAD_US before that write, and the underruns before it,
+    that write's own among them, are in the new times already."""
+    retimed, expected = None, None
+    for i, (presented, dur) in enumerate(chunks):
+        if expected is None or abs(presented - expected) > JOIN_US:
+            if i and -1000 <= presented - start_us <= RETIME_LEAD_US:
+                retimed = i
+                break
+            expected = presented
+        expected += dur
+    first = retimed if retimed is not None else min(range(len(chunks)), key=lambda i: abs(chunks[i][0] - start_us), default=None)
+    if first is None or (retimed is None and abs(chunks[first][0] - start_us) > START_MATCH_US):
         return 0.0
+    if end_us <= chunks[first][0]:
+        return 0.0  # the gap ends before the write the stream's times start from: no lag of this stream to excuse
     expected = chunks[first][0]
     for presented, dur in chunks[first:]:
         if presented >= end_us:
@@ -715,7 +731,26 @@ def self_test():
             stream_lag([(t0, 20000.0), (t0 + 15000, 20000.0)], t0, t0 + 35000), stream_lag(late, t0 - 20000, t0 + 50000))
     sc.check(lags == (10000, 5000, -5000, 0), "self-test: stream_lag after joined, late and early writes and with no start (%s)" % (lags,))
 
-    # 15. Embedded PCM_WATCHER compiles cleanly and both PcmWatch paths (direct socket + subprocess) survive a quiet
+    # 15. The arm64 runner's shape: 21 ms joined, then a 16.4 ms underrun that takes the stream 37.4 ms past its times,
+    #     so they are set again from that write and the next stream's first packet starts 19.6 ms before it, beside an
+    #     earlier write's time. The 68.5 ms underrun after it has nothing joined to take out.
+    a = (t0 + 6500, 216400.0)
+    b = (a[0] + a[1] + 21000, 3200.0)  # joined: 21 ms late
+    c = (b[0] + b[1] + 16400, 226900.0)  # 37.4 ms late: the times are set again from it
+    d = (c[0] + c[1] + 68500, 200000.0)
+    start = c[0] - 19600  # packet 10, with 19.6 ms of the earlier writes in it
+    m_re = [("1", t0 + i * 20000, 1, b"") for i in range(10)]
+    m_re += [("1", start - 6500 + i * 20000, 1, b"") for i in range(13)]
+    m_re += [("1", d[0] - 6500 + i * 20000, 1, b"") for i in range(10)]
+    s_a, s_b = sine(23 * per), sine(10 * per)
+    for k in range(22 * per + 624, 23 * per): s_a[k] = 0
+    for k in range(312): s_b[k] = 0
+    chunks = [a, b, c, d]
+    counted, _, exc = silence_inside(m_re, pack(s_a + s_b), 1, pcm_gaps=pcm_track_gaps(chunks), pcm_chunks=chunks)
+    lag = stream_lag(chunks, start, c[0] + c[1])
+    sc.check(lag == 0 and counted == 0 and exc >= 2, "self-test: an underrun after the stream's times were set again is excused (lag %.1f ms, counted=%d, excused=%d)" % (lag / 1000, counted, exc))
+
+    # 16. Embedded PCM_WATCHER compiles cleanly and both PcmWatch paths (direct socket + subprocess) survive a quiet
     #     start past connect_timeout (verifying s.settimeout(None) after handshake) and parse `u` lines cleanly.
     compile(PCM_WATCHER, "<PCM_WATCHER>", "exec")
     b64_20ms = base64.b64encode(b"\x00" * (960 * 2 * 2)).decode("ascii")
