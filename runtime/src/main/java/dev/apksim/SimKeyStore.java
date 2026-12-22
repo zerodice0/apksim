@@ -51,15 +51,47 @@ final class SimKeyStore {
 
   private static volatile boolean installed;
 
-  /** Before the app runs; the keys are read on first use, from the app's data folder. */
+  /**
+   * Before the app runs; the keys are read on first use, from the app's data folder. Both providers are there from the
+   * start, as on a device, where they are before any app code; placeWorkaround puts the second one in its place.
+   */
   static void install() {
     if (installed) return;
     synchronized (SimKeyStore.class) {
       if (installed) return;
       if (Security.getProvider("AndroidKeyStore") == null) Security.addProvider(new KeyProvider());
-      if (Security.getProvider(SimKeyStoreWorkaround.NAME) == null) Security.addProvider(new SimKeyStoreWorkaround());
+      placeWorkaround();
       installed = true;
     }
+  }
+
+  private static Provider workaround;
+
+  /**
+   * SimKeyStoreWorkaround after "BC", so a name both offer goes to Bouncy Castle when the app names no provider
+   * (Bouncy Castle answers "SHA256withRSA/PSS" and "PKCS7Padding", the JDK does not). Android puts it right before
+   * "BC", but there it takes keystore keys only, so the app's other keys still reach Bouncy Castle; this one takes any
+   * key, so before "BC" it would take every such request (and did: a PSS signature whose parameters were set after
+   * init failed). Left: a keystore key with no provider named goes to Bouncy Castle here, to this provider on a device
+   * (same result, another getProvider()). Robolectric adds "BC" after install(), so this runs again as each
+   * Application is attached (AppCallbacks), and puts it back after "BC" if the list changed since: a test with
+   * Conscrypt mode on, where Robolectric removes and adds "BC" again, or an app that did. An app that removes and adds
+   * "BC" itself after that puts it after this provider, which then answers those names for its keys.
+   */
+  static synchronized void placeWorkaround() {
+    int bc = -1;
+    int own = -1;
+    Provider[] all = Security.getProviders();
+    for (int i = 0; i < all.length; i++) {
+      if (all[i].getName().equals("BC")) bc = i;
+      if (all[i] instanceof SimKeyStoreWorkaround) own = i;
+    }
+    if (own > bc) return;
+    // At the end, which is after "BC" wherever it is: right after it when Robolectric added it last, and still after
+    // the JDK's providers when an app put its own first.
+    if (own >= 0) Security.removeProvider(SimKeyStoreWorkaround.NAME);
+    if (workaround == null) workaround = new SimKeyStoreWorkaround();
+    Security.addProvider(workaround);
   }
 
   private static synchronized void ensureLoaded() {

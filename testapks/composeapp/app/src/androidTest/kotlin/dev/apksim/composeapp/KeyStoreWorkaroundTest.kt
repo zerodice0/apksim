@@ -1,14 +1,17 @@
 package dev.apksim.composeapp
 
+import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.security.InvalidAlgorithmParameterException
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.PrivateKey
 import java.security.Security
 import java.security.Signature
 import java.security.spec.MGF1ParameterSpec
+import java.security.spec.PSSParameterSpec
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.Mac
@@ -21,8 +24,12 @@ import javax.crypto.spec.SecretKeySpec
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -62,6 +69,58 @@ class KeyStoreWorkaroundTest {
     assertNotNull(Security.getProvider(PROVIDER))
   }
 
+  /** A library may ask for it before the Application's onCreate, as on a device. */
+  @Test
+  fun isInstalledBeforeTheApplicationsAttachBaseContext() {
+    assertEquals(true, ComposeApp.keystoreWorkaroundAtAttach)
+  }
+
+  /**
+   * apksim only (a device's keystore signature takes no parameters): parameters the app sets before or after init
+   * reach the engine that signs, and parameters of another digest or kind are refused, as Bouncy Castle refuses them.
+   */
+  @Test
+  fun namedPssUsesTheParametersTheAppSets() {
+    assumeTrue("a device's keystore signature takes no parameters", Build.FINGERPRINT == "robolectric")
+    val pair = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
+    val salt20 = PSSParameterSpec("SHA-256", "MGF1", MGF1ParameterSpec.SHA256, 20, 1)
+    val salt32 = PSSParameterSpec("SHA-256", "MGF1", MGF1ParameterSpec.SHA256, 32, 1)
+    val data = "signed".toByteArray()
+    val before = Signature.getInstance("SHA256withRSA/PSS", PROVIDER).run {
+      setParameter(salt20)
+      initSign(pair.private)
+      update(data)
+      sign()
+    }
+    val after = Signature.getInstance("SHA256withRSA/PSS", PROVIDER).run {
+      initSign(pair.private)
+      setParameter(salt20)
+      update(data)
+      sign()
+    }
+    fun verifies(signature: ByteArray, params: PSSParameterSpec) = Signature.getInstance("SHA256withRSA/PSS").run {
+      initVerify(pair.public)
+      setParameter(params)
+      update(data)
+      verify(signature)
+    }
+    for (signature in listOf(before, after)) {
+      assertTrue(verifies(signature, salt20))
+      assertFalse(verifies(signature, salt32))
+    }
+    val sha512 = PSSParameterSpec("SHA-512", "MGF1", MGF1ParameterSpec.SHA512, 64, 1)
+    assertThrows(InvalidAlgorithmParameterException::class.java) {
+      Signature.getInstance("SHA256withRSA/PSS", PROVIDER).setParameter(sha512)
+    }
+    assertThrows(InvalidAlgorithmParameterException::class.java) {
+      Signature.getInstance("SHA256withECDSA", PROVIDER).setParameter(salt20)
+    }
+    val mgf1Sha1 = PSSParameterSpec("SHA-256", "MGF1", MGF1ParameterSpec.SHA1, 32, 1)
+    assertThrows(InvalidAlgorithmParameterException::class.java) {
+      Signature.getInstance("SHA256withRSA/PSS", PROVIDER).setParameter(mgf1Sha1)
+    }
+  }
+
   @Test
   fun wrapsAnAesKeyWithAKeystoreRsaPairAsFlutterSecureStorageDoes() {
     rsaPair()
@@ -75,7 +134,7 @@ class KeyStoreWorkaroundTest {
     assertArrayEquals(aes.encoded, unwrapper.unwrap(wrapped, "AES", Cipher.SECRET_KEY).encoded)
   }
 
-  /** Android's OAEP with SHA-256 uses MGF1 with SHA-1 when the app gives no parameters (the JDK's uses SHA-256). */
+  /** Android's OAEP with SHA-256 uses MGF1 with SHA-1 when the app gives no parameters (Bouncy Castle's uses SHA-256). */
   @Test
   fun oaepWithSha256UsesMgf1WithSha1UnlessTold() {
     rsaPair()
@@ -134,6 +193,29 @@ class KeyStoreWorkaroundTest {
         .setDigests(KeyProperties.DIGEST_SHA256).setSignaturePaddings(KeyProperties.SIGNATURE_PADDING_RSA_PSS).build())
     }.generateKeyPair()
     assertTrue(signsAndVerifies("SHA256withRSA/PSS", rsa.private, keyStore.getCertificate(PSS).publicKey))
+  }
+
+  /**
+   * With no provider named, a software key's "SHA256withRSA/PSS" goes to Bouncy Castle, not this provider, and
+   * parameters set after init reach it (the framework's APK signature check sets them in that order).
+   */
+  @Test
+  fun unnamedPssTakesParametersAfterInit() {
+    val pair = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
+    val params = PSSParameterSpec("SHA-256", "MGF1", MGF1ParameterSpec.SHA256, 32, 1)
+    val data = "signed".toByteArray()
+    val signer = Signature.getInstance("SHA256withRSA/PSS")
+    signer.initSign(pair.private)
+    signer.setParameter(params)
+    signer.update(data)
+    val signature = signer.sign()
+    assertNotEquals(PROVIDER, signer.provider.name)
+
+    val verifier = Signature.getInstance("SHA256withRSA/PSS")
+    verifier.initVerify(pair.public)
+    verifier.setParameter(params)
+    verifier.update(data)
+    assertTrue(verifier.verify(signature))
   }
 
   private fun signsAndVerifies(algorithm: String, private: PrivateKey, public: java.security.PublicKey): Boolean {

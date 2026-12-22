@@ -398,7 +398,8 @@ public final class Main {
         // Loaded on demand otherwise.
       }
     }
-    // Register AndroidKeyStore synchronously (<0.2 ms) before AndroidTestEnvironment installs LazyBouncyCastle.
+    // Register the keystore's providers synchronously (about 5 ms without the AOT cache) before AndroidTestEnvironment
+    // installs LazyBouncyCastle.
     SimKeyStore.install();
 
     if (System.getProperty("apksim.instrument") == null) {

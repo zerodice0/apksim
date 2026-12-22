@@ -36,6 +36,10 @@ open class ComposeApp : Application() {
     brightnessAtAttach = try { Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS) } catch (e: Settings.SettingNotFoundException) { null }
     @Suppress("DEPRECATION")
     identityAtAttach = "abis=${Build.SUPPORTED_ABIS.joinToString(",")} time=${Build.TIME} serial=${Build.SERIAL} model=${Build.MODEL}"
+    // The first Application's only: the provider list outlives it, so a later one would see it whatever happened first.
+    if (keystoreWorkaroundAtAttach == null) {
+      keystoreWorkaroundAtAttach = java.security.Security.getProvider("AndroidKeyStoreBCWorkaround") != null
+    }
     if (System.getProperty(CRASH_IN_ATTACH).toBoolean()) throw IllegalStateException("thrown in attachBaseContext")
   }
 
@@ -172,6 +176,8 @@ open class ComposeApp : Application() {
     @Volatile var animScaleAtCreate: Float? = null
     /** The Build fields a device fixes before any app code runs, in attachBaseContext (DeviceIdentityTest). */
     @Volatile var identityAtAttach: String? = null
+    /** Whether "AndroidKeyStoreBCWorkaround" was there in the process's first attachBaseContext (KeyStoreWorkaroundTest). */
+    @Volatile var keystoreWorkaroundAtAttach: Boolean? = null
     /** A setting every device has, in attachBaseContext (DeviceDefaultsTest); null if there was none. */
     @Volatile var brightnessAtAttach: Int? = null
     /** [describeUi] in onCreate. */
