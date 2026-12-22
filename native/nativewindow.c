@@ -1384,7 +1384,9 @@ static void compose_layer(ANativeWindow *win, uint8_t *out, int w, int h, int on
 }
 
 // The screen a SurfaceView's frames and the app's frame make together: the views below the app's frame (its pixels over
-// theirs, which shows through the holes the views punch), then the ones above. `frame` and `out` are w x h of B, G, R, A.
+// theirs, which shows through the holes the views punch), then the ones above. Of the views below, a later one is over
+// an earlier one, as the window's layers are (simwindow.m; the list is newest first): a WebView's page over the
+// SurfaceView it covers. `frame` and `out` are w x h of B, G, R, A.
 // Answers how many views it drew, 0 (and `out` untouched) when no view has a frame to show.
 int nativewindow_compose(const uint8_t *frame, uint8_t *out, int w, int h) {
   ANativeWindow *list[64];
@@ -1401,7 +1403,7 @@ int nativewindow_compose(const uint8_t *frame, uint8_t *out, int w, int h) {
   pthread_mutex_unlock(&g_lock);
   if (!n) return 0;
   memset(out, 0, (size_t)w * h * 4);
-  for (int i = 0; i < n; i++) compose_layer(list[i], out, w, h, 0);
+  for (int i = n - 1; i >= 0; i--) compose_layer(list[i], out, w, h, 0);
   const uint32_t *f = (const uint32_t *)frame;
   uint32_t *o = (uint32_t *)out;
   for (size_t i = 0, count = (size_t)w * h; i < count; i++) o[i] = over(f[i], o[i]);

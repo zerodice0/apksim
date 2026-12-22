@@ -197,6 +197,9 @@ the one Flutter's software rasterizer needs: it draws only 565 and RGBA_8888 and
   frame into a layer of its own (`appLayer`; before that it is the root layer's contents, so an app with no native window pays
   nothing). The layer's contents are the IOSurface, with nothing copied per frame; `nativePresent` of the app's frame is as it was.
   A hidden (INVISIBLE or GONE) view keeps its last frame on screen: not done.
+  Of two layers under the app's frame the later one is over the earlier, in the window and in captures (a WebView's
+  page over the SurfaceView it covers; webview.md "Flutter's webview_flutter"). A window recording blends them by slot,
+  the earlier over the later: not done.
 - **A TextureView's frames** are copied on each queue into one of three ARGB Bitmaps and published as the view's picture
   (`VideoSurfaces.publish`), so HWUI draws them with the view's transform and alpha; one copy, plus one into memory of the
   window's own so Java reads it after the window's lock is let go.

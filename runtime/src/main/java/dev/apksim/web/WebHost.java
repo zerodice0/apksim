@@ -24,7 +24,7 @@ public final class WebHost {
 
   // Event kinds of event(): the same numbers as in native/webview.m.
   static final int STARTED = 1, COMMITTED = 2, FINISHED = 3, FAILED = 4, TITLE = 5, PROGRESS = 6, HISTORY = 7, CONTENT = 8,
-      SCROLL = 9, FOCUS = 10, FIRST_FRAME = 11, PROCESS_GONE = 12;
+      SCROLL = 9, FOCUS = 10, FRAME = 11, PROCESS_GONE = 12;
 
   /** The version of the stand-in WebView provider package (InstallState.WEBVIEW). */
   private static final String CHROME = "130.0.6723.102";
