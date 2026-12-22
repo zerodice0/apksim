@@ -26,8 +26,10 @@ of its own and checks:
     page, and attached again the page shows what it did (the load made again);
   - a page that moved is made again where it was: one that changed its URL with history.pushState comes back at that URL
     (a file: page, `?file=push`), one loaded with loadDataWithBaseURL that moved to its own #moved
-    fragment shows its data (no request to the base URL). Headers of a loadUrl need a server, which a check has not: not
-    covered;
+    fragment shows its data (no request to the base URL);
+  - a kept page is made again with the load that failed (not about:blank), and one that loadUrl, with a header, was
+    redirected to is made again at the redirect's end with that header (a server of this script's on 127.0.0.1); a data
+    page that moved to a fragment and then failed to leave it is made again from its data;
   - a file: URL names a device path (`?file=1`: the app's external files directory): onPageFinished gets that URL, not
     the host's path, and the page shows (cyan).
 The instance is quit at the end (its own control port only). macOS only (Linux has no WKWebView: the check says so and
@@ -39,6 +41,7 @@ APK defaults to the test app's debug build (cd testapks/composeapp && ./gradlew 
 the reason on the first failure.
 """
 import argparse
+import http.server
 import os
 import platform
 import re
@@ -47,6 +50,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zlib
 from pathlib import Path
@@ -287,6 +291,117 @@ def page_window(ctl, what):
     if "kind=SurfaceView" not in lines[0]:
         fail(f"{what}: the window is not a SurfaceView's: {lines}")
     print(f"  {what}: window {lines[0]}")
+
+
+def closed_port():
+    """A port of 127.0.0.1 nothing listens on: a load of it is refused at once."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def check_data_page(ctl, log, shots):
+    """A kept loadDataWithBaseURL page that moved within its document, then failed to leave it, comes back from its data."""
+    print("a page loaded with loadDataWithBaseURL that moved to a fragment of its own, then failed to leave it, is made "
+          "again from its data:")
+    gone = f"http://127.0.0.1:{closed_port()}/gone"
+    seen = len(messages(log))
+    answer = ctl(f"open apksim://webview?retain=4&fail={gone}")
+    if answer.startswith("error"):
+        fail(f"open: {answer}")
+    wait_message(log, seen, lambda m: m == "finished " + PAGE_URL, "onPageFinished for " + PAGE_URL)
+    screen = Screen(ctl, log, shots, seen)
+    page_window(ctl, "the page to leave by a link")
+    screen.expect("nav", {"red block": (*screen.at(360, 260), RED)})
+    before = len(messages(log))
+    screen.tap(40, 255)
+    wait_message(log, before, lambda m: m == "visited " + PAGE_URL + "#moved", "the link to the page's #moved")
+    wait_message(log, before, lambda m: m.startswith(f"error {gone} "), "the navigation that fails")
+    leave(ctl, "the page that moved to its fragment")
+    wait_pages(ctl, 0, "the page was not freed with its activity")
+    wait_message(log, before, lambda m: m == "detached loadUrl", "the app's calls on the detached WebView")
+    seen = len(messages(log))
+    answer = ctl("open apksim://webview?retain=4")
+    if answer.startswith("error"):
+        fail(f"open: {answer}")
+    wait_message(log, seen, lambda m: m == "finished " + PAGE_URL, "the page made again from its data")
+    screen = Screen(ctl, log, shots, seen)
+    page_window(ctl, "the page made again")
+    # Made again from the base URL, which has no server, the page is an error and not the red block.
+    screen.expect("nav-again", {"red block": (*screen.at(360, 260), RED)})
+    if any(m.startswith("error ") for m in messages(log)[seen:]):
+        fail(f"the base URL was requested instead of the data: {messages(log)[seen:]}")
+    leave(ctl, "the page made again")
+    wait_pages(ctl, 0, "the page made again was not freed with its activity")
+
+
+def check_failed_load(ctl, log):
+    """A kept page whose first load failed, freed and attached again, tries the same URL again (not about:blank)."""
+    print("a page whose load failed is made again with the same load:")
+    url = f"http://127.0.0.1:{closed_port()}/first"
+    for when in ("first", "attached again"):
+        seen = len(messages(log))
+        answer = ctl(f"open apksim://webview?retain=5&url={url}")
+        if answer.startswith("error"):
+            fail(f"open: {answer}")
+        wait_message(log, seen, lambda m: m == "started " + url, f"onPageStarted for {url}, {when}")
+        wait_message(log, seen, lambda m: m.startswith(f"error {url} "), f"onReceivedError for {url}, {when}")
+        wait_message(log, seen, lambda m: m == "finished " + url, f"onPageFinished for {url}, {when}")
+        print(f"  {when}: {url} tried, and refused")
+        leave(ctl, "the page that failed")
+        wait_pages(ctl, 0, "the page that failed was not freed with its activity")
+        wait_message(log, seen, lambda m: m == "detached loadUrl", "the app's calls on the detached WebView")
+
+
+def check_redirected_load(ctl, log, shots):
+    """A kept page whose loadUrl, with a header, was redirected is made again at the redirect's end, with the header."""
+    print("a redirected load with a header is made again at the redirect's end, with the header:")
+    requests = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append((self.path, self.headers.get("X-Fixture")))
+            if self.path == "/start":
+                self.send_response(302)
+                self.send_header("Location", "/end")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            body = b"<html><title>end</title><body style='margin:0;background:#00ffff'></body></html>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        for when, wanted in (("first", ["/start", "/end"]), ("attached again", ["/end"])):
+            del requests[:]
+            seen = len(messages(log))
+            answer = ctl(f"open apksim://webview?retain=6&header=1&url={base}/start")
+            if answer.startswith("error"):
+                fail(f"open: {answer}")
+            wait_message(log, seen, lambda m: m == f"finished {base}/end", f"onPageFinished for {base}/end, {when}")
+            screen = Screen(ctl, log, shots, seen)
+            page_window(ctl, f"the redirected page, {when}")
+            screen.expect("redirect", {"the page's centre": (screen.x + screen.w // 2, screen.y + screen.h // 2, CYAN)})
+            got = [r for r in requests if r[0] != "/favicon.ico"]
+            if got != [(path, "1") for path in wanted]:
+                fail(f"{when}: the server was asked (path, X-Fixture) {got}, wanted {[(path, '1') for path in wanted]}")
+            print(f"  {when}: {', '.join(wanted)} with X-Fixture: 1")
+            leave(ctl, "the redirected page")
+            wait_pages(ctl, 0, "the redirected page was not freed with its activity")
+            wait_message(log, seen, lambda m: m == "detached loadUrl", "the app's calls on the detached WebView")
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def main():
@@ -669,33 +784,7 @@ def main():
         leave(ctl, "the file page again")
         wait_pages(ctl, 0, "the file page, attached again, was not freed with its activity")
 
-        print("a page loaded with loadDataWithBaseURL that moved to a fragment of its own is made again from its data:")
-        seen = len(messages(log))
-        answer = ctl("open apksim://webview?retain=4")
-        if answer.startswith("error"):
-            fail(f"open: {answer}")
-        wait_message(log, seen, lambda m: m == "finished " + PAGE_URL, "onPageFinished for " + PAGE_URL)
-        screen = Screen(ctl, log, shots, seen)
-        page_window(ctl, "the page to leave by a link")
-        screen.expect("nav", {"red block": (*screen.at(360, 260), RED)})
-        before = len(messages(log))
-        screen.tap(40, 255)
-        wait_message(log, before, lambda m: m == "visited " + PAGE_URL + "#moved", "the link to the page's #moved")
-        leave(ctl, "the page that moved to its fragment")
-        wait_pages(ctl, 0, "the page was not freed with its activity")
-        seen = len(messages(log))
-        answer = ctl("open apksim://webview?retain=4")
-        if answer.startswith("error"):
-            fail(f"open: {answer}")
-        wait_message(log, seen, lambda m: m == "finished " + PAGE_URL, "the page made again from its data")
-        screen = Screen(ctl, log, shots, seen)
-        page_window(ctl, "the page made again")
-        # Made again from the base URL, which has no server, the page is an error and not the red block.
-        screen.expect("nav-again", {"red block": (*screen.at(360, 260), RED)})
-        if any(m.startswith("error ") for m in messages(log)[seen:]):
-            fail(f"the base URL was requested instead of the data: {messages(log)[seen:]}")
-        leave(ctl, "the page made again")
-        wait_pages(ctl, 0, "the page made again was not freed with its activity")
+        check_data_page(ctl, log, shots)
 
         print("a file: URL names a device path:")
         seen = len(messages(log))
@@ -710,6 +799,8 @@ def main():
         screen.expect("file-plain", {"the page's centre": (screen.x + screen.w // 2, screen.y + screen.h // 2, CYAN)})
         leave(ctl, "the file page")
         wait_pages(ctl, 0, "the file page was not freed")
+        check_failed_load(ctl, log)
+        check_redirected_load(ctl, log, shots)
         print("webview check ok")
     finally:
         try:

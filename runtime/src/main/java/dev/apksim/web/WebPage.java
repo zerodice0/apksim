@@ -36,6 +36,8 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.concurrent.ConcurrentHashMap;
 import org.json.JSONArray;
@@ -277,12 +279,8 @@ final class WebPage {
       return;
     }
     String app = url;
-    lastLoad = p -> p.loadUrl(app, headers);
-    lastLoadPost = false;
-    lastLoadData = false;
-    startedSinceLoad = 0;
-    loadStartUrl = null;
-    committedUrl = null;
+    remember(p -> p.loadUrl(app, headers), false, false);
+    loadWithHeaders = (p, to) -> p.loadUrl(to, headers);
     url = hostFile(url);
     started(app);
     String[] h = null;
@@ -300,12 +298,7 @@ final class WebPage {
   void postUrl(String url, byte[] body) {
     if (destroyed || url == null) return;
     String app = url;
-    lastLoad = p -> p.postUrl(app, body);
-    lastLoadPost = true;
-    lastLoadData = false;
-    startedSinceLoad = 0;
-    loadStartUrl = null;
-    committedUrl = null;
+    remember(p -> p.postUrl(app, body), true, false);
     url = hostFile(url);
     started(app);
     WebNative.postUrl(handle, url, body == null ? new byte[0] : body);
@@ -326,12 +319,7 @@ final class WebPage {
     } else {
       bytes = unescape(data == null ? "" : data, charset(charset));
     }
-    lastLoad = p -> p.loadData(data, mimeType, encoding);
-    lastLoadPost = false;
-    lastLoadData = true;
-    startedSinceLoad = 0;
-    loadStartUrl = null;
-    committedUrl = null;
+    remember(p -> p.loadData(data, mimeType, encoding), false, true);
     started("data:");
     WebNative.loadData(handle, bytes, mimeType == null ? "text/html" : mimeType, charset, null, null);
   }
@@ -341,12 +329,7 @@ final class WebPage {
     String charset = encoding == null || encoding.isEmpty() ? "UTF-8" : encoding;
     byte[] bytes = (data == null ? "" : data).getBytes(charset(charset));
     String app = baseUrl;
-    lastLoad = p -> p.loadDataWithBaseUrl(app, data, mimeType, encoding, historyUrl);
-    lastLoadPost = false;
-    lastLoadData = true;
-    startedSinceLoad = 0;
-    loadStartUrl = null;
-    committedUrl = null;
+    remember(p -> p.loadDataWithBaseUrl(app, data, mimeType, encoding, historyUrl), false, true);
     baseUrl = hostFile(baseUrl);
     started(app == null ? "about:blank" : app);
     WebNative.loadData(handle, bytes, mimeType == null ? "text/html" : mimeType, charset,
@@ -357,31 +340,58 @@ final class WebPage {
   private Consumer<WebPage> lastLoad;
   private boolean lastLoadPost;
   private boolean lastLoadData;
-  /** Navigations that started since that load: 0 none yet, 1 the load itself, more: others (a failed one too). */
+  /** A loadUrl's: the same headers at another URL (a redirect's end); null for the other loads. */
+  private BiConsumer<WebPage, String> loadWithHeaders;
+  /** What has happened since that load: navigations started (1: the load itself), and commits. */
   private int startedSinceLoad;
-  /** The URL the last load started at (data: where it first committed, WebKit names its own), and the URL the page has committed to now (a commit, a pushState, a fragment). */
-  private String loadStartUrl;
+  private int commits;
+  /** The URL the load started at, the one it first committed (a redirect's end), and the one the page is committed to now. */
+  private String startedUrl;
+  private String firstCommitUrl;
   private String committedUrl;
 
+  private void remember(Consumer<WebPage> again, boolean post, boolean data) {
+    lastLoad = again;
+    lastLoadPost = post;
+    lastLoadData = data;
+    loadWithHeaders = null;
+    startedSinceLoad = 0;
+    commits = 0;
+    startedUrl = null;
+    firstCommitUrl = null;
+    committedUrl = null;
+  }
+
   /**
-   * A page freed with its activity, made again on a new native page, takes up where the old one was. Where it had got is
-   * its committed URL against the URL the load started at: the same (a failed link, a reload, back to it) and the app's
-   * last load is made again as the app gave it (headers kept; a POST's result is fetched again as a GET so that nothing is
-   * sent twice, and a POST that never started is not sent). A different one and the page's own URL is loaded, as a GET
-   * (headers are lost): another page, a pushState, a fragment, or a redirect's end. Data loaded with a base URL is made
-   * again whenever no other navigation started (a pushState or fragment moves it within the same document, which the data
-   * is). The page's own state (scroll, form values, JavaScript) is lost either way.
+   * A page freed with its activity, made again on a new native page, takes up where the old one was. It has moved when the
+   * URL it is committed to now (a commit, a pushState, a fragment) is not the one the app's last load first committed:
+   * then that URL is loaded, as a GET (the app's headers are lost). It has not (nothing followed, or back at it; or the
+   * load failed and committed nothing) and the load is made again as the app gave it, except that a loadUrl which was
+   * redirected within its origin, with nothing started since, goes to the redirect's end with the app's headers (a one-time
+   * URL is used up). Data is made again from the data while it is the only thing that was committed: a pushState or a
+   * fragment, and a navigation that failed, leave the same document. A POST is never sent twice: its result is fetched
+   * with a GET, and one that never started is not sent. The page's own state (scroll, form values, JavaScript) is lost.
    */
   void inheritFrom(WebPage old) {
     if (old.lastLoad == null) return;
-    String start = old.loadStartUrl, now = old.committedUrl;
-    if (start == null || now == null) {
-      if (!old.lastLoadPost) old.lastLoad.accept(this);
-      return;
+    String first = old.firstCommitUrl, now = old.committedUrl;
+    if (old.lastLoadPost) {
+      String to = now != null ? now : old.startedUrl;
+      if (to != null && !to.equals("about:blank")) loadUrl(to, null);
+    } else if (first == null) {
+      old.lastLoad.accept(this);
+    } else if (!now.equals(first) && !(old.lastLoadData && old.commits == 1)) {
+      if (!now.equals("about:blank")) loadUrl(now, null);
+    } else if (old.loadWithHeaders != null && old.startedSinceLoad == 1 && !first.equals(old.startedUrl) && sameOrigin(first, old.startedUrl)) {
+      old.loadWithHeaders.accept(this, first);
+    } else {
+      old.lastLoad.accept(this);
     }
-    boolean same = now.equals(start) || old.lastLoadData && old.startedSinceLoad == 1;
-    if (same && !old.lastLoadPost) old.lastLoad.accept(this);
-    else if (!now.equals("about:blank")) loadUrl(now, null);
+  }
+
+  private static boolean sameOrigin(String a, String b) {
+    Uri x = Uri.parse(a), y = Uri.parse(b);
+    return Objects.equals(x.getScheme(), y.getScheme()) && Objects.equals(x.getEncodedAuthority(), y.getEncodedAuthority());
   }
 
   /**
@@ -615,7 +625,7 @@ final class WebPage {
     eventUrl = deviceUrl(eventUrl);
     switch (kind) {
       case WebHost.STARTED -> {
-        if (++startedSinceLoad == 1 && !lastLoadData) loadStartUrl = eventUrl;
+        if (++startedSinceLoad == 1) startedUrl = eventUrl;
         url = eventUrl;
         originalUrl = pendingOriginal != null ? pendingOriginal : eventUrl;
         pendingOriginal = null;
@@ -627,8 +637,11 @@ final class WebPage {
       }
       case WebHost.COMMITTED -> {
         url = eventUrl;
-        committedUrl = eventUrl;
-        if (lastLoadData && loadStartUrl == null) loadStartUrl = eventUrl;
+        // Not one of an earlier load that was still on its way when the app asked for this one.
+        if (startedSinceLoad > 0) {
+          committedUrl = eventUrl;
+          if (commits++ == 0) firstCommitUrl = eventUrl;
+        }
         commitPending = false;
         if (!visitedFired) client().doUpdateVisitedHistory(view, eventUrl, false);
         lastVisitedUrl = eventUrl;
@@ -653,9 +666,11 @@ final class WebPage {
         canGoBack = a != 0;
         canGoForward = b != 0;
         history(text);
-        if (eventUrl != null) {
+        // No URL: a load failed and WebKit has none to show for the page; the failed one stays, as on a device.
+        if (eventUrl != null && !eventUrl.isEmpty()) {
           url = eventUrl;
-          committedUrl = eventUrl;
+          // Before the load has committed this is where it is going, not where the page is.
+          if (committedUrl != null) committedUrl = eventUrl;
           if (!eventUrl.equals(lastVisitedUrl)) {
             lastVisitedUrl = eventUrl;
             if (commitPending) visitedFired = true;
@@ -1007,8 +1022,8 @@ final class WebPage {
   /**
    * A WebView's WKWebView, window and WebContent process are native memory that the garbage collector does not count:
    * one that left its window without destroy() is freed when its activity is destroyed, if then (a moment later, once the
-   * activity has taken its views down) it is not attached to a window. Not one whose root is the DecorView of an activity
-   * that lives (a covered activity restarted for a configuration change is resumed but gets no window until it is shown:
+   * activity has taken its views down) it is not attached to a window. Not one that is in the layout of an activity that
+   * lives, its root that activity's DecorView (a covered activity restarted for a configuration change is resumed but gets no window until it is shown:
    * the page is kept and registered with that activity). Not when the activity only restarts for a configuration change
    * either: apps keep a WebView across one and add it to the new activity's layout; those still not attached once the next
    * activity has resumed are freed. A page freed that way and attached again gets a native page again, which loads where
@@ -1018,15 +1033,23 @@ final class WebPage {
     watchActivity(activityOf(view));
   }
 
-  /**
-   * The activity a view is in: its window's, through the DecorView (whose own context is a DecorContext, not the
-   * activity: TestActivities.activityOf), else the one the view was made with. A view in a layout that has no window yet
-   * has the DecorView as its root too.
-   */
+  /** The activity a view is in: its window's (a layout that has no window yet included), else the one it was made with. */
   private static android.app.Activity activityOf(android.view.View v) {
-    android.view.View root = v.getRootView();
-    android.content.Context c = root instanceof com.android.internal.policy.DecorView d
-        ? org.robolectric.util.ReflectionHelpers.<android.view.Window>getField(d, "mWindow").getContext() : v.getContext();
+    android.app.Activity a = activityOfRoot(v.getRootView());
+    return a != null ? a : activity(v.getContext());
+  }
+
+  /**
+   * The activity whose window a root view is, as TestActivities.activityOf has it: a DecorView's own context is a
+   * DecorContext, not the activity, so its window's is asked; another root (a popup, a view added to the window manager)
+   * has its own.
+   */
+  private static android.app.Activity activityOfRoot(android.view.View root) {
+    return activity(root instanceof com.android.internal.policy.DecorView d
+        ? org.robolectric.util.ReflectionHelpers.<android.view.Window>getField(d, "mWindow").getContext() : root.getContext());
+  }
+
+  private static android.app.Activity activity(android.content.Context c) {
     while (c instanceof android.content.ContextWrapper w && !(c instanceof android.app.Activity)) c = w.getBaseContext();
     return c instanceof android.app.Activity a ? a : null;
   }
@@ -1094,10 +1117,13 @@ final class WebPage {
   /** Not on a window (a view left in the layout of a finished activity is not: its decor view went): freed, to be made again if it is attached. */
   private void reclaimIfDetached() {
     if (destroyed || view.isAttachedToWindow()) return;
-    android.app.Activity a = activityOf(view);
-    if (a != null && !a.isDestroyed() && !a.isFinishing()) {
-      watchActivity(a);  // a covered activity restarted without a window yet: the page stays, with that activity
-      return;
+    // In a layout of a live activity: a covered one restarted without a window yet. The page stays, with that activity.
+    if (view.getRootView() instanceof com.android.internal.policy.DecorView decor) {
+      android.app.Activity a = activityOfRoot(decor);
+      if (a != null && !a.isDestroyed() && !a.isFinishing()) {
+        watchActivity(a);
+        return;
+      }
     }
     destroy();
     reclaimed = true;
