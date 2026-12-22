@@ -4,22 +4,33 @@ import android.app.Activity;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.view.SurfaceHolder;
 import android.widget.FrameLayout;
 import android.widget.VideoView;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.util.concurrent.atomic.AtomicInteger;
 
-/** A VideoView that plays a file of three seconds (silence in a WAV, so no decoder is asked for) to its end. */
-public class VideoActivity extends Activity {
+/**
+ * A VideoView that plays a file of three seconds (silence in a WAV, so no decoder is asked for) to its end. With the
+ * extra {@code stay} it is not finished there, and the test APK reads what it counted.
+ */
+public class VideoActivity extends Activity implements SurfaceHolder.Callback {
+  final AtomicInteger surfacesCreated = new AtomicInteger();
+  final AtomicInteger surfacesChanged = new AtomicInteger();
+  final AtomicInteger prepared = new AtomicInteger();
+  VideoView view;
   private long started;
 
   @Override
   protected void onCreate(Bundle state) {
     super.onCreate(state);
-    VideoView view = new VideoView(this);
+    view = new VideoView(this);
+    view.getHolder().addCallback(this);
     Say.line("VideoView made");
     view.setOnPreparedListener(p -> {
+      prepared.incrementAndGet();
       Say.line("prepared, " + view.getDuration() + " ms");
       view.start();
       started = SystemClock.elapsedRealtime();
@@ -31,7 +42,7 @@ public class VideoActivity extends Activity {
       Say.line("completed after its length " + (ms >= 2900));
       view.stopPlayback();
       Say.line("playing " + view.isPlaying());
-      finishAndRemoveTask();
+      if (!getIntent().getBooleanExtra("stay", false)) finishAndRemoveTask();
     });
     view.setOnErrorListener((p, what, extra) -> {
       Say.line("error " + what + " " + extra);
@@ -46,6 +57,18 @@ public class VideoActivity extends Activity {
       throw new IllegalStateException(e);
     }
   }
+
+  @Override
+  public void surfaceCreated(SurfaceHolder holder) {
+    surfacesCreated.incrementAndGet();
+  }
+
+  @Override
+  public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+    surfacesChanged.incrementAndGet();
+  }
+
+  @Override public void surfaceDestroyed(SurfaceHolder holder) {}
 
   private File silence() throws IOException {
     int data = 48000;  // 3 s of 8 kHz 16-bit mono

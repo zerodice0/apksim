@@ -589,9 +589,9 @@ SurfaceTexture's Surface came with the platform views (below), for a TextureView
   the SurfaceView shows a layer, the TextureView its picture and the reader an `Image`. One class, `CanvasFrames`, does it for all three
   (rendering.md "Java drawing into a consumer's Surface"): the track E's version for an ImageReader's and a TextureView's Surface (in every
   run, Linux and test runs included), this track's window path for a SurfaceView's, on a Mac outside a test run, through the same window
-  and buffers a native producer uses. `NativeWindows.postBitmap` and `windowSize` are the two new natives (`nativewindow.c`; `post` shares
-  its row copy). Linux and test runs keep a SurfaceView's holder as it was, and a SurfaceTexture nobody consumes still refuses a canvas.
-  `lockHardwareCanvas` answers the software Canvas on all of them.
+  and buffers a native producer uses (on Linux and in test runs the view draws a SurfaceView's frames as pictures). `NativeWindows.postBitmap`
+  and `windowSize` are the two new natives (`nativewindow.c`; `post` shares its row copy). A SurfaceTexture nobody consumes still refuses a
+  canvas. `lockHardwareCanvas` answers the software Canvas on all of them.
 - **Checked.** `apksim://nativewindow?draw=canvas` (SurfaceView, with `&view=texture` a TextureView, with `&view=imagereader` a reader):
   `scripts/nativewindow-check.py` passes with the three new cases (red above, green below, blue square over them in `shot`; the dirty
   rectangle widened to the window; a second lock refused; the Image's first pixels; no window or buffer after `back`, and none for a
@@ -599,7 +599,7 @@ SurfaceTexture's Surface came with the platform views (below), for a TextureView
   cases and `NativeLoaderTest`, `GlesTest`, `CameraTest`, `NativeBitmapTest` are unchanged (77 passed, 16 skipped); the stub census
   table is current.
 - **Not done.** `TextureView.lockCanvas()` (the view's own, over its own native window, not a Surface), a hardware canvas with HARDWARE
-  bitmaps, a canvas into an ImageReader of YUV or JPEG format, and a SurfaceView's canvas on the Linux image.
+  bitmaps and a canvas into an ImageReader of YUV or JPEG format.
 
 ## Surfaces: the checks track B was to pass (2026-12-21)
 
@@ -726,7 +726,8 @@ the Presentation's window at the top of the screen, over the app bar, and it too
   lateness, and in a test run (a simulated clock that jumps over idle time, 15 ms per frame) a Flutter animation needed its length in
   wall time. Now `Host` records, when it moves the simulated clock (`VsyncClock.clockMoved`, one volatile `long`, read only by the
   callback), how far the app's `System.nanoTime()` is ahead of the clock where it is about to stand, and the delay is the app's less that
-  offset: how long ago `Host` stood on the vsync's line, as on a device, so the engine's frame time is a real time on the vsync grid.
+  offset: how long ago the vsync's line was in real time, as on a device, so the engine's frame time is a real time on the vsync grid.
+  The offset is taken from the line's own real time (`Host`'s `last`), so a loop turn that wakes late adds nothing to the frame time.
   In a test run (`apksim.instrument`) the delay is passed on as it is: the engine's frame times stay a constant offset from the
   simulated clock, and Dart's time follows it. Still no clock moves and no time an app reads changes.
   *Running instance, profile build, headless:* `/animation` for 10 s: 0 `clamping` lines, Dart frame 1440 as before. The delay the engine
@@ -737,7 +738,7 @@ the Presentation's window at the top of the screen, over the app bar, and it too
   (`--instrument`, the profile build): the animation ended at Dart time 5.0 s with the wall clock at 39-44 ms (105 frames), where the
   delay of the first revision (the old behaviour, tried again) had Dart's time follow the wall: 22,000 frames in 100 s, each 0.2 ms of
   Dart time, and 4.5 s of Dart time after them. No passing test is committed: `ActivityScenario.launch` did not return then (the next
-  section says why and what changed), and the animation does not end in a test run once it does.
+  section says why and what changed).
 - **`unlockCanvasAndPost` runs Robolectric's filter again.** `ShadowSimSurface.unlockCanvasAndPost` replaced Robolectric's (a filter that
   tells an ImageReader's listener a frame came) like `release` did, so a hardware canvas into an ImageReader's Surface called no
   `onImageAvailable` in a test run or on Linux. Where `CanvasFrames` does not take the frame it calls `super.unlockCanvasAndPost` now. Of the shadows
@@ -772,7 +773,7 @@ the main thread ran at 100% CPU (16.7 s of CPU in 17 s) in `ActivityController.v
   `surfaceCreated`), and apksim's own holder makes its surface in `draw`, which a cancelled draw never reaches.
 - **Fix.** `ShadowSimSurfaceView` has its holder in test runs as well, and in a test run makes the surface from a pre-draw listener (the
   device's `SurfaceView` updates its surface there too, and every pre-draw listener runs even when one of them cancels the draw), so a
-  layout with a size is enough. Running instances are unchanged (`draw` still does it). `surfaceCreated`, `surfaceChanged` and
+  layout with a size is enough. In a running instance `draw` still does it. `surfaceCreated`, `surfaceChanged` and
   `surfaceDestroyed` now come in a test run as on a device, for every app with a SurfaceView, GLSurfaceView or VideoView; an app's
   device test never reached Robolectric's `getFakeSurfaceHolder`, which only a Robolectric-style test could use.
   *Measured:* the fixture's `/timed` launch returns after 190-245 ms (it did not return in 100 s); `FlutterRenderer.isDisplayingFlutterUi`
@@ -811,12 +812,34 @@ Surface's consumer is decided once, in `targetOf`, so no Surface is in both:
 | ImageReader (RGBA_8888, RGBX_8888, PRIVATE) | every run | the reader's next `Image` (`offerWindowFrame`) |
 | TextureView's SurfaceTexture | every run | the view's next picture (`VideoSurfaces.publish`) |
 | SurfaceView's holder | a Mac, outside a test run | the SurfaceView's native window (`postBitmap`) |
+| SurfaceView's holder | Linux, test runs | the view's next picture (`VideoSurfaces.publish`) |
 | anything else | | the framework's lock, Robolectric's |
 
 `ShadowSimSurface` overrides each Surface method once (`lockCanvas`, `lockHardwareCanvas`, `lockHardwareWideColorGamutCanvas`,
 `unlockCanvasAndPost`, `release`), and the last two run Robolectric's filters again where the frame is not `CanvasFrames`'s. What changed
 for an app: a TextureView's or an ImageReader's canvas on a Mac no longer goes through a native window (no `nativewindows` entry for
 it), an ImageReader's `lockHardwareCanvas` is the software Canvas, and a reader of a format other than the three is Robolectric's.
+
+## Surfaces: the surface's other users in a test run (2026-12-22)
+
+With the surface up in a test run, what uses it has to work there too (rendering.md "GLES" and "Java drawing into a consumer's
+Surface" describe each).
+
+- **Swaps wait there as well,** in real time (`ShadowSimEGL14.awaitDisplay`): a GLSurfaceView in its default continuous mode drew
+  unpaced, a core busy.
+- **One `surfaceCreated` per surface and callback.** A callback added before the view was attached (from a constructor or
+  `onCreate`, as most are) heard it twice in a test run: the pre-draw listener made the surface in the traversal, and the callback's
+  posted replay came after it. `surfaceChanged` follows `surfaceCreated` and is sent once for a size.
+- **The holder's canvas works everywhere:** without a native window the frames are the view's pictures; `lockHardwareCanvas` is the
+  software Canvas, and a null lock waits 100 ms.
+- **The surface goes as on a device:** when the view or its window stops being visible, and when the activity stops (Robolectric
+  preserves a stopped activity's window, so `Instrumentation.callActivityOnStop` tells its SurfaceViews). A surface is made only for
+  a view that is shown in a visible window.
+- **Checked.** `scripts/replaced-class-check.sh` (in its test run a GLSurfaceView hears `surfaceCreated` and `onSurfaceCreated` once,
+  draws under 150 frames a second and its GL thread ends with the activity; a VideoView is prepared once), `SurfaceCanvasTest`.
+- **Not done.** A window added with `WindowManager.addView` and no activity is not removed between tests, so a GL thread in one goes
+  on drawing (paced) into the next test. An ancestor that turns invisible keeps a surface that exists (only the view's own, its
+  window's and its activity's state take it down, as a device's `SurfaceView` does).
 
 ## Order and estimates
 

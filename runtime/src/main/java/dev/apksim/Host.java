@@ -271,7 +271,7 @@ public class Host {
           lastIdleSleepMs = 0;
           if (catchMs > 0) {
             last += catchMs * 1_000_000L;
-            VsyncClock.clockMoved(System.nanoTime() - (SystemClock.uptimeMillis() + catchMs) * 1_000_000L);
+            VsyncClock.clockMoved(last - (SystemClock.uptimeMillis() + catchMs) * 1_000_000L);
             looper.idleFor(Duration.ofMillis(catchMs));
           }
         }
@@ -452,9 +452,10 @@ public class Host {
         }
         if (stepMs > 0) {
           if (!boosting) last += stepMs * 1_000_000;
-          // The app's System.nanoTime() against the simulated clock where it is about to stand: what a Flutter app's vsync
-          // delay is corrected by (VsyncClock), so that its frame time is when the clock reached the vsync's line.
-          VsyncClock.clockMoved(System.nanoTime() - (nowMs + stepMs) * 1_000_000L);
+          // The real time (the app's System.nanoTime()) of the line the simulated clock is about to stand on, which is what
+          // a Flutter app's vsync delay is corrected by (VsyncClock): its frame time is then the line's, however late this
+          // turn woke up. A boost runs ahead of real time, where no line has one: now.
+          VsyncClock.clockMoved((boosting ? System.nanoTime() : last) - (nowMs + stepMs) * 1_000_000L);
           looper.idleFor(Duration.ofMillis(stepMs));
         } else {
           looper.idle();

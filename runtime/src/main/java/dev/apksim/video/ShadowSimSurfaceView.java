@@ -9,7 +9,10 @@ import android.graphics.SurfaceTexture;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
+import android.view.View;
+import android.view.ViewGroup;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.locks.ReentrantLock;
 import org.robolectric.annotation.Implementation;
@@ -22,8 +25,9 @@ import org.robolectric.shadows.ShadowSurfaceView;
  * the window, created once the view is attached and laid out; Robolectric's holder never creates one, so a video
  * player given a SurfaceView decoded every frame and had nowhere to show it. Here the holder's Surface is named after a
  * SurfaceTexture registered with {@link VideoSurfaces}, as {@link ShadowSimTextureView}'s is, its callbacks hear
- * surfaceCreated/surfaceChanged once the view has a size and surfaceDestroyed when it leaves the window, and the view
- * draws the latest picture published under that name in its bounds (in the window, where the hole would be).
+ * surfaceCreated/surfaceChanged once the view is visible and has a size, and surfaceDestroyed when it or its window
+ * stops being visible or it leaves the window, and the view draws the latest picture published under that name in its
+ * bounds (in the window, where the hole would be).
  * A test run has the same holder, as a device test has: the surface comes up after the first layout, from a pre-draw
  * listener, because a view tree whose draw something cancels (Flutter's FlutterActivity holds every draw until the
  * engine's first frame, which needs this surface) never reaches {@link #draw}.
@@ -43,6 +47,10 @@ public class ShadowSimSurfaceView extends ShadowSurfaceView {
   private final ReentrantLock surfaceLock = new ReentrantLock();
   private int width;
   private int height;
+  // While surfaceDestroyed runs: a callback that hides or lays out the view makes no second surface and no second end.
+  private boolean destroying;
+  // The view's activity is stopped (windowStopped): no surface until it starts again.
+  private boolean stopped;
   // The buffer size the app asked for (SurfaceHolder.setFixedSize), else 0: the view's size.
   private int fixedWidth;
   private int fixedHeight;
@@ -73,26 +81,43 @@ public class ShadowSimSurfaceView extends ShadowSurfaceView {
   @Override
   protected void onAttachedToWindow() {
     super.onAttachedToWindow();
+    real.setWillNotDraw(false);  // SurfaceView skips draw(): the window has a hole there on a device
     if (testRun()) {
       preDrawObserver = real.getViewTreeObserver();
       preDrawObserver.addOnPreDrawListener(preDraw);
-    } else {
-      real.setWillNotDraw(false);  // SurfaceView skips draw(): the window has a hole there on a device
     }
   }
 
-  /** Creates the surface once the view has a size, and reports size changes, as the system does after layout. */
+  /** The window of [view]'s tree stopped or started again: its SurfaceViews' surfaces go, or are made again. */
+  public static void windowStopped(View view, boolean stopped) {
+    if (view instanceof SurfaceView) {
+      if (org.robolectric.shadow.api.Shadow.extract(view) instanceof ShadowSimSurfaceView shadow) {
+        shadow.stopped = stopped;
+        if (stopped) shadow.destroy();
+        else view.invalidate();
+      }
+    } else if (view instanceof ViewGroup group) {
+      for (int i = 0; i < group.getChildCount(); i++) windowStopped(group.getChildAt(i), stopped);
+    }
+  }
+
+  /**
+   * Creates the surface once the view is visible and has a size, and reports size changes, as the system does after
+   * layout. Each callback hears surfaceCreated once for a surface, and surfaceChanged only after it.
+   */
   private void update() {
-    if (real.getWidth() <= 0 || real.getHeight() <= 0 || !real.isAttachedToWindow()) return;
+    if (destroying || real.getWidth() <= 0 || real.getHeight() <= 0 || !real.isAttachedToWindow()) return;
     int w = fixedWidth > 0 ? fixedWidth : real.getWidth(), h = fixedHeight > 0 ? fixedHeight : real.getHeight();
     if (surface == null) {
+      if (stopped || !real.isShown() || real.getWindowVisibility() != View.VISIBLE) return;
       texture = new SurfaceTexture(false);
       VideoSurfaces.attach(texture, real);
       surface = new Surface(texture);
       // Set before surfaceCreated: native code that asks for the surface's size there (ANativeWindow_fromSurface) gets it.
       VideoSurfaces.bufferSize(texture, w, h);
       if (windowFormat != 0) VideoSurfaces.format(texture, windowFormat);
-      for (SurfaceHolder.Callback c : holder.callbacks) c.surfaceCreated(holder);
+      for (SurfaceHolder.Callback c : holder.callbacks) created(c);
+      if (surface == null) return;  // a callback hid or removed the view
     }
     // The buffers' size: the fixed size, else the view's own (CameraX's PreviewView lays its SurfaceView out at the
     // camera resolution and scales it), which a camera stream opened into this surface has (FakeCamera).
@@ -100,18 +125,28 @@ public class ShadowSimSurfaceView extends ShadowSurfaceView {
     if (w != width || h != height) {
       width = w;
       height = h;
-      for (SurfaceHolder.Callback c : holder.callbacks) c.surfaceChanged(holder, PixelFormat.RGBX_8888, w, h);
+      for (SurfaceHolder.Callback c : holder.callbacks) {
+        if (surface != null && holder.created.contains(c)) c.surfaceChanged(holder, PixelFormat.RGBX_8888, w, h);
+      }
     }
   }
 
-  @Implementation
-  protected void onDetachedFromWindow() {
-    if (preDrawObserver != null) {
-      if (preDrawObserver.isAlive()) preDrawObserver.removeOnPreDrawListener(preDraw);
-      preDrawObserver = null;
-    }
-    if (surface != null) {
-      for (SurfaceHolder.Callback c : holder.callbacks) c.surfaceDestroyed(holder);
+  /** surfaceCreated to [callback], unless it has heard of this surface. */
+  private boolean created(SurfaceHolder.Callback callback) {
+    if (surface == null || !holder.created.add(callback)) return false;
+    callback.surfaceCreated(holder);
+    return true;
+  }
+
+  /** The surface's end: its callbacks hear surfaceDestroyed, then it is released. */
+  private void destroy() {
+    if (surface == null || destroying) return;
+    destroying = true;
+    try {
+      for (SurfaceHolder.Callback c : holder.callbacks) {
+        if (holder.created.contains(c)) c.surfaceDestroyed(holder);
+      }
+      holder.created.clear();
       VideoSurfaces.detach(texture);
       if (dev.apksim.WindowLayers.nativeWindows()) dev.apksim.surface.Surfaces.abandonTexture(texture);
       surfaceLock.lock();
@@ -123,27 +158,58 @@ public class ShadowSimSurfaceView extends ShadowSurfaceView {
       }
       texture = null;
       width = height = 0;
+    } finally {
+      destroying = false;
     }
-    org.robolectric.util.reflector.Reflector.reflector(SurfaceViewReflector.class, real).onDetachedFromWindow();
+  }
+
+  // As the device's SurfaceView: the surface goes when the view or its window stops being visible or its activity stops
+  // (windowStopped), and the next draw of the visible view (in a test run, the pre-draw listener) makes a new one.
+  @Implementation
+  protected void onWindowVisibilityChanged(int visibility) {
+    org.robolectric.util.reflector.Reflector.reflector(SurfaceViewReflector.class, real).onWindowVisibilityChanged(visibility);
+    visibilityChanged(visibility);
   }
 
   @Implementation
-  protected void draw(Canvas canvas) {
-    if (testRun()) {
-      org.robolectric.util.reflector.Reflector.reflector(SurfaceViewReflector.class, real).draw(canvas);
-      return;
+  protected void setVisibility(int visibility) {
+    org.robolectric.util.reflector.Reflector.reflector(SurfaceViewReflector.class, real).setVisibility(visibility);
+    visibilityChanged(visibility);
+  }
+
+  private void visibilityChanged(int visibility) {
+    if (visibility != View.VISIBLE) destroy();
+    else real.invalidate();
+  }
+
+  @Implementation
+  protected void onDetachedFromWindow() {
+    if (preDrawObserver != null) {
+      if (preDrawObserver.isAlive()) preDrawObserver.removeOnPreDrawListener(preDraw);
+      preDrawObserver = null;
     }
-    update();
-    // Frames a native producer queues into the surface (ANativeWindow) are the window's own layer, not this view's.
-    if (surface != null && dev.apksim.WindowLayers.composing()) dev.apksim.surface.Surfaces.drawn(surface, real, canvas);
+    destroy();
+    stopped = false;
+    org.robolectric.util.reflector.Reflector.reflector(SurfaceViewReflector.class, real).onDetachedFromWindow();
+  }
+
+  // The framework's own draw is not called: it ends in View.draw, which comes back here.
+  @Implementation
+  protected void draw(Canvas canvas) {
+    // In a test run the pre-draw listener makes the surface: who draws the view (a screenshot, a recording) must not.
+    if (!testRun()) {
+      update();
+      // Frames a native producer queues into the surface (ANativeWindow) are the window's own layer, not this view's.
+      if (surface != null && dev.apksim.WindowLayers.composing()) dev.apksim.surface.Surfaces.drawn(surface, real, canvas);
+    }
     Bitmap picture = texture == null ? null : VideoSurfaces.picture(texture);
     if (picture != null) canvas.drawBitmap(picture, null, new Rect(0, 0, real.getWidth(), real.getHeight()), FILTER);
   }
 
   /**
    * GLSurfaceView on this surface: its own code runs, so its GL thread makes an EGL context when the surface comes up and
-   * calls the renderer, at the display's rate (ShadowSimEGL14.eglSwapBuffers). What it draws is not shown: a window
-   * surface is a pbuffer (docs/internals/rendering.md "GLES"). An object has one shadow, so Robolectric's
+   * calls the renderer, at the display's rate (ShadowSimEGL14.eglSwapBuffers). A window surface is a pbuffer, read back
+   * into the view where there is a consumer (docs/internals/rendering.md "GLES"). An object has one shadow, so Robolectric's
    * ShadowGLSurfaceView, which extends its own ShadowSurfaceView, threw ClassCastException from the constructor (issue
    * 898); it makes onPause and onResume do nothing, which the GL thread here must hear.
    */
@@ -164,11 +230,18 @@ public class ShadowSimSurfaceView extends ShadowSurfaceView {
     void onDetachedFromWindow();
 
     @org.robolectric.util.reflector.Direct
-    void draw(Canvas canvas);
+    void onWindowVisibilityChanged(int visibility);
+
+    @org.robolectric.util.reflector.Direct
+    void setVisibility(int visibility);
   }
 
   private final class Holder implements SurfaceHolder {
     final Set<Callback> callbacks = new CopyOnWriteArraySet<>();
+    // The callbacks that heard surfaceCreated of the current surface.
+    final Set<Callback> created = ConcurrentHashMap.newKeySet();
+    // The System.nanoTime() of the last lock, for the pace of null answers.
+    private long lastLockNanos = System.nanoTime() - 100_000_000L;
 
     @Override public void addCallback(Callback callback) {
       if (!callbacks.add(callback)) return;
@@ -177,15 +250,17 @@ public class ShadowSimSurfaceView extends ShadowSurfaceView {
       // addCallback, or what it does after the read (no valid surface: back to its placeholder) undoes it.
       real.post(() -> {
         if (!callbacks.contains(callback)) return;
-        if (surface != null) {
-          callback.surfaceCreated(this);
-          callback.surfaceChanged(this, PixelFormat.RGBX_8888, width, height);
-        } else {
+        if (surface == null) {
           update();
+        } else if (created(callback) && surface != null && width > 0) {
+          callback.surfaceChanged(this, PixelFormat.RGBX_8888, width, height);
         }
       });
     }
-    @Override public void removeCallback(Callback callback) { callbacks.remove(callback); }
+    @Override public void removeCallback(Callback callback) {
+      callbacks.remove(callback);
+      created.remove(callback);
+    }
     @Override public boolean isCreating() { return false; }
     @Override public void setType(int type) {}
     // A fixed size is the buffers' size, which surfaceChanged reports (CameraX's PreviewView waits for its camera
@@ -214,21 +289,35 @@ public class ShadowSimSurfaceView extends ShadowSurfaceView {
       VideoSurfaces.format(texture, windowFormat);
     }
     @Override public void setKeepScreenOn(boolean screenOn) {}
-    // Drawn with a Canvas, as on a device, where the surface has a consumer here (a Mac, outside a test run); null
-    // otherwise, as for a surface that does not exist yet.
-    @Override public Canvas lockCanvas() { return lockCanvas(null); }
-    // As the device's SurfaceView holder: every exception from the Surface's lock is logged and answered with null, and a
-    // Canvas is returned with the surface lock held until unlockCanvasAndPost.
-    @Override public Canvas lockCanvas(Rect dirty) {
+    // Drawn with a software Canvas (CanvasFrames), lockHardwareCanvas as well.
+    @Override public Canvas lockCanvas() { return lock(null, false); }
+    @Override public Canvas lockCanvas(Rect dirty) { return lock(dirty, false); }
+    @Override public Canvas lockHardwareCanvas() { return lock(null, true); }
+    // As the device's SurfaceView holder: every exception from the Surface's lock is logged and answered with null, a
+    // null comes at least 100 ms after the last lock, so that a thread that tries again does not spin, and a Canvas is
+    // returned with the surface lock held until unlockCanvasAndPost.
+    private Canvas lock(Rect dirty, boolean hardware) {
       surfaceLock.lock();
       Canvas canvas = null;
       try {
         Surface s = surface;
-        if (s != null && CanvasFrames.windows()) canvas = s.lockCanvas(dirty);
+        if (s != null) canvas = hardware ? s.lockHardwareCanvas() : s.lockCanvas(dirty);
       } catch (RuntimeException e) {
         android.util.Log.e("SurfaceHolder", "Exception locking surface", e);
       }
-      if (canvas != null) return canvas;
+      if (canvas != null) {
+        lastLockNanos = System.nanoTime();
+        return canvas;
+      }
+      long left = lastLockNanos + 100_000_000L - System.nanoTime();
+      if (left > 0) {
+        try {
+          Thread.sleep(left / 1_000_000, (int) (left % 1_000_000));
+        } catch (InterruptedException e) {
+          // ignored, as the device's holder does
+        }
+      }
+      lastLockNanos = System.nanoTime();
       surfaceLock.unlock();
       return null;
     }

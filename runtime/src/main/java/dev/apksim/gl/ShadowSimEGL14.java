@@ -313,14 +313,14 @@ public class ShadowSimEGL14 extends ShadowEGL14 {
     }
   }
 
-  /** Window surfaces a view of a running instance shows, by handle: the System.nanoTime() each one's last swap counts as. */
+  /** Window surfaces a view shows, by handle: the System.nanoTime() each one's last swap counts as. */
   private static final java.util.concurrent.ConcurrentHashMap<Long, Long> SWAPPED = new java.util.concurrent.ConcurrentHashMap<>();
   private static final java.util.concurrent.atomic.AtomicLong STAND_IN_WINDOWS = new java.util.concurrent.atomic.AtomicLong(1000);
 
   /** Whether an EGL surface of this process has a consumer's window to read back into (dev.apksim.surface is not loaded before). */
   private static volatile boolean consumerWindows;
 
-  /** A window surface. A view's swaps wait for the display ({@link #awaitDisplay}); test runs draw as fast as they can. */
+  /** A window surface. A view's swaps wait for the display ({@link #awaitDisplay}), in real time in a test run as well. */
   @Implementation
   protected static EGLSurface eglCreateWindowSurface(EGLDisplay dpy, EGLConfig config, Object win, int[] attribList, int offset) {
     dev.apksim.surface.GlWindows.Window consumer = on() ? dev.apksim.surface.GlWindows.open(win) : null;
@@ -333,7 +333,7 @@ public class ShadowSimEGL14 extends ShadowEGL14 {
         dev.apksim.surface.GlWindows.discard(consumer);
       }
     }
-    if (s.getNativeHandle() != 0 && System.getProperty("apksim.instrument") == null && shown(win)) {
+    if (s.getNativeHandle() != 0 && shown(win)) {
       SWAPPED.put(s.getNativeHandle(), System.nanoTime());
     }
     return s;
@@ -350,7 +350,8 @@ public class ShadowSimEGL14 extends ShadowEGL14 {
   /**
    * On a device a shown window's eglSwapBuffers waits until the display has taken an earlier frame. A pbuffer's returns at once,
    * so a render thread that draws all the time (GLSurfaceView's default) kept a core busy with thousands of unseen
-   * frames a second. The rate is the instance's (120, --max-fps).
+   * frames a second. The rate is the instance's (120, --max-fps). The wait is real time and moves no clock: a test run's
+   * simulated time goes on as it does.
    */
   private static void awaitDisplay(EGLSurface surface) {
     Long last = surface == null ? null : SWAPPED.get(surface.getNativeHandle());
