@@ -239,11 +239,9 @@ jobs:
             exit 1
           fi
 
-  # FORK-ONLY: zerodice0/apksim skips this macOS job (GitHub's macOS arm64 runners were not being assigned); checked
-  # on a local Mac before each merge instead. Revert this condition before any pull request to upstream.
   package:
     needs: [changes, promote]
-    if: ${{ !cancelled() && github.repository != 'zerodice0/apksim' && github.event_name != 'release' && needs.changes.outputs.package != 'false' && needs.promote.result != 'failure' && needs.promote.outputs.promoted != 'true' }}
+    if: ${{ !cancelled() && github.event_name != 'release' && needs.changes.outputs.package != 'false' && needs.promote.result != 'failure' && needs.promote.outputs.promoted != 'true' }}
     runs-on: macos-15  # Apple Silicon
     timeout-minutes: 60
     permissions:
