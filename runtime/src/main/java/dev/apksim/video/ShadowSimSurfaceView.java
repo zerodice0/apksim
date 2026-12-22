@@ -28,9 +28,10 @@ import org.robolectric.shadows.ShadowSurfaceView;
  * surfaceCreated/surfaceChanged once the view is visible and has a size, and surfaceDestroyed when it or its window
  * stops being visible or it leaves the window, and the view draws the latest picture published under that name in its
  * bounds (in the window, where the hole would be).
- * A test run has the same holder, as a device test has: the surface comes up after the first layout, from a pre-draw
- * listener, because a view tree whose draw something cancels (Flutter's FlutterActivity holds every draw until the
- * engine's first frame, which needs this surface) never reaches {@link #draw}.
+ * A test run has the same holder, as a device test has. In both runs the surface comes up after the first layout, from a
+ * pre-draw listener: a view tree whose draw something cancels (Flutter's FlutterActivity holds every draw until the
+ * engine's first frame, which needs this surface) never reaches {@link #draw}, and nor does a view that is not drawn
+ * because a parent is INVISIBLE or it is outside the window (a ViewPager's off-screen page).
  */
 @Implements(SurfaceView.class)
 public class ShadowSimSurfaceView extends ShadowSurfaceView {
@@ -64,8 +65,8 @@ public class ShadowSimSurfaceView extends ShadowSurfaceView {
     return System.getProperty("apksim.instrument") != null;
   }
 
-  // Test runs only: before each draw of the window, where the device's SurfaceView updates its surface too, whether or
-  // not another pre-draw listener cancels the draw.
+  // Before each draw of the window, where the device's SurfaceView updates its surface too, whether or not another
+  // pre-draw listener cancels the draw.
   private final android.view.ViewTreeObserver.OnPreDrawListener preDraw = () -> {
     update();
     return true;
@@ -83,10 +84,8 @@ public class ShadowSimSurfaceView extends ShadowSurfaceView {
   protected void onAttachedToWindow() {
     super.onAttachedToWindow();
     real.setWillNotDraw(false);  // SurfaceView skips draw(): the window has a hole there on a device
-    if (testRun()) {
-      preDrawObserver = real.getViewTreeObserver();
-      preDrawObserver.addOnPreDrawListener(preDraw);
-    }
+    preDrawObserver = real.getViewTreeObserver();
+    preDrawObserver.addOnPreDrawListener(preDraw);
   }
 
   /** The window of [view]'s tree stopped or started again: its SurfaceViews' surfaces go, or are made again. */
@@ -167,7 +166,7 @@ public class ShadowSimSurfaceView extends ShadowSurfaceView {
   }
 
   // As the device's SurfaceView: the surface goes when the view or its window stops being visible or its activity stops
-  // (windowStopped), and the next draw of the visible view (in a test run, the pre-draw listener) makes a new one.
+  // (windowStopped), and the next traversal of its window (the pre-draw listener) makes a new one.
   @Implementation
   protected void onWindowVisibilityChanged(int visibility) {
     org.robolectric.util.reflector.Reflector.reflector(SurfaceViewReflector.class, real).onWindowVisibilityChanged(visibility);
