@@ -30,6 +30,7 @@ import kotlin.concurrent.thread
  * 822x1782 stride 822 format 2". `?view=texture` draws into a TextureView's SurfaceTexture instead, from
  * onSurfaceTextureAvailable and onSurfaceTextureSizeChanged ("textureAvailable ...").
  * `&parent=invisible` puts the SurfaceView inside an INVISIBLE FrameLayout, which a tap on the blue square shows.
+ * `&ontop=1` asks for the SurfaceView above the window (setZOrderOnTop), where it covers the blue square.
  * `?view=imagereader` has the native code draw into an ImageReader's Surface instead (no view), and logs what the reader
  * hands out: "imagereader halves ...", "imagereader latest ...", "imagereader held ...", "imagereader hardwarebuffer ...",
  * "hardwarebuffer wrap ...", and "imagereader done".
@@ -68,6 +69,7 @@ class NativeWindowActivity : android.app.Activity(), SurfaceHolder.Callback {
     } else {
       val surface = SurfaceView(this)
       surface.holder.addCallback(this)
+      if (intent?.data?.getQueryParameter("ontop") == "1") surface.setZOrderOnTop(true)
       shown = surface
     }
     val marker = View(this)

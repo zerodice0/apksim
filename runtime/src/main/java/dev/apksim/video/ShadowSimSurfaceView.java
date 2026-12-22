@@ -84,6 +84,7 @@ public class ShadowSimSurfaceView extends ShadowSurfaceView {
   protected void onAttachedToWindow() {
     super.onAttachedToWindow();
     real.setWillNotDraw(false);  // SurfaceView skips draw(): the window has a hole there on a device
+    stopped = false;  // as the device's, whatever the window it was in last heard
     preDrawObserver = real.getViewTreeObserver();
     preDrawObserver.addOnPreDrawListener(preDraw);
   }
@@ -191,18 +192,16 @@ public class ShadowSimSurfaceView extends ShadowSurfaceView {
       preDrawObserver = null;
     }
     destroy();
-    stopped = false;
     org.robolectric.util.reflector.Reflector.reflector(SurfaceViewReflector.class, real).onDetachedFromWindow();
   }
 
   // The framework's own draw is not called: it ends in View.draw, which comes back here.
   @Implementation
   protected void draw(Canvas canvas) {
-    // In a test run the pre-draw listener makes the surface: who draws the view (a screenshot, a recording) must not.
-    if (!testRun()) {
-      update();
-      // Frames a native producer queues into the surface (ANativeWindow) are the window's own layer, not this view's.
-      if (surface != null && dev.apksim.WindowLayers.composing()) dev.apksim.surface.Surfaces.drawn(surface, real, canvas);
+    // Frames a native producer queues into the surface (ANativeWindow) are the window's own layer, not this view's. In a
+    // test run who draws the view (a screenshot, a recording) must not place it.
+    if (!testRun() && surface != null && dev.apksim.WindowLayers.composing()) {
+      dev.apksim.surface.Surfaces.drawn(surface, real, canvas);
     }
     Bitmap picture = texture == null ? null : VideoSurfaces.picture(texture);
     if (picture != null) canvas.drawBitmap(picture, null, new Rect(0, 0, real.getWidth(), real.getHeight()), FILTER);

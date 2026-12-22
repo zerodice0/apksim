@@ -1253,11 +1253,25 @@ public final class TestActivities {
       org.robolectric.util.reflector.Reflector.reflector(InstrumentationReflector.class, self).callActivityOnStart(activity);
     }
 
-    // Every window of the activity's, its dialogs' and popups' too: a device stops all the windows with its token.
+    // The windows with the activity's token, its dialogs' too, and the windows attached to those (popups), the last
+    // added first, as a device's WindowManagerGlobal.setStoppedState picks them. An overlay the activity added is not one.
     private static void surfacesStopped(Activity activity, boolean stopped) {
-      List<View> roots = ReflectionHelpers.getField(android.view.WindowManagerGlobal.getInstance(), "mViews");
-      for (View root : new ArrayList<>(roots)) {
-        if (activityOf(root) == activity) dev.apksim.video.ShadowSimSurfaceView.windowStopped(root, stopped);
+      android.view.WindowManagerGlobal global = android.view.WindowManagerGlobal.getInstance();
+      List<View> roots = ReflectionHelpers.getField(global, "mViews");
+      List<android.view.WindowManager.LayoutParams> params = ReflectionHelpers.getField(global, "mParams");
+      // Copies: a surfaceDestroyed may add or remove windows.
+      surfacesStopped(new ArrayList<>(roots), new ArrayList<>(params), ReflectionHelpers.getField(activity, "mToken"), stopped);
+    }
+
+    private static void surfacesStopped(List<View> roots, List<android.view.WindowManager.LayoutParams> params, IBinder token,
+        boolean stopped) {
+      if (token == null) return;
+      for (int i = roots.size() - 1; i >= 0; i--) {
+        if (params.get(i).token != token) continue;
+        View root = roots.get(i);
+        IBinder window = root.getWindowToken();
+        dev.apksim.video.ShadowSimSurfaceView.windowStopped(root, stopped);
+        surfacesStopped(roots, params, window, stopped);
       }
     }
 

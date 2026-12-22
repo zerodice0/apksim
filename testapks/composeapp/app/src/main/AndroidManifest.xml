@@ -194,6 +194,15 @@
                 <data android:scheme="apksim" android:host="timer" />
             </intent-filter>
         </activity>
+        <!-- apksim://frames: a thread of its own asks for every next frame, `?key=1` how soon a key's frame comes (scripts/frame-request-check.py). -->
+        <activity android:name=".FrameRequestActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="frames" />
+            </intent-filter>
+        </activity>
         <!-- apksim://nativewindow: a SurfaceView drawn in from native code through ANativeWindow_lock; `?view=texture` a TextureView, `?view=imagereader` an ImageReader (scripts/nativewindow-check.py). -->
         <activity android:name=".NativeWindowActivity" android:exported="true">
             <intent-filter>

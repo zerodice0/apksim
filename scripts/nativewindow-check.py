@@ -13,6 +13,7 @@ this starts a headless instance of its own and checks, in `shot`:
   - after the page is left, no window and no buffer is left;
   - `?parent=invisible`, the SurfaceView inside an INVISIBLE parent: its surface comes all the same (surfaceChanged in the
     log, a frame queued), and the two halves show once the parent does (a tap on the blue square);
+  - `?ontop=1`, the SurfaceView above the window (setZOrderOnTop): red where the blue square is, which it covers;
   - the same page with `?view=texture`, a TextureView drawn into through its SurfaceTexture's Surface: the same pixels
     (its frames reach the view as pictures, drawn with the app's frame), and again no window left;
   - with `--gles on` (the instance here has it), apksim://gltexture (GltextureActivity: a thread of the app's own draws
@@ -116,7 +117,7 @@ def pixel(rows, bpp, x, y):
     return tuple(rows[y][x * bpp:x * bpp + 3])
 
 
-def check_shot(ctl, path, when, marker):
+def check_shot(ctl, path, when, marker, covered=False):
     answer = ctl(f"shot {path}")
     if answer != "ok":
         fail(f"{when}: shot: {answer}")
@@ -125,7 +126,7 @@ def check_shot(ctl, path, when, marker):
     got = {"top": at(0.5, 0.25), "bottom": at(0.5, 0.75)}
     if marker:
         got["marker"] = at(0.03, 0.02)
-    want = {"top": RED, "bottom": GREEN, "marker": BLUE}
+    want = {"top": RED, "bottom": GREEN, "marker": RED if covered else BLUE}
     bad = {k: (v, want[k]) for k, v in got.items() if v != want[k]}
     if bad:
         fail(f"{when}: pixels (got, wanted) {bad} in {path} ({w}x{h})")
@@ -263,6 +264,17 @@ def main():
             fail(f"tap: {answer}")
         ctl("settle")
         check_shot(ctl, str(shots / "parent-shown.png"), "parent shown", marker=True)
+        ctl("back")
+        until(ctl, "the window and its buffers were not freed", lambda n, b, l: n == 0 and b == 0)
+        print("  no window, no buffer")
+
+        print("a SurfaceView on top of the window (setZOrderOnTop):")
+        answer = ctl("open apksim://nativewindow?ontop=1")
+        if answer.startswith("error"):
+            fail(f"open: {answer}")
+        until(ctl, "no frame queued into the on-top SurfaceView's window", lambda n, b, l: n == 1 and l and "frames=0" not in l[0])
+        ctl("settle")
+        check_shot(ctl, str(shots / "on-top.png"), "on top", marker=True, covered=True)
         ctl("back")
         until(ctl, "the window and its buffers were not freed", lambda n, b, l: n == 0 and b == 0)
         print("  no window, no buffer")
