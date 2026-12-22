@@ -771,8 +771,9 @@ the Presentation's window at the top of the screen, over the app bar, and it too
   still asks for Texture Layer composition.
 - **Not done.** The canvas is not hardware-accelerated, so a TextureView, a SurfaceView's frames or a hardware layer inside a
   Texture Layer or virtual display platform view draws nothing there; a SurfaceTexture no TextureView shows still refuses a canvas
-  (Flutter uses one only below API 29); the Linux image (D): `CanvasFrames` and `VirtualDisplays` are Java and run there, but a
-  PRIVATE Image's `getHardwareBuffer()` holds no pixels without the native windows, so Impeller there has nothing to import; a
+  (Flutter uses one only below API 29); the Linux image (D): `CanvasFrames` and `VirtualDisplays` are Java and run there, and the
+  native windows and hardware buffers are linked there since D, but EGL cannot import a hardware buffer on Mesa (A's
+  `EGL_NATIVE_BUFFER_ANDROID` images are Mac only), so Impeller there has nothing to import; not run in the image. A
   Flutter 3.50 build's platform views were not run.
 
 ## Surfaces: what the second review changed (2026-12-21)
