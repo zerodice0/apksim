@@ -90,10 +90,9 @@ def check(a, apk):
     try:
         wait_log(p, log, r"fixture: frame 1\b", a.timeout, f"{apk.name}: fixture: frame 1")
         first = time.time() - start
-        text = log.read_text(errors="replace")
+        # The engine's backend line can come after frame 1 (the raster thread logs it), so each is waited for.
         for want in ("Using the Impeller rendering backend (OpenGLES)", "fixture: main() mode=release", "fixture: route /"):
-            if want not in text:
-                fail(f"{apk.name}: no '{want}' in the log:\n{text[-4000:]}")
+            wait_log(p, log, re.escape(want), 15, f"{apk.name}: '{want}'")
         ctl = nw.Control(port, p)
         # Dart logs frame 1 when it has built it; the raster thread queues it into the window a little later.
         report = ""
@@ -105,9 +104,14 @@ def check(a, apk):
         else:
             fail(f"{apk.name}: the engine's SurfaceView window has no frame in place: {report}")
         shot = Path(a.out) / f"{apk.stem}-home.png"
-        answer = ctl(f"shot {'/work/' + shot.name if a.image else shot}")
+        # The Mac's sandbox lets the instance write only under its state folder (work/) and temp, so a --out elsewhere
+        # gets the shot moved there; the image writes /work, its mount of --out.
+        taken = shot if a.image else ROOT / "work" / f".flutter-fixture-check-{os.getpid()}-{shot.name}"
+        answer = ctl(f"shot {'/work/' + shot.name if a.image else taken}")
         if answer != "ok":
             fail(f"{apk.name}: shot: {answer}")
+        if taken != shot:
+            shutil.move(taken, shot)
         shot_at = time.time() - start
         w, h, rows, bpp = nw.read_png(shot)
         near = lambda px: all(abs(x - y) <= 6 for x, y in zip(px, SURFACE))
