@@ -206,6 +206,17 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   read do not follow it), a copy made while another thread closes the original (it stays a plain kqueue fd), EPOLLPRI, EPOLLEXCLUSIVE and EPOLLWAKEUP (ignored), the signal mask of
   `epoll_pwait` (the JVM's), EPOLLHUP for an fd registered without EPOLLIN. `loaderfixture.c` `pipe2`,
   `eventfd`, `epoll` / `NativeLoaderTest.pipe2TakesLinuxFlags`, `eventfdCountsLikeLinux`, `epollLevelEdgeAndOneShot`.
+- A close, `dup2` or `dup3` of a number that is no descriptor writes nothing (Mac). Flutter's engine closes `AT_FDCWD`
+  (-100) as it attaches (`fml::UniqueFD::reset`), EBADF on Linux; the forgetting above checked only the upper bound of
+  each epoll instance's table by fd, so it cleared one byte 796 bytes ahead of the table (4 bytes ahead for -1). That
+  byte is the fifth of an 8-byte word: of a heap pointer on a Mac (0x7b12345678), the whole upper half. Whatever
+  malloc had put there, the app's or HotSpot's, was damaged, and the JVM died later somewhere else (SIGSEGV in a
+  collection, `ResolvedMethodTable`, `Dictionary::find_class`, or the app's library, always on a pointer cut to 32
+  bits): about 1 launch in 100 of a Flutter release build. It was found with libgmalloc inserted
+  (`MALLOC_PROTECT_BEFORE=1`, with `-XX:-UseCompressedOops -XX:-UseCompressedClassPointers`, which HotSpot needs under
+  it): 30 of 30 launches faulted in `events_closing` before, none of 30 after. Its default mode, the guard page
+  after each block, does not see a write before one. `libcfixture.c` `closeInvalid` /
+  `NativeLoaderTest.closingANumberThatIsNoDescriptorLeavesMemoryAlone`.
 - `/proc/self/exe` (and `/proc/PID/exe` of the process, `/proc/thread-self/exe`; Mac only, Linux has its own): `lstat`,
   `fstatat` with AT_SYMLINK_NOFOLLOW, `readlink`, `readlinkat`, `__readlink_chk` and `__readlinkat_chk` answer a link to `/system/bin/app_process64`, the
   zygote's binary a device's app process runs (`bionic_sys.c` `proc_exe`). Dart's `Platform.resolvedExecutable` reads it:

@@ -291,6 +291,8 @@ class NativeLoaderTest {
   // A copy of an epoll fd (F_DUPFD_CLOEXEC, dup) is the same instance, as tokio's runtime needs as it starts.
   @Test fun aCopyOfAnEpollFdIsTheSameInstance() = assertEquals("ok", libc("epollDup"))
 
+  @Test fun closingANumberThatIsNoDescriptorLeavesMemoryAlone() = assertEquals("ok", libc("closeInvalid"))
+
   // dlopen of a library that does not exist is NULL with a dlerror, so an app's probe falls back as on a device.
   @Test fun dlopenFailsForALibraryThatIsNotThere() = assertEquals("ok", libc("dlopen"))
 
