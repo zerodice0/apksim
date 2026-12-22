@@ -727,13 +727,17 @@ SurfaceTexture's Surface came with the platform views (below), for a TextureView
   the same build gave 77-91 a second and a new frame on 67-74% of vsyncs, with the test app's Shader tab at 116; draws of 1.2-1.5 ms and
   conversions of 2 ms there. Raising the raster thread's priority the way `ThreadQos` does for the app's drawing threads changed nothing
   in three interleaved pairs of 15 s runs at load 13-20 (141 a second with it, 139 without), and was not kept.
-- **More than 120.** The loop's turns that ran a Choreographer frame were 100-113 a second while the engine queued 133-145, so some turns
-  run two engine frames (two queues 1.2 ms apart show in a timeline of the queue and the turns); the display replaces the extra ones
-  before it shows them (`replaced before shown` 297 against 961 shown in a 10 s run at load 30). Putting the Choreographer's frame delay on the 120 Hz grid for every
-  frame, as a frame rate cap does, brought it to 114 in one run and 83-88 in the next ones, a new frame on 68-74% of vsyncs: the grid
-  lines of the simulated clock and the display's vsyncs are not in phase, so a frame due on a line just after the wake-up waits for
-  the display's next vsync. Not shipped. A fix would put the frame delay on the display's next vsync (`Host.vsyncFrameAt`), which
-  needs the phase between the two clocks; open.
+- **More than 120 (fixed 2026-12-22).** The same run queued 157 frames a second and replaced 385 of them before they were shown (10 s).
+  Temporary counters in `VsyncClock.delay` and Host's loop: 158 `onVsync`s a second, never two in one turn, but 245 turns a second
+  that moved the clock, on a 120 Hz display. So it was not one turn running two engine frames. The engine asks for its next vsync from a
+  thread of its own, in a message that can still be queued when a turn starts; Host then saw no vsync pending, moved the clock by the
+  real time passed, and the request, handled inside that step, got a Choreographer frame 1 ms later, in the same step, between two of
+  the display's vsyncs. With no vsync pending Host now runs the queued messages before the clock moves (`looper.idle()`), so such a
+  request waits for the display's next vsync (the next grid line without one) like any other. After: 120 `onVsync`s and 121 frames a
+  second, 14 replaced, a new frame on 99% of vsyncs; headless 122 a second (133-142 before); the test app's Shader tab stays at 120
+  (1 replaced). A request that arrives while the step itself runs still gets its frame in that step. Putting the Choreographer's frame
+  delay on the 120 Hz grid for every frame, tried before, gave 83-114 a second: the simulated clock's grid lines and the display's
+  vsyncs are not in phase.
 - **Track A's window test on this tip.** `origin/flutter/a-egl` merged with this branch (the census header regenerated) passes
   `GlesTest.nativeEglDrawsIntoAWindow` through the window path (`ok window`: the reader's first row blue, the rest green). The 1x1
   surface it failed with came from before the ImageReader consumer: the registry had no kind for an ImageReader's Surface, so the
@@ -834,9 +838,11 @@ the main thread ran at 100% CPU (16.7 s of CPU in 17 s) in `ActivityController.v
   clock 15 ms) never lets `idle()` return. The engine never showed a frame because it never got a surface: `FlutterRenderer.surface` was
   null and `FlutterSurfaceView.mSurfaceCreated` false. A test run kept Robolectric's `SurfaceView` holder (a fake one that never calls
   `surfaceCreated`), and apksim's own holder makes its surface in `draw`, which a cancelled draw never reaches.
-- **Fix.** `ShadowSimSurfaceView` has its holder in test runs as well, and in a test run makes the surface from a pre-draw listener (the
+- **Fix.** `ShadowSimSurfaceView` has its holder in test runs as well, and makes the surface from a pre-draw listener (the
   device's `SurfaceView` updates its surface there too, and every pre-draw listener runs even when one of them cancels the draw), so a
-  layout with a size is enough. In a running instance `draw` still does it. `surfaceCreated`, `surfaceChanged` and
+  layout with a size is enough. A running instance has the listener too (2026-12-22; until then only `draw` made the surface there, so a
+  view in an INVISIBLE parent, or a ViewPager's off-screen page, had none until it was first drawn). The producer's layer is placed by
+  `draw` (`Surfaces.drawn`), so it stays off screen until the view is drawn. `surfaceCreated`, `surfaceChanged` and
   `surfaceDestroyed` now come in a test run as on a device, for every app with a SurfaceView, GLSurfaceView or VideoView; an app's
   device test never reached Robolectric's `getFakeSurfaceHolder`, which only a Robolectric-style test could use.
   *Measured:* the fixture's `/timed` launch returns after 190-245 ms (it did not return in 100 s); `FlutterRenderer.isDisplayingFlutterUi`
@@ -896,8 +902,8 @@ Surface" describe each).
 - **The holder's canvas works everywhere:** without a native window the frames are the view's pictures; `lockHardwareCanvas` is the
   software Canvas, and a null lock waits 100 ms.
 - **The surface goes as on a device:** when the view or its window stops being visible, and when the activity stops (Robolectric
-  preserves a stopped activity's window, so `Instrumentation.callActivityOnStop` tells its SurfaceViews, before `onStop` as a device's
-  `Activity.performStop` does). A surface is made for a view that is itself VISIBLE in a visible window, whatever its parents' visibility,
+  preserves a stopped activity's window, so `Instrumentation.callActivityOnStop` tells the SurfaceViews of all its windows, dialogs
+  included, before `onStop` as a device's `Activity.performStop` does). A surface is made for a view that is itself VISIBLE in a visible window, whatever its parents' visibility,
   as on a device. The holder's lock is fair, so a drawing thread that locks again at once does not hold the main thread out of a
   surface's release.
 - **Checked.** `scripts/replaced-class-check.sh` (in its test run a GLSurfaceView hears `surfaceCreated` and `onSurfaceCreated` once,
@@ -905,8 +911,9 @@ Surface" describe each).
 - **Not done.** A window added with `WindowManager.addView` and no activity is not removed between tests, so a GL thread in one goes
   on drawing (paced) into the next test. An ancestor that turns invisible keeps a surface that exists (only the view's own, its
   window's and its activity's state take it down, as a device's `SurfaceView` does). In a test run each frame posted through the
-  holder's canvas is a frame of the view, which moves the test clock 15 ms as any frame there does. A SurfaceView in a Dialog is not
-  told when its activity stops in a test run (the dialog's window is not the activity's).
+  holder's canvas is a frame of the view, which moves the test clock 15 ms as any frame there does. A framework
+  `android.app.Fragment` hears `onStop` before its `SurfaceView`'s `surfaceDestroyed` (a device stops the windows before it stops the
+  fragments; androidx Fragments, stopped from the activity's `onStop`, are in order).
 
 ## Order and estimates
 

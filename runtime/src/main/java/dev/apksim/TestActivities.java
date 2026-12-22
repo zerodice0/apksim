@@ -1253,9 +1253,12 @@ public final class TestActivities {
       org.robolectric.util.reflector.Reflector.reflector(InstrumentationReflector.class, self).callActivityOnStart(activity);
     }
 
+    // Every window of the activity's, its dialogs' and popups' too: a device stops all the windows with its token.
     private static void surfacesStopped(Activity activity, boolean stopped) {
-      View decor = activity.getWindow() == null ? null : activity.getWindow().peekDecorView();
-      if (decor != null) dev.apksim.video.ShadowSimSurfaceView.windowStopped(decor, stopped);
+      List<View> roots = ReflectionHelpers.getField(android.view.WindowManagerGlobal.getInstance(), "mViews");
+      for (View root : new ArrayList<>(roots)) {
+        if (activityOf(root) == activity) dev.apksim.video.ShadowSimSurfaceView.windowStopped(root, stopped);
+      }
     }
 
     private static final boolean PAUSE_ONLY_RESUMED =

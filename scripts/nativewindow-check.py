@@ -11,6 +11,8 @@ this starts a headless instance of its own and checks, in `shot`:
     `video` report's native window lines say the old window's buffers were freed (one window, as many buffers as one
     window has, never more than three);
   - after the page is left, no window and no buffer is left;
+  - `?parent=invisible`, the SurfaceView inside an INVISIBLE parent: its surface comes all the same (surfaceChanged in the
+    log, a frame queued), and the two halves show once the parent does (a tap on the blue square);
   - the same page with `?view=texture`, a TextureView drawn into through its SurfaceTexture's Surface: the same pixels
     (its frames reach the view as pictures, drawn with the app's frame), and again no window left;
   - with `--gles on` (the instance here has it), apksim://gltexture (GltextureActivity: a thread of the app's own draws
@@ -248,6 +250,20 @@ def main():
         answer = ctl("back")
         if answer.startswith("error"):
             fail(f"back: {answer}")
+        until(ctl, "the window and its buffers were not freed", lambda n, b, l: n == 0 and b == 0)
+        print("  no window, no buffer")
+
+        print("a SurfaceView inside an INVISIBLE parent:")
+        answer = ctl("open apksim://nativewindow?parent=invisible")
+        if answer.startswith("error"):
+            fail(f"open: {answer}")
+        until(ctl, "no frame queued into the hidden SurfaceView's window", lambda n, b, l: n == 1 and l and "frames=0" not in l[0])
+        answer = ctl("tap 60 60")
+        if answer.startswith("error"):
+            fail(f"tap: {answer}")
+        ctl("settle")
+        check_shot(ctl, str(shots / "parent-shown.png"), "parent shown", marker=True)
+        ctl("back")
         until(ctl, "the window and its buffers were not freed", lambda n, b, l: n == 0 and b == 0)
         print("  no window, no buffer")
 

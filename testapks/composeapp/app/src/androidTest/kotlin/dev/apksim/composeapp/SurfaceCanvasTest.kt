@@ -132,6 +132,73 @@ class SurfaceCanvasTest {
       expect("stopped", "destroyed", "onStop")
       scenario.moveToState(Lifecycle.State.RESUMED)
       expect("resumed", "created", "changed 200x100")
+
+      // A second view with the same callback: a parent that is INVISIBLE from the start does not keep its surface away.
+      scenario.onActivity { activity ->
+        val parent = FrameLayout(activity)
+        parent.visibility = View.INVISIBLE
+        val inside = SurfaceView(activity)
+        inside.holder.addCallback(object : SurfaceHolder.Callback {
+          override fun surfaceCreated(holder: SurfaceHolder) {
+            events += "inside created"
+          }
+
+          override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+            events += "inside changed ${width}x$height"
+          }
+
+          override fun surfaceDestroyed(holder: SurfaceHolder) {}
+        })
+        parent.addView(inside, FrameLayout.LayoutParams(60, 40))
+        activity.addContentView(parent, FrameLayout.LayoutParams(60, 40))
+      }
+      expect("inside an INVISIBLE parent", "inside created", "inside changed 60x40")
+    }
+  }
+
+  /** A dialog's SurfaceView loses its surface before the activity's onStop too: a device stops all of its windows. */
+  @Test
+  fun aDialogsSurfaceGoesBeforeOnStop() {
+    ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+      val instrumentation = InstrumentationRegistry.getInstrumentation()
+      val events = Collections.synchronizedList(mutableListOf<String>())
+      lateinit var dialog: android.app.Dialog
+      scenario.onActivity { activity ->
+        val view = SurfaceView(activity)
+        view.holder.addCallback(object : SurfaceHolder.Callback {
+          override fun surfaceCreated(holder: SurfaceHolder) {
+            events += "created"
+          }
+
+          override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
+
+          override fun surfaceDestroyed(holder: SurfaceHolder) {
+            events += "destroyed"
+          }
+        })
+        dialog = android.app.Dialog(activity)
+        dialog.setContentView(view, android.view.ViewGroup.LayoutParams(200, 100))
+        dialog.show()
+        activity.application.registerActivityLifecycleCallbacks(object : android.app.Application.ActivityLifecycleCallbacks {
+          override fun onActivityStopped(a: android.app.Activity) {
+            if (a === activity) events += "onStop"
+          }
+
+          override fun onActivityCreated(a: android.app.Activity, state: android.os.Bundle?) {}
+          override fun onActivityStarted(a: android.app.Activity) {}
+          override fun onActivityResumed(a: android.app.Activity) {}
+          override fun onActivityPaused(a: android.app.Activity) {}
+          override fun onActivitySaveInstanceState(a: android.app.Activity, state: android.os.Bundle) {}
+          override fun onActivityDestroyed(a: android.app.Activity) {}
+        })
+      }
+      repeat(50) { if (events.isEmpty()) { instrumentation.waitForIdleSync(); Thread.sleep(20) } }
+      assertEquals("shown", listOf("created"), events.toList())
+      events.clear()
+      scenario.moveToState(Lifecycle.State.CREATED)
+      assertEquals("stopped", listOf("destroyed", "onStop"), events.toList())
+      scenario.moveToState(Lifecycle.State.RESUMED)
+      scenario.onActivity { dialog.dismiss() }
     }
   }
 

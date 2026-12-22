@@ -412,6 +412,11 @@ public class Host {
             boosting = false;
           }
         }
+        // A vsync that a message posted since the last turn asks for (a Flutter engine's, from a thread of its own) is taken
+        // in before the clock moves, so that the frame waits for its vsync like any other. Asked for inside the step below,
+        // its frame ran at once, between two of the display's vsyncs: 155 frames a second on a 120 Hz display, a quarter of
+        // them replaced before they were shown.
+        if (!boosting && !firstFrame && ShadowChoreographer.getNextVsyncTimeNanos() == 0) looper.idle();
         if (!boosting && ShadowChoreographer.getNextVsyncTimeNanos() != 0) {
           if (frameAtNanos == 0 && !firstFrame && !OFF_VSYNC_FRAMES) {
             // A vsync asked for since the last frame ran (by input dispatched above, or a message): it waits for the

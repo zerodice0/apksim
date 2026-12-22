@@ -29,6 +29,7 @@ import kotlin.concurrent.thread
  * surfaceCreated and again in surfaceChanged, and logs one line each time: "nativewindow: surfaceChanged 822x1782 buffer
  * 822x1782 stride 822 format 2". `?view=texture` draws into a TextureView's SurfaceTexture instead, from
  * onSurfaceTextureAvailable and onSurfaceTextureSizeChanged ("textureAvailable ...").
+ * `&parent=invisible` puts the SurfaceView inside an INVISIBLE FrameLayout, which a tap on the blue square shows.
  * `?view=imagereader` has the native code draw into an ImageReader's Surface instead (no view), and logs what the reader
  * hands out: "imagereader halves ...", "imagereader latest ...", "imagereader held ...", "imagereader hardwarebuffer ...",
  * "hardwarebuffer wrap ...", and "imagereader done".
@@ -69,9 +70,17 @@ class NativeWindowActivity : android.app.Activity(), SurfaceHolder.Callback {
       surface.holder.addCallback(this)
       shown = surface
     }
-    root.addView(shown, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
     val marker = View(this)
     marker.setBackgroundColor(Color.BLUE)
+    if (intent?.data?.getQueryParameter("parent") == "invisible") {
+      val parent = FrameLayout(this)
+      parent.visibility = View.INVISIBLE
+      parent.addView(shown)
+      root.addView(parent)
+      marker.setOnClickListener { parent.visibility = View.VISIBLE }
+    } else {
+      root.addView(shown, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+    }
     root.addView(marker, FrameLayout.LayoutParams(120, 120))
     setContentView(root)
   }
