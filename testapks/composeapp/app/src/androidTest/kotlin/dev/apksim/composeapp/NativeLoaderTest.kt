@@ -198,6 +198,10 @@ class NativeLoaderTest {
   private fun libc(name: String) =
     LoaderFixture.checkLibc(name, InstrumentationRegistry.getInstrumentation().targetContext.cacheDir.path)
 
+  // A library's read-only data keeps its bytes after madvise(MADV_DONTNEED) on its pages, as a device's file-backed
+  // mapping does (the Dart VM gives back its snapshot's pages so and reads them again).
+  @Test fun readOnlyDataSurvivesMadviseDontNeed() = assertEquals("ok", libc("rodataMadvise"))
+
   @Test fun unameIsLinux() = assertEquals("ok", libc("uname"))
 
   @Test fun statfsAndStatvfsStayInsideTheirStructs() = assertEquals("ok", libc("statfs"))

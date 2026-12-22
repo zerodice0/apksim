@@ -621,7 +621,9 @@ rewriting a particular reference will succeed or whether a missing import will b
   `mmap(PROT_EXEC)` of a file but allows `mprotect` to read+execute of a private file mapping; if refused, the range is
   copied as before. Both hosts, as a device's linker for whole pages: `madvise(MADV_DONTNEED)` on a file's pages gives its bytes back
   at the next read, on anonymous memory zeros (Linux; macOS's leaves them). The partial pages at a segment's two ends
-  are still copied (a device maps them too), so a range given back over one of them reads zeros there; no case was found. Flutter's engine gives back a Dart
+  are still copied (a device maps them too), so a range given back over one of them reads zeros there; no case was found.
+  `libcfixture.c` `rodataMadvise` / `NativeLoaderTest.readOnlyDataSurvivesMadviseDontNeed` (128 KB of read-only data,
+  its whole pages given back, every word read again; only Linux zeroed them when they were copied). Flutter's engine gives back a Dart
   snapshot's pages once the VM has read it (libapp.so's isolate snapshot data; in a debug build the snapshot inside
   libflutter.so) and the VM reads them again later: with the pages copied, the Linux image read zeros there (a profile
   build's SIGSEGV in a binary search of an empty instructions table, a debug build's "Unexpected tag 0" in kernel

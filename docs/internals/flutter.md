@@ -430,7 +430,7 @@ flowchart LR
     `madvise` on the Mac, where the call lands but changes nothing. Checked in the arm64 image, three runs each: with the
     segments copied as before, the debug build aborted every time (once "unreachable code" in kernel reading) and the
     profile build crashed at `libflutter.so+0x996330` every time; mapped from the file, both logged frames 1-3 and ran to
-    the 20 s timeout.
+    the 20 s timeout. `NativeLoaderTest.readOnlyDataSurvivesMadviseDontNeed` checks it in the androidTest runs.
   - *Mesa's multisampled pbuffers.* Impeller asks for a 4-sample config; A's swap copies the pbuffer in a context of its
     own, and on Mesa that read all zeros (every frame transparent black) and `glDiscardFramebufferEXT` on it crashed in
     libgallium. On Linux a config for windows is chosen without samples (`w_eglChooseConfig`); single-sampled, the copy

@@ -768,6 +768,25 @@ static const char *check_native_log(const char *nonce) {
   return "ok";
 }
 
+// Read-only data in the library's file, 128 KB of one pattern: several whole pages whatever the page size. A device's
+// linker maps such a segment from the file, so pages given back with madvise(MADV_DONTNEED) read the file's bytes again;
+// the Dart VM gives back its snapshot's pages that way and reads them later (a loader that copied the segment into
+// anonymous memory gave it zeros there on Linux).
+#define RODATA_WORDS 32768
+static const uint32_t rodata_pages[RODATA_WORDS] = {[0 ... RODATA_WORDS - 1] = 0xa5c3e1f7u};
+static const char *check_rodata_after_madvise(void) {
+  long page = sysconf(_SC_PAGESIZE);
+  uintptr_t start = ((uintptr_t)rodata_pages + (uintptr_t)page - 1) & ~((uintptr_t)page - 1);
+  uintptr_t end = ((uintptr_t)(rodata_pages + RODATA_WORDS)) & ~((uintptr_t)page - 1);
+  if (page <= 0 || end <= start) FAIL("no whole page in %zu bytes (page %ld)", sizeof rodata_pages, page);
+  if (madvise((void *)start, end - start, MADV_DONTNEED)) FAIL("madvise: errno %d", errno);
+  const volatile uint32_t *words = rodata_pages;
+  for (size_t i = 0; i < RODATA_WORDS; i++) {
+    if (words[i] != 0xa5c3e1f7u) FAIL("word %zu (offset %#zx) is %#x after madvise", i, i * 4, (unsigned)words[i]);
+  }
+  return "ok";
+}
+
 // hostfixture.c
 const char *check_numbers(void);
 const char *check_locale(void);
@@ -806,6 +825,7 @@ JNIEXPORT jstring JNICALL Java_dev_apksim_composeapp_LoaderFixture_checkLibc(JNI
                   : !strcmp(name, "prctlName")    ? check_prctl_name()
                   : !strcmp(name, "epollDup")     ? check_epoll_dup()
                   : !strcmp(name, "nativeLog")    ? check_native_log(dir)
+                  : !strcmp(name, "rodataMadvise") ? check_rodata_after_madvise()
                   : !strcmp(name, "unimplemented") ? probe_unimplemented()
                                                   : "no such check";
   (*env)->ReleaseStringUTFChars(env, jname, name);
