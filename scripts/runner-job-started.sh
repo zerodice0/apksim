@@ -1,9 +1,10 @@
 #!/bin/bash
 # A self-hosted runner's job-started hook (docs/startup-gate.md, "A self-hosted Mac"): it runs on the runner before
 # every job's own steps, outside anything a pull request can change.
-# The repository is public, and a fork's pull request may rewrite .github/workflows itself, so the `runs-on` condition
-# in ci.yml is not what keeps forks off the Mac: this is. It lets through only ci.yml's startup-gate job of this
-# repository, for a push, a manual run, or a pull request whose head branch is in this repository.
+# The repository is public, and a fork's pull request may rewrite .github/workflows itself, so the workflows' `runs-on`
+# conditions are not what keeps forks off the Mac: this is. It lets through only this repository's Mac jobs (ci.yml's
+# startup-gate and mac-native, release.yml's package, corpus.yml's mac-imports), for a push, a manual or scheduled run,
+# or a pull request whose head branch is in this repository.
 #
 # Exiting non-zero is not enough: the runner runs the hook as a step of the job, and a failed step only fails the job,
 # so a later step with `if: always()` or `failure()` (or an action's `pre-if`) still runs (actions/runner,
@@ -32,11 +33,13 @@ refuse() {
 
 [ -n "${GITHUB_REPOSITORY:-}" ] || refuse "GITHUB_REPOSITORY is not set"
 [ -r "${GITHUB_EVENT_PATH:-}" ] || refuse "no event payload (GITHUB_EVENT_PATH)"
-[ "${GITHUB_JOB:-}" = startup-gate ] || refuse "job '${GITHUB_JOB:-}' is not startup-gate"
 case "${GITHUB_WORKFLOW_REF:-}" in
-  "$GITHUB_REPOSITORY/.github/workflows/ci.yml@"*) ;;
-  *) refuse "workflow '${GITHUB_WORKFLOW_REF:-}' is not this repository's ci.yml" ;;
+  "$GITHUB_REPOSITORY/.github/workflows/ci.yml@"*) jobs="startup-gate mac-native" ;;
+  "$GITHUB_REPOSITORY/.github/workflows/release.yml@"*) jobs="package" ;;
+  "$GITHUB_REPOSITORY/.github/workflows/corpus.yml@"*) jobs="mac-imports" ;;
+  *) refuse "workflow '${GITHUB_WORKFLOW_REF:-}' is not one of this repository's with a Mac job" ;;
 esac
+[[ -n "${GITHUB_JOB:-}" && " $jobs " == *" $GITHUB_JOB "* ]] || refuse "job '${GITHUB_JOB:-}' is not one of: $jobs"
 
 # The event payload is GitHub's, not the workflow's: a fork cannot change who the head repository is.
 /usr/bin/python3 -I - "$GITHUB_EVENT_PATH" "$GITHUB_REPOSITORY" "${GITHUB_EVENT_NAME:-}" <<'EOF' || refuse "(the reason is above)"
@@ -48,13 +51,13 @@ def refuse(why):
     sys.exit(1)
 if payload.get("repository", {}).get("full_name") != repo:
     refuse("the event is not this repository's")
-if event in ("push", "workflow_dispatch"):
+if event in ("push", "workflow_dispatch", "schedule"):  # a schedule runs the default branch's workflows only
     sys.exit(0)
 if event == "pull_request":
     head = ((payload.get("pull_request") or {}).get("head") or {}).get("repo") or {}
     if head.get("full_name") == repo:
         sys.exit(0)
     refuse(f"the pull request's head is in {head.get('full_name') or 'a deleted repository'}, not {repo}")
-refuse(f"event '{event}' is not push, workflow_dispatch or pull_request")
+refuse(f"event '{event}' is not push, workflow_dispatch, schedule or pull_request")
 EOF
-echo "self-hosted runner hook: $GITHUB_EVENT_NAME of $GITHUB_REPOSITORY, startup-gate: allowed"
+echo "self-hosted runner hook: $GITHUB_EVENT_NAME of $GITHUB_REPOSITORY, $GITHUB_JOB: allowed"

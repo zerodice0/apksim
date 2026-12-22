@@ -1,0 +1,37 @@
+# What a job on a self-hosted Mac needs before its own steps (docs/startup-gate.md, "A self-hosted Mac"): the Mac is
+# somebody's computer and the runner outlives the job, so the job gets folders of its own for what it would write in
+# that user's home, and what a hosted runner takes from actions/cache is kept on the Mac. Use it after
+# actions/checkout, `if: runner.environment == 'self-hosted'`, and end the job with scripts/runner-cleanup.sh.
+name: self-hosted-mac
+description: Keep a job on a self-hosted Mac apart from the user it runs as
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        tools="$RUNNER_TOOL_CACHE/apksim"
+        mkdir -p "$RUNNER_TEMP/home" "$tools"
+        {
+          # apksim's saved options and state, training's folders, gh's and git's configuration; Cocoa's preferences.
+          # (The JVM's user.home stays the account's.)
+          echo "HOME=$RUNNER_TEMP/home"
+          echo "CFFIXED_USER_HOME=$RUNNER_TEMP/home"
+          # Gradle's cache, kept between jobs and apart from the user's; no daemon left behind.
+          echo "GRADLE_USER_HOME=$tools/gradle"
+          echo "GRADLE_OPTS=-Dorg.gradle.daemon=false"
+          # What is built here runs where a macos-15 runner's build does: clang's default is this Mac's own version.
+          echo "MACOSX_DEPLOYMENT_TARGET=15.0"
+        } >> "$GITHUB_ENV"
+        # Awake until the runner's worker for this job ends.
+        nohup caffeinate -dims -w "$PPID" >/dev/null 2>&1 &
+        # JDK 24: fetched once per version of fetch-jdk.sh, cloned into each checkout.
+        kept="$tools/jdk-24-$(shasum -a 256 scripts/fetch-jdk.sh | cut -c1-12)"
+        mkdir -p work
+        if [[ -d "$kept" ]]; then
+          cp -Rc "$kept" work/jdk-24
+        else
+          scripts/fetch-jdk.sh
+          rm -rf "$kept.new"
+          cp -Rc work/jdk-24 "$kept.new"
+          mv "$kept.new" "$kept"
+        fi

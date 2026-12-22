@@ -14,6 +14,8 @@
 # Mac-only parts (visible window, Metal, VideoToolbox) is not covered here. `startup-gate` times launches on an Apple
 # Silicon runner against a fixed anchor release and fails when startup gets slower than its budget, then the test app's
 # idle footprint against another (docs/startup-gate.md).
+# The Mac jobs run on GitHub's macos-15, or on a self-hosted Mac while the repository variable MAC_RUNNER names one
+# (docs/startup-gate.md, "A self-hosted Mac").
 name: ci
 on:
   push:
@@ -77,11 +79,11 @@ jobs:
           docs='(\.md|\.txt)$|^docs/|^\.claude/|^website/|^scripts/docs-site\.py$|^\.github/workflows/docs\.yml$|^(LICENSE|NOTICE)(\.md|\.txt)?$'
           linux_only='^(testapks/|docker/|native/linux/|packaging/|\.github/actions/|\.github/workflows/(release|corpus|retry-hosted-runner|throughput)\.yml$|scripts/hooks/|scripts/jdi/)|^scripts/[^/]+\.(py|java|json)$|^scripts/(ci-smoke|docker-build|check-[a-z0-9-]+|[a-z0-9-]+-check)\.sh$'
           arm='^(native/|docker/|build\.gradle\.kts$|settings\.gradle|gradle/|\.github/actions/linux-build/|testapks/[a-z0-9-]+-fixture/|testapks/flutterapp/|scripts/(ci-smoke|docker-build)\.sh$|scripts/flutter-fixture-check\.py$)'
-          loader_re='^(apksim$|native/[^/]+$|scripts/((build-native|prepare-runtime|setup|native-loader-check|native-overflow-check)\.sh|(instrument|canvas-check|ctl|native-census|native-stubs-check|so-imports)\.py|gen-cacerts\.java)$|runtime/src/main/java/dev/apksim/(AppLoader|DexLoading|ElfLoader|FastNativeLoader|Native[A-Za-z]*|ReplacedClasses|SystemLoader|DevicePaths|Crashes|SimWindow|Restarts|Main)\.java$|testapks/(loader|bitmap)-fixture/|testapks/composeapp/plugin/src/main/jniLibs/|testapks/composeapp/app/src/main/(jniLibs/|assets/loader-fixture/|kotlin/.*/(Loader|OnLoad|Page|Bitmap)Fixtures?\.kt$)|testapks/composeapp/app/src/androidTest/kotlin/.*/(Native[A-Za-z]*|DexLoading)Test\.kt$|\.github/workflows/ci\.yml$)'
+          loader_re='^(apksim$|native/[^/]+$|\.github/actions/self-hosted-mac/|scripts/((build-native|prepare-runtime|setup|native-loader-check|native-overflow-check|fetch-jdk|runner-cleanup)\.sh|(instrument|canvas-check|ctl|native-census|native-stubs-check|so-imports)\.py|gen-cacerts\.java)$|runtime/src/main/java/dev/apksim/(AppLoader|DexLoading|ElfLoader|FastNativeLoader|Native[A-Za-z]*|ReplacedClasses|SystemLoader|DevicePaths|Crashes|SimWindow|Restarts|Main)\.java$|testapks/(loader|bitmap)-fixture/|testapks/composeapp/plugin/src/main/jniLibs/|testapks/composeapp/app/src/main/(jniLibs/|assets/loader-fixture/|kotlin/.*/(Loader|OnLoad|Page|Bitmap)Fixtures?\.kt$)|testapks/composeapp/app/src/androidTest/kotlin/.*/(Native[A-Za-z]*|DexLoading)Test\.kt$|\.github/workflows/ci\.yml$)'
           if [ -n "$files" ]; then
             printf '%s\n' "$files" | grep -qvE "$docs" || code=false
             mac=$(printf '%s\n' "$files" | grep -vE "$docs" | grep -vE "$linux_only" || true)
-            printf '%s\n' "$files" | grep -qE '^scripts/(startup|footprint)-gate' && mac=yes
+            printf '%s\n' "$files" | grep -qE '^(scripts/(startup|footprint)-gate|\.github/actions/self-hosted-mac/)' && mac=yes
             # build.sh runs gen-cacerts.java on the Mac too (the `scripts/*.java` rule above is for Linux-only tools)
             printf '%s\n' "$files" | grep -qE '^scripts/gen-cacerts\.java$' && mac=yes
             [ -n "$mac" ] || startup=false
@@ -927,16 +929,19 @@ jobs:
 
   # The Mac's ELF loader and bionic shim (native/) on the fixture libraries of the test app: NativeLoaderTest and
   # NativeBitmapTest, which the `tests` leg runs on Linux's shim only, and a native stack overflow's report
-  # (scripts/native-loader-check.sh). GitHub's own runner always, never STARTUP_GATE_RUNNER's, and not a step of
-  # startup-gate, whose timings it would disturb. Built as release.yml's `package` job does: no Android SDK in sight,
-  # so setup.sh builds no test app; the APKs are `build`'s. Not a required check.
+  # (scripts/native-loader-check.sh). Not a step of startup-gate, whose timings it would disturb (a self-hosted runner
+  # takes one job at a time). Built as release.yml's `package` job does: no Android SDK in sight, so setup.sh builds no
+  # test app; the APKs are `build`'s. Not a required check.
   mac-native:
     needs: [changes, build]
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && needs.changes.outputs.loader != 'false' && needs.build.result == 'success' }}
-    runs-on: macos-15
+    # As startup-gate's `runs-on`.
+    runs-on: ${{ fromJSON((vars.MAC_RUNNER && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && vars.MAC_RUNNER || '"macos-15"') }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/self-hosted-mac
+        if: runner.environment == 'self-hosted'
       - name: Cache JDK 24
         uses: actions/cache@v4
         if: runner.environment == 'github-hosted'
@@ -971,6 +976,9 @@ jobs:
           name: mac-native
           path: work/native-check
           if-no-files-found: ignore
+      - name: Stop what this job left running
+        if: always() && runner.environment == 'self-hosted'
+        run: scripts/runner-cleanup.sh
 
   # Launch times of this commit against the anchor release named in scripts/startup-gate.json, on the same runner,
   # interleaved: the gate judges only the ratio, since runners differ by tens of percent (docs/startup-gate.md). Both
@@ -980,12 +988,13 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.startup != 'false' }}
     # Apple Silicon: warm launches (standbys) and the startup cache are Mac-only. GitHub's macos-15 by default; the
-    # repository variable STARTUP_GATE_RUNNER (JSON: a label or a list of labels, e.g. ["self-hosted","macOS","ARM64"])
-    # sends it to a self-hosted Mac instead, for pushes, manual runs and pull requests from this repository's own
-    # branches; a fork's pull request gets GitHub's runner. That is only routing: a fork can rewrite this file, so
-    # what keeps its code off the Mac is the runner's own job-started hook (scripts/runner-job-started.sh).
-    # Delete the variable when that Mac is off, or the job waits for it (docs/startup-gate.md, "A self-hosted Mac").
-    runs-on: ${{ fromJSON((vars.STARTUP_GATE_RUNNER && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && vars.STARTUP_GATE_RUNNER || '"macos-15"') }}
+    # repository variable MAC_RUNNER (JSON: a label or a list of labels, e.g. ["self-hosted","apksim-mac"]) sends
+    # every Mac job to a self-hosted Mac instead, for pushes, manual and nightly runs and pull requests from this
+    # repository's own branches; a fork's pull request gets GitHub's runner. That is only routing: a fork can rewrite
+    # this file, so what keeps its code off the Mac is the runner's own job-started hook
+    # (scripts/runner-job-started.sh). Delete the variable when that Mac is off, or the jobs wait for it
+    # (docs/startup-gate.md, "A self-hosted Mac").
+    runs-on: ${{ fromJSON((vars.MAC_RUNNER && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && vars.MAC_RUNNER || '"macos-15"') }}
     timeout-minutes: 60
     env:
       GH_TOKEN: ${{ github.token }}
@@ -996,10 +1005,8 @@ jobs:
       - name: Quiet the runner
         if: runner.environment == 'github-hosted'
         run: sudo -n mdutil -a -i off || true
-      # A self-hosted Mac must not sleep mid-run (the runner kills this with the job's other leftover processes).
-      - name: Keep the Mac awake
+      - uses: ./.github/actions/self-hosted-mac
         if: runner.environment == 'self-hosted'
-        run: nohup caffeinate -dims -t 3600 >/dev/null 2>&1 &
       - name: Cache JDK 24
         uses: actions/cache@v4
         if: runner.environment == 'github-hosted'
@@ -1116,6 +1123,9 @@ jobs:
           [ -z "$HEAD_DIR" ] || APKSIM_HOME="$RUNNER_TEMP/state-head" "$HEAD_DIR/apksim" --stop-standbys || true
           [ -z "$MEM_ANCHOR_DIR" ] || APKSIM_HOME="$RUNNER_TEMP/state-mem-anchor" "$MEM_ANCHOR_DIR/apksim" --stop-standbys || true
           [ -z "$HEAD_DIR" ] || APKSIM_HOME="$RUNNER_TEMP/state-mem-head" "$HEAD_DIR/apksim" --stop-standbys || true
+      - name: Stop what this job left running
+        if: always() && runner.environment == 'self-hosted'
+        run: scripts/runner-cleanup.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:

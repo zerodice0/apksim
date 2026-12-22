@@ -4,8 +4,8 @@ Agent reference notes, moved out of AGENTS.md so they are read only when needed.
 code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's index says which.
 
 ## Layout notes
-- `scripts/canvas-check.py APK` (Mac, `mac-native`, start with no other canvas open) starts three instances together.
-  Checks one menu, launch labels, offscreen `wshot`, a parked camera permission sheet and its indicator through
+- `scripts/canvas-check.py APK` (Mac, `mac-native`) starts three instances together, with a canvas menu of their own
+  (`APKSIM_CANVAS`, so the Mac's other instances neither join it nor count). Checks one menu, launch labels, offscreen `wshot`, a parked camera permission sheet and its indicator through
   host death and re-election, dismissal, a parked process restart and standalone and headless opt-outs.
 - `scripts/`: `setup.sh` (one-time; fetches Temurin 24 with `fetch-jdk.sh` and the released test app with
   `fetch-testapp.sh` when there is no JDK 24 or Android SDK; retries Gradle `deps` on HTTP 429 after
@@ -557,13 +557,13 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   from. Checked on a three-shard Mac run and the diff of PR 831 against JaCoCo XML (docs/coverage.md).
   `flutter-apks` (beside `build`: the Flutter fixture's release APKs, `testapks/flutterapp/build.sh` with `FLUTTER_MODES=release`, built with Flutter `FLUTTER_VERSION` from its tarball checked against `FLUTTER_SHA256`, cached by both and the hashes of `build.sh` and `testapks/flutterapp/**`, uploaded as `flutter-apks`), then `flutter` and `flutter-arm64` (each image with its ABI's APK: ci-smoke.sh's `flutter` part with `SMOKE_FLUTTER=required` and `FLUTTER_APKS`; jobs of their own, so that `flutter-apks` failing fails them alone; not required: `linux-smoke` and `linux-smoke-arm64` do not wait for them, so a failed download of the SDK, Gradle or a package fails only them; flutter.md "D". Measured on the fork, 2026-12-21: `flutter-apks` 9-13 s with its cache and 3.5 min without, beside `build`'s 5-9 min; `flutter` 28-39 s, its smoke step 5.5 s (the x86_64 APK's frame 1 after 3.3 s, the shot after 3.9 s); `flutter-arm64` 35-40 s, frame 1 after 1.4 s. They are jobs of their own: no other leg's time changed),
   `build-arm64`, `linux-arm64` (`app`, `serve-tests`, `device-replay`, `crawl`) and `linux-smoke-arm64` (the arm64 image built on an arm64 runner in parallel with `build` using `ci-wait-artifact.sh` and `buildcache-arm64`, then checked in four parallel legs; on pull requests only when natives, the image, the Gradle build, the smoke script, the native fixtures or the Flutter fixture and its check change, always on `main`; not required), and
-  `startup-gate` on an Apple Silicon runner (`macos-15`, or a self-hosted Mac while the `STARTUP_GATE_RUNNER` repository variable is set; caches `work/jdk-24` and Gradle on GitHub-hosted runners only, packages with `APKSIM_PACKAGE_DIR_ONLY=1` to skip tar/untar, trains both caches in parallel, snapshots fresh APFS clones of the newly trained homes for `footprint-gate` when both gates name the same anchor release; the Mac's job-started hook, `scripts/runner-job-started.sh`, refuses every other job and forks' pull requests: docs/startup-gate.md). A `changes` job runs the personal-information check and skips the build, test and Mac jobs for a pull request or push to `main` that
+  `startup-gate` on an Apple Silicon runner (caches `work/jdk-24` and Gradle on GitHub-hosted runners only, packages with `APKSIM_PACKAGE_DIR_ONLY=1` to skip tar/untar, trains both caches in parallel, snapshots fresh APFS clones of the newly trained homes for `footprint-gate` when both gates name the same anchor release; docs/startup-gate.md). The Mac jobs (`startup-gate`, `mac-native`, `package`, `mac-imports`) run on GitHub's `macos-15`, or on a self-hosted Mac while the `MAC_RUNNER` repository variable names one (docs/startup-gate.md "A self-hosted Mac"): there each starts with `.github/actions/self-hosted-mac` (its own `HOME`, the JDK and Gradle cache kept in the runner's tool folder, `MACOSX_DEPLOYMENT_TARGET=15.0`, `caffeinate`) and ends with `scripts/runner-cleanup.sh` (kills only what runs from the job's checkout or temporary folder), and the Mac's job-started hook, `scripts/runner-job-started.sh`, refuses every other job and forks' pull requests. A `changes` job runs the personal-information check and skips the build, test and Mac jobs for a pull request or push to `main` that
   touches only Markdown, `.txt`, `docs/`, `.claude/`, LICENSE or NOTICE, and `startup-gate` for one that touches
   nothing a packaged Mac launch is built from (only the test app, `docker/`, `native/linux/`, CI's check scripts or
   Python tools; skipped jobs count as passed for the required checks, which a workflow path filter would leave pending).
   Concurrency cancels superseded runs on both pull requests and pushes to `main` (scoped by `event_name` so a push never cancels a manual `workflow_dispatch` run).
   `.github/workflows/retry-hosted-runner.yml`: on `workflow_run` completion of `ci` or `release` pushes to `main`, if `main` has not moved on, `run_attempt < 3`, and every non-success/non-skipped non-gate job was cancelled with `"not acquired by Runner of type hosted"`, reruns the failed jobs (`gh run rerun --failed`); never reruns real test/build failures.
-  `mac-native` (a `macos-15` runner, always GitHub's; after `build`, for its APKs; on pull requests only when `native/`,
+  `mac-native` (`macos-15` or `MAC_RUNNER`'s Mac; after `build`, for its APKs; on pull requests only when `native/`,
   the loader's Java, the fixture libraries or their tests change, always on `main`; not required): `setup.sh --no-train`
   with no SDK in sight, as release.yml's `package` job builds, then `native-loader-check.sh`. Its first runs here found
   the timerfd race native.md describes.
@@ -580,7 +580,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   whoever is on the ruleset's bypass list can still merge without it.
   `.github/workflows/corpus.yml` (docs/corpus.md "The baseline"): nightly and by hand, `linux-build` (no test app),
   `corpus.py --selftest`, then `corpus.py` over `scripts/corpus.json`, red for a finding `corpus-baseline.json` lacks;
-  beside it `mac-imports`, the imports alone against the Mac's shim. The `launch` job (weekly, on main catalog pushes and by hand): the image
+  beside it `mac-imports` (`macos-15` or `MAC_RUNNER`'s Mac), the imports alone against the Mac's shim. The `launch` job (weekly, on main catalog pushes and by hand): the image
   built, `corpus-run.py --selftest`, then every app launched in it, red when one drops below `corpus-run-baseline.json`
   twice or is not there. `corpus_journeys.py` validates `scripts/journeys/APP/TASK.json`, invokes the image's
   `journey.py` twice with fresh offline installs and folds bounded JUnit outcomes into the launch JSON.

@@ -3,7 +3,8 @@
 // The first window owns the menu. Each other window registers a private return port with that instance.
 // Mach port death removes a row, or elects another menu owner. No daemon, polling, frame copies or control socket.
 // All state lives on the main run loop, including changes queued by a port invalidation on another thread.
-static NSString *const service = @"dev.apksim.canvas.1";
+// APKSIM_CANVAS names a group with a menu of its own: canvas-check.py's, apart from whatever else runs on the Mac.
+static NSString *service;
 enum { Join = 1, Show, Hide, JoinWaiting };
 static CFMessagePortRef server, inbox, host;
 static NSString *identity, *caption;
@@ -161,6 +162,8 @@ static void connectMenu(void) {
 }
 
 void canvasJoin(NSString *label, void (^show)(BOOL)) {
+  NSString *group = NSProcessInfo.processInfo.environment[@"APKSIM_CANVAS"];
+  service = group.length ? [@"dev.apksim.canvas.1." stringByAppendingString:group] : @"dev.apksim.canvas.1";
   identity = NSUUID.UUID.UUIDString;
   caption = label;
   present = [show copy];

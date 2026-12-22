@@ -157,37 +157,48 @@ cache's written pages as `mapped file`).
 
 ## A self-hosted Mac
 
-GitHub's `macos-15` runners are sometimes all taken, and the job then waits for one, for an hour or more. The
-repository variable `STARTUP_GATE_RUNNER` sends the job to a self-hosted Apple Silicon Mac instead:
+GitHub's `macos-15` runners are sometimes all taken: a job then waits for one, for an hour or more, or is cancelled
+("The job was not acquired by Runner of type hosted"). The repository variable `MAC_RUNNER` sends every Mac job to a
+self-hosted Apple Silicon Mac instead:
 
 ```bash
-gh variable set STARTUP_GATE_RUNNER --body '["self-hosted","macOS","ARM64"]'   # use the Mac
-gh variable delete STARTUP_GATE_RUNNER                                         # back to macos-15
+gh variable set MAC_RUNNER --body '["self-hosted","apksim-mac"]'   # use the Mac
+gh variable delete MAC_RUNNER                                      # back to macos-15
 ```
 
-GitHub has no fallback: with the variable set and the Mac asleep, off or its runner stopped, the job waits for it
-(up to a day). Delete the variable before closing the Mac, or start a waiting job again after deleting it.
+The Mac jobs: `ci.yml`'s `startup-gate` and `mac-native`, `release.yml`'s `package` (on pull requests, `main` and tags)
+and `corpus.yml`'s nightly `mac-imports`. `release.yml`'s `notarize` and `tap` stay on GitHub's runners: they hold the
+signing certificate and the tap's deploy key. One runner takes one job at a time, so the jobs queue behind each other
+and never time launches side by side. GitHub has no fallback: with the variable set and the Mac asleep, off or its
+runner stopped, a job waits for it (up to a day). Delete the variable before closing the Mac, or start a waiting job
+again after deleting it.
 
-The repository is public, so a pull request's code is anyone's code, its workflow files included. `ci.yml` sends the
-job to the Mac only for pushes, manual runs and pull requests from this repository's own branches, but that is only
-routing: a fork's pull request runs the fork's `ci.yml`, which could name the runner's labels in any job. A personal
-account's repository has no runner groups to restrict a runner to a workflow, so the Mac enforces it itself, outside
-anything a pull request can change: `scripts/runner-job-started.sh`, installed as the runner's job-started hook, fails
-every job before its first step unless it is `ci.yml`'s `startup-gate` of this repository for a push, a manual run, or
-a pull request whose head branch is in this repository (read from GitHub's event payload, which a fork cannot change).
-The runner runs the hook as a step of the job, and a failed step only fails the job: a later step with `if: always()`
-or `failure()` would still run. So the hook does not just exit non-zero: it kills the job's `Runner.Worker`, and the
-runner reports the job failed before any of its steps have run. Keep "Require approval for all external
-contributors" on (Settings → Actions → General) as well, and read a fork's workflow changes before approving a run.
+The repository is public, so a pull request's code is anyone's code, its workflow files included. The workflows send
+jobs to the Mac only for pushes, manual and nightly runs and pull requests from this repository's own branches, but that
+is only routing: a fork's pull request runs the fork's workflows, which could name the runner's labels in any job. A
+personal account's repository has no runner groups to restrict a runner to a workflow, so the Mac enforces it itself,
+outside anything a pull request can change: `scripts/runner-job-started.sh`, installed as the runner's job-started hook,
+fails every job before its first step unless it is one of the Mac jobs above, of this repository, for a push, a manual
+or scheduled run, or a pull request whose head branch is in this repository (read from GitHub's event payload, which a
+fork cannot change). The runner runs the hook as a step of the job, and a failed step only fails the job: a later step
+with `if: always()` or `failure()` would still run. So the hook does not just exit non-zero: it kills the job's
+`Runner.Worker`, and the runner reports the job failed before any of its steps have run. A job's `env:` does not reach
+the hook (the runner gives it GitHub's own variables only), so a fork cannot slip it a `BASH_ENV`. Also require approval
+for every external contributor's runs (Settings → Actions → General, or
+`gh api -X PUT repos/OWNER/REPO/actions/permissions/fork-pr-contributor-approval -f approval_policy=all_external_contributors`),
+and read a fork's workflow changes before approving a run. A new Mac job needs its row in the hook, and the installed
+copy of the hook replaced.
 
 Setting the Mac up, once:
 
-- A standard (not admin) macOS user of its own for the runner, holding none of the owner's files, keys or notes: a job
-  runs as that user. Its session must stay logged in (fast user switching) for the runner's LaunchAgent to run.
+- Best a standard (not admin) macOS user of its own for the runner, holding none of the owner's files, keys or notes: a
+  job runs as that user, and can read what that user can. Its session must stay logged in (fast user switching) for the
+  runner's LaunchAgent to run.
 - As that user: Settings → Actions → Runners → New self-hosted runner → macOS, ARM64, and follow its commands
-  (`config.sh` with the registration token it shows; the default labels are the ones above), but do not run `run.sh`
-  or start the service yet: a runner that is up takes any job queued for its labels, and without the hook nothing
-  refuses one.
+  (`config.sh` with the registration token it shows, `--labels apksim-mac`), but do not run `run.sh` or start the
+  service yet: a runner that is up takes any job queued for its labels, and without the hook nothing refuses one. Run
+  `config.sh` from a path without spaces (the launcher needs one), with the `PATH` jobs should have (it is recorded in
+  `.path`): `/opt/homebrew/bin` for `gh`, and `/usr/bin` ahead of any other `clang`.
 - The job-started hook: copy `scripts/runner-job-started.sh` outside the runner's folder
   (`~/actions-runner-hooks/job-started.sh`; a job must not be able to rewrite it) and add
   `ACTIONS_RUNNER_HOOK_JOB_STARTED=/Users/USER/actions-runner-hooks/job-started.sh` to the runner's `.env`.
@@ -196,22 +207,26 @@ Setting the Mac up, once:
 - Check the hook once on the real runner before setting the variable: push a scratch branch with a workflow that
   targets the Mac from a job the hook must refuse, with a step that would run after a failure, e.g.
   `.github/workflows/hook-check.yml`:
-  `on: push` / `jobs: probe: runs-on: [self-hosted, macOS, ARM64]` / `steps: - if: always()` /
+  `on: push` / `jobs: probe: runs-on: [self-hosted, apksim-mac]` / `steps: - if: always()` /
   `run: touch /tmp/hook-check-ran`. The job must end failed after "refusing this job ... ending the job", with no
   `/tmp/hook-check-ran` on the Mac, and the runner must show Idle again (Settings → Actions → Runners). Then delete
-  the branch and run `ci.yml` by hand on main (`gh workflow run ci.yml`, with the variable set for that run) to see
-  `startup-gate` allowed.
-- The job needs the Xcode command-line tools (system-wide), `python3` and `gh` on the runner's
-  `PATH` (`config.sh` records the `PATH` it was run with in `.path`: include `/opt/homebrew/bin`).
+  the branch.
+- The jobs need the Xcode command-line tools (system-wide), `python3` and `gh`. The JDK and Gradle's cache they fetch
+  themselves, into the runner's `_work/_tool`.
 - On power, the Mac must not sleep: System Settings → Battery → Options → "Prevent automatic sleeping on power adapter
-  when the display is off". The job holds it awake itself while it runs (`caffeinate`), but a sleeping Mac never
-  picks a job up.
+  when the display is off". A job holds it awake itself while it runs (`caffeinate`), but a sleeping Mac never picks a
+  job up.
 
-What changes on the Mac: Spotlight is left alone (on `macos-15` the job turns indexing off), and its standbys are
-stopped at the end even when the run is cancelled. It uses its own installs and `APKSIM_HOME`s under the runner's
-temporary folder, so it neither sees nor stops anyone's own instances or standbys. Launches there are ~3.5 times
-faster than on `macos-15`, so the job takes a fraction of the time; other heavy work on the Mac (emulators, builds)
-makes batches noisier, which the gate turns into extra batches or an inconclusive result rather than a false failure.
+What a job does differently there (`.github/actions/self-hosted-mac`, first; `scripts/runner-cleanup.sh`, last):
+`HOME` and `CFFIXED_USER_HOME` are a folder of the job's own, so the user's saved apksim options, state and training
+folders are neither read nor written; Gradle's cache and the JDK are kept in the runner's tool folder, with no Gradle
+daemon; `MACOSX_DEPLOYMENT_TARGET` is 15.0, so a release built there runs where one from `macos-15` does (`package`
+checks `minos`; the SDK is the Mac's own, newer one); `canvas-check.py` uses a canvas menu of its own, apart from the
+user's instances; and whatever still runs from the job's checkout or temporary folder is killed at the end, standbys
+included, never by name. Spotlight is left alone (on `macos-15` the job turns indexing off). Launches there are ~3.5
+times faster than on `macos-15`, so the gate takes a fraction of the time; other heavy work on the Mac (emulators,
+builds) makes batches noisier, which the gate turns into extra batches or an inconclusive result rather than a false
+failure.
 
 ## Running it locally
 

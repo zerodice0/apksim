@@ -156,7 +156,9 @@ started at the merge, let alone its legs, can be much faster; a build started *b
   12 release.yml runs before #747); 0.82.0's waited 5 min and #746's candidate 5.1 (its tarball then came 10.1 min
   after its run was created, its images at 3.3 and 3.9), and this change's own pull request waited 10+ min with no
   other macOS job of the account running (GitHub's capacity). The old flow hid such a wait behind the 10-14 min of
-  legs.
+  legs. While the repository variable `MAC_RUNNER` names one, `package` runs on that self-hosted Mac (with
+  `MACOSX_DEPLOYMENT_TARGET=15.0`, so the tarball's natives still load on macOS 15; docs/startup-gate.md "A self-hosted
+  Mac"), and `notarize` and `tap` stay on GitHub's.
 - **Measured** on the first candidate (#747's merge, 2026-12-04): main's run, created 12 s after the merge, had the
   test app 2.0 min after that, the Mac tarball 3.7, the arm64 image 4.0 and the amd64 one, pushed, 4.5. A manual
   `promote` run started 2.75 min after the merge (the median gap from the last code merge to the tag over the last 20

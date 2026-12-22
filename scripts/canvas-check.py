@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Mac: independent APK launches share one menu and stay out of focus. Run with no other canvas open."""
+"""Mac: independent APK launches share one menu and stay out of focus. Its menu is its own (APKSIM_CANVAS), so other
+instances on the Mac neither join it nor count."""
 import os
 from pathlib import Path
 import re
@@ -11,7 +12,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 APK = Path(sys.argv[1]).resolve()
-env = dict(os.environ, APKSIM_STANDBY="0", APKSIM_NO_PIN="1")
+env = dict(os.environ, APKSIM_STANDBY="0", APKSIM_NO_PIN="1", APKSIM_CANVAS=f"check-{os.getpid()}")
 for key in ("APKSIM_OWNER", "APKSIM_WINDOW", "APKSIM_HOME", "T3CODE_THREAD_ID"):
     env.pop(key, None)
 
