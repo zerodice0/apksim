@@ -288,31 +288,37 @@ pixels, 4600 at density 2) with the page drawn, and no native window left after 
   posted after the current one frees the page if its view is not attached to a window then (a view left in the layout of
   the finished activity is not). An activity that only restarts for a configuration change (`isChangingConfigurations()`)
   frees nothing at once, since apps keep a WebView across one (a ViewModel, a retained Fragment); once the next activity
-  has resumed (two posts later, when its window is added) the pages of the old one that are not attached are freed, unless
-  the view's root is the DecorView of an activity that is not destroyed: a covered activity restarted that way is resumed
-  but gets no window until it is shown, and its page stays, registered with it. The cost: a WebView that is kept and only
-  attached later than the new activity's resume (a tab not opened yet) is freed and loaded again, and loses its state; an
-  app that does not keep its WebView and does not call `destroy()` has its old page until then.
+  has resumed (two posts later, when its window is added) the pages of the old one that are not attached are freed. In
+  both cases one page is kept, and registered with its activity: the one whose view is in the layout of an activity that
+  is not destroyed (its root is that activity's DecorView). That is a covered activity restarted this way: it is resumed
+  but gets no window until it is shown. A view taken out of its parent is not in any activity's layout, whichever context
+  it was made with, and is freed. The cost: a WebView that is kept and only attached later than the new activity's resume
+  (a tab not opened yet) is freed and loaded again, and loses its state; an app that does not keep its WebView and does
+  not call `destroy()` has its old page until then.
   A freed page (not one the app destroyed, which stays destroyed) is made again when its view is attached again, and the
-  view is registered with the activity it is in then. It takes up where the old one was, by comparing the URL the page
-  has now (as of its last commit, pushState and fragment changes included) with the one the app's last load first started
-  at: the same (a link that failed, a reload, back to it) and the app's last load is made again as it was given (headers
-  kept; a POST's result is fetched again as a GET so that nothing is sent twice, and a POST that never started is not
-  sent); a different one and the page's own URL is loaded, as a GET (headers lost). Data loaded with `loadData*` is made
-  again from the data when no other navigation started since (a pushState or a fragment keeps the same document) or when
-  the page is back at the URL it first committed. The page's state (scroll, form values, JavaScript) is lost either way.
+  view is registered with the activity it is in then. It takes up where the old one was:
+  - The page has moved when the URL it is committed to now (pushState and fragment changes included) is not the one the
+    app's last load first committed. Then that URL is loaded, as a GET: the app's headers are lost.
+  - Otherwise (nothing followed, a reload, back to it, or the load failed and committed nothing) the app's last load is
+    made again as it was given, headers kept.
+  - Except a redirected `loadUrl`: when it was redirected within its origin and nothing was started since, the redirect's
+    end is loaded with the app's headers (a one-time URL is used up). A redirect to another origin makes the original load
+    again (and is followed again): apksim itself gives the headers only to the origin the app named.
+  - Data from `loadData*` is made again from the data while it is all that was committed: a pushState or a fragment, and
+    a navigation that failed, leave the same document.
+  - A POST is never sent twice: its result is fetched with a GET, and one that never started is not sent.
+  The page's state (scroll, form values, JavaScript) is lost either way. A load that fails leaves `getUrl` at the failed
+  URL, not at none.
   The Java object stays usable as a device's does after its activity: a call on a freed page that is not attached
   (`evaluateJavascript`, `loadUrl("javascript:...")`, `loadUrl(null)`, `reload`, the keyboard's connection) does nothing and
   makes no page (a new load makes one). apksim differs from a device here: `evaluateJavascript` on a freed page does not
   call its callback, where a device runs scripts in a detached WebView that was not destroyed.
   `apksim://webview?retain=1` keeps its WebView in a static across `rotate` and `recreate`; `?retain=2` (and any N other
   than 1) keeps it for good and calls it while it is detached; `?leak=1` leaves it without `destroy()`; `?file=push`,
-  the page's link to its own `#moved` and `?retain=1` under another activity cover the moved and covered cases; `webview-check.py` goes through all
-  of them, with the idle collection and trim off (`-Dapksim.idleTrimMs=0 -Dapksim.idleGcMB=1000000`) so that one cannot
-  hide a page that is never freed. Not covered: headers of a `loadUrl` made again (they need a server), and a data page
-  left by a link and come back to: WebKit keeps no back entry for a `loadHTMLString` page (a standalone WKWebView,
-  2026-12-22: after a link to `about:blank`, `backList` was empty and `goBack` did nothing), so `goBack` there does not
-  return to the data, which a device's does.
+  `?retain=1` under another activity, `?retain=4&fail=URL`, `?url=` at a closed port and `?header=1` at a server that
+  redirects cover the moved, covered, failed and redirected cases; `webview-check.py` goes through all of them, with the
+  idle collection and trim off (`-Dapksim.idleTrimMs=0 -Dapksim.idleGcMB=1000000`) so that one cannot hide a page that
+  is never freed. Not covered by a check: a POST made again, and a WebView in a popup or a window of the app's own.
 - **Wrap and a cap.** Native code is told once per layout (from `setFrame`, when the measure that led to it is settled)
   whether the page's layout height is its own (`setWrap`): when the height spec is not EXACTLY and the page fits. A page
   that AT_MOST capped (`MEASURED_STATE_TOO_SMALL`) is not wrap: its viewport is the capped view's, and it scrolls inside

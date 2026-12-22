@@ -42,11 +42,12 @@ import android.widget.TextView
  * `?file=1` writes a solid cyan page into the app's external files directory ("file path P", a device path) and loads it
  * as file://P; `?file=push` does too and the page then changes its URL to P?detail=1 with history.pushState (a "console
  * pushed" line). The page's "Blank" link (at css 40,255) moves it to its own fragment `#moved` ("visited URL" for each
- * doUpdateVisitedHistory).
+ * doUpdateVisitedHistory); with `?fail=URL` the page then navigates to URL itself (one that fails: "error URL ...").
  * `?layout=capped` puts it, wrap_content high, in a box a third of the screen high (measured AT_MOST: the page scrolls
  * inside); `?layout=below` puts it, half the screen high, under a View one and a half screens high in a ScrollView, and
  * logs "at ..." as that scrolls. `?load=data` shows a solid magenta page through loadData instead (no base URL). `?layout=scroll` puts the WebView,
- * wrap_content high, in a ScrollView (it measures as tall as the page). `?url=URL` loads that URL, for trying pages by hand.
+ * wrap_content high, in a ScrollView (it measures as tall as the page). `?url=URL` loads that URL, with `?header=1` adding the
+ * request header "X-Fixture: 1".
  */
 class WebViewActivity : android.app.Activity() {
   private lateinit var web: WebView
@@ -79,6 +80,7 @@ class WebViewActivity : android.app.Activity() {
     val reused = retainMode != null && kept[retainMode!!] != null
     web = if (reused) kept[retainMode!!]!!.also { (it.parent as? ViewGroup)?.removeView(it) } else WebView(this)
     if (retainMode != null) kept[retainMode!!] = web
+    val fail = intent?.data?.getQueryParameter("fail")
     if (!reused) {
     web.settings.javaScriptEnabled = true
     web.addJavascriptInterface(Bridge(), "Android")
@@ -89,7 +91,10 @@ class WebViewActivity : android.app.Activity() {
         view.evaluateJavascript("document.title + '|' + 6 * 7") { log("evaluate $it") }
         view.postDelayed({ log("cookies ${CookieManager.getInstance().getCookie("https://apksim.test/")}") }, 500)
       }
-      override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) = log("visited $url")
+      override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+        log("visited $url")
+        if (fail != null && url.endsWith("#moved")) view.post { view.evaluateJavascript("location.href = '$fail'", null) }
+      }
       override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
         if (request.url.scheme != "apksim-fixture") return false
         log("override ${request.url}")
@@ -160,6 +165,7 @@ class WebViewActivity : android.app.Activity() {
     val url = data?.getQueryParameter("url")
     val fileMode = data?.getQueryParameter("file")
     if (!reused) when {
+      url != null && data?.getQueryParameter("header") == "1" -> web.loadUrl(url, mapOf("X-Fixture" to "1"))
       url != null -> web.loadUrl(url)
       fileMode != null -> {
         val file = java.io.File(getExternalFilesDir(null), "webview-file.html")

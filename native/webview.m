@@ -436,9 +436,10 @@ static uint64_t hashRows(const uint8_t *base, size_t bpr, size_t rowBytes, size_
   return h;
 }
 
-// Draws `cg` into bw x bh of B, G, R, A pixels. `offY`: device rows of `cg` above the slice's first row (the image starts
-// at a whole point, the slice may not), or negative when the whole view is the frame: the image is then drawn over all
-// of it. A slice's image is drawn at its own size, so that no row is resampled; its extra rows fall outside the pixels.
+// Draws `cg` into bw x bh of B, G, R, A pixels. `offY`: device rows of `cg` above the frame's first row (a snapshot starts
+// at a whole step of points, a slice may not). A snapshot covers its frame (snapshot()) and is drawn at its own size, so
+// that no row or column is resampled, those past the frame falling outside the pixels. An image that does not cover it
+// (one of the view's size before a resize) is stretched over all of the pixels, so that none is left empty.
 static BOOL drawFrame(void *base, size_t bw, size_t bh, size_t bpr, CGImageRef cg, double offY) {
   static CGColorSpaceRef cs;
   static dispatch_once_t once;
@@ -447,9 +448,9 @@ static BOOL drawFrame(void *base, size_t bw, size_t bh, size_t bpr, CGImageRef c
   if (!ctx) return NO;
   CGContextSetBlendMode(ctx, kCGBlendModeCopy);
   CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
-  if (offY >= 0) {
-    double scale = (double)bw / (double)CGImageGetWidth(cg), drawH = (double)CGImageGetHeight(cg) * scale;
-    CGContextDrawImage(ctx, CGRectMake(0, (double)bh - drawH + offY * scale, bw, drawH), cg);  // CG's y runs upwards
+  size_t iw = CGImageGetWidth(cg), ih = CGImageGetHeight(cg);
+  if (iw >= bw && ih >= offY + bh) {
+    CGContextDrawImage(ctx, CGRectMake(0, (double)bh - ih + offY, iw, ih), cg);  // CG's y runs upwards
   } else {
     CGContextDrawImage(ctx, CGRectMake(0, 0, bw, bh), cg);
   }
@@ -491,25 +492,35 @@ static BOOL copyFrame(WPage *p, CGImageRef cg, ANativeWindow *win, double offY) 
   return W.queue(win, buf, APKSIM_TIMESTAMP_AUTO) >= 0;
 }
 
+// The smallest number of points that is a whole number of device px at this density (8 at 2.625, 2 at 3.5); 1 when
+// there is none up to 32. WebKit makes a snapshot's image a whole number of px and scales the content into it.
+static CGFloat pointStep(CGFloat d) {
+  for (int k = 1; k <= 32; k++)
+    if (fabs(k * d - round(k * d)) < 1e-4) return k;
+  return 1;
+}
+
 static void snapshot(WPage *p) {
   if (p->inflight || p->dead || !p->active || !p->window || !p->wv) return;
   NSSize size = p->wv.frame.size;
   if (size.width < 1 || size.height < 1) return;
-  WKSnapshotConfiguration *conf = [WKSnapshotConfiguration new];
-  double offY = -1;
+  // The whole view, or only the slice on screen. The rect and the width asked for reach over what the frame needs (past
+  // the view's edge if need be), in steps that are whole in points and in device px: WebKit truncates them to whole
+  // points and scales the content into whole px, and either would leave rows of the frame empty or resampled. The width
+  // in points is the rect's own, so that the image is in device px. drawFrame crops what is over.
+  CGFloat d = p->density > 0 ? p->density : 1, step = pointStep(d);
+  CGFloat t = 0, b = size.height;
   if (p->visSet) {
-    // Only the slice on screen: a rect in whole points (WebKit takes a fractional top as the point below it) reaching
-    // over the slice, and its width in points too so that the image is in device px. The rows above the slice's
-    // first one are skipped when the image is drawn.
-    CGFloat d = p->density > 0 ? p->density : 1;
-    CGFloat t = MIN(MAX(p->visTop / d, 0), size.height), b = MIN((p->visTop + p->visH) / d, size.height);
-    if (b - t < 1) { p->lastStart = nowMs(); return; }  // nothing is visible
-    CGFloat top = floor(t), bottom = MIN(ceil(b), size.height);
-    offY = round((p->visTop - top * d));
-    if (offY < 0) offY = 0;
-    conf.rect = CGRectMake(0, top, size.width, bottom - top);
-    conf.snapshotWidth = @(size.width);
+    t = MIN(MAX(p->visTop / d, 0), size.height);
+    b = MIN((p->visTop + p->visH) / d, size.height);
+    if (b <= t) { p->lastStart = nowMs(); return; }  // nothing is visible
   }
+  CGFloat top = floor(t / step) * step, height = ceil((b - top) / step - 1e-6) * step;
+  CGFloat width = ceil(size.width / step - 1e-6) * step;
+  double offY = p->visSet ? MAX(floor(p->visTop - top * d + 1e-4), 0) : 0;
+  WKSnapshotConfiguration *conf = [WKSnapshotConfiguration new];
+  conf.rect = CGRectMake(0, top, width, height);
+  conf.snapshotWidth = @(width);
   p->inflight = YES;
   p->lastStart = nowMs();
   unsigned gen = ++p->snapGen;
