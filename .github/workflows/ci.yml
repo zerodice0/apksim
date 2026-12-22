@@ -799,9 +799,11 @@ jobs:
   # (scripts/native-loader-check.sh). GitHub's own runner always, never STARTUP_GATE_RUNNER's, and not a step of
   # startup-gate, whose timings it would disturb. Built as release.yml's `package` job does: no Android SDK in sight,
   # so setup.sh builds no test app; the APKs are `build`'s. Not a required check.
+  # FORK-ONLY: zerodice0/apksim skips this macOS job (GitHub's macOS arm64 runners were not being assigned); checked
+  # on a local Mac before each merge instead. Revert this condition before any pull request to upstream.
   mac-native:
     needs: [changes, build]
-    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && needs.changes.outputs.loader != 'false' && needs.build.result == 'success' }}
+    if: ${{ !cancelled() && github.repository != 'zerodice0/apksim' && needs.changes.outputs.code != 'false' && needs.changes.outputs.loader != 'false' && needs.build.result == 'success' }}
     runs-on: macos-15
     timeout-minutes: 40
     steps:
@@ -845,9 +847,10 @@ jobs:
   # interleaved: the gate judges only the ratio, since runners differ by tens of percent (docs/startup-gate.md). Both
   # sides are packaged releases trained the same way, and both launch the anchor's own test app. Then the same for the
   # idle footprint (instance and standby) against scripts/footprint-gate.json's anchor ("Memory" in that doc).
+  # FORK-ONLY: skipped on zerodice0/apksim, as mac-native above. Revert before any pull request to upstream.
   startup-gate:
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.startup != 'false' }}
+    if: ${{ !cancelled() && github.repository != 'zerodice0/apksim' && needs.changes.outputs.startup != 'false' }}
     # Apple Silicon: warm launches (standbys) and the startup cache are Mac-only. GitHub's macos-15 by default; the
     # repository variable STARTUP_GATE_RUNNER (JSON: a label or a list of labels, e.g. ["self-hosted","macOS","ARM64"])
     # sends it to a self-hosted Mac instead, for pushes, manual runs and pull requests from this repository's own
