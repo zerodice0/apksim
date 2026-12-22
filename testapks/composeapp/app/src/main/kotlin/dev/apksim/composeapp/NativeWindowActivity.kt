@@ -37,7 +37,8 @@ import kotlin.concurrent.thread
  * `&parent=invisible` puts the SurfaceView inside an INVISIBLE FrameLayout, which a tap on the blue square shows.
  * `&ontop=1` asks for the SurfaceView above the window (setZOrderOnTop), where it covers the blue square; a tap there
  * then shows a Dialog with a yellow square in the middle of the screen, and with `&ontop=popup` a PopupWindow of the
- * same, which dims nothing. `&toggle=1` starts below the window and a tap on the blue square switches setZOrderOnTop on
+ * same, which dims nothing; with `&ontop=hide` the SurfaceView is inside a FrameLayout, which the tap hides (GONE).
+ * `&toggle=1` starts below the window and a tap on the blue square switches setZOrderOnTop on
  * and off while the surface is up; `&toggle=order` does the same with setCompositionOrder(0) and (-2).
  * `?view=imagereader` has the native code draw into an ImageReader's Surface instead (no view), and logs what the reader
  * hands out: "imagereader halves ...", "imagereader latest ...", "imagereader held ...", "imagereader hardwarebuffer ...",
@@ -83,7 +84,12 @@ class NativeWindowActivity : android.app.Activity(), SurfaceHolder.Callback {
     val marker = View(this)
     marker.setBackgroundColor(Color.BLUE)
     switchesOnTap(marker, shown)
-    if (intent?.data?.getQueryParameter("parent") == "invisible") {
+    if (intent?.data?.getQueryParameter("ontop") == "hide") {
+      val parent = FrameLayout(this)
+      parent.addView(shown)
+      root.addView(parent)
+      marker.setOnClickListener { parent.visibility = View.GONE }
+    } else if (intent?.data?.getQueryParameter("parent") == "invisible") {
       val parent = FrameLayout(this)
       parent.visibility = View.INVISIBLE
       parent.addView(shown)

@@ -52,6 +52,8 @@ public final class Surfaces {
     boolean onTop;
     /** A window over the view's covers it: an on-top view's layer is then below the app's frame (stack). */
     boolean covered;
+    /** covered changed: order places the layer again. */
+    boolean restack;
     /** The view has been drawn, so the window shows the layer (read by the producer's thread). */
     volatile boolean placed;
     /** The layer's place among the placed layers, bottom first ({@link #order}). */
@@ -310,14 +312,28 @@ public final class Surfaces {
   public static void order(List<View> windows) {
     Entry[] layers;
     synchronized (LOCK) {
-      if (LAYERS.size() < 2) return;
+      if (LAYERS.size() < 2) {
+        // One layer has no order to keep, only the place stack gave it.
+        for (Entry e : LAYERS) {
+          if (e.restack) {
+            e.restack = false;
+            place(e);
+          }
+        }
+        return;
+      }
       layers = LAYERS.toArray(new Entry[0]);
     }
-    Arrays.sort(layers, (a, b) -> compareDrawn(windows, a.view, b.view));
+    Arrays.sort(layers, (a, b) -> {
+      // A view on top of its window stays over the window's other views also while it is under the app's frame (stack).
+      if (a.onTop != b.onTop && a.view.getRootView() == b.view.getRootView()) return a.onTop ? 1 : -1;
+      return compareDrawn(windows, a.view, b.view);
+    });
     for (int i = 0; i < layers.length; i++) {
       Entry e = layers[i];
-      if (e.order == i) continue;
+      if (e.order == i && !e.restack) continue;
       e.order = i;
+      e.restack = false;
       place(e);
     }
   }
@@ -395,12 +411,15 @@ public final class Surfaces {
   public static void stack(View root, Canvas canvas, java.util.function.Predicate<Rect> covered) {
     for (Entry e : BY_ID.values()) {
       if (e.kind != SURFACE_VIEW || !e.placed || !e.onTop || e.view.getRootView() != root) continue;
-      boolean under = covered.test(new Rect(e.x, e.y, e.x + e.w, e.y + e.h));
+      // A view not on screen (a parent hidden, scrolled away) does not draw, so nothing would move its layer: a device
+      // hides its surface then. Here the layer goes below the app's frame, which has no hole there.
+      boolean shown = e.view.isShown() && e.view.getGlobalVisibleRect(new Rect());
+      boolean under = !shown || covered.test(new Rect(e.x, e.y, e.x + e.w, e.y + e.h));
       if (under != e.covered) {
         e.covered = under;
-        place(e);
+        e.restack = true;  // placed by order, once the frame before this one is on screen
       }
-      if (!under || !e.view.isShown()) continue;
+      if (!under || !shown) continue;
       int[] screen = new int[2], window = new int[2];
       e.view.getLocationOnScreen(screen);
       e.view.getLocationInWindow(window);
