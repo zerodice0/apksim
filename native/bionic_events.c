@@ -304,7 +304,9 @@ static void ep_closing(int fd) {
       }
       e->kq = e->fds[0];
     }
-    if (fd < e->cap) e->regs[fd].added = 0;  // the kernel drops a closed fd's knotes, as epoll forgets it
+    // The kernel drops a closed fd's knotes, as epoll forgets it. Unsigned: an app also closes numbers that are no
+    // descriptor (Flutter's engine closes AT_FDCWD, -100), which is EBADF on Linux and must write nothing here.
+    if ((unsigned)fd < (unsigned)e->cap) e->regs[fd].added = 0;
     p = &e->next;
   }
   pthread_mutex_unlock(&ep_mu);

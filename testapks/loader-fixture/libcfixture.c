@@ -10,6 +10,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <jni.h>
+#include <limits.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -646,6 +647,32 @@ static const char *check_epoll_dup(void) {
   return "ok";
 }
 
+// A close, dup2 or dup3 of a number that can be no descriptor is EBADF and leaves the epoll instances as they were.
+// Flutter's engine closes AT_FDCWD (-100). apksim indexed each instance's table with it and cleared a byte 796 bytes
+// ahead of the table, in whatever the process had allocated there, and the JVM crashed later. With nothing registered
+// there is no table yet, and INT_MIN lands 16 GB below one: both fault at once if the number is ever used as an index.
+static const char *check_close_invalid(void) {
+  int ep = epoll_create1(EPOLL_CLOEXEC), empty = epoll_create1(EPOLL_CLOEXEC), p[2];
+  if (ep < 0 || empty < 0 || pipe(p)) FAIL("epoll_create1 or pipe: errno %d", errno);
+  struct epoll_event ev = {.events = EPOLLIN, .data.u64 = 7}, out;
+  const int bad[] = {-1, AT_FDCWD, INT_MIN};
+  for (int registered = 0; registered < 2; registered++) {
+    if (registered && epoll_ctl(ep, EPOLL_CTL_ADD, p[0], &ev)) FAIL("epoll_ctl ADD: errno %d", errno);
+    for (int i = 0; i < 3; i++) {
+      if (close(bad[i]) != -1 || errno != EBADF) FAIL("close(%d) was not EBADF (errno %d)", bad[i], errno);
+      if (dup2(p[1], bad[i]) != -1 || errno != EBADF) FAIL("dup2 onto %d was not EBADF (errno %d)", bad[i], errno);
+      if (dup3(p[1], bad[i], 0) != -1 || errno != EBADF) FAIL("dup3 onto %d was not EBADF (errno %d)", bad[i], errno);
+    }
+  }
+  if (write(p[1], "x", 1) != 1) FAIL("write: errno %d", errno);
+  if (epoll_wait(ep, &out, 1, 1000) != 1 || out.data.u64 != 7) FAIL("the registration did not outlive the calls");
+  close(ep);
+  close(empty);
+  close(p[0]);
+  close(p[1]);
+  return "ok";
+}
+
 // The system's font list and its fonts, as an app's own text engine reads them (Flutter's, through Skia's Android
 // font manager): /system/etc/fonts.xml, and the first font file it names, in /system/fonts, a TrueType or OpenType one.
 static const char *check_system_fonts(void) {
@@ -827,6 +854,7 @@ JNIEXPORT jstring JNICALL Java_dev_apksim_composeapp_LoaderFixture_checkLibc(JNI
                   : !strcmp(name, "procExe")      ? check_proc_exe()
                   : !strcmp(name, "prctlName")    ? check_prctl_name()
                   : !strcmp(name, "epollDup")     ? check_epoll_dup()
+                  : !strcmp(name, "closeInvalid") ? check_close_invalid()
                   : !strcmp(name, "nativeLog")    ? check_native_log(dir)
                   : !strcmp(name, "rodataMadvise") ? check_rodata_after_madvise()
                   : !strcmp(name, "unimplemented") ? probe_unimplemented()
