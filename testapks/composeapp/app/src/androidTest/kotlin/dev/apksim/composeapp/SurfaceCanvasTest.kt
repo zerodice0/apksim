@@ -1,6 +1,7 @@
 package dev.apksim.composeapp
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorSpace
 import android.graphics.ImageFormat
@@ -10,11 +11,16 @@ import android.graphics.SurfaceTexture
 import android.hardware.HardwareBuffer
 import android.media.ImageReader
 import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.view.TextureView
+import android.view.View
 import android.widget.FrameLayout
+import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
@@ -29,18 +35,92 @@ import org.junit.runner.RunWith
  * Java code drawing into a Surface with lockCanvas or lockHardwareCanvas, as Flutter's Texture Layer platform views draw
  * an Android view into an ImageReader's Surface: the frame is the reader's next Image (RGBA planes, or for a PRIVATE
  * reader none, and a HardwareBuffer with the pixels), and acquireLatestImage stops when the queue is empty (it once
- * handed out Images forever). Drawn into a TextureView's SurfaceTexture, the frame is what the view shows.
+ * handed out Images forever). Drawn into a TextureView's SurfaceTexture, the frame is what the view shows, and in a test
+ * run a frame drawn into a SurfaceView's holder is too.
  */
 @RunWith(AndroidJUnit4::class)
 class SurfaceCanvasTest {
   private fun halves(surface: Surface, hardware: Boolean, w: Int, h: Int) {
     val canvas = if (hardware) surface.lockHardwareCanvas() else surface.lockCanvas(null)
+    halves(canvas, w, h)
+    surface.unlockCanvasAndPost(canvas)
+  }
+
+  private fun halves(canvas: Canvas, w: Int, h: Int) {
     val paint = Paint()
     paint.color = Color.RED
     canvas.drawRect(0f, 0f, w.toFloat(), h / 2f, paint)
     paint.color = Color.GREEN
     canvas.drawRect(0f, h / 2f, w.toFloat(), h.toFloat(), paint)
-    surface.unlockCanvasAndPost(canvas)
+  }
+
+  /**
+   * A SurfaceView's callback, added before the view is attached as apps do, hears surfaceCreated and surfaceChanged once;
+   * its holder's canvases are what the view draws; hiding the view or stopping the activity takes the surface down, and
+   * showing it again brings a new one. Reads the view's own drawing, which a device's SurfaceView does not have.
+   */
+  @Test
+  fun aSurfaceViewsHolderCallsBackOnceAndShowsWhatItsCanvasDrew() {
+    ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+      val instrumentation = InstrumentationRegistry.getInstrumentation()
+      val events = Collections.synchronizedList(mutableListOf<String>())
+      lateinit var view: SurfaceView
+      scenario.onActivity { activity ->
+        view = SurfaceView(activity)
+        view.holder.addCallback(object : SurfaceHolder.Callback {
+          override fun surfaceCreated(holder: SurfaceHolder) {
+            events += "created"
+          }
+
+          override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+            events += "changed ${width}x$height"
+          }
+
+          override fun surfaceDestroyed(holder: SurfaceHolder) {
+            events += "destroyed"
+          }
+        })
+        activity.addContentView(view, FrameLayout.LayoutParams(200, 100))
+      }
+      fun expect(step: String, vararg expected: String) {
+        repeat(50) { if (events.size < expected.size) { instrumentation.waitForIdleSync(); Thread.sleep(20) } }
+        instrumentation.waitForIdleSync()
+        assertEquals(step, expected.toList(), events.toList())
+        events.clear()
+      }
+
+      fun assertShows() = scenario.onActivity {
+        val shown = Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888)
+        view.draw(Canvas(shown))
+        assertEquals("top", Color.RED, shown.getPixel(100, 10))
+        assertEquals("bottom", Color.GREEN, shown.getPixel(100, 90))
+      }
+      expect("added", "created", "changed 200x100")
+      scenario.onActivity { halves(view.holder.surface, false, 200, 100) }
+      assertShows()
+      scenario.onActivity {
+        val canvas = view.holder.lockHardwareCanvas()
+        halves(canvas, 200, 100)
+        view.holder.unlockCanvasAndPost(canvas)
+      }
+      assertShows()
+
+      scenario.onActivity { view.visibility = View.GONE }
+      expect("GONE", "destroyed")
+      scenario.onActivity {
+        val start = System.nanoTime()
+        assertNull(view.holder.lockCanvas())
+        assertNull(view.holder.lockCanvas())
+        assertTrue("null locks are not paced", System.nanoTime() - start >= 90_000_000L)
+      }
+      scenario.onActivity { view.visibility = View.VISIBLE }
+      expect("VISIBLE", "created", "changed 200x100")
+
+      scenario.moveToState(Lifecycle.State.CREATED)
+      expect("stopped", "destroyed")
+      scenario.moveToState(Lifecycle.State.RESUMED)
+      expect("resumed", "created", "changed 200x100")
+    }
   }
 
   @Test

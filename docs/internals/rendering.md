@@ -162,7 +162,7 @@ implements: touching EGL10 ended the app). EGLImpl is EGL10 over `android.opengl
 `ShadowSimEGL14` has one and Robolectric's stand-ins otherwise; a window surface is EGL14's pbuffer (512 square for a SurfaceTexture: its
 default buffer size is not read). Not done: pixmap surfaces, `eglCopyBuffers`, `EGLContext.getGL()` (null; the GL10/GL11 interface). `GlesTest`
 renders through it.
-GLSurfaceView (issue 898) runs its own code on `ShadowSimSurfaceView`'s surface in running instances: the GL thread makes
+GLSurfaceView (issue 898) runs its own code on `ShadowSimSurfaceView`'s surface, in running instances and test runs: the GL thread makes
 its context when the surface comes up, and the renderer's three callbacks run, through onPause and onResume. Without
 `--gles on` that is Robolectric's stand-in GL: calls are accepted and nothing is drawn, and **the view stays blank**. With it,
 ANGLE or Mesa draws into a pbuffer of the window's size, and **each `eglSwapBuffers` of a window a view shows or an ImageReader
@@ -170,15 +170,17 @@ reads is read back into that consumer's native window** (issue 900; "Java EGL in
 - `eglSwapBuffers` of a window a view shows (a SurfaceHolder, or the Surface or SurfaceTexture of a SurfaceView or
   TextureView) waits for the display (`awaitDisplay`, the instance's `--max-fps`): a pbuffer's returns at once, so a
   view in its default continuous mode would keep a core busy. A video encoder's, an ImageReader's or a lone
-  SurfaceTexture's does not wait, nor does any in a test run.
+  SurfaceTexture's does not wait. A test run waits too, in real time (no clock moves).
 - The stand-in's configs answer `eglGetConfigAttrib` with what `eglChooseConfig` was asked for, and as a device's do about
   the surface type, ES versions, id and buffer size (`standInAttribute`). On a real EGL a pbuffer config says it draws
   into windows too, as it does here. A context without a
   client version is made (GLSurfaceView's defaults for both failed: "No config chosen", then a NullPointerException).
 - A config chosen for an alpha size of exactly 0 says it has none. ANGLE's all have alpha, and GLSurfaceView's default
   chooser takes only one without.
-- Test runs keep Robolectric's SurfaceHolder, so there no surface comes up and the renderer is not called.
-- Not done: `EGLContext.getGL()` is null, so an OpenGL ES 1 renderer that uses its `GL10` argument fails.
+- A test run has the same SurfaceHolder (flutter.md "a Flutter activity in a test run"), so the surface comes up and the
+  renderer is called there too; nothing of a pbuffer is read back.
+- Not done: `EGLContext.getGL()` is null, so an OpenGL ES 1 renderer that uses its `GL10` argument fails, in a test run as
+  well.
 `scripts/replaced-class-check.sh`.
 
 ## SurfaceViews' frames (native producers)
@@ -234,13 +236,16 @@ the one Flutter's software rasterizer needs: it draws only 565 and RGBA_8888 and
     probe finds it BGRA, as it is on the Mac and in the Linux image alike). Readers of other formats are Robolectric's;
   - **the SurfaceTexture of a TextureView** (any run): the next of three pictures (`VideoSurfaces.publish`, the one it shows never drawn
     into);
-  - **a SurfaceView's Surface** (the holder's `lockCanvas`; a Mac outside a test run only, `CanvasFrames.windows()`): the first lock asks
+  - **a SurfaceView's Surface on a Mac outside a test run** (the holder's `lockCanvas` or the Surface's): the first lock asks
     the registry for the Surface's window (`NativeWindows.openWindow`, as `ANativeWindow_fromSurface` does) and keeps it until the
     Surface is released, and the post copies the Bitmap's pixels (Skia's order here is BGRA, the window's) into memory of its own and
     `NativeWindows.postBitmap` dequeues a buffer, copies the rows into it and queues it: the view shows it as its layer, as for a native
     producer. A Surface whose consumer is gone (the post answered `-ENODEV`, or `windowSize` no longer knows the window) refuses the
-    next lock with `IllegalArgumentException`. Linux (no native windows: the holder's `lockCanvas` is null) and test runs (Robolectric's
-    holder) are as before.
+    next lock with `IllegalArgumentException`;
+  - **a SurfaceView's Surface on Linux or in a test run** (no native window): the post copies the Bitmap into the next of three
+    pictures (black behind it unless the holder was asked for a translucent format, as an opaque buffer shows), which the view draws
+    in its bounds (`VideoSurfaces.publish`, one pending redraw at a time). A lock comes no sooner than a frame of `--max-fps` after
+    the last post, as a device's waits for a free buffer, so a render loop does not spin.
   The canvas is a software one over an ARGB Bitmap of the consumer's size (for `lockHardwareCanvas` too: HWUI has no renderer for
   these consumers, so a `Bitmap.Config.HARDWARE` bitmap drawn into a SurfaceView's gets Skia's refusal), and the dirty rectangle is the
   whole surface; a SurfaceView's Bitmap is kept between locks, so what was drawn last is there, as on a device. Before, Robolectric's own
@@ -256,13 +261,16 @@ the one Flutter's software rasterizer needs: it draws only 565 and RGBA_8888 and
   once the Surface is invalid, and a lock that gets a dropped target finds it released. The registry holds Surfaces and readers weakly (a
   reader holds its Surface), a SurfaceView's window and pixels are freed by `release` or, for a Surface dropped without it, by a
   `Cleaner` (thread `apksim-surface-cleaner`, started with the first window), and a test run empties the registry between tests.
-  `SurfaceHolder.lockCanvas()`, `lockCanvas(Rect)` and `unlockCanvasAndPost` are the holder's, as a device's SurfaceView does them (`ShadowSimSurfaceView`):
-  the lock catches every exception from the Surface and answers null (also where `CanvasFrames.windows()` is false), a Canvas is returned
-  with the holder's lock (the device's `mSurfaceLock`) held until `unlockCanvasAndPost`, and the main thread takes the same lock to release
-  the surface when the view leaves its window, after `surfaceDestroyed`: a render thread that does not stop there gets null or waits, and
-  is never in a released Surface.
+  `SurfaceHolder.lockCanvas()`, `lockCanvas(Rect)`, `lockHardwareCanvas()` and `unlockCanvasAndPost` are the holder's, as a device's
+  SurfaceView does them (`ShadowSimSurfaceView`): the lock catches every exception from the Surface and answers null, at least 100 ms
+  after the last lock; a Canvas is returned with the holder's lock (the device's `mSurfaceLock`) held until `unlockCanvasAndPost`,
+  and the main thread takes the same lock to release the surface, after `surfaceDestroyed`: a render thread that does not stop there
+  gets null or waits, and is never in a released Surface. A callback hears `surfaceCreated` once for a surface, and `surfaceChanged`
+  only after it. The surface goes when the view leaves its window, when the view or its window stops being visible and when its
+  activity stops (`surfaceDestroyed`), and comes back with the next draw of the visible view (in a test run, its pre-draw listener).
   Checked by `SurfaceCanvasTest` (an RGBA reader's planes and an empty queue after `acquireLatestImage`, a PRIVATE reader's HardwareBuffer
-  on the Mac, a TextureView's `getBitmap()`, the locked and released cases), `ImageReaderCanvasTest` (an RGBA reader's and an RGB_565
+  on the Mac, a TextureView's `getBitmap()`, the locked and released cases; a SurfaceView's callbacks once per surface, what its holder's
+  canvas drew, GONE, stop and resume), `ImageReaderCanvasTest` (an RGBA reader's and an RGB_565
   reader's listener hears of a hardware canvas's frame) and `scripts/nativewindow-check.py` (`?draw=canvas` for a SurfaceView, with
   `&view=texture` a TextureView and with `&view=imagereader` a reader: red above and green below in `shot`, the dirty rectangle widened,
   density 0, a second lock refused, the reader's first Image; a SurfaceView leaves no window or buffer after leaving the page, a TextureView

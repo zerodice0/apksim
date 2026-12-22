@@ -1236,6 +1236,27 @@ public final class TestActivities {
       org.robolectric.util.reflector.Reflector.reflector(InstrumentationReflector.class, self).callActivityOnPause(activity);
     }
 
+    /**
+     * A stopped activity's SurfaceViews lose their surfaces, as on a device, where its window stops. Here it stays
+     * (Robolectric's controller preserves it) and, in a test run, visible, so the views are told.
+     */
+    @Implementation
+    protected void callActivityOnStop(Activity activity) {
+      org.robolectric.util.reflector.Reflector.reflector(InstrumentationReflector.class, self).callActivityOnStop(activity);
+      surfacesStopped(activity, true);
+    }
+
+    @Implementation
+    protected void callActivityOnStart(Activity activity) {
+      surfacesStopped(activity, false);
+      org.robolectric.util.reflector.Reflector.reflector(InstrumentationReflector.class, self).callActivityOnStart(activity);
+    }
+
+    private static void surfacesStopped(Activity activity, boolean stopped) {
+      View decor = activity.getWindow() == null ? null : activity.getWindow().peekDecorView();
+      if (decor != null) dev.apksim.video.ShadowSimSurfaceView.windowStopped(decor, stopped);
+    }
+
     private static final boolean PAUSE_ONLY_RESUMED =
         Boolean.parseBoolean(System.getProperty("apksim.pauseOnlyResumed", "true"));
 
@@ -1249,6 +1270,12 @@ public final class TestActivities {
 
       @org.robolectric.util.reflector.Direct
       void callActivityOnPause(Activity activity);
+
+      @org.robolectric.util.reflector.Direct
+      void callActivityOnStop(Activity activity);
+
+      @org.robolectric.util.reflector.Direct
+      void callActivityOnStart(Activity activity);
     }
 
     private static boolean jniConstantsAttempted;

@@ -13,11 +13,12 @@ import org.robolectric.shadows.ShadowSystemClock;
  * {@code nativeOnVsync} (the one name JNI keeps in a minified build) through {@link #delay}.
  *
  * <p>In a running instance Host records, each time it moves the simulated clock, how far the app's {@code
- * System.nanoTime()} is ahead of it at that moment ({@link #clockMoved}). The delay less that offset is how long ago
- * Host stood on the vsync's line, as a device's is: the engine's frame time is then a real time on the vsync grid, and
- * Dart's timestamps follow the grid's spacing instead of the callback's lateness. In a test run the clock jumps over idle
- * time and has no real-time vsync, so the delay is passed on as it is: frame times there stay a constant offset from the
- * simulated clock, and a Flutter animation ends in simulated time, not in the wall time its length says.
+ * System.nanoTime()} of the line it moves to is ahead of that line ({@link #clockMoved}). The delay less that offset is
+ * how long ago the vsync's line was in real time, as a device's is: the engine's frame time is then a real time on the
+ * vsync grid, and Dart's timestamps follow the grid's spacing instead of the loop's or the callback's lateness. In a test
+ * run the clock jumps over idle time and has no real-time vsync, so the delay is passed on as it is: frame times there
+ * stay a constant offset from the simulated clock, and a Flutter animation ends in simulated time, not in the wall time
+ * its length says.
  */
 public final class VsyncClock {
   private VsyncClock() {}
@@ -27,7 +28,7 @@ public final class VsyncClock {
   // Host's loop writes it, the Choreographer's callback (on the same thread) reads it.
   private static volatile long offsetNanos = UNSET;
 
-  /** Host moved the simulated clock to a line while the app's {@code System.nanoTime()} read [offset] more than it. */
+  /** Host moved the simulated clock to a line whose real time, as the app's {@code System.nanoTime()}, is [offset] more. */
   static void clockMoved(long offset) {
     offsetNanos = offset;
   }
@@ -39,7 +40,7 @@ public final class VsyncClock {
     // Before Host has moved the clock: the two clocks' difference now.
     if (offset == UNSET) offset = System.nanoTime() - ShadowSystemClock.nanoTime();
     long d = delay - offset;
-    // The callback can run before the clock was moved to the vsync's line by a rounding of the line to whole milliseconds.
+    // The callback can run before the line's real time: Host's clock may be up to a frame ahead of it.
     return d < 0 ? 0 : d;
   }
 }

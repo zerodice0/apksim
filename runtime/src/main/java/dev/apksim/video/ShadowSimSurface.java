@@ -55,7 +55,7 @@ public class ShadowSimSurface extends ShadowNativeSurface {
 
   /**
    * A Canvas for the next frame of a consumer apksim implements (CanvasFrames: an ImageReader, a TextureView, and a
-   * SurfaceView's holder where it has a window), else what the framework does.
+   * SurfaceView's holder), else what the framework does.
    */
   @Implementation
   public Canvas lockCanvas(Rect dirty) throws Surface.OutOfResourcesException {
@@ -126,7 +126,7 @@ public class ShadowSimSurface extends ShadowNativeSurface {
 
   @Implementation
   protected static long nativeLockCanvas(long handle, Canvas canvas, Rect dirty) throws Surface.OutOfResourcesException {
-    if (ours(handle)) throw new IllegalArgumentException("apksim: lockCanvas on a SurfaceTexture's Surface needs a view or an ImageReader behind it, on a Mac outside a test run");
+    if (ours(handle)) throw new IllegalArgumentException("apksim: lockCanvas on a SurfaceTexture's Surface needs a view or an ImageReader behind it");
     return ShadowNativeSurface.nativeLockCanvas(handle, canvas, dirty);
   }
 
@@ -202,13 +202,13 @@ public class ShadowSimSurface extends ShadowNativeSurface {
 
   @Implementation
   protected static long nHwuiCreate(long rootNode, long surface, boolean isWideColorGamut) {
-    if (ours(surface)) throw new IllegalArgumentException("apksim: lockHardwareCanvas on a SurfaceTexture's Surface needs a view or an ImageReader behind it, on a Mac outside a test run");
+    if (ours(surface)) throw new IllegalArgumentException("apksim: lockHardwareCanvas on a SurfaceTexture's Surface needs a view or an ImageReader behind it");
     return ShadowNativeSurface.nHwuiCreate(rootNode, surface, isWideColorGamut);
   }
 
   @Implementation
   protected static void nHwuiSetSurface(long renderer, long surface) {
-    if (ours(surface)) throw new IllegalArgumentException("apksim: lockHardwareCanvas on a SurfaceTexture's Surface needs a view or an ImageReader behind it, on a Mac outside a test run");
+    if (ours(surface)) throw new IllegalArgumentException("apksim: lockHardwareCanvas on a SurfaceTexture's Surface needs a view or an ImageReader behind it");
     ShadowNativeSurface.nHwuiSetSurface(renderer, surface);
   }
 

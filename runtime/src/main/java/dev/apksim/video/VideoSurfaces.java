@@ -23,6 +23,8 @@ public final class VideoSurfaces {
     final java.util.concurrent.atomic.AtomicLong pictures = new java.util.concurrent.atomic.AtomicLong();
     /** A codec was configured with this surface, or something published to it (camera, WebRTC). */
     volatile boolean producer;
+    /** A SurfaceView's redraw is posted and has not run: a producer faster than the main thread posts one, not a queue. */
+    final java.util.concurrent.atomic.AtomicBoolean redrawPosted = new java.util.concurrent.atomic.AtomicBoolean();
     /** The surface's buffer size (setDefaultBufferSize; a SurfaceView's fixed size or its own), packed, or 0. */
     volatile long bufferSize;
     /** The format of the surface's buffers as native code sees it (WINDOW_FORMAT_*, from SurfaceHolder.setFormat), or 0. */
@@ -206,9 +208,12 @@ public final class VideoSurfaces {
       e.producer = true;
     }
     e.picture = picture;
+    boolean texture = e.view instanceof TextureView;  // its listener hears of every picture
+    if (!texture && !e.redrawPosted.compareAndSet(false, true)) return;
     e.view.post(() -> {
+      e.redrawPosted.set(false);
       if (ENTRIES.get(surface) != e) return;
-      if (e.view instanceof TextureView) {
+      if (texture) {
         TextureView.SurfaceTextureListener l = ReflectionHelpers.getField(e.view, "mListener");
         if (l != null) l.onSurfaceTextureUpdated(surface);
       }
