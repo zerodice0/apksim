@@ -83,10 +83,13 @@ jobs:
   # job says nothing about. Imports only: reads the APKs and native/*.c, so nothing is built.
   mac-imports:
     if: github.event_name != 'push' && github.event.schedule != '17 5 * * 0'
-    runs-on: macos-15
+    # MAC_RUNNER's self-hosted Mac, else GitHub's (ci.yml's startup-gate; docs/startup-gate.md "A self-hosted Mac").
+    runs-on: ${{ fromJSON(vars.MAC_RUNNER || '"macos-15"') }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/self-hosted-mac
+        if: runner.environment == 'self-hosted'
       # The corpus job's cache (the same path and key; caches are not kept apart by OS). Without one, or with a stale
       # one, the APKs are downloaded.
       - name: Downloaded APKs
@@ -118,6 +121,9 @@ jobs:
           echo "::error::findings the baseline lacks (scripts/corpus-baseline.json, docs/corpus.md \"The baseline\")"
           grep -E '^  NEW |^new findings' out/imports.txt | tee -a "$GITHUB_STEP_SUMMARY"
           exit 1
+      - name: Stop what this job left running
+        if: always() && runner.environment == 'self-hosted'
+        run: scripts/runner-cleanup.sh
 
   # The test app's APKs (the image trains its startup cache on it): Google's Android build tools run on x86_64 Linux
   # only, so the arm64 launch job below takes them from here, as ci.yml's linux-smoke-arm64 does.

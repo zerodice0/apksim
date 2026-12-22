@@ -9,7 +9,8 @@ NSStatusItem (stack icon and count) in `native/canvas.m`. Other instances join o
 with a random return port for show and hide. No control port, extra process, polling or surface copies. Losing
 a return port drops that row. Losing the menu's port makes the survivors register again, one hosting. If registration
 keeps failing, a window gets a menu of its own. An instance that finds the host busy retries without creating a competing menu.
-The service is local to the login session and unauthenticated. A label, APK title, PID and pending bit
+The service is local to the login session and unauthenticated (`APKSIM_CANVAS=NAME`
+names a group with a menu of its own; `canvas-check.py`'s). A label, APK title, PID and pending bit
 reach the host, never control ports, sheet contents or answers. Only choosing a row asks for activation. It restores the window's
 native menus and hides the other canvas windows. The close button puts it back, Cmd+Q quits. Attaching a sheet orders its hidden parent in.
 `presentCanvasSheets` queues questions and file panels until the window is shown. The menu icon and
