@@ -5,6 +5,8 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.Bundle
 import android.util.Log
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
@@ -47,7 +49,12 @@ import android.widget.TextView
  * inside); `?layout=below` puts it, half the screen high, under a View one and a half screens high in a ScrollView, and
  * logs "at ..." as that scrolls. `?load=data` shows a solid magenta page through loadData instead (no base URL). `?layout=scroll` puts the WebView,
  * wrap_content high, in a ScrollView (it measures as tall as the page). `?url=URL` loads that URL, with `?header=1` adding the
- * request header "X-Fixture: 1".
+ * request header "X-Fixture: 1". `?late=URL` loads URL first, keeps the main thread busy while it commits, and then loads the
+ * page of this screen in the same message.
+ * `?layout=surface` stacks, in a FrameLayout: a SurfaceView over the whole screen that native code paints yellow
+ * ("painted surface"), the WebView over a band of it, and a small SurfaceView, painted cyan with a Canvas, over the page's
+ * top right corner ("painted corner", "corner X Y W H"). A tap on the blue square brings the big SurfaceView to the front,
+ * the next one the WebView ("front surface", "front page").
  */
 class WebViewActivity : android.app.Activity() {
   private lateinit var web: WebView
@@ -141,6 +148,8 @@ class WebViewActivity : android.app.Activity() {
       val scroll = android.widget.ScrollView(this)
       scroll.addView(column, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
       root.addView(scroll, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+    } else if (layout == "surface") {
+      addSurfaces(root)
     } else {
       column.addView(web, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
       root.addView(column, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -155,6 +164,29 @@ class WebViewActivity : android.app.Activity() {
       val at = IntArray(2)
       v.getLocationOnScreen(at)
       log("marker ${at[0]} ${at[1]} ${v.width} ${v.height}")
+    }
+    if (layout == "surface") {
+      val big = root.getChildAt(0)
+      var raised = false
+      marker.setOnClickListener {
+        raised = !raised
+        (if (raised) big else web).bringToFront()
+        log(if (raised) "front surface" else "front page")
+      }
+      // A square at the bottom left hides the WebView (GONE) and shows it again.
+      val hider = View(this)
+      hider.setBackgroundColor(Color.MAGENTA)
+      root.addView(hider, FrameLayout.LayoutParams(side, side, android.view.Gravity.BOTTOM or android.view.Gravity.START)
+        .apply { bottomMargin = resources.displayMetrics.heightPixels / 8 })
+      hider.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+        val at = IntArray(2)
+        v.getLocationOnScreen(at)
+        log("hider ${at[0]} ${at[1]} ${v.width} ${v.height}")
+      }
+      hider.setOnClickListener {
+        web.visibility = if (web.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        log(if (web.visibility == View.VISIBLE) "page shown" else "page gone")
+      }
     }
     setContentView(root)
     if (!reused) web.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ -> logPlace(v) }
@@ -176,6 +208,12 @@ class WebViewActivity : android.app.Activity() {
       }
       data?.getQueryParameter("load") == "data" ->
         web.loadData("<html><body style='margin:0;background:#ff00ff'></body></html>", "text/html", "utf-8")
+      data?.getQueryParameter("late") != null -> {
+        web.loadUrl(data.getQueryParameter("late")!!)
+        // Long enough for that load to commit; its callbacks wait for this message to end, after the next load.
+        android.os.SystemClock.sleep(1500)
+        web.loadDataWithBaseURL("https://apksim.test/", PAGE, "text/html", "utf-8", null)
+      }
       else -> {
         CookieManager.getInstance().setCookie("https://apksim.test/", "fromjava=1")
         web.loadDataWithBaseURL("https://apksim.test/", PAGE, "text/html", "utf-8", null)
@@ -217,6 +255,39 @@ class WebViewActivity : android.app.Activity() {
       web.destroy()
     }
     super.onDestroy()
+  }
+
+  /** ?layout=surface: the big SurfaceView, then the WebView over a band of it, then a small SurfaceView over the page. */
+  private fun addSurfaces(root: FrameLayout) {
+    val screen = resources.displayMetrics
+    val match = ViewGroup.LayoutParams.MATCH_PARENT
+    val big = SurfaceView(this)
+    big.holder.addCallback(painting { holder -> log("painted surface ${NativeWindowFixture.paintSolid(holder.surface, 255, 255, 0)}") })
+    root.addView(big, FrameLayout.LayoutParams(match, match))
+    root.addView(web, FrameLayout.LayoutParams(match, screen.heightPixels / 4).apply { topMargin = screen.heightPixels / 3 })
+    val corner = SurfaceView(this)
+    corner.holder.addCallback(painting { holder ->
+      val canvas = holder.lockCanvas() ?: return@painting log("painted corner: no canvas")
+      canvas.drawColor(Color.CYAN)
+      holder.unlockCanvasAndPost(canvas)
+      log("painted corner ok")
+    })
+    val side = screen.widthPixels / 8
+    root.addView(corner, FrameLayout.LayoutParams(side, side, android.view.Gravity.TOP or android.view.Gravity.END).apply {
+      topMargin = screen.heightPixels / 3 + side / 4
+      rightMargin = side / 4
+    })
+    corner.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+      val at = IntArray(2)
+      v.getLocationOnScreen(at)
+      log("corner ${at[0]} ${at[1]} ${v.width} ${v.height}")
+    }
+  }
+
+  private fun painting(paint: (SurfaceHolder) -> Unit) = object : SurfaceHolder.Callback {
+    override fun surfaceCreated(holder: SurfaceHolder) {}
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = paint(holder)
+    override fun surfaceDestroyed(holder: SurfaceHolder) {}
   }
 
   private fun logPlace(v: View) {

@@ -12,6 +12,7 @@ For each this starts from one headless instance (port 7455, --anr-timeout 5) and
   - in `shot`: the red band (600 device pixels) over the green one (300), across the screen, below the app bar;
   - a tap on the page's button reaches the app through the channel; a tap on the text field and `type` as well;
   - a `swipe` scrolls the page (less red), and the instance still answers;
+  - after `home` and `resume` (Flutter's SurfaceView makes a new surface) the page still shows;
   - with --window, the bands in `wshot`, the window's own picture, too.
 The instance is quit at the end (its own control port only). Linux has no WKWebView: the check says so and passes.
 
@@ -128,6 +129,15 @@ def main():
             top, end, _, _ = until_bands(ctl, shots / f"{route}-scrolled.png", f"{route} after a swipe",
                                          ready=lambda red, green: red < RED - 100)
             print(f"  {route}: a swipe scrolled the page (red now {end - top} pixels)")
+            for command in ("home", "resume"):
+                act(command)
+                ctl("settle")
+                time.sleep(1)
+            same = lambda red, green: abs(red - (end - top)) <= 2
+            until_bands(ctl, shots / f"{route}-resumed.png", f"{route} after home and resume", ready=same)
+            if args.window:
+                until_bands(ctl, shots / f"{route}-resumed-window.ppm", f"{route} after resume (window)", "wshot", same)
+            print(f"  {route}: the page still shows after home and resume; {ctl('video').split('nativewindows ')[-1]}")
             time.sleep(1)
             if ctl("ping") == "" or proc.poll() is not None:
                 fail(f"{route}: the instance stopped (exit {proc.poll()})")

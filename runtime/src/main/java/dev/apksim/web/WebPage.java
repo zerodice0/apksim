@@ -292,7 +292,7 @@ final class WebPage {
         h[i++] = e.getValue();
       }
     }
-    WebNative.loadUrl(handle, url, h);
+    WebNative.loadUrl(handle, url, h, loads);
   }
 
   void postUrl(String url, byte[] body) {
@@ -301,7 +301,7 @@ final class WebPage {
     remember(p -> p.postUrl(app, body), true, false);
     url = hostFile(url);
     started(app);
-    WebNative.postUrl(handle, url, body == null ? new byte[0] : body);
+    WebNative.postUrl(handle, url, body == null ? new byte[0] : body, loads);
   }
 
   /** loadData: {@code data} is URL-escaped (or base64) as Android takes it; a % that does not start an escape is kept. */
@@ -321,7 +321,7 @@ final class WebPage {
     }
     remember(p -> p.loadData(data, mimeType, encoding), false, true);
     started("data:");
-    WebNative.loadData(handle, bytes, mimeType == null ? "text/html" : mimeType, charset, null, null);
+    WebNative.loadData(handle, bytes, mimeType == null ? "text/html" : mimeType, charset, null, null, loads);
   }
 
   void loadDataWithBaseUrl(String baseUrl, String data, String mimeType, String encoding, String historyUrl) {
@@ -333,7 +333,7 @@ final class WebPage {
     baseUrl = hostFile(baseUrl);
     started(app == null ? "about:blank" : app);
     WebNative.loadData(handle, bytes, mimeType == null ? "text/html" : mimeType, charset,
-        baseUrl == null || baseUrl.isEmpty() || baseUrl.equals("about:blank") ? null : baseUrl, hostFile(historyUrl));
+        baseUrl == null || baseUrl.isEmpty() || baseUrl.equals("about:blank") ? null : baseUrl, hostFile(historyUrl), loads);
   }
 
   /** The app's last load as it was given (headers and all), to make again on a new native page; whether it was a POST. */
@@ -342,6 +342,8 @@ final class WebPage {
   private boolean lastLoadData;
   /** A loadUrl's: the same headers at another URL (a redirect's end); null for the other loads. */
   private BiConsumer<WebPage, String> loadWithHeaders;
+  /** The number of the app's last load, which native code gives back with each navigation it starts or commits after it. */
+  private int loads;
   /** What has happened since that load: navigations started (1: the load itself), and commits. */
   private int startedSinceLoad;
   private int commits;
@@ -351,6 +353,7 @@ final class WebPage {
   private String committedUrl;
 
   private void remember(Consumer<WebPage> again, boolean post, boolean data) {
+    loads++;
     lastLoad = again;
     lastLoadPost = post;
     lastLoadData = data;
@@ -625,7 +628,7 @@ final class WebPage {
     eventUrl = deviceUrl(eventUrl);
     switch (kind) {
       case WebHost.STARTED -> {
-        if (++startedSinceLoad == 1) startedUrl = eventUrl;
+        if (a == loads && ++startedSinceLoad == 1) startedUrl = eventUrl;
         url = eventUrl;
         originalUrl = pendingOriginal != null ? pendingOriginal : eventUrl;
         pendingOriginal = null;
@@ -637,8 +640,9 @@ final class WebPage {
       }
       case WebHost.COMMITTED -> {
         url = eventUrl;
-        // Not one of an earlier load that was still on its way when the app asked for this one.
-        if (startedSinceLoad > 0) {
+        // Not one of an earlier load that was still on its way when the app asked for this one: native code had not
+        // started this load yet (a), or WebKit had not (startedSinceLoad).
+        if (a == loads && startedSinceLoad > 0) {
           committedUrl = eventUrl;
           if (commits++ == 0) firstCommitUrl = eventUrl;
         }
@@ -763,7 +767,7 @@ final class WebPage {
     if (remap && allow && !destroyed) {
       pendingOriginal = to;
       sendSettings();
-      WebNative.loadUrl(handle, host, null);
+      WebNative.loadUrl(handle, host, null, loads);
     }
   }
 
@@ -876,6 +880,7 @@ final class WebPage {
   private void releaseFrame() {
     if (frame != null) frame.recycle();
     frame = null;
+    dev.apksim.DirectBuffers.free(framePixels);
     framePixels = null;
     frameNumber = 0;
   }
@@ -884,7 +889,10 @@ final class WebPage {
   void updateSurface() {
     if (destroyed || !view.isAttachedToWindow()) return;
     int w = view.getWidth(), h = view.getHeight();
-    if (w <= 0 || h <= 0) return;
+    if (w <= 0 || h <= 0) {
+      if (surface != null && firstFrame && !canvasOnly) Surfaces.placed(surface, view, 0, 0);  // nothing of it to show
+      return;
+    }
     computeSlice(h);
     if (surface == null) {
       if (sliceHeight <= 0) return;  // nothing of it is on screen: no window until there is
@@ -945,7 +953,9 @@ final class WebPage {
     }
     Rect r = new Rect();
     int[] at = new int[2];
-    if (!view.getGlobalVisibleRect(r)) {
+    // getGlobalVisibleRect does not look at visibility: a GONE or INVISIBLE view (or parent) would keep its layer where it
+    // was, over a SurfaceView behind it.
+    if (!view.isShown() || !view.getGlobalVisibleRect(r)) {
       sliceTop = sliceHeight = 0;
       return;
     }

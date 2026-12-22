@@ -31,11 +31,19 @@ of its own and checks:
     redirected to is made again at the redirect's end with that header (a server of this script's on 127.0.0.1); a data
     page that moved to a fragment and then failed to leave it is made again from its data;
   - a file: URL names a device path (`?file=1`: the app's external files directory): onPageFinished gets that URL, not
-    the host's path, and the page shows (cyan).
+    the host's path, and the page shows (cyan);
+  - a load asked for while an earlier one commits (`?late=URL`, the main thread busy): the kept page is made again from
+    the last load's data, not from the earlier load's commit;
+  - `?layout=surface`, a WebView between two SurfaceViews in a FrameLayout: the layers are stacked as the views are
+    drawn. The page shows over the SurfaceView behind it and under the small one over it, also after `home` and `resume`
+    (both SurfaceViews make new surfaces), and follows `bringToFront` of the big SurfaceView and of the WebView.
 The instance is quit at the end (its own control port only). macOS only (Linux has no WKWebView: the check says so and
 passes).
 
-  scripts/webview-check.py [--port 7450] [--apk APK] [--keep-shots DIR]
+With --window, only the last screen runs, in a background window, and its pixels are checked in `wshot` (the window's own
+picture) and in the last frame of a window `record` (with ffmpeg, else skipped) as well as in `shot`.
+
+  scripts/webview-check.py [--port 7450] [--apk APK] [--window] [--keep-shots DIR]
 
 APK defaults to the test app's debug build (cd testapks/composeapp && ./gradlew :app:assembleDebug). Exits non-zero with
 the reason on the first failure.
@@ -45,6 +53,7 @@ import http.server
 import os
 import platform
 import re
+import shutil
 import socket
 import struct
 import subprocess
@@ -57,6 +66,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 WHITE, RED, GREEN, BLUE, MAGENTA, CYAN = (255, 255, 255), (255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 0, 255), (0, 255, 255)
+YELLOW = (255, 255, 0)
 PAGE_URL = "https://apksim.test/"
 
 
@@ -86,8 +96,13 @@ class Control:
 
 
 def read_png(path):
-    """(width, height, rows of RGBA bytes) of a PNG with 8-bit RGB or RGBA pixels, not interlaced."""
+    """(width, height, rows of bytes, bytes per pixel) of a PNG with 8-bit RGB or RGBA pixels, not interlaced, or of a
+    binary PPM (what `wshot` writes)."""
     d = Path(path).read_bytes()
+    if d[:2] == b"P6":
+        head = re.match(rb"P6\s+(\d+)\s+(\d+)\s+255\s", d)
+        w, h = int(head[1]), int(head[2])
+        return w, h, [d[head.end() + y * w * 3:head.end() + (y + 1) * w * 3] for y in range(h)], 3
     pos, idat = 8, b""
     while pos < len(d):
         n = struct.unpack(">I", d[pos:pos + 4])[0]
@@ -353,6 +368,175 @@ def check_failed_load(ctl, log):
         wait_message(log, seen, lambda m: m == "detached loadUrl", "the app's calls on the detached WebView")
 
 
+def check_late_load(ctl, log, shots):
+    """A commit of an earlier load, heard after the app asked for another, is not taken for that load's."""
+    print("a load asked for while an earlier one commits is what the kept page is made again from:")
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = b"<html><title>early</title><body style='margin:0;background:#ff00ff'></body></html>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    early = f"http://127.0.0.1:{server.server_address[1]}/early"
+    try:
+        for when, query in (("first", f"retain=7&late={early}"), ("attached again", "retain=7")):
+            seen = len(messages(log))
+            answer = ctl(f"open apksim://webview?{query}")
+            if answer.startswith("error"):
+                fail(f"open: {answer}")
+            wait_message(log, seen, lambda m: m == "finished " + PAGE_URL, f"onPageFinished for {PAGE_URL}, {when}")
+            screen = Screen(ctl, log, shots, seen)
+            page_window(ctl, f"the page of the later load, {when}")
+            screen.expect("late", {"red block": (*screen.at(360, 260), RED)})
+            if any(m.startswith("error ") for m in messages(log)[seen:]):
+                fail(f"{when}: the base URL was requested instead of the data: {messages(log)[seen:]}")
+            leave(ctl, "the page of the later load")
+            wait_pages(ctl, 0, "the page was not freed with its activity")
+            wait_message(log, seen, lambda m: m == "detached loadUrl", "the app's calls on the detached WebView")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def surface_points(screen, corner, page, over):
+    """The points of ?layout=surface: the big SurfaceView around the WebView, the page's place and the small one's."""
+    mid = screen.x + screen.w // 2
+    x, y, w, h = corner
+    return {
+        "surface above the page": (mid, screen.y - 100, YELLOW),
+        "surface below the page": (mid, screen.y + screen.h + 60, YELLOW),
+        "the page's place": (*screen.at(360, 150), page),
+        "the small surface's place": (x + w // 2, y + h // 2, over),
+    }
+
+
+def window_picture(ctl, shots, shot, name, picture, points, seconds=20):
+    """The points of `shot` in another picture of the window (`wshot`, a recording's frame), once they have their colors.
+    It may be at another scale, have the title bar on top and be colour matched to the Mac's display."""
+    sw, sh = shot
+    end = time.time() + seconds
+    while True:
+        picture()
+        w, h, rows, bpp = read_png(shots / name)
+        scale = w / sw
+        top = h - round(sh * scale)
+        bad = {}
+        for label, (x, y, want) in points.items():
+            got = pixel(rows, bpp, int(x * scale), top + int(y * scale))
+            if not close(got, want, 80):
+                bad[label] = (got, want)
+        if not bad:
+            print(f"  {name}: " + ", ".join(f"{label} {color}" for label, (_, _, color) in points.items()))
+            return
+        if time.time() >= end:
+            fail(f"{name}: pixels (got, wanted) {bad} after {seconds} s")
+        time.sleep(0.5)
+
+
+def check_surface_layers(ctl, log, shots, window):
+    """A WebView between two SurfaceViews: the layers are stacked as the views are drawn, not as their surfaces were made."""
+    print("a WebView over a SurfaceView and under another, in a FrameLayout:")
+
+    def painted(since):
+        for what in ("surface", "corner"):
+            wait_message(log, since, lambda m: m == f"painted {what} ok", f"painted {what} ok")
+
+    def three_layers(what):
+        until(ctl, f"{what}: not three native windows with frames",
+              lambda n, b, l: n == 3 and all("frames=0" not in line and "placed below" in line for line in l))
+
+    def look(name, page, over):
+        points = surface_points(screen, corner, page, over)
+        screen.expect(name, points)
+        if window:
+            def wshot():
+                answer = ctl(f"wshot {shots / (name + '.ppm')}")
+                if answer != "ok":
+                    fail(f"wshot: {answer}")
+            window_picture(ctl, shots, shot_size(ctl, shots, name), f"{name}.ppm", wshot, points)
+
+    def tap_marker(front):
+        before = len(messages(log))
+        answer = ctl(f"tap {marker[0] + marker[2] // 2} {marker[1] + marker[3] // 2}")
+        if answer.startswith("error"):
+            fail(f"tap: {answer}")
+        wait_message(log, before, lambda m: m == f"front {front}", f"front {front}")
+
+    seen = len(messages(log))
+    answer = ctl("open apksim://webview?layout=surface")
+    if answer.startswith("error"):
+        fail(f"open: {answer}")
+    wait_message(log, seen, lambda m: m == "finished " + PAGE_URL, "onPageFinished for " + PAGE_URL)
+    painted(seen)
+    corner = tuple(int(v) for v in wait_message(log, seen, lambda m: m.startswith("corner "), "with the small surface's place")[1].split()[1:5])
+    marker = tuple(int(v) for v in wait_message(log, seen, lambda m: m.startswith("marker "), "with the blue square's place")[1].split()[1:5])
+    hider = tuple(int(v) for v in wait_message(log, seen, lambda m: m.startswith("hider "), "with the magenta square's place")[1].split()[1:5])
+    screen = Screen(ctl, log, shots, seen)
+    three_layers("the first screen")
+    look("surface", RED, CYAN)
+    before = len(messages(log))
+    for command in ("home", "resume"):
+        answer = ctl(command)
+        if answer.startswith("error"):
+            fail(f"{command}: {answer}")
+        ctl("settle")
+        time.sleep(1)
+    painted(before)
+    three_layers("after home and resume")
+    look("surface-resumed", RED, CYAN)
+    tap_marker("surface")
+    # The big SurfaceView is drawn last, so its layer is over the page's and the small one's: the tree's order. A device
+    # would keep the small one's surface over the big one's (made later, same sublayer) and show cyan there.
+    look("surface-front", YELLOW, YELLOW)
+    tap_marker("page")
+    look("surface-page-front", RED, RED)
+
+    def tap_hider(what):
+        before = len(messages(log))
+        answer = ctl(f"tap {hider[0] + hider[2] // 2} {hider[1] + hider[3] // 2}")
+        if answer.startswith("error"):
+            fail(f"tap: {answer}")
+        wait_message(log, before, lambda m: m == f"page {what}", f"page {what}")
+
+    # A WebView made GONE leaves the SurfaceView behind it to be seen, not its last page.
+    tap_hider("gone")
+    # The tree is now small, big, page: with the page gone the big SurfaceView is over the small one here (a device would
+    # still show the small one's cyan, as above).
+    look("surface-page-gone", YELLOW, YELLOW)
+    tap_hider("shown")
+    look("surface-page-shown", RED, RED)
+    if window:
+        if shutil.which("ffmpeg"):
+            movie, last = shots / "window.mov", shots / "record.png"
+            answer = ctl(f"record start {movie}")
+            if answer.startswith("error"):
+                fail(f"record start: {answer}")
+            tap_marker("surface")
+            time.sleep(0.5)
+            tap_marker("page")
+            time.sleep(1)
+            answer = ctl("record stop")
+            if answer.startswith("error"):
+                fail(f"record stop: {answer}")
+
+            def last_frame():
+                subprocess.run(["ffmpeg", "-v", "error", "-y", "-sseof", "-1", "-i", str(movie), "-update", "1", str(last)], check=True)
+            window_picture(ctl, shots, shot_size(ctl, shots, "record-shot"), last.name, last_frame,
+                           surface_points(screen, corner, RED, RED), seconds=0)
+        else:
+            print("  no ffmpeg: the window recording is not checked")
+    leave(ctl, "the screen with the surfaces")
+
+
 def check_redirected_load(ctl, log, shots):
     """A kept page whose loadUrl, with a header, was redirected is made again at the redirect's end, with the header."""
     print("a redirected load with a header is made again at the redirect's end, with the header:")
@@ -411,6 +595,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=7450)
     ap.add_argument("--apk", default=str(ROOT / "testapks/composeapp/app/build/outputs/apk/debug/app-debug.apk"))
+    ap.add_argument("--window", action="store_true", help="only the SurfaceViews' screen, in a background window")
     ap.add_argument("--keep-shots")
     args = ap.parse_args()
     if not Path(args.apk).exists():
@@ -421,7 +606,8 @@ def main():
     env = dict(os.environ, APKSIM_STANDBY="0", APKSIM_LOGCAT="1")
     with open(log, "w") as out:
         # No idle trim and no idle collection: a page freed only by a collection of its Java object is a leak this must see.
-        proc = subprocess.Popen([str(ROOT / "apksim"), "--no-defaults", "--headless", "--control", str(args.port), "--fresh",
+        mode = ["--window", "background"] if args.window else ["--headless"]
+        proc = subprocess.Popen([str(ROOT / "apksim"), "--no-defaults", *mode, "--control", str(args.port), "--fresh",
                                  "--jvm", "-Dapksim.idleTrimMs=0", "--jvm", "-Dapksim.idleGcMB=1000000", args.apk],
                                 stdout=out, stderr=subprocess.STDOUT, env=env)
     ctl = None
@@ -432,6 +618,11 @@ def main():
             if "first-frame" in log.read_text():
                 break
             time.sleep(0.25)
+        if args.window:
+            check_surface_layers(ctl, log, shots, True)
+            print("webview check ok (--window)")
+            remove(shots, args)
+            return
         answer = ctl("open apksim://webview")
         if answer.startswith("error"):
             fail(f"open: {answer}")
@@ -801,6 +992,8 @@ def main():
         wait_pages(ctl, 0, "the file page was not freed")
         check_failed_load(ctl, log)
         check_redirected_load(ctl, log, shots)
+        check_late_load(ctl, log, shots)
+        check_surface_layers(ctl, log, shots, False)
         print("webview check ok")
     finally:
         try:
@@ -812,10 +1005,13 @@ def main():
             proc.wait(timeout=15)
         except subprocess.TimeoutExpired:
             proc.terminate()
+    remove(shots, args)
+
+
+def remove(shots, args):
+    """The shots and the log of a run that passed, unless they were asked for."""
     if not args.keep_shots:
-        for p in shots.glob("*"):
-            p.unlink()
-        shots.rmdir()
+        shutil.rmtree(shots)
 
 
 main()

@@ -111,8 +111,8 @@ struct ANativeWindow {
   uint8_t *scratch;
   size_t scratch_size;
   int scratch_w, scratch_h, scratch_format;
-  // Where the consumer shows the window, in display pixels.
-  int placed, px, py, pw, ph, on_top;
+  // Where the consumer shows the window, in display pixels, and its view's place among the others' (higher is over lower).
+  int placed, px, py, pw, ph, on_top, order;
   // A TextureView's picture of the latest frame, tightly packed, and the lock that keeps one copy at a time.
   pthread_mutex_t tex_mu;
   uint8_t *tex;
@@ -344,16 +344,16 @@ static int buffer_in_use(const Slot *s) {
 static int opaque_format(int format) { return format == APKSIM_FORMAT_RGBX_8888 || format == APKSIM_FORMAT_RGB_565; }
 
 static void presenter_call(int op, ANativeWindow *win, void *surface) {
-  void (*present)(int, int, void *, int, int, int, int, int) = atomic_load(&g_presenter);
+  void (*present)(int, int, void *, int, int, int, int, int, int) = atomic_load(&g_presenter);
   if (!present) return;
   int flags = (win->on_top ? FLAG_ON_TOP : 0) | (opaque_format(win->set_format ? win->set_format : win->def_format) ? FLAG_OPAQUE : 0);
-  present(op, win->id, surface, win->px, win->py, win->pw, win->ph, flags);
+  present(op, win->id, surface, win->px, win->py, win->pw, win->ph, flags, win->order);
 }
 
 // A window recording takes the screen, which has a view's new frame in it (nothing of a window is read).
 static void presenter_record(int id) {
-  void (*present)(int, int, void *, int, int, int, int, int) = atomic_load(&g_presenter);
-  if (present) present(RECORD, id, NULL, 0, 0, 0, 0, 0);
+  void (*present)(int, int, void *, int, int, int, int, int, int) = atomic_load(&g_presenter);
+  if (present) present(RECORD, id, NULL, 0, 0, 0, 0, 0, 0);
 }
 
 // ---------------------------------------------------------------- windows
@@ -1384,26 +1384,34 @@ static void compose_layer(ANativeWindow *win, uint8_t *out, int w, int h, int on
 }
 
 // The screen a SurfaceView's frames and the app's frame make together: the views below the app's frame (its pixels over
-// theirs, which shows through the holes the views punch), then the ones above. Of the views below, a later one is over
-// an earlier one, as the window's layers are (simwindow.m; the list is newest first): a WebView's page over the
-// SurfaceView it covers. `frame` and `out` are w x h of B, G, R, A.
+// theirs, which shows through the holes the views punch), then the ones above. Each side is stacked as the window's
+// layers are (simwindow.m): by the views' places in the drawing order (NativeWindows.place), a newer window over an older
+// one of the same place. `frame` and `out` are w x h of B, G, R, A.
 // Answers how many views it drew, 0 (and `out` untouched) when no view has a frame to show.
 int nativewindow_compose(const uint8_t *frame, uint8_t *out, int w, int h) {
-  ANativeWindow *list[64];
+  ANativeWindow *list[64];  // bottom first
+  int order[64];
   int n = 0;
   pthread_mutex_lock(&g_lock);
-  for (ANativeWindow *win = g_windows; win && n < 64; win = win->next) {
+  for (ANativeWindow *win = g_windows; win && n < 64; win = win->next) {  // newest first
     pthread_mutex_lock(&win->mu);
     int shown = win->kind == KIND_SURFACE_VIEW && win->placed && !win->abandoned && win->frames;
+    int at = win->order;
     pthread_mutex_unlock(&win->mu);
     if (!shown) continue;
     win->refs++;
-    list[n++] = win;
+    int i = 0;
+    while (i < n && order[i] < at) i++;
+    memmove(list + i + 1, list + i, (size_t)(n - i) * sizeof *list);
+    memmove(order + i + 1, order + i, (size_t)(n - i) * sizeof *order);
+    list[i] = win;
+    order[i] = at;
+    n++;
   }
   pthread_mutex_unlock(&g_lock);
   if (!n) return 0;
   memset(out, 0, (size_t)w * h * 4);
-  for (int i = n - 1; i >= 0; i--) compose_layer(list[i], out, w, h, 0);
+  for (int i = 0; i < n; i++) compose_layer(list[i], out, w, h, 0);
   const uint32_t *f = (const uint32_t *)frame;
   uint32_t *o = (uint32_t *)out;
   for (size_t i = 0, count = (size_t)w * h; i < count; i++) o[i] = over(f[i], o[i]);
@@ -1466,10 +1474,10 @@ JNIEXPORT void JNICALL Java_dev_apksim_surface_NativeWindows_configure(JNIEnv *e
   drop_ref(win);
 }
 
-// Where the view is in the display, and whether its window is above the app's: the presenter lays the frame out there,
-// and captures compose it there.
+// Where the view is in the display, whether its window is above the app's, and its place among the other views: the
+// presenter lays the frame out there, and captures compose it there.
 JNIEXPORT void JNICALL Java_dev_apksim_surface_NativeWindows_place(JNIEnv *env, jclass c, jint id, jint x, jint y, jint w, jint h,
-                                                                   jboolean on_top) {
+                                                                   jboolean on_top, jint order) {
   (void)env;
   (void)c;
   pthread_mutex_lock(&g_lock);
@@ -1484,6 +1492,7 @@ JNIEXPORT void JNICALL Java_dev_apksim_surface_NativeWindows_place(JNIEnv *env, 
   win->pw = w;
   win->ph = h;
   win->on_top = on_top;
+  win->order = order;
   if (!win->abandoned && win->kind == KIND_SURFACE_VIEW) presenter_call(PLACE, win, NULL);
   pthread_mutex_unlock(&win->mu);
   drop_ref(win);

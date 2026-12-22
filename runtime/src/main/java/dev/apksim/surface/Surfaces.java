@@ -9,11 +9,17 @@ import android.view.Surface;
 import android.view.SurfaceView;
 import android.view.TextureView;
 import android.view.View;
+import android.view.ViewGroup;
 import dev.apksim.camera.ShadowSimImageReader;
 import dev.apksim.video.VideoSurfaces;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
@@ -46,6 +52,8 @@ public final class Surfaces {
     int x, y, w, h;
     boolean onTop;
     boolean placed;
+    /** The layer's place among the placed layers, bottom first ({@link #order}). */
+    int order;
     final Bitmap[] pictures = new Bitmap[3];
     int nextPicture;
     /** The picture the view shows (the one of {@code pictures} that is not written to), and whether the entry is over. */
@@ -73,6 +81,8 @@ public final class Surfaces {
   private static final Map<Surface, Entry> BY_SURFACE = new WeakHashMap<>();
   private static final Map<SurfaceTexture, Entry> BY_TEXTURE = new IdentityHashMap<>();
   private static final Map<Integer, Entry> BY_ID = new ConcurrentHashMap<>();
+  /** The entries whose view has a layer (place), until they are retired. */
+  private static final List<Entry> LAYERS = new ArrayList<>();
   private static int nextId;
   private static final ThreadLocal<ByteBuffer> COMPOSED = new ThreadLocal<>();
 
@@ -266,13 +276,102 @@ public final class Surfaces {
       w = h = 1;
     }
     if (e.placed && e.x == x && e.y == y && e.w == w && e.h == h && e.onTop == onTop) return;
+    if (!e.placed) {
+      synchronized (LOCK) {
+        LAYERS.add(e);
+      }
+    }
     e.placed = true;
     e.x = x;
     e.y = y;
     e.w = w;
     e.h = h;
     e.onTop = onTop;
-    NativeWindows.place(e.id, x, y, w, h, onTop);
+    NativeWindows.place(e.id, x, y, w, h, onTop, e.order);
+  }
+
+  /**
+   * Stacks the layers as the view tree draws their views: by window ({@code windows}, bottom to top), then by the drawing
+   * order inside it, so that a view drawn later has its layer over an earlier one's (both under the app's frame, or both
+   * above it for setZOrderOnTop), whichever surface or window was made first. Host calls it on the main thread after each
+   * frame's recording: a view moved in its tree (brought to the front, raised) redraws its parent and need not draw again.
+   * Not looked at: setZOrderMediaOverlay, which on a device puts a SurfaceView over the other ones below the window.
+   */
+  public static void order(List<View> windows) {
+    Entry[] layers;
+    synchronized (LOCK) {
+      if (LAYERS.size() < 2) return;
+      layers = LAYERS.toArray(new Entry[0]);
+    }
+    Arrays.sort(layers, (a, b) -> compareDrawn(windows, a.view, b.view));
+    for (int i = 0; i < layers.length; i++) {
+      Entry e = layers[i];
+      if (e.order == i) continue;
+      e.order = i;
+      NativeWindows.place(e.id, e.x, e.y, e.w, e.h, e.onTop, i);
+    }
+  }
+
+  /** Positive when [a] is drawn after [b]: a later window, a later child of their common parent (by Z first), or inside it. */
+  private static int compareDrawn(List<View> windows, View a, View b) {
+    if (a == b) return 0;
+    int da = depth(a), db = depth(b);
+    View x = a, y = b;
+    for (int i = da; i > db; i--) x = (View) x.getParent();
+    for (int i = db; i > da; i--) y = (View) y.getParent();
+    if (x == y) return Integer.compare(da, db);  // one is inside the other, which is drawn first
+    while (x.getParent() instanceof ViewGroup p && y.getParent() instanceof ViewGroup q) {
+      if (p == q) {
+        int z = Float.compare(x.getZ(), y.getZ());
+        return z != 0 ? z : Integer.compare(drawingPosition(p, x), drawingPosition(p, y));
+      }
+      x = p;
+      y = q;
+    }
+    // Two roots: by their windows' order. Roots that are no window of the screen (-1) keep a fixed order among themselves.
+    int window = Integer.compare(indexOf(windows, x), indexOf(windows, y));
+    return window != 0 ? window : Integer.compare(System.identityHashCode(x), System.identityHashCode(y));
+  }
+
+  private static int depth(View view) {
+    int depth = 0;
+    while (view.getParent() instanceof View parent) {
+      view = parent;
+      depth++;
+    }
+    return depth;
+  }
+
+  /** When the child is drawn among its siblings: its index, or what the group's getChildDrawingOrder says if it asked for that. */
+  private static int drawingPosition(ViewGroup group, View child) {
+    int index = group.indexOfChild(child);
+    try {
+      if (!(boolean) CUSTOM_ORDER.invoke(group)) return index;
+    } catch (IllegalAccessException | InvocationTargetException e) {
+      throw new IllegalStateException(e);
+    }
+    for (int i = 0, n = group.getChildCount(); i < n; i++) {
+      if (group.getChildDrawingOrder(i) == index) return i;
+    }
+    return index;
+  }
+
+  private static final Method CUSTOM_ORDER;
+
+  static {
+    try {
+      CUSTOM_ORDER = ViewGroup.class.getDeclaredMethod("isChildrenDrawingOrderEnabled");
+      CUSTOM_ORDER.setAccessible(true);
+    } catch (NoSuchMethodException e) {
+      throw new ExceptionInInitializerError(e);
+    }
+  }
+
+  private static int indexOf(List<View> windows, View root) {
+    for (int i = 0; i < windows.size(); i++) {
+      if (windows.get(i) == root) return i;
+    }
+    return -1;
   }
 
   private static boolean isOnTop(View view) {
@@ -327,6 +426,7 @@ public final class Surfaces {
     synchronized (LOCK) {
       BY_ID.remove(e.id);
       BY_SURFACE.values().removeIf(v -> v == e);
+      LAYERS.remove(e);
     }
     NativeWindows.abandon(e.id);
     // The pictures are native memory: freed with the view, not when HotSpot gets to them. A frame queued meanwhile is

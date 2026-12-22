@@ -197,9 +197,21 @@ the one Flutter's software rasterizer needs: it draws only 565 and RGBA_8888 and
   frame into a layer of its own (`appLayer`; before that it is the root layer's contents, so an app with no native window pays
   nothing). The layer's contents are the IOSurface, with nothing copied per frame; `nativePresent` of the app's frame is as it was.
   A hidden (INVISIBLE or GONE) view keeps its last frame on screen: not done.
-  Of two layers under the app's frame the later one is over the earlier, in the window and in captures (a WebView's
-  page over the SurfaceView it covers; webview.md "Flutter's webview_flutter"). A window recording blends them by slot,
-  the earlier over the later: not done.
+- **Layers are stacked as their views are drawn** (`Surfaces.order`): by window (`Host.rootViews`, bottom to top), then
+  in each tree by the children's drawing order (Z first, then `getChildDrawingOrder` or the index), so the layer of a
+  view drawn later is over an earlier one's, among those below the app's frame and among the `setZOrderOnTop` ones. A
+  WebView's page is a layer too (webview.md). Not the order the surfaces or native windows were made in: a SurfaceView
+  gets a new one after `home` and `resume`, and a WebView keeps its own. `HwRenderer.draw` ranks them after recording a
+  frame, when there are at least two (a view brought to the front redraws its parent, not itself), and passes a changed
+  rank with `NativeWindows.place`; `nativewindow_compose` (captures), the window's layers (`zPosition` and sublayer
+  order) and a window recording all use it. A WebView that is not shown (GONE or INVISIBLE, or a parent) has no layer
+  on screen. An app with no native window runs none of it. Not done: SurfaceViews among themselves follow the tree here,
+  where a device stacks those of one window and sublayer by when their surfaces were made (`bringToFront` moves a
+  SurfaceView's hole, not its surface), so after `bringToFront` of one of two overlapping SurfaceViews the two differ;
+  `setZOrderMediaOverlay` is not looked at (a device puts that SurfaceView over the others below the window wherever it
+  lies in the tree); in Compose, views are drawn in the order
+  of the nodes and `Modifier.zIndex`, which `AndroidViewsHandler`'s child index does not follow, so an `AndroidView`
+  added later is ranked over earlier ones whatever the composition draws.
 - **A TextureView's frames** are copied on each queue into one of three ARGB Bitmaps and published as the view's picture
   (`VideoSurfaces.publish`), so HWUI draws them with the view's transform and alpha; one copy, plus one into memory of the
   window's own so Java reads it after the window's lock is let go.

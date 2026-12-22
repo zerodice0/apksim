@@ -184,6 +184,7 @@ enum { TK_NAV = 1, TK_BRIDGE, TK_ALERT, TK_CONFIRM, TK_PROMPT };
   WHook *nativeHook;
   NSString *interfaces;
   BOOL jsEnabled;
+  int loadNumber;           // the app's last load begun here (WebPage.loads), sent with each navigation's start and commit
   int appNavCount;          // loads the app started whose main-frame policy decision has not come yet
   double appNavAt;
   BOOL popupGesture;        // the next decision is of a window a page opened (window.open, target=_blank)
@@ -438,8 +439,9 @@ static uint64_t hashRows(const uint8_t *base, size_t bpr, size_t rowBytes, size_
 
 // Draws `cg` into bw x bh of B, G, R, A pixels. `offY`: device rows of `cg` above the frame's first row (a snapshot starts
 // at a whole step of points, a slice may not). A snapshot covers its frame (snapshot()) and is drawn at its own size, so
-// that no row or column is resampled, those past the frame falling outside the pixels. An image that does not cover it
-// (one of the view's size before a resize) is stretched over all of the pixels, so that none is left empty.
+// that no row or column is resampled where the density has a step (pointStep: without one, as at 1.33125, stripes may
+// sit a pixel off), those past the frame falling outside the pixels. An image that does not cover it (one of the view's
+// size before a resize) is stretched over all of the pixels, so that none is left empty.
 static BOOL drawFrame(void *base, size_t bw, size_t bh, size_t bpr, CGImageRef cg, double offY) {
   static CGColorSpaceRef cs;
   static dispatch_once_t once;
@@ -1110,12 +1112,12 @@ static BOOL consumeAppNav(WPage *p) {
 
 - (void)webView:(WKWebView *)view didStartProvisionalNavigation:(WKNavigation *)n {
   stopRequested = downloadCancelled = NO;
-  event(self, 1, curURL(self) ?: @"", nil, 0, 0);
+  event(self, 1, curURL(self) ?: @"", nil, loadNumber, 0);
 }
 
 - (void)webView:(WKWebView *)view didCommitNavigation:(WKNavigation *)n {
   lastTitle = nil;  // a new document reports its title again, the same one included
-  event(self, 2, view.URL.absoluteString ?: @"", nil, 0, 0);
+  event(self, 2, view.URL.absoluteString ?: @"", nil, loadNumber, 0);
   reportHistory(self);
 }
 
@@ -1609,7 +1611,7 @@ static void badURL(WPage *p, NSString *url) {
   hostEvent(p, 4, url, @"The URL is invalid.", NSURLErrorUnsupportedURL, 1);
 }
 
-NATIVE(void, loadUrl, jlong page, jstring url, jobjectArray headers) {
+NATIVE(void, loadUrl, jlong page, jstring url, jobjectArray headers, jint load) {
   PAGE(page);
   NSString *s = NS(env, url);
   NSMutableArray<NSString *> *hs = nil;
@@ -1624,6 +1626,7 @@ NATIVE(void, loadUrl, jlong page, jstring url, jobjectArray headers) {
   }
   onMain(^{ gated(^{
     if (!p->wv) return;
+    p->loadNumber = load;
     NSURL *u = s ? urlFrom(s) : nil;
     if (!u) { badURL(p, s ?: @""); return; }
     startedByApp(p);
@@ -1638,7 +1641,7 @@ NATIVE(void, loadUrl, jlong page, jstring url, jobjectArray headers) {
   }); });
 }
 
-NATIVE(void, postUrl, jlong page, jstring url, jbyteArray body) {
+NATIVE(void, postUrl, jlong page, jstring url, jbyteArray body, jint load) {
   PAGE(page);
   NSString *s = NS(env, url);
   NSData *data = nil;
@@ -1650,6 +1653,7 @@ NATIVE(void, postUrl, jlong page, jstring url, jbyteArray body) {
   }
   onMain(^{ gated(^{
     if (!p->wv) return;
+    p->loadNumber = load;
     NSURL *u = s ? urlFrom(s) : nil;
     if (!u) { badURL(p, s ?: @""); return; }
     startedByApp(p);
@@ -1662,7 +1666,8 @@ NATIVE(void, postUrl, jlong page, jstring url, jbyteArray body) {
   }); });
 }
 
-NATIVE(void, loadData, jlong page, jbyteArray data, jstring mimeType, jstring encoding, jstring baseUrl, jstring historyUrl) {
+NATIVE(void, loadData, jlong page, jbyteArray data, jstring mimeType, jstring encoding, jstring baseUrl, jstring historyUrl,
+       jint load) {
   PAGE(page);
   NSData *d = nil;
   if (data) {
@@ -1678,6 +1683,7 @@ NATIVE(void, loadData, jlong page, jbyteArray data, jstring mimeType, jstring en
   NSString *base = NS(env, baseUrl);
   onMain(^{ gated(^{
     if (!p->wv) return;
+    p->loadNumber = load;
     NSString *mt = mime.length ? mime : @"text/html";
     NSURL *baseU = base.length ? urlFrom(base) : nil;
     startedByApp(p);
