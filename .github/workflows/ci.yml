@@ -42,7 +42,8 @@ jobs:
   # - startup: anything a packaged Mac launch is built from or reads (not the test app, the Linux image, Linux-only
   #   natives, CI's own check scripts or Python tools: the gate launches the anchor's test app). Else no Mac runner.
   # - arm64: on pull requests, what can differ on arm64 Linux (natives, the image, the Gradle build, the Linux build
-  #   action, the smoke script, the native fixtures); on main, every code change runs arm64.
+  #   action, the smoke script, the native fixtures, the Flutter fixture and its check); on main, every code change
+  #   runs arm64.
   # - loader: on pull requests, what the Mac's ELF loader and bionic shim are made of and tested with (native/, the
   #   Java beside them, the fixture libraries and their tests); on main, every code change runs `mac-native`.
   # A job skipped this way counts as passed for the required checks (a path filter on the workflow would leave them
