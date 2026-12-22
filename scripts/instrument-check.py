@@ -239,6 +239,8 @@ def fake_run(args, e, sc, state, worker=False):
         if not worker:
             print("INSTRUMENTATION_CODE: -1")
         return
+    if sc.startswith("jobs"):
+        meet(sc)
     if sc.startswith("init-error") and keep == ["#".join(empty)]:  # no method matches: no result at all
         print("No tests found matching class [p.Empty]", file=sys.stderr)
         sys.exit(1)
@@ -368,6 +370,24 @@ def most_busy(path):
         now += 1 if sign == "+" else -1
         most = max(most, now)
     return most
+
+
+def least_busy(sc):
+    """jobs-*: how many processes the run must have had busy at once."""
+    # (How many of the booted ahead get a slot is a matter of time, and so is whether two worker runs share the slots.)
+    return 1 if sc in ("jobs-workers-ahead", "jobs-two-worker-runs", "jobs-workers-board") else JOBS[sc]
+
+
+def meet(sc):
+    """jobs-*: keeps a process about to run tests, and so its slot, until as many have been busy at once as the run must
+    reach: tests this short can be over before the process beside them has started, on a busy machine. In a run that
+    lets too few run, the first to wait 30 s gives up for all of them, so that its check fails soon."""
+    path = os.environ["CHECK_BUSY"]
+    given_up, late = path + "-given-up", time.monotonic() + 30
+    while most_busy(path) < least_busy(sc) and not os.path.exists(given_up):
+        if time.monotonic() > late:
+            open(given_up, "w").close()
+        time.sleep(0.01)
 
 
 def hang(state, c, m):
@@ -1320,8 +1340,7 @@ def run_scenario(item):
              and not any("dies while waiting for its test" in t for t in texts.values())),
             ("the other run failed", other != 0),
             (f"{most_busy(os.path.join(d, 'busy'))} processes busy at once, expected {JOBS.get(sc)}", sc in JOBS
-             # (How many of the booted ahead get a slot is a matter of time.)
-             and not (1 if sc in ("jobs-workers-ahead", "jobs-two-worker-runs", "jobs-workers-board") else JOBS[sc]) <= most_busy(os.path.join(d, "busy")) <= JOBS[sc]),
+             and not least_busy(sc) <= most_busy(os.path.join(d, "busy")) <= JOBS[sc]),
             (f"slots left held: {held}", any(held)),
             (f"waited {run.get('apksim.run.slot_seconds_waiting')} slot-seconds for APKSIM_JOBS={run.get('apksim.run.jobs')}", bool(run) and
              (float(run.get("apksim.run.slot_seconds_waiting", -1)) < WAITS.get(sc, 0) or run.get("apksim.run.jobs") != str(JOBS[sc])
