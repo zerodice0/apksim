@@ -122,7 +122,8 @@ public final class Main {
     }
     Path apkCacheRoot = BeamSandbox.ON ? BeamSandbox.apkCacheRoot() : Path.of(System.getProperty("apksim.cacheRoot"));
     // The APK's cache entry (a content key, locks, ~2 ms) while the ports and the window open.
-    ApkCache.Taking taking = isUrl ? null : ApkCache.start(apkCacheRoot, Path.of(targetArg).toAbsolutePath());
+    Path local = isUrl ? null : Storage.apkPath(targetArg);
+    ApkCache.Taking taking = isUrl ? null : ApkCache.start(apkCacheRoot, local);
     String control = System.getProperty("apksim.control");
     if (control != null) {
       String tokenFile = System.getProperty("apksim.controlTokenFile");
@@ -157,7 +158,7 @@ public final class Main {
     // A test run is headless (tests run on a simulated clock, see Instrument); `--window` only adds a viewer (below).
     if (testApk != null) System.setProperty("apksim.headless", "true");
     System.setProperty("apksim.qualifiers", device.qualifiers());
-    String displayName = isUrl ? ApkDownloader.fileNameFromUrl(targetArg) : Path.of(targetArg).getFileName().toString();
+    String displayName = isUrl ? ApkDownloader.fileNameFromUrl(targetArg) : local.getFileName().toString();
     System.setProperty("apksim.windowTitle", displayName);
     SimWindow.open(device.widthPx(), device.heightPx(), device.density(),
         displayName + " - " + device.name() + " " + device.widthDp() + "\u00d7" + device.heightDp() + " dp");
@@ -206,7 +207,7 @@ public final class Main {
         if (apk == null) return;
         taking = ApkCache.start(apkCacheRoot, apk);
       } else {
-        apk = Path.of(targetArg).toAbsolutePath();
+        apk = local;
       }
       classesHolder[0] = prepareApk(apk, taking);
       if (classesHolder[0] == null) return;

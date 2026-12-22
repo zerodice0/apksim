@@ -247,7 +247,11 @@ A4, 2026-12-13, ~147 MB on `v0.88.0`, ~350 MB before 2026-11-14).
   launcher's `+` and a length test for `APKSIM_RESTART`.
 - An instance from a standby has the standby's environment and PID, not the launcher's: `scripts/ctl.py` reads the
   APK from `work/tmp/<pid>/launch.info`. Resolve paths from commands with `Storage.absolute`, not
-  `Path.toAbsolutePath` (the JDK fixes that at JVM start).
+  `Path.toAbsolutePath` (the JDK fixes that at JVM start). An APK's with `Storage.apkPath`, which also takes `.` and
+  `..` out, as the file system reads them: the framework names an asset path by the string it was given, and a path
+  with `..` that `CppApkAssets.preload` had cut short left the parsed package without one (`Failed adding asset
+  path`, every launch of such a path). The preload now keeps the string; ci-smoke's first launch names the APK with
+  `..`.
 - `-Dapksim.timing=verbose` prints finer startup marks (app info, classes, sandbox, application state, host setup),
   each with the process's CPU time so far (all threads) and the marking thread's own account: its CPU time, and the
   time it was blocked on monitors and waiting (parked, `Object.wait`, sleeping) since the first verbose mark. Wall

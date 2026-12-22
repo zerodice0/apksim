@@ -4,6 +4,10 @@ as their system process, doing what `apksim os` (native/shell.m) does over the s
 it tells each instance about the other (`system peer APK`), reads `[apksim] system: start|result ...` lines from
 their output, and hands intents and results across (`system deliver`, `system result`).
 
+Both APKs are named relative to the working folder, as in `apksim os app.apk peer.apk`, however they were given here.
+The shell finds an app a line is for by the very string it named it with in `system peer`, so every line for the other
+app must name it that way.
+
 Checked:
 - the other app known from the launch (`--peer`): the test app, started with the peer's APK named, has the peer in its
   PackageManager in Application.onCreate, before the system has said a word (an app that looks for a companion app or
@@ -115,8 +119,9 @@ class Instance:
 
 def main():
     launcher, app_apk, peer_apk = sys.argv[1:4]
-    app = Instance(launcher, os.path.abspath(app_apk), "app", ("--peer", os.path.abspath(peer_apk)))
-    peer = Instance(launcher, os.path.abspath(peer_apk), "peer")
+    app_apk, peer_apk = os.path.relpath(app_apk), os.path.relpath(peer_apk)
+    app = Instance(launcher, app_apk, "app", ("--peer", peer_apk))
+    peer = Instance(launcher, peer_apk, "peer")
     failures = []
 
     def fail(what):
@@ -317,6 +322,11 @@ def main():
                         continue
                     routed.append(f"{src.name}:{ev[0]}")
                     try:
+                        if ev[0] in ("provider", "broadcast"):
+                            named = " ".join(ev[3 if ev[0] == "provider" else 2:])
+                            if named != dst.apk and not (ev[0] == "broadcast" and named == "-"):
+                                fail(f"the {ev[0]} from {src.name} went to {named}, not {dst.apk}")
+                                continue
                         if ev[0] == "provider" and len(ev) >= 4:
                             token = next(tokens)
                             owner[token] = (src, ev[1])

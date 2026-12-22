@@ -54,16 +54,20 @@ public class CppApkAssets {
   private static final java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.CompletableFuture<CppApkAssets>> PRELOADED =
       new java.util.concurrent.ConcurrentHashMap<>();
 
-  /** Pre-loads and parses {@code path}'s resources.arsc on a background thread so LoadImpl finds it ready. */
+  /**
+   * Pre-loads and parses {@code path}'s resources.arsc on a background thread so LoadImpl finds it ready. Under the path
+   * as given: it is the asset path's name, which the framework looks up by the same string (findCookieForPath), so a
+   * rewritten one (".." cut from it) left the parsed package without its asset path.
+   */
   public static void preload(java.nio.file.Path path, boolean system) {
     if (path == null || !java.nio.file.Files.isRegularFile(path)) return;
-    String norm = path.toAbsolutePath().normalize().toString();
-    String key = (system ? "S:" : "A:") + norm;
+    String given = path.toAbsolutePath().toString();
+    String key = (system ? "S:" : "A:") + given;
     var f = new java.util.concurrent.CompletableFuture<CppApkAssets>();
     if (PRELOADED.putIfAbsent(key, f) != null) return;
     Thread t = new Thread(() -> {
       try {
-        f.complete(loadDirect(-1, norm, null, null, system, false));
+        f.complete(loadDirect(-1, given, null, null, system, false));
       } catch (Throwable e) {
         PRELOADED.remove(key, f);
         f.complete(null);
@@ -356,7 +360,7 @@ public class CppApkAssets {
       boolean system,
       boolean load_as_shared_library) {
     if (fd < 0 && path != null && idmap_asset == null && loaded_idmap == null && !load_as_shared_library) {
-      String key = (system ? "S:" : "A:") + java.nio.file.Path.of(path).toAbsolutePath().normalize();
+      String key = (system ? "S:" : "A:") + path;
       var pre = PRELOADED.remove(key);
       if (pre != null) {
         CppApkAssets hit = pre.join();

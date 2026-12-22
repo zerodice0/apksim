@@ -32,7 +32,7 @@ final class Prepare {
   /** The whole process: the APKs are opened as a launch opens them, their caches filled, and nothing is run. */
   static void main(String[] args) throws Exception {
     MappedClassPath.install(true);
-    Path apk = Path.of(args[0]).toAbsolutePath();
+    Path apk = Storage.apkPath(args[0]);
     // Nothing is guessed or defined ahead of a first frame that never comes, and an APK with no launcher activity (a
     // library's test APK) is as good as any.
     System.setProperty("apksim.speculate", "false");
