@@ -1,9 +1,10 @@
-// apksim's copy of Robolectric 4.18.1's CppAssetManager2, ahead of it on the class path. Three changes. GetResource and
+// apksim's copy of Robolectric 4.18.1's CppAssetManager2, ahead of it on the class path. Four changes. GetResource and
 // GetBag(int, List) tell dev.apksim.ResourceHits which resource ids were resolved (-Dapksim.deps=true; one static read
 // otherwise), for the `deps resources` control command (docs/crawl-deps-spike.md). SetConfiguration rebuilds
 // package groups if the filtered system table was widened for another locale (CppApkAssets), and Theme.SetTo clears
-// absent types. And Theme.setTo between AssetManagers copies what AOSP's does (setToAcrossAssetManagers). Everything
-// else is Robolectric's file.
+// absent types. Theme.setTo between AssetManagers copies what AOSP's does (setToAcrossAssetManagers). And GetResourceId
+// skips a name's leading "@", as AOSP's ExtractResourceName does (since Android 9); Robolectric's port lacks it.
+// Everything else is Robolectric's file.
 package org.robolectric.res.android;
 
 import static org.robolectric.res.android.ApkAssetsCookie.K_INVALID_COOKIE;
@@ -1410,7 +1411,10 @@ public class CppAssetManager2 {
     final Ref<String> package_name = new Ref<>(null),
         type = new Ref<>(null),
         entry = new Ref<>(null);
-    if (!ExtractResourceName(resource_name, package_name, type, entry)) {
+    // getIdentifier("@drawable/icon", ...), as written in XML: without this the type read is "@drawable", which no
+    // table has.
+    if (!ExtractResourceName(resource_name.startsWith("@") ? resource_name.substring(1) : resource_name,
+        package_name, type, entry)) {
       return 0;
     }
 
