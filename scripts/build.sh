@@ -35,8 +35,15 @@ if [[ -n "$ALL_JAR" && "${APKSIM_SKIP_FLATTEN:-0}" != 1 ]]; then
   done
 fi
 # The root certificates an app's native TLS reads at Android's paths (devicepaths.c): the JDK's trust store as an Android
-# cacerts folder, rebuilt only when the store changes. Not at a launch: this is where the cost goes.
-"$JDK/bin/java" -XX:+UseSerialGC -XX:TieredStopAtLevel=1 "$ROOT/scripts/gen-cacerts.java" "$ROOT/work/runtime/cacerts" "$JDK/lib/security/cacerts" >/dev/null
+# cacerts folder, rebuilt only when the generator or the store changes. Not at a launch: this is where the cost goes.
+# The stamp (SHA-256 of the generator and the store) is compared here first: a no-op run does not start a Java program.
+CERT_SCRIPT="$ROOT/scripts/gen-cacerts.java"
+CERT_STORE="$JDK/lib/security/cacerts"
+if command -v sha256sum >/dev/null; then CERT_STAMP="$(cat "$CERT_SCRIPT" "$CERT_STORE" | sha256sum)"; else CERT_STAMP="$(cat "$CERT_SCRIPT" "$CERT_STORE" | shasum -a 256)"; fi
+CERT_STAMP="${CERT_STAMP%% *}"
+if [[ "$(cat "$ROOT/work/runtime/cacerts/.stamp" 2>/dev/null || true)" != "$CERT_STAMP" ]]; then
+  "$JDK/bin/java" -XX:+UseSerialGC -XX:TieredStopAtLevel=1 "$CERT_SCRIPT" "$ROOT/work/runtime/cacerts" "$CERT_SCRIPT" "$CERT_STORE" >/dev/null
+fi
 # The launcher runs the JDK it was built with (it reads this with a builtin: no fork per launch).
 # A JDK inside this folder (setup's work/jdk-24) is recorded relative to it, so moving the folder keeps it.
 if [[ "$(uname -s)" == Darwin ]]; then printf '%s\n' "${JDK#"$ROOT/"}" > "$ROOT/work/jdk.path"; fi

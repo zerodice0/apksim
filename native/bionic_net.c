@@ -664,34 +664,47 @@ int net_ioctl(int fd, unsigned long req, void *arg) {
   }
 }
 
-// What these set on failure is the host's errno. Android code that wrote errno itself since its last read of it (BoringSSL
-// clears it before a call: ERR_clear_system_error) has its own copy, which the next read of errno would put back over the
-// failure (a nonblocking read's EAGAIN read as 0, and Dart's secure sockets failed with "Read failed"): so a failure sets
-// both copies, here, as the calls above that fail on their own do.
+// What the calls above set on failure is the host's errno. Android code that wrote errno itself since its last read of it
+// (BoringSSL clears it before a call: ERR_clear_system_error) has its own copy, which the next read of errno would put
+// back over the failure (a nonblocking read's EAGAIN read as 0, and Dart's secure sockets failed with "Read failed"): so
+// a failure sets both copies, here, as the calls above that fail on their own do. Nothing is added to a success.
 #define KEEP_ERRNO(ret, name, params, args) \
   static ret name##_e params {               \
     ret r = name args;                       \
     if (r < 0) bionic_set_errno(errno);      \
     return r;                                \
   }
+KEEP_ERRNO(int, net_socket, (int domain, int type, int proto), (domain, type, proto))
+KEEP_ERRNO(int, net_socketpair, (int domain, int type, int proto, int sv[2]), (domain, type, proto, sv))
+KEEP_ERRNO(int, net_close, (int fd), (fd))
+KEEP_ERRNO(int, net_bind, (int fd, const void *a, socklen_t alen), (fd, a, alen))
 KEEP_ERRNO(int, net_connect, (int fd, const void *a, socklen_t alen), (fd, a, alen))
 KEEP_ERRNO(int, net_accept, (int fd, void *a, socklen_t *alen), (fd, a, alen))
 KEEP_ERRNO(int, net_accept4, (int fd, void *a, socklen_t *alen, int flags), (fd, a, alen, flags))
+KEEP_ERRNO(int, net_getsockname, (int fd, void *a, socklen_t *alen), (fd, a, alen))
+KEEP_ERRNO(int, net_getpeername, (int fd, void *a, socklen_t *alen), (fd, a, alen))
 KEEP_ERRNO(ssize_t, net_send, (int fd, const void *b, size_t n, int flags), (fd, b, n, flags))
 KEEP_ERRNO(ssize_t, net_sendto, (int fd, const void *b, size_t n, int flags, const void *a, socklen_t alen), (fd, b, n, flags, a, alen))
 KEEP_ERRNO(ssize_t, net_sendmsg, (int fd, const AMsgHdr *a, int flags), (fd, a, flags))
 KEEP_ERRNO(ssize_t, net_recv, (int fd, void *b, size_t n, int flags), (fd, b, n, flags))
 KEEP_ERRNO(ssize_t, net_recvfrom, (int fd, void *b, size_t n, int flags, void *a, socklen_t *alen), (fd, b, n, flags, a, alen))
 KEEP_ERRNO(ssize_t, net_recvmsg, (int fd, AMsgHdr *a, int flags), (fd, a, flags))
+KEEP_ERRNO(int, net_setsockopt, (int fd, int level, int name, const void *v, socklen_t len), (fd, level, name, v, len))
+KEEP_ERRNO(int, net_getsockopt, (int fd, int level, int name, void *v, socklen_t *len), (fd, level, name, v, len))
+KEEP_ERRNO(int, net_poll, (struct pollfd *fds, nfds_t n, int timeout), (fds, n, timeout))
+KEEP_ERRNO(int, net_ppoll, (struct pollfd *fds, nfds_t n, const struct timespec *ts, const void *sigmask), (fds, n, ts, sigmask))
+KEEP_ERRNO(int, net_poll_chk, (struct pollfd *fds, nfds_t n, int timeout, size_t size), (fds, n, timeout, size))
+KEEP_ERRNO(int, net_ppoll_chk, (struct pollfd *fds, nfds_t n, const struct timespec *ts, const void *sigmask, size_t size), (fds, n, ts, sigmask, size))
+// The ioctl requests above are reached through bionic.c's s_ioctl, which does the same for every failure it returns.
 
 typedef struct { const char *name; void *fn; } NetEntry;
 static const NetEntry net_table[] = {
-    {"socket", net_socket}, {"socketpair", net_socketpair}, {"close", net_close}, {"bind", net_bind},
-    {"connect", net_connect_e}, {"accept", net_accept_e}, {"accept4", net_accept4_e}, {"getsockname", net_getsockname},
-    {"getpeername", net_getpeername}, {"send", net_send_e}, {"sendto", net_sendto_e}, {"sendmsg", net_sendmsg_e},
-    {"recv", net_recv_e}, {"recvfrom", net_recvfrom_e}, {"recvmsg", net_recvmsg_e}, {"setsockopt", net_setsockopt},
-    {"getsockopt", net_getsockopt}, {"poll", net_poll}, {"__poll_chk", net_poll_chk}, {"ppoll", net_ppoll}, {"ppoll64", net_ppoll},
-    {"__ppoll_chk", net_ppoll_chk}, {"__ppoll64_chk", net_ppoll_chk}, {"inet_pton", net_inet_pton},
+    {"socket", net_socket_e}, {"socketpair", net_socketpair_e}, {"close", net_close_e}, {"bind", net_bind_e},
+    {"connect", net_connect_e}, {"accept", net_accept_e}, {"accept4", net_accept4_e}, {"getsockname", net_getsockname_e},
+    {"getpeername", net_getpeername_e}, {"send", net_send_e}, {"sendto", net_sendto_e}, {"sendmsg", net_sendmsg_e},
+    {"recv", net_recv_e}, {"recvfrom", net_recvfrom_e}, {"recvmsg", net_recvmsg_e}, {"setsockopt", net_setsockopt_e},
+    {"getsockopt", net_getsockopt_e}, {"poll", net_poll_e}, {"__poll_chk", net_poll_chk_e}, {"ppoll", net_ppoll_e},
+    {"ppoll64", net_ppoll_e}, {"__ppoll_chk", net_ppoll_chk_e}, {"__ppoll64_chk", net_ppoll_chk_e}, {"inet_pton", net_inet_pton},
     {"inet_ntop", net_inet_ntop}, {"getaddrinfo", net_getaddrinfo}, {"freeaddrinfo", net_freeaddrinfo},
     {"getnameinfo", net_getnameinfo}, {"getifaddrs", net_getifaddrs}, {"freeifaddrs", net_freeifaddrs},
 };

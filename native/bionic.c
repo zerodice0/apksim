@@ -1275,7 +1275,7 @@ static int s_fcntl(int fd, int cmd, long arg) {
 // register holds whatever an earlier call left there (libuv's uv__cloexec; issue 829: net_ioctl read through it as an
 // interface name and crashed): only the requests that take an argument may touch it. The request is an int, so the
 // upper half of its register is not the caller's to set.
-static int s_ioctl(int fd, int request, void *arg) {
+static int ioctl_host(int fd, int request, void *arg) {
   unsigned req = (unsigned)request;
   switch (req) {
     case 0x5421: return ioctl(fd, FIONBIO, arg);
@@ -1294,6 +1294,12 @@ static int s_ioctl(int fd, int request, void *arg) {
     }
   }
   return net_ioctl(fd, req, arg);
+}
+// A failure sets the Android code's copy of errno too (bionic_net.c, above its table, says why).
+static int s_ioctl(int fd, int request, void *arg) {
+  int r = ioctl_host(fd, request, arg);
+  if (r < 0) bionic_set_errno(errno);
+  return r;
 }
 
 typedef struct { uint64_t d_ino; int64_t d_off; unsigned short d_reclen; unsigned char d_type; char d_name[256]; } ADirent;
@@ -1742,28 +1748,25 @@ static size_t s_fread_chk(void *b, size_t size, size_t count, FILE *f, size_t c)
 }
 static ssize_t s_pread_chk(int fd, void *b, size_t n, off_t off, size_t c) {
   if (n > c) fortify_fatal("pread", n, c);
-  return pread(fd, b, n, off);
+  ssize_t r = pread(fd, b, n, off);
+  if (r < 0) bionic_set_errno(errno);
+  return r;
 }
 static ssize_t s_pwrite_chk(int fd, const void *b, size_t n, off_t off, size_t c) {
   if (n > c) fortify_fatal("pwrite", n, c);
-  return pwrite(fd, b, n, off);
-}
-static ssize_t s_readlink(const char *p, char *b, size_t n) {
-  if (proc_exe(-100, p)) return proc_exe_link(b, n);
-  ssize_t r = readlink(p, b, n);
+  ssize_t r = pwrite(fd, b, n, off);
   if (r < 0) bionic_set_errno(errno);
   return r;
 }
+// readlink is readlinkat from the working directory (-100 is Linux's AT_FDCWD); bionic_sys.c answers both.
+static ssize_t s_readlink(const char *p, char *b, size_t n) { return sys_readlinkat(-100, p, b, n); }
 static ssize_t s_readlink_chk(const char *p, char *b, size_t n, size_t c) {
   if (n > c) fortify_fatal("readlink", n, c);
-  return s_readlink(p, b, n);
+  return sys_readlinkat(-100, p, b, n);
 }
 static ssize_t s_readlinkat_chk(int fd, const char *p, char *b, size_t n, size_t c) {
   if (n > c) fortify_fatal("readlinkat", n, c);
-  if (proc_exe(fd, p)) return proc_exe_link(b, n);
-  ssize_t r = readlinkat(fd == -100 ? AT_FDCWD : fd, p, b, n);
-  if (r < 0) bionic_set_errno(errno);
-  return r;
+  return sys_readlinkat(fd, p, b, n);
 }
 static void s_fd_set_chk(int fd, fd_set *s, size_t c) { FD_SET(fd, s); }
 static void s_fd_clr_chk(int fd, fd_set *s, size_t c) { FD_CLR(fd, s); }

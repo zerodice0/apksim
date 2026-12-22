@@ -130,6 +130,7 @@ void *sys_lookup(const char *name);  // bionic_sys.c
 int proc_exe(int dirfd, const char *path);
 ssize_t proc_exe_link(char *buf, size_t n);  // readlink's answer
 void proc_exe_lstat(struct stat *s);         // lstat's: a link of that length
+ssize_t sys_readlinkat(int fd, const char *path, char *buf, size_t n);  // readlinkat, /proc/self/exe included
 int *bionic_errno_location(void);                  // Android's errno, as __errno gives it
 void bionic_errno_restore(int host, int android);  // both copies as they were
 void raw_handler(int signal, void *handler, const void *caller);  // rawsyscalls.c: Linux's SIGSEGV or SIGBUS

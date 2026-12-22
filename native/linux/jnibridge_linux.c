@@ -19,7 +19,9 @@ JNIEXPORT void JNICALL Java_dev_apksim_ElfLoader_nativeSetFallthrough(JNIEnv *en
 
 // Native code asks the app's class loader for classes by JNI name: libwebrtc for "[I" before any call to a Java
 // VideoEncoder. ART's loadClass takes slashes and array descriptors, the JDK's throws, so as on the Mac
-// ClassLoader.loadClass(String) goes through ElfLoader.loadFromNative, which changes only the app loader's lookup.
+// ClassLoader.loadClass(String) goes through ElfLoader.loadFromNative: the app's own loader looks the name up by its binary
+// name directly, and any other (custom) loader is asked with the name as given first, then once more by binary name when
+// it refuses a slashed or array name.
 static jclass elf_loader;
 static jmethodID load_class, load_from_native;
 static jobject(JNICALL *call_object_method_v)(JNIEnv *, jobject, jmethodID, va_list);

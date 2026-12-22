@@ -188,7 +188,8 @@ void proc_exe_lstat(struct stat *s) {
   clock_gettime(CLOCK_REALTIME, &now);
   s->st_atimespec = s->st_mtimespec = s->st_ctimespec = now;
 }
-static ssize_t s_readlinkat(int fd, const char *p, char *b, size_t n) {
+// Also readlink, and the checked forms of both (bionic.c), which add only the buffer-size test.
+ssize_t sys_readlinkat(int fd, const char *p, char *b, size_t n) {
   if (proc_exe(fd, p)) return proc_exe_link(b, n);
   ssize_t r = readlinkat(at_fd(fd), p, b, n);
   if (r < 0) bionic_set_errno(errno);
@@ -294,7 +295,7 @@ void *sys_lookup(const char *name) {
       E("prlimit", s_prlimit), E("prlimit64", s_prlimit),
       E("unlinkat", s_unlinkat), E("mkdirat", s_mkdirat), E("faccessat", s_faccessat), E("fchmodat", s_fchmodat),
       E("fchownat", s_fchownat), E("linkat", s_linkat), E("symlinkat", s_symlinkat), E("renameat", s_renameat),
-      E("readlinkat", s_readlinkat), E("utimensat", s_utimensat), E("futimens", s_futimens), E("msync", s_msync),
+      E("readlinkat", sys_readlinkat), E("utimensat", s_utimensat), E("futimens", s_futimens), E("msync", s_msync),
       E("sendfile", s_sendfile), E("sendfile64", s_sendfile),
       E("tcgetattr", s_no_terminal), E("tcsetattr", s_no_terminal),
       E("sigaltstack", s_sigaltstack),

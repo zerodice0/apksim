@@ -99,10 +99,12 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `/system/etc/security/cacerts`, and on a Mac, with neither, every `HttpClient` and `SecureSocket` failed with
   `TlsException: Failed to find root cert cache (OS Error)` (the fixture's profile build, and a large Flutter app).
   `scripts/gen-cacerts.java` writes the folder from the JDK's trust store (`$JDK/lib/security/cacerts`, 143 certificates
-  in 576 KB, about 0.4 s): `scripts/build.sh` runs it (a stamp of the store's size and time makes it a no-op when nothing
-  changed; `prepare-runtime.sh` wipes `work/runtime`, and `setup.sh` runs `build.sh` after it), so a launch costs one
-  `isDirectory` and one JNI call and writes nothing, in a release package (`package-release.sh` copies `work/runtime` and
-  checks the folder) or a read-only install as well as a checkout, and a standby needs nothing beyond what the fonts need.
+  in 576 KB, about 0.4 s): `scripts/build.sh` runs it (its stamp, the SHA-256 of the generator and the store, makes it a
+  no-op when neither changed, checked in bash before Java starts; `prepare-runtime.sh` wipes `work/runtime`, and
+  `setup.sh` runs `build.sh` after it), so a launch costs one JNI call and writes nothing, in a release package
+  (`package-release.sh` copies `work/runtime`, without the folders of a generator run killed mid-way, and checks the
+  folder) or a read-only install as well as a checkout, and a standby needs nothing beyond what the fonts need. The
+  mapping is made whether or not the folder exists at launch (the generator's swap leaves it missing for about 1 ms).
   Checked: all 143 names equal `openssl x509 -noout -subject_hash_old` of their file; BoringSSL's hash-directory lookup
   in Flutter's engine finds the roots by those names: the fixture's profile build gets `200` from `https://example.com`
   through `HttpClient` and connects with `SecureSocket`, and a self-signed server on loopback is refused with
@@ -112,7 +114,9 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `/apex` one runs where the device has it (Android 14, and in apksim). The Linux image maps the same paths (the library
   is shared, and the engine in the image is the same Android `libflutter.so`, which looks at the Android paths, not at
   `/etc/ssl/certs`): `docker/Dockerfile` runs `gen-cacerts.java` in the build stage with the image's JDK, whose store is
-  the final stage's JRE's too. [INFERENCE] The Linux image was not built or run here.
+  the final stage's JRE's too. Checked on the arm64 Linux image (2026-12-21): it was built, holds 143 certificates in
+  `work/runtime/cacerts`, `NativeLoaderTest` and `DeviceIdentityTest` ran 87 tests there (73 passed, 14 skipped, 0 failed),
+  and the corpus's four Flutter apps were `ok`. Dart's TLS itself was not checked end to end on Linux.
 - `MediaStoreProvider`: MediaStore, the content provider `media`, over the files of `/sdcard` (in a test run,
   Robolectric's temp folder for it). Robolectric puts its `FakeMediaProvider` there (`robolectric.installFakeMediaProvider`,
   which `SimRunner` now turns off): random file names, a video refused in Downloads, no IS_PENDING, sizes or owners, so

@@ -322,11 +322,23 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   errno in between and not read it: BoringSSL does (`ERR_clear_system_error`, `errno = 0` before its calls), so after it
   a nonblocking `read` that found nothing came back as errno 0 instead of `EAGAIN`, and Dart's secure sockets failed with
   `SocketException: Read failed (OS Error: Undefined error: 0, errno = 0)` on the first handshake read (plain HTTP, which
-  never runs BoringSSL, was fine). `events_read`, `events_write` and the socket calls that can fail (`connect`, `accept`,
-  `accept4`, `send`, `sendto`, `sendmsg`, `recv`, `recvfrom`, `recvmsg`: `KEEP_ERRNO` in `bionic_net.c`) now set both copies
-  on failure (`bionic_set_errno`), as `readlink` already did. Other pass-through shims still set the host's alone.
+  never runs BoringSSL, was fine). `events_read` (the timerfd re-read included), `events_write`, `__pread_chk`,
+  `__pwrite_chk`, `readlinkat`, `ioctl` and the socket calls that can fail (`socket`, `socketpair`, `close`, `bind`,
+  `connect`, `accept`, `accept4`, `getsockname`, `getpeername`, `send`, `sendto`, `sendmsg`, `recv`, `recvfrom`,
+  `recvmsg`, `setsockopt`, `getsockopt`, `poll`, `ppoll` and their `_chk` forms: `KEEP_ERRNO` in `bionic_net.c`) set both
+  copies on failure (`bionic_set_errno`); nothing is added to a success. Still setting only the host's errno: the calls
+  that fall through to the host's libc (the census's `host-same` rows), and the shims that do not call
+  `bionic_set_errno`, for example `open`/`openat`, `fcntl` (its `EINVAL` for an unknown command too), `stat`, `lstat`,
+  `fstat`, `fstatat`, `lseek`, `readdir`, `mmap`'s ordinary failures, `mremap`, `madvise`, `mincore`, `fwrite`,
+  `fputs`, `fputc`, `fflush`, `fgets`, `fread` (stdio reports errors through the stream), `clock_getres`, `mkostemp`,
+  `mkostemps`, `newlocale` (`bionic.c`), `fopen`, `freopen`, `popen`, `fseek`, `pread64`, `pwrite64`, `ftruncate64`,
+  `truncate64` (`bionic_libc.c`), `getifaddrs`, `inet_pton`, `inet_ntop` (`bionic_net.c`). Not a complete
+  list: the candidates are the libc shims, `awk -F'\t' '$2=="c" && $3=="shim" {print $1}' scripts/native-census.tsv`
+  (553), less those whose shim reaches `bionic_set_errno` (`grep -n 'bionic_set_errno\|KEEP_ERRNO' native/bionic*.c`).
+  Add the same two lines to one of them when code is seen reading its errno after clearing it.
   `loaderfixture.c` `errnoAfterClear` / `NativeLoaderTest.errnoOfAFailedReadSurvivesTheCodesOwnAssignment` (read of an
-  empty nonblocking pipe and `recv` of a socket pair after `errno = 0`: fails with `errno 0` before).
+  empty nonblocking pipe and `recv` of a socket pair after `errno = 0`: fails with `errno 0` before; then `bind` into a
+  folder that is not there, `getsockopt` of an unknown option, `ioctl` on a pipe and `ppoll` with a negative timeout).
 - `assets.c` (Mac and Linux): libandroid's asset calls, through the app's own Java AssetManager
   (`dev.apksim.NativeAssets`), so native code sees the assets the app's Java code sees: `AAssetManager_fromJava` (one
   pointer per Java AssetManager, held by a weak reference so native code does not keep it alive), `AAssetManager_open` (the asset read whole into memory of

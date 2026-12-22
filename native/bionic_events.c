@@ -168,7 +168,11 @@ ssize_t events_read(int fd, void *buf, size_t n) {
   if (in != -2) return in;
   ssize_t r = read(fd, buf, n);
   if (r < 0 && errno == EAGAIN) {
-    if (timerfd_settled(fd)) return read(fd, buf, n);
+    if (timerfd_settled(fd)) {
+      r = read(fd, buf, n);
+      if (r < 0) bionic_set_errno(errno);
+      return r;
+    }
     errno = EAGAIN;
   }
   if (r < 0) bionic_set_errno(errno);

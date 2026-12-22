@@ -60,6 +60,8 @@ cp "$ROOT/work/apksim.jar" "$D/work/"
 [[ -f "$ROOT/work/runtime/lib/.stamp" ]] || fail "work/runtime/lib is missing: run scripts/build.sh"
 cp -RL "$ROOT/work/runtime" "$D/work/runtime"
 rm -f "$D"/work/runtime/lib/nativeruntime-dist-*.jar "$D/work/runtime/lib/.stamp"
+# A gen-cacerts.java run killed mid-way leaves its uniquely named folders beside work/runtime/cacerts.
+rm -rf "$D"/work/runtime/cacerts.new.* "$D"/work/runtime/cacerts.old.*
 
 # What a Mac never reads, taken out of the staged copy only (the checkout keeps everything):
 # - android-all's natives (Windows, Linux, both Macs) and ICU data: FastNativeLoader loads them from work/runtime,
