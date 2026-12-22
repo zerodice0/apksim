@@ -917,6 +917,15 @@ Surface" describe each).
   out while a dialog is up). Keeping both needs the windows over the view as a layer of their own above the SurfaceView's,
   in `simwindow.m`, and in `nativewindow_compose` for captures. `scripts/nativewindow-check.py` checks a Dialog and a
   PopupWindow (`?ontop=1`, `?ontop=popup`).
+- **An on-top view that is not on screen has its layer off screen** (a parent GONE or INVISIBLE, scrolled away: not
+  `isShown`, or no part in `getGlobalVisibleRect`), as a hidden WebView's is, so its last frame shows nowhere, also not through
+  another view's hole; a device hides its surface then. It does not draw, so `Surfaces.stack` looks each frame, and
+  `Surfaces.order` moves the layer, after the previous frame is on screen. `?ontop=hide` hides and shows the parent of an
+  on-top view over a SurfaceView below the window. Not done: an on-top view's layer moves only when the view draws, so
+  while its parent scrolls it stays at its old place as long as a pixel of the view is on screen, then goes at once; when a
+  window comes over the view the layer goes under the app's frame before the frame with its hole is shown, so the view can
+  be missing for up to a frame (and a view first shown under a dialog is over it for up to a frame): placing the layer in
+  the same transaction as the app's frame would end both.
 - **The surface goes as on a device:** when the view or its window stops being visible, and when the activity stops (Robolectric
   preserves a stopped activity's window, so `Instrumentation.callActivityOnStop` tells the SurfaceViews of the windows with the
   activity's token, its dialogs' too, and their popups, before `onStop` as a device's `Activity.performStop` does; an overlay

@@ -197,17 +197,18 @@ the one Flutter's software rasterizer needs: it draws only 565 and RGBA_8888 and
   more, while no window covers the view and the view is on screen; flutter.md "Surfaces"). The first view moves the app's
   frame into a layer of its own (`appLayer`; before that it is the root layer's contents, so an app with no native window pays
   nothing). The layer's contents are the IOSurface, with nothing copied per frame; `nativePresent` of the app's frame is as it was.
-  A hidden (INVISIBLE or GONE) view keeps its last frame in its layer: not done. That layer is under the app's frame, which
-  has no hole there once the view stops drawing, so it shows only through what the app leaves transparent (a view on top
-  goes under the frame as soon as it is not on screen, its parent hidden or scrolled away: `Surfaces.stack`).
-  While a window covers a view on top, its layer stays over the other layers of its own window.
+  A hidden (INVISIBLE or GONE) view below the window keeps its last frame in its layer: not done. That layer is under the
+  app's frame, which has no hole there once the view stops drawing, but it shows through what the app leaves transparent
+  and through the hole of a view over it. A view on top that is not on screen (its parent hidden or scrolled away) has its
+  layer off screen instead (`Surfaces.stack`). While a window covers a view on top, its layer stays over the other layers
+  of its own window.
 - **Layers are stacked as their views are drawn** (`Surfaces.order`): by window (`Host.rootViews`, bottom to top), then
   in each tree by the children's drawing order (Z first, then `getChildDrawingOrder` or the index), so the layer of a
   view drawn later is over an earlier one's, among those below the app's frame and among the `setZOrderOnTop` ones. A
   WebView's page is a layer too (webview.md). Not the order the surfaces or native windows were made in: a SurfaceView
   gets a new one after `home` and `resume`, and a WebView keeps its own. `HwRenderer.draw` ranks them after recording a
-  frame, when there are at least two (a view brought to the front redraws its parent, not itself), and passes a changed
-  rank with `NativeWindows.place`; `nativewindow_compose` (captures), the window's layers (`zPosition` and sublayer
+  frame (a view brought to the front redraws its parent, not itself), and passes a changed rank, or a place `Surfaces.stack`
+  changed, with `NativeWindows.place`, also for a single layer; `nativewindow_compose` (captures), the window's layers (`zPosition` and sublayer
   order) and a window recording all use it. A WebView that is not shown (GONE or INVISIBLE, or a parent) has no layer
   on screen. An app with no native window runs none of it. Not done: SurfaceViews among themselves follow the tree here,
   where a device stacks those of one window and sublayer by when their surfaces were made (`bringToFront` moves a
