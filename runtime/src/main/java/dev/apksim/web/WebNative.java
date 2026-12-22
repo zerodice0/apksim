@@ -57,14 +57,14 @@ final class WebNative {
    */
   static native long readFrame(long page, java.nio.ByteBuffer pixels, int width, int height, long have);
 
-  /** {@code headers}: name, value, name, value..., or null. */
-  static native void loadUrl(long page, String url, String[] headers);
+  /** {@code headers}: name, value, name, value..., or null. {@code load}, here and below: the number the navigations' events carry from then on. */
+  static native void loadUrl(long page, String url, String[] headers, int load);
 
   /** A POST of application/x-www-form-urlencoded data. */
-  static native void postUrl(long page, String url, byte[] body);
+  static native void postUrl(long page, String url, byte[] body, int load);
 
   /** {@code baseUrl} null: the data as a data: URL (no origin). {@code historyUrl} is only passed on. */
-  static native void loadData(long page, byte[] data, String mimeType, String encoding, String baseUrl, String historyUrl);
+  static native void loadData(long page, byte[] data, String mimeType, String encoding, String baseUrl, String historyUrl, int load);
 
   /** Back (negative) or forward (positive) by that many entries. */
   static native void go(long page, int steps);

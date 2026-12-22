@@ -64,7 +64,9 @@ flowchart LR
 
 A WebView is to the screen what a SurfaceView is (docs/internals/flutter.md "Surfaces after B0's no-go"): its pixels come
 from a producer outside HWUI, they are a layer of the Mac window under a hole the view punches in the app's frame, and
-captures (`shot`, `record`, `FrameStream`, headless runs) compose them on demand.
+captures (`shot`, `record`, `FrameStream`, headless runs) compose them on demand. Its layer is stacked among the
+SurfaceViews' as the views are drawn (rendering.md "SurfaceViews' frames"), so a SurfaceView behind it stays behind and
+one drawn over it covers it. On a device the page is part of the window, over every SurfaceView but those drawn after it.
 
 - `WebPage` makes a `SurfaceTexture` attached to the WebView (`VideoSurfaces.attach`), a `Surface` over it, and asks
   `NativeWindows.openWindow` for its native window; `Surfaces` counts a WebView's surface as a SurfaceView's (kind
@@ -220,7 +222,10 @@ interface both ways, `evaluateJavascript`, the cookies, the page's pixels in a h
 white header, the blue square of Views over the page), a tap on the text field and `type`, a tap on the button, a
 `swipe` that scrolls the page (the point that was red is green), a tap on a link that `shouldOverrideUrlLoading` keeps,
 `?load=data`'s magenta page, `?layout=scroll`'s wrap_content WebView in a ScrollView measured as tall as its page (2300 CSS
-pixels, 4600 at density 2) with the page drawn, and no native window left after `back`.
+pixels, 4600 at density 2) with the page drawn, and no native window left after `back`. `?layout=surface` (a WebView
+between two SurfaceViews in a FrameLayout, one painted by native code and one with a Canvas): the page over the one
+behind and under the one over it in `shot`, the same after `home` and `resume`, and after `bringToFront` of each;
+`--window` runs that screen in a background window and checks `wshot` and the last frame of a window `record` too.
 
 ## Built (2026-12-21)
 
@@ -298,7 +303,9 @@ pixels, 4600 at density 2) with the page drawn, and no native window left after 
   A freed page (not one the app destroyed, which stays destroyed) is made again when its view is attached again, and the
   view is registered with the activity it is in then. It takes up where the old one was:
   - The page has moved when the URL it is committed to now (pushState and fragment changes included) is not the one the
-    app's last load first committed. Then that URL is loaded, as a GET: the app's headers are lost.
+    app's last load first committed. Then that URL is loaded, as a GET: the app's headers are lost. Native code sends the
+    number of the last load it began with each start and commit, so an earlier load's commit that the main thread hears
+    only after the app asked for another does not count as that one's (`?late=URL`).
   - Otherwise (nothing followed, a reload, back to it, or the load failed and committed nothing) the app's last load is
     made again as it was given, headers kept.
   - Except a redirected `loadUrl`: when it was redirected within its origin and nothing was started since, the redirect's
@@ -376,13 +383,17 @@ pixels, 4600 at density 2) with the page drawn, and no native window left after 
   the window switches back. A view the window draws that the app also draws into a Bitmap (a screenshot of its own)
   gets the frame painted and keeps its layer.
 - **The frame Java reads** is the snapshot's image, which `webview.m` keeps and draws into a direct buffer on the calling
-  thread (`readFrame`, only when its number changed), so the window path pays nothing for it. In the Bitmap case a frame
-  is drawn twice (into the window's buffer, which also carries the unchanged-frame test, and into Java's).
+  thread (`readFrame`, only when its number changed), so the window path pays no time for it. It does pay memory: every
+  page holds its last snapshot (the slice's pixels, 4 bytes each: 5.9 MB for the default phone's screen of 822x1782, 10 MB for 1080x2340) until its window goes,
+  covered pages included, because an app that draws a window's WebView into a Bitmap of its own needs the frame in that
+  call. In the Bitmap case a frame is drawn twice (into the window's buffer, which also carries the unchanged-frame test,
+  and into Java's); Java's buffer and Bitmap are freed with the page's window and when its size changes.
 - **`displayWithHybridComposition: true`.** The WebView is in the window over Flutter's views, so the hole and the layer
   work as for any app. Flutter's SurfaceView stays under it with its last frame (the engine draws into FlutterImageViews
-  meanwhile), and captures composed the older layer over the newer one: a `shot` showed the home screen where the page
-  is, while the window was right. `nativewindow_compose` now stacks the layers under the app's frame as the window does,
-  the later over the earlier.
+  meanwhile; after `home` and `resume` it has a new surface nothing is drawn into), under the page's layer because the
+  WebView is drawn after it (rendering.md "SurfaceViews' frames").
+  Captures once stacked the two by the age of their native windows, the older over the newer, and a `shot` showed the
+  home screen where the page is, while the window was right.
 - **Input** needed nothing: Flutter dispatches touches to the view with its own coordinates, and `type` reaches the
   focused field through the WebView's input connection.
 - **Checked** (2026-12-22, Flutter 3.35.7, webview_flutter 4.13.1, webview_flutter_android 4.12.0, the fixture's release
@@ -390,10 +401,8 @@ pixels, 4600 at density 2) with the page drawn, and no native window left after 
   `/webview-hc` `onPageFinished`, `runJavaScriptReturningResult('6*7')`, the red and green blocks in `shot` (and
   `wshot`), a tap on the page's button and typing into its field through a `JavaScriptChannel`, a swipe that scrolls
   the page. Without the change it failed at `/webview` (no page in `shot`), and `/webview-hc`'s `shot` showed the home
-  screen over the page. Also seen: both routes right after `home` and `resume`, and no frames drawn while the page is idle.
-- **Not done.** A window recording (`record` with a window) still blends the two layers of Hybrid Composition the other
-  way round (`simwindow.m`). A SurfaceView made after the WebView is over it even where the WebView is drawn later (two
-  layers under the app's frame are in the order they were made). Not run: a WebView on a virtual display (its windows are
-  drawn into a software canvas too, `VirtualDisplays`, so it takes the Bitmap path; the plugin does not use one for a
-  WebView), a software layer (`LAYER_TYPE_SOFTWARE`) on a WebView, an app's own screenshot of one, the profile build,
-  Linux (no WKWebView).
+  screen over the page. Both routes still show the page after `home` and `resume` (the check does both, in `shot` and with
+  `--window` in `wshot`); also seen: no frames drawn while the page is idle.
+- **Not run:** a WebView on a virtual display (its windows are drawn into a software canvas too, `VirtualDisplays`, so it
+  takes the Bitmap path; the plugin does not use one for a WebView), a software layer (`LAYER_TYPE_SOFTWARE`) on a
+  WebView, an app's own screenshot of one, the profile build, Linux (no WKWebView).

@@ -64,7 +64,8 @@ public final class NativeWindows {
   /** The consumer's size or format changed (WINDOW_FORMAT_*); the next buffer a producer gets has it. */
   static native void configure(int id, int width, int height, int format);
 
-  static native void place(int id, int x, int y, int width, int height, boolean onTop);
+  /** Where a SurfaceView's frames are shown: its view's place, above the app's frame or below, and among the other views' by order. */
+  static native void place(int id, int x, int y, int width, int height, boolean onTop, int order);
 
   /** Composes a capture's frame with the SurfaceViews' frames into out; how many views were drawn. */
   static native int compose(ByteBuffer frame, ByteBuffer out, int width, int height);

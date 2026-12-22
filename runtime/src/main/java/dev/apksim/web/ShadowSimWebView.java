@@ -414,7 +414,10 @@ public class ShadowSimWebView extends ShadowWebView {
   @Implementation
   protected void onVisibilityChanged(View changedView, int visibility) {
     provider().onVisibilityChanged(changedView, visibility);
-    if (live() != null) page.updateActive();
+    if (live() != null) {
+      page.updateActive();
+      page.updateSurface();  // a hidden page's layer leaves the screen, a shown one comes back
+    }
   }
 
   @Implementation

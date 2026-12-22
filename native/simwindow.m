@@ -731,7 +731,7 @@ typedef struct {
   int id;  // 0: free
   IOSurfaceRef surface;  // retained
   int x, y, w, h;  // device pixels
-  int onTop, opaque;
+  int onTop, opaque, order;  // order: its view's place among the others' in the drawing order (nativewindow.c)
 } SurfaceLayer;
 #define SURFACE_LAYERS 16
 static SurfaceLayer svs[SURFACE_LAYERS];
@@ -807,14 +807,18 @@ static void applySurfaceLayer(int windowId) {
     layer.hidden = YES;
     svLayers[@(windowId)] = layer;
   }
-  // Below or above the app's frame: by zPosition, and in the sublayer order too, which renderInContext (a display image)
-  // follows instead.
-  CGFloat z = sv.onTop ? 5 : -1;
+  // Below or above the app's frame, and among the views on that side as they are drawn: by zPosition, and in the sublayer
+  // order too, which renderInContext (a display image) follows instead. A newer view of the same place goes over.
+  CGFloat z = (sv.onTop ? 5 : -2) + sv.order * 0.001;
   if (layer.superlayer != frameLayer || layer.zPosition != z) {
     [layer removeFromSuperlayer];
     layer.zPosition = z;
-    if (sv.onTop) [frameLayer insertSublayer:layer above:appLayer];
-    else [frameLayer insertSublayer:layer below:appLayer];
+    unsigned at = 0;
+    for (CALayer *other in frameLayer.sublayers) {
+      if (other.zPosition > z) break;
+      at++;
+    }
+    [frameLayer insertSublayer:layer atIndex:at];
   }
   layer.contents = (__bridge id)sv.surface;
   if (sv.surface) CFRelease(sv.surface);
@@ -826,7 +830,7 @@ static void applySurfaceLayer(int windowId) {
 
 // nativewindow.c's presenter (SimWindow.nativeSurfacePresenter): a frame to show, a place to show it, or the view's end.
 // From any thread; `surface` is not kept past the call without a retain.
-static void surfaceOp(int op, int id, void *surface, int x, int y, int w, int h, int flags) {
+static void surfaceOp(int op, int id, void *surface, int x, int y, int w, int h, int flags, int order) {
   // A window recording takes a frame whenever one reaches the screen, whichever layer it came from. Asked after the
   // frame was handed over, with none of the window's locks held: copying and encoding a frame is slow.
   if (op == SV_RECORD) {
@@ -855,6 +859,7 @@ static void surfaceOp(int op, int id, void *surface, int x, int y, int w, int h,
       at->h = h;
       at->onTop = flags & SV_ON_TOP;
       at->opaque = (flags & SV_OPAQUE) != 0;
+      at->order = order;
       if (op == SV_PRESENT && surface) {
         old = at->surface;
         at->surface = (IOSurfaceRef)CFRetain((IOSurfaceRef)surface);
@@ -885,6 +890,12 @@ static inline uint32_t over32(uint32_t s, uint32_t d) {
   return out;
 }
 
+// Bottom first, as applySurfaceLayer stacks the views on one side: by order, a newer view of the same place over.
+static int compareSurfaceLayers(const void *a, const void *b) {
+  const SurfaceLayer *x = a, *y = b;
+  return x->order != y->order ? (x->order < y->order ? -1 : 1) : (x->id > y->id) - (x->id < y->id);
+}
+
 // The views' frames into a recorded frame (dst: devW x devH): beneath the app's pixels, which are over them, or above.
 // Works on a copy of the layers (surfaces retained) so that nothing waits for the frame to be blended: a producer's
 // present takes svLock.
@@ -896,9 +907,11 @@ static void blendSurfaceLayers(uint8_t *dst, size_t dstRow) {
     if (layers[i].id && layers[i].surface) CFRetain(layers[i].surface);
   }
   pthread_mutex_unlock(&svLock);
+  qsort(layers, SURFACE_LAYERS, sizeof *layers, compareSurfaceLayers);
+  // Below, the frame so far (the app's) goes over each view's: the top view first. Above, each view's goes over it.
   for (int pass = 0; pass < 2; pass++) {
-    for (int i = 0; i < SURFACE_LAYERS; i++) {
-      const SurfaceLayer *sv = &layers[i];
+    for (int k = 0; k < SURFACE_LAYERS; k++) {
+      const SurfaceLayer *sv = &layers[pass ? k : SURFACE_LAYERS - 1 - k];
       if (!sv->id || !sv->surface || sv->w <= 0 || sv->h <= 0 || sv->onTop != pass) continue;
       IOSurfaceRef s = sv->surface;
       if (IOSurfaceLock(s, kIOSurfaceLockReadOnly, NULL)) continue;

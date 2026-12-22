@@ -288,6 +288,8 @@ final class HwRenderer {
     long t1 = System.nanoTime();
     // Recording may overlap the previous frame's raster, but HWUI takes one frame at a time.
     idle.acquireUninterruptibly();
+    // After the previous frame was composed, before this one is: the layers as this recording's tree stacks them.
+    if (WindowLayers.composing()) dev.apksim.surface.Surfaces.order(roots);
     if (reader == null) {
       reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2);
       surface = reader.getSurface();
