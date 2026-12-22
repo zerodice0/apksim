@@ -81,6 +81,19 @@ class SurfaceCanvasTest {
           }
         })
         activity.addContentView(view, FrameLayout.LayoutParams(200, 100))
+        // The activity's onStop comes after its surfaces are gone, as on a device.
+        activity.application.registerActivityLifecycleCallbacks(object : android.app.Application.ActivityLifecycleCallbacks {
+          override fun onActivityStopped(a: android.app.Activity) {
+            if (a === activity) events += "onStop"
+          }
+
+          override fun onActivityCreated(a: android.app.Activity, state: android.os.Bundle?) {}
+          override fun onActivityStarted(a: android.app.Activity) {}
+          override fun onActivityResumed(a: android.app.Activity) {}
+          override fun onActivityPaused(a: android.app.Activity) {}
+          override fun onActivitySaveInstanceState(a: android.app.Activity, state: android.os.Bundle) {}
+          override fun onActivityDestroyed(a: android.app.Activity) {}
+        })
       }
       fun expect(step: String, vararg expected: String) {
         repeat(50) { if (events.size < expected.size) { instrumentation.waitForIdleSync(); Thread.sleep(20) } }
@@ -117,7 +130,7 @@ class SurfaceCanvasTest {
       expect("VISIBLE", "created", "changed 200x100")
 
       scenario.moveToState(Lifecycle.State.CREATED)
-      expect("stopped", "destroyed")
+      expect("stopped", "destroyed", "onStop")
       scenario.moveToState(Lifecycle.State.RESUMED)
       expect("resumed", "created", "changed 200x100")
     }
