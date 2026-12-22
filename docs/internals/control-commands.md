@@ -284,9 +284,17 @@ KeyPairGenerator with KeyGenParameterSpec) is a test keystore: keys persist in t
 no use restriction is enforced. Its companion provider "AndroidKeyStoreBCWorkaround" (`SimKeyStoreWorkaround`), which
 Android installs with it and libraries name for operations on keystore keys (flutter_secure_storage wraps its AES key
 with `RSA/ECB/PKCS1Padding` from it), has Android's cipher, MAC and signature names; each operation is done by the
-first other provider that takes the key, with Android's defaults where the JDK's differ (`PKCS7Padding`, OAEP's MGF1
-digest SHA-1, PSS with MGF1 of the same digest and a salt as long as it). `KeyStoreWorkaroundTest`. Not done: keys
-from outside the keystore are accepted (a device refuses them), no OID aliases.
+first other provider that takes the key, with Android's meanings where another provider's differ (`PKCS7Padding`;
+OAEP's MGF1 digest SHA-1, as the JDK's, where Bouncy Castle uses the main digest; PSS with MGF1 of the same digest
+and a salt as long as it). It is registered with the keystore and moved after "BC" (to the end) as each Application is
+attached (`SimKeyStore.placeWorkaround`; Robolectric adds "BC" later), so an app that names no provider still gets
+Bouncy Castle for a name both offer (`SHA256withRSA/PSS`, `PKCS7Padding`). Android's `AndroidKeyStoreProvider.install`
+puts it right before "BC", but there it takes keystore keys only; this one takes any key, so before "BC" it would take
+those requests for every key. Left: a keystore key with no provider named goes to Bouncy Castle here and to this
+provider on a device (same result, another `getProvider()`), and an app that removes and adds "BC" after its
+Application is attached puts it after this provider. `KeyStoreWorkaroundTest`. Not done: keys from outside the
+keystore are accepted (a device refuses them), no OID aliases, and a PSS signature named with this provider takes
+parameters of its own digest and MGF1 digest, named, not by OID (a device's keystore signature takes none).
 `record` without a Mac window (headless, Linux) writes Motion-JPEG `.avi` (`MjpegRecorder`, 30 fps, Android's JPEG
 encoder); with a window `.mov` H.264, or `.avi` if the file name says so. Configuration changes recreate activities as on a device (state not in
 `rememberSaveable`/`onSaveInstanceState` resets). A command that throws answers `error: ...` instead of ending the app.

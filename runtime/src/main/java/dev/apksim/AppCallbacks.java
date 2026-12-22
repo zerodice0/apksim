@@ -265,6 +265,10 @@ final class AppCallbacks {
         ShadowApplication.setProcessName(process);
         org.robolectric.shadows.ShadowProcess.setProcessName(process);
       }
+      // Robolectric registered "BC" since SimKeyStore.install: the keystore's second provider goes after it before the
+      // app's attachBaseContext, as each test's Application is attached.
+      SimKeyStore.install();
+      SimKeyStore.placeWorkaround();
       // Not a standby's warm-up, which has no APK and whose launch reads its own options later.
       boolean instance = !TestActivities.testRun() && System.getProperty("apksim.package") != null;
       if ((TestActivities.testRun() || instance) && !"android".equals(context.getPackageName())) {

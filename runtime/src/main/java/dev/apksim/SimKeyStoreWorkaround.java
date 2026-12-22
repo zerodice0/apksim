@@ -35,10 +35,14 @@ import javax.crypto.spec.PSource;
  * the ciphers, MACs and signatures for keystore keys, under the names Android gives them (flutter_secure_storage asks
  * it for "RSA/ECB/PKCS1Padding" to wrap its AES key). SimKeyStore's keys are ordinary JCE keys, so each operation is
  * done by the first other provider that takes the key, as on a device the provider hands public-key operations to a
- * software one. Android's defaults are kept where the JDK's differ: "PKCS7Padding" is the JDK's "PKCS5Padding" for
- * block ciphers, OAEP with a SHA-2 digest uses MGF1 with SHA-1 unless the app passes its own parameters, and
- * "SHAxwithRSA/PSS" is RSASSA-PSS with MGF1 of the same digest and a salt as long as the digest. Not done: keys that
- * are not keystore keys are accepted (a device refuses them), and the names have no OID aliases.
+ * software one. Android's meanings are kept where another provider's differ: "PKCS7Padding" is the JDK's
+ * "PKCS5Padding" for block ciphers, OAEP with a SHA-2 digest uses MGF1 with SHA-1 unless the app passes its own
+ * parameters (as the JDK's does; Bouncy Castle's would use the main digest), and "SHAxwithRSA/PSS" is RSASSA-PSS with
+ * MGF1 of the same digest and a salt as long as the digest. It comes after "BC" (SimKeyStore.placeWorkaround:
+ * Android puts it before, but takes keystore keys only), so an app that names no provider gets Bouncy Castle for a
+ * name both offer. Not done: keys that are not keystore keys are accepted (a device refuses them), the names have no
+ * OID aliases, and a PSS signature takes parameters set by the app (with its own digest only), where a device's
+ * keystore signature takes none.
  * References only JDK types: this provider is installed for every app.
  */
 final class SimKeyStoreWorkaround extends Provider {
@@ -145,7 +149,10 @@ final class SimKeyStoreWorkaround extends Provider {
   /** Cipher.getInstance(transformation, "AndroidKeyStoreBCWorkaround"). */
   public static final class CipherOver extends CipherSpi {
     private final String transformation;
-    /** OAEP's parameters when the app passes none: Android's MGF1 digest is SHA-1 whatever the main digest. */
+    /**
+     * OAEP's parameters when the app passes none: Android's MGF1 digest is SHA-1 whatever the main digest, as the
+     * JDK's is; Bouncy Castle, which may be the provider that takes the key, uses the main digest.
+     */
     private final OAEPParameterSpec oaepDefault;
     private Cipher cipher;
 
@@ -331,6 +338,8 @@ final class SimKeyStoreWorkaround extends Provider {
     private final String algorithm;
     /** For "SHAxwithRSA/PSS": the JDK's RSASSA-PSS with Android's parameters. */
     private final PSSParameterSpec pss;
+    /** Parameters the app set before the engine was chosen: applied to it when it is. */
+    private AlgorithmParameterSpec params;
     private Signature signature;
 
     public SignatureOver() {
@@ -363,8 +372,39 @@ final class SimKeyStoreWorkaround extends Provider {
 
     private Signature make(Provider p) throws GeneralSecurityException {
       Signature s = Signature.getInstance(algorithm, p);
-      if (pss != null) s.setParameter(pss);
+      if (params != null) {
+        s.setParameter(params);
+      } else if (pss != null) {
+        s.setParameter(pss);
+      }
       return s;
+    }
+
+    /**
+     * Checked here, before an engine is chosen: a PSS signature takes PSS parameters whose digest and MGF1 digest are
+     * its own (RSASSA-PSS, which does the work, would take any), or null for its defaults; the others take none.
+     * Digests are told by name ("SHA-256" or "SHA256"), not by OID. A device's keystore signature takes no parameters
+     * at all; Bouncy Castle's PSS takes the same, and OIDs too.
+     */
+    @Override
+    protected void engineSetParameter(AlgorithmParameterSpec spec) throws InvalidAlgorithmParameterException {
+      String name = pss == null ? algorithm : "SHA" + pss.getDigestAlgorithm().substring(4) + "withRSA/PSS";
+      if (pss == null) {
+        if (spec != null) throw new InvalidAlgorithmParameterException(name + " takes no parameters");
+      } else if (spec != null) {
+        if (!(spec instanceof PSSParameterSpec p)) throw new InvalidAlgorithmParameterException(name + " takes PSSParameterSpec");
+        String digest = pss.getDigestAlgorithm();
+        if (!sameDigest(p.getDigestAlgorithm(), digest)
+            || !(p.getMGFParameters() instanceof MGF1ParameterSpec m) || !sameDigest(m.getDigestAlgorithm(), digest)) {
+          throw new InvalidAlgorithmParameterException(name + " takes parameters with " + digest + " and MGF1 of it");
+        }
+      }
+      if (signature != null) signature.setParameter(spec != null ? spec : pss);
+      params = spec;
+    }
+
+    private static boolean sameDigest(String a, String b) {
+      return a.replace("-", "").equalsIgnoreCase(b.replace("-", ""));
     }
 
     @Override

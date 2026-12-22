@@ -36,7 +36,6 @@ public class StandbyWarmup {
     Timing.detail("warm-app");
     try {
       // What Host sets up for every app (registrations are reset after this test; classes and libraries stay).
-      SimKeyStore.install();
       ClassCache.runtimeHash();
       InstallState.warm(app);
       AppLoader.warm();
