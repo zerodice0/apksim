@@ -551,14 +551,14 @@ __p_type_syms	c	missing	missing
 __poll_chk	c	shim	host-same	arm64: declared nowhere; x86_64: declared nowhere	FORTIFY's: glibc has the same arguments
 __ppoll64_chk	c	shim	missing
 __ppoll_chk	c	shim	host-same	arm64: declared nowhere; x86_64: declared nowhere	FORTIFY's: glibc has the same arguments
-__pread64_chk	c	missing	host-same	arm64: declared nowhere; x86_64: declared nowhere	FORTIFY's: glibc has the same arguments
+__pread64_chk	c	shim	host-same	arm64: declared nowhere; x86_64: declared nowhere	FORTIFY's: glibc has the same arguments
 __pread_chk	c	shim	shim
 __progname	c	host-same	host-same	mac: declared nowhere; arm64: declared nowhere; x86_64: declared nowhere	Mac: not declared, the same; Linux: undeclared on one side; the same arguments, structs and numbers
 __pthread_cleanup_pop	c	missing	missing
 __pthread_cleanup_push	c	missing	missing
 __putlong	c	missing	missing
 __putshort	c	missing	missing
-__pwrite64_chk	c	missing	missing
+__pwrite64_chk	c	shim	shim
 __pwrite_chk	c	shim	shim
 __read_chk	c	shim	host-same	arm64: declared nowhere; x86_64: declared nowhere	FORTIFY's: glibc has the same arguments
 __readlink_chk	c	shim	shim

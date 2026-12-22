@@ -378,6 +378,20 @@ flowchart LR
   the Linux image (`bionic_linux.c` still logs to stderr only, track D), `flutter attach` without `--debug-url` still
   waits. Seen once and not apksim's: SIGUSR1 to the `flutter` tool (its documented hot reload signal) ended its
   frontend server here; feed `r` through its stdin instead (a fifo).
+- **Hot reload in a large Flutter app (2026-12-22).** A debug build of a flavored app (3,963 Dart libraries, Impeller
+  on GLES, Flutter 3.50.0, built from a copy of its source) ran with `--adb`; `flutter attach -d localhost:PORT
+  --app-id PACKAGE` found the VM service from `adb logcat` and synced in 15 s. A changed `Text` string in a widget on
+  its first screen showed on the next screenshot after `r`: `Reloaded 1 of 3963 libraries in 753ms (compile: 48 ms,
+  reload: 335 ms, reassemble: 144 ms)`. `R` (hot restart) restarted it in 2.3 s, but as the app with no flavor:
+  `flutter attach` has no `--flavor` and refuses `--dart-define=FLUTTER_APP_FLAVOR=...`, and `appFlavor` is a
+  `const` from that define, so every library the attach's compiler builds sees it null: all of them on a hot
+  restart, and on a hot reload the changed ones (the reloaded widget above did not read it). That is the tool's
+  doing, so a device should behave the same (not checked on one). An app whose `pubspec.yaml` names a
+  `default-flavor` gets that flavor from `flutter attach` too, as from `flutter run`. Flutter 3.50.0's debug engine
+  imports `__pread64_chk` (and the NDK declares `__pwrite64_chk` beside it): the Mac shim now answers both with the
+  `__pread_chk` and `__pwrite_chk` checks, and Linux's `__pwrite64_chk` (glibc's own `__pread64_chk` takes bionic's
+  arguments; `off64_t` is `off_t` on both hosts; native.md), `loaderfixture.c` `bionicExtras`; the reload above did
+  not call it.
 
 ### D. The Linux image, headless (x86_64 and arm64)
 
