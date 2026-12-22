@@ -11,7 +11,7 @@ import java.nio.ByteBuffer;
  * out ({@link #copyOut}) and the last unlock copies them back ({@link #copyIn}), which bumps Skia's generation ID as a
  * device's unlock does. Only called from native code; error results are the NDK's ANDROID_BITMAP_RESULT_* codes.
  */
-final class NativeBitmaps {
+public final class NativeBitmaps {
   static final int BAD_PARAMETER = -1, JNI_EXCEPTION = -2;
   // AndroidBitmapFormat.
   static final int NONE = 0, RGBA_8888 = 1, RGB_565 = 4, RGBA_4444 = 7, A_8 = 8, RGBA_F16 = 9, RGBA_1010102 = 10;
@@ -26,7 +26,7 @@ final class NativeBitmaps {
    * Whether ARGB_8888 pixels run B, G, R, A in memory here: Skia keeps its platform's order (BGRA on macOS), where
    * Android's is R, G, B, A, which is what native code reads and writes.
    */
-  static boolean bgra() {
+  public static boolean bgra() {
     if (bgra < 0) {
       Bitmap b = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
       b.setPixel(0, 0, 0xffff0000);

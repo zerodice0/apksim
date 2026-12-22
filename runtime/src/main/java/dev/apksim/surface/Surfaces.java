@@ -192,8 +192,10 @@ public final class Surfaces {
       e.copying = true;
     }
     pixels.rewind();
-    if (dev.apksim.HostOs.MAC) {
-      b.copyPixelsFromBuffer(pixels);  // Skia's order here is the window's: B, G, R, A
+    // A window's buffer is B, G, R, A on both hosts; the Bitmap's order is Skia's, asked of a pixel rather than of the host
+    // (the Linux image's Skia is B, G, R, A too).
+    if (dev.apksim.NativeBitmaps.bgra()) {
+      b.copyPixelsFromBuffer(pixels);
     } else {
       ByteBuffer swapped = ByteBuffer.allocateDirect(width * height * 4).order(ByteOrder.nativeOrder());
       for (int i = 0; i + 3 < width * height * 4; i += 4) {

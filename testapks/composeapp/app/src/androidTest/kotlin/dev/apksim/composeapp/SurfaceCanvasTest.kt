@@ -27,7 +27,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -173,10 +172,8 @@ class SurfaceCanvasTest {
     }
   }
 
-  /** The Mac only: apksim on Linux has no hardware buffers with pixels (no native windows). */
   @Test
   fun lockHardwareCanvasIntoAPrivateReaderGivesAHardwareBuffer() {
-    assumeTrue(System.getProperty("os.name").orEmpty().startsWith("Mac"))
     val reader = ImageReader.newInstance(64, 48, ImageFormat.PRIVATE, 2, HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE)
     try {
       halves(reader.surface, true, 64, 48)
@@ -196,7 +193,23 @@ class SurfaceCanvasTest {
   }
 
   @Test
-  fun lockCanvasIntoATextureViewsSurfaceIsWhatItShows() {
+  fun lockCanvasIntoATextureViewsSurfaceIsWhatItShows() = intoATextureView({ surface -> halves(surface, false, 200, 100) }) { shown ->
+    assertEquals("top", Color.RED, shown.getPixel(100, 10))
+    assertEquals("bottom", Color.GREEN, shown.getPixel(100, 90))
+  }
+
+  // Native code drawing into a TextureView's SurfaceTexture through ANativeWindow_lock: the window's buffer is B, G, R, A
+  // and the view's picture a Bitmap, whose byte order is Skia's (the Linux image's showed red as blue when the copy
+  // assumed the host's order).
+  @Test
+  fun nativeCodeDrawingIntoATextureViewKeepsItsColours() = intoATextureView({ surface ->
+    assertEquals("ok", NativeWindowFixture.paintSolid(surface, 255, 0, 0))
+  }) { shown ->
+    assertEquals(Color.RED, shown.getPixel(100, 50))
+  }
+
+  /** A 200 x 100 TextureView in the test app's activity: [draw] into its SurfaceTexture's Surface, then [check] what it shows. */
+  private fun intoATextureView(draw: (Surface) -> Unit, check: (android.graphics.Bitmap) -> Unit) {
     ActivityScenario.launch(MainActivity::class.java).use { scenario ->
       val available = CountDownLatch(1)
       val updated = CountDownLatch(1)
@@ -223,14 +236,10 @@ class SurfaceCanvasTest {
       assertTrue("the TextureView's SurfaceTexture", available.await(1, TimeUnit.SECONDS))
       val surface = Surface(texture)
       try {
-        scenario.onActivity { halves(surface, false, 200, 100) }
+        scenario.onActivity { draw(surface) }
         repeat(50) { if (updated.count > 0) { instrumentation.waitForIdleSync(); Thread.sleep(20) } }
         assertTrue("onSurfaceTextureUpdated", updated.await(1, TimeUnit.SECONDS))
-        scenario.onActivity {
-          val shown = view.getBitmap(200, 100)!!
-          assertEquals("top", Color.RED, shown.getPixel(100, 10))
-          assertEquals("bottom", Color.GREEN, shown.getPixel(100, 90))
-        }
+        scenario.onActivity { check(view.getBitmap(200, 100)!!) }
       } finally {
         surface.release()
       }

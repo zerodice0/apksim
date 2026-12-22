@@ -257,7 +257,7 @@ the one Flutter's software rasterizer needs: it draws only 565 and RGBA_8888 and
     `NativeWindows.postBitmap` dequeues a buffer, copies the rows into it and queues it: the view shows it as its layer, as for a native
     producer. A Surface whose consumer is gone (the post answered `-ENODEV`, or `windowSize` no longer knows the window) refuses the
     next lock with `IllegalArgumentException`;
-  - **a SurfaceView's Surface on Linux or in a test run** (no native window): the post copies the Bitmap into the next of three
+  - **a SurfaceView's Surface on Linux or in a test run** (nothing shows a native window's layer there): the post copies the Bitmap into the next of three
     pictures (black behind it unless the holder was asked for a translucent format, as an opaque buffer shows), which the view draws
     in its bounds (`VideoSurfaces.publish`, one pending redraw at a time). A lock comes no sooner than a frame of `--max-fps` after
     the last post, as a device's waits for a free buffer, so a render loop does not spin.
