@@ -213,7 +213,7 @@ class GlesTest {
 
   /**
    * An AHardwareBuffer the CPU filled red imports as an EGLImage and samples red through a GL_TEXTURE_EXTERNAL_OES
-   * texture. The Mac's loader only: apksim on Linux has no hardware buffers.
+   * texture. The Mac only: the Linux image has hardware buffers, but Mesa's EGL cannot import them.
    */
   @Test
   fun hardwareBufferImportsAsAnExternalTexture() {

@@ -447,8 +447,7 @@ public class ShadowSimImageReader extends ShadowNativeImageReader {
     /** A HardwareBuffer with this Image's pixels, a new one for each call as a device's: Bitmap.wrapHardwareBuffer draws it. */
     @Override public HardwareBuffer getHardwareBuffer() {
       throwISEIfImageIsInvalid();
-      // Linux's loader has no native windows (native/nativewindow.c), so no HardwareBuffer of ours to hold the pixels.
-      if (!pixels || !dev.apksim.HostOs.MAC) return super.getHardwareBuffer();
+      if (!pixels) return super.getHardwareBuffer();
       return dev.apksim.surface.HardwareBuffers.create(buffer, width, height);
     }
 

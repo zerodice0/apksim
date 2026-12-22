@@ -442,6 +442,9 @@ flowchart LR
     (amd64, interval p50 4.6-5.6 ms, p95 9-11 ms) and 1,386 in about 10 s (arm64, p50 6.4 ms, p95 10.5 ms). A swap there,
     the `glFinish`, a `glReadPixels` of the whole pbuffer (5.9 MB at 822x1782) and the row flip, took 2.28 ms on
     average (arm64, over 1,300 swaps; timed in `swap_window` for the measurement, not kept).
+  - *A TextureView's frames from native code keep their colours on Linux*: `Surfaces.textureFrame` asks a Bitmap for its
+    byte order (`NativeBitmaps.bgra`) instead of taking B, G, R, A for the Mac's alone; the image's Skia is B, G, R, A
+    too, so native red showed blue there. `SurfaceCanvasTest.nativeCodeDrawingIntoATextureViewKeepsItsColours`.
   - *Native log lines in `adb logcat` on Linux too*: `bionic_linux.c` hands them to `nativelog.c` as `bionic.c` does,
     and `NativeLoaderTest.nativeLogLinesReachLogcat` runs in both images.
   - *Not done.* Java EGL into a window (`--gles on`: `GlWindows`, `apksim://gltexture`) is on in the image now too,
@@ -772,8 +775,10 @@ the Presentation's window at the top of the screen, over the app bar, and it too
 - **Not done.** The canvas is not hardware-accelerated, so a TextureView, a SurfaceView's frames or a hardware layer inside a
   Texture Layer or virtual display platform view draws nothing there; a SurfaceTexture no TextureView shows still refuses a canvas
   (Flutter uses one only below API 29); the Linux image (D): `CanvasFrames` and `VirtualDisplays` are Java and run there, and the
-  native windows and hardware buffers are linked there since D, but EGL cannot import a hardware buffer on Mesa (A's
-  `EGL_NATIVE_BUFFER_ANDROID` images are Mac only), so Impeller there has nothing to import; not run in the image. A
+  native windows and hardware buffers are linked there since D (a PRIVATE Image's `getHardwareBuffer()` holds its pixels
+  there too, `SurfaceCanvasTest.lockHardwareCanvasIntoAPrivateReaderGivesAHardwareBuffer`), but EGL cannot import a
+  hardware buffer on Mesa (A's `EGL_NATIVE_BUFFER_ANDROID` images are Mac only), so Impeller there has nothing to
+  import; not run in the image. A
   Flutter 3.50 build's platform views were not run.
 
 ## Surfaces: what the second review changed (2026-12-21)

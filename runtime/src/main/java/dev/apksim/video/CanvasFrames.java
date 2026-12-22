@@ -25,7 +25,7 @@ import java.util.WeakHashMap;
  * queues into it does, ShadowSimImageReader.offerWindowFrame), the SurfaceTexture of a TextureView, whose picture it
  * becomes ({@link VideoSurfaces}), or the Surface of a SurfaceView's holder: on a Mac outside a test run its native window
  * (native/nativewindow.c) it is queued into, which shows it as a producer of native code's frames is shown; elsewhere
- * (Linux, which has no native windows, and test runs) the view's picture, as a TextureView's. Robolectric drew such frames with its
+ * (Linux, where nothing shows a window's layer, and test runs) the view's picture, as a TextureView's. Robolectric drew such frames with its
  * native HWUI into its own ImageReader, whose acquireLatestImage then never stopped handing out Images (Flutter's Texture
  * Layer platform views hung the main thread in it), and refused them for a SurfaceTexture's Surface.
  *
