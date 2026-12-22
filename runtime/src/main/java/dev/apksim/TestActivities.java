@@ -1238,12 +1238,13 @@ public final class TestActivities {
 
     /**
      * A stopped activity's SurfaceViews lose their surfaces, as on a device, where its window stops. Here it stays
-     * (Robolectric's controller preserves it) and, in a test run, visible, so the views are told.
+     * (Robolectric's controller preserves it) and, in a test run, visible, so the views are told. Before onStop, as a
+     * device's Activity.performStop stops the window (setStoppedState) before it calls callActivityOnStop.
      */
     @Implementation
     protected void callActivityOnStop(Activity activity) {
-      org.robolectric.util.reflector.Reflector.reflector(InstrumentationReflector.class, self).callActivityOnStop(activity);
       surfacesStopped(activity, true);
+      org.robolectric.util.reflector.Reflector.reflector(InstrumentationReflector.class, self).callActivityOnStop(activity);
     }
 
     @Implementation

@@ -44,7 +44,8 @@ public class ShadowSimSurfaceView extends ShadowSurfaceView {
   // Held from a lockCanvas that returns a Canvas to its unlockCanvasAndPost, and by the main thread while it releases the
   // surface, as the device's SurfaceView.mSurfaceLock does: a render thread that does not stop in surfaceDestroyed never
   // draws into a released Surface.
-  private final ReentrantLock surfaceLock = new ReentrantLock();
+  // Fair: a drawing thread that locks again at once must not keep the main thread out of a surface's release for seconds.
+  private final ReentrantLock surfaceLock = new ReentrantLock(true);
   private int width;
   private int height;
   // While surfaceDestroyed runs: a callback that hides or lays out the view makes no second surface and no second end.
@@ -109,7 +110,9 @@ public class ShadowSimSurfaceView extends ShadowSurfaceView {
     if (destroying || real.getWidth() <= 0 || real.getHeight() <= 0 || !real.isAttachedToWindow()) return;
     int w = fixedWidth > 0 ? fixedWidth : real.getWidth(), h = fixedHeight > 0 ? fixedHeight : real.getHeight();
     if (surface == null) {
-      if (stopped || !real.isShown() || real.getWindowVisibility() != View.VISIBLE) return;
+      // The view's own visibility and its window's, as a device's SurfaceView looks at: a visible SurfaceView inside an
+      // INVISIBLE parent still has its surface there.
+      if (stopped || real.getVisibility() != View.VISIBLE || real.getWindowVisibility() != View.VISIBLE) return;
       texture = new SurfaceTexture(false);
       VideoSurfaces.attach(texture, real);
       surface = new Surface(texture);
@@ -179,7 +182,7 @@ public class ShadowSimSurfaceView extends ShadowSurfaceView {
 
   private void visibilityChanged(int visibility) {
     if (visibility != View.VISIBLE) destroy();
-    else real.invalidate();
+    else if (surface == null) real.invalidate();
   }
 
   @Implementation

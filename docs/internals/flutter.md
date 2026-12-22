@@ -833,13 +833,17 @@ Surface" describe each).
 - **The holder's canvas works everywhere:** without a native window the frames are the view's pictures; `lockHardwareCanvas` is the
   software Canvas, and a null lock waits 100 ms.
 - **The surface goes as on a device:** when the view or its window stops being visible, and when the activity stops (Robolectric
-  preserves a stopped activity's window, so `Instrumentation.callActivityOnStop` tells its SurfaceViews). A surface is made only for
-  a view that is shown in a visible window.
+  preserves a stopped activity's window, so `Instrumentation.callActivityOnStop` tells its SurfaceViews, before `onStop` as a device's
+  `Activity.performStop` does). A surface is made for a view that is itself VISIBLE in a visible window, whatever its parents' visibility,
+  as on a device. The holder's lock is fair, so a drawing thread that locks again at once does not hold the main thread out of a
+  surface's release.
 - **Checked.** `scripts/replaced-class-check.sh` (in its test run a GLSurfaceView hears `surfaceCreated` and `onSurfaceCreated` once,
   draws under 150 frames a second and its GL thread ends with the activity; a VideoView is prepared once), `SurfaceCanvasTest`.
 - **Not done.** A window added with `WindowManager.addView` and no activity is not removed between tests, so a GL thread in one goes
   on drawing (paced) into the next test. An ancestor that turns invisible keeps a surface that exists (only the view's own, its
-  window's and its activity's state take it down, as a device's `SurfaceView` does).
+  window's and its activity's state take it down, as a device's `SurfaceView` does). In a test run each frame posted through the
+  holder's canvas is a frame of the view, which moves the test clock 15 ms as any frame there does. A SurfaceView in a Dialog is not
+  told when its activity stops in a test run (the dialog's window is not the activity's).
 
 ## Order and estimates
 
