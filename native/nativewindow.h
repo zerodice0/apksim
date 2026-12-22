@@ -95,7 +95,7 @@ int apksim_window_cancel(ANativeWindow *win, apksim_buffer *buf);
 // An AHardwareBuffer of ours (`ahb`, an AHardwareBuffer *) as a texture source: on the Mac its IOSurface (`iosurface`
 // an IOSurfaceRef the buffer owns, valid while the buffer lives; take a CFRetain to keep it longer), whose `format` is
 // APKSIM_FORMAT_BGRA_8888 whatever the buffer's own format, kept up to date with what the CPU writes on each unlock.
-// Built for Linux (where the image does not link this file yet), `iosurface` is NULL and `format` the buffer's own.
+// On Linux, `iosurface` is NULL and `format` the buffer's own.
 // 0, or a negative errno: -EINVAL for a pointer that is not a live buffer of ours, or a BLOB (no pixels).
 int apksim_hardware_buffer_describe(const void *ahb, void **iosurface, int32_t *width, int32_t *height, int32_t *format);
 
