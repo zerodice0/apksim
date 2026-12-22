@@ -248,8 +248,12 @@ flowchart LR
     (`gles_host_proc`). `GlesTest.nativeGlStackArgumentsArrive` (`loaderfixture.c` `glStackArgs`: a `GL_LINEAR`
     blit, `glTexSubImage3D`, `glColorMask`) failed with `GL_INVALID_ENUM` without the adapters;
     `javaGlStackArgumentsArrive` makes the same calls from Java. Of the other shims' and host-same functions, none has
-    an argument on the stack; narrow ones: `c16rtomb` (the shim takes a `uint16_t` that an ELF caller need not have
-    extended) and `htons`/`ntohs` (host-same); `mode_t` is 16 bits on macOS, but a mode fits in them.
+    an argument on the stack. Narrow ones: `c16rtomb` takes a 32-bit value and cuts it to 16 bits, as the adapters do
+    (with a `uint16_t` parameter the Mac's compiler passed an ELF caller's upper bits on, and `loaderfixture`'s
+    `multibyte` check's `'A'` with them set came back as a 3-byte sequence, `f0 81 81`, with no error); `htons`/`ntohs`
+    (host-same) are a `rev16`, whose low half depends on the
+    low half alone; `mode_t` is 16 bits on macOS but 32 on Android, and a mode fits in 16 (`mkdirat`, `fchmodat`, and
+    host-same `chmod`, `fchmod`, `mkdir`, `mkfifo`, `umask`, `creat`: the kernel reads the low 16 bits).
   - *ANGLE's Metal display corrected.* A pbuffer there has its storage, but `eglQuerySurface` says 0x0 and a context's
     first `GL_VIEWPORT` is 0x0 (a 64x48 one cleared green reads back green at (63,47)). egl_angle.c remembers the
     sizes of the pbuffers it made and answers them where the library says 0, and sets the viewport and scissor box at a

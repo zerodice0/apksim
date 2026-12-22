@@ -182,7 +182,10 @@ static size_t a_mbrtoc16(uint16_t *out, const char *s, size_t n, State *st) {
   if (out) *out = (uint16_t)c;
   return r;
 }
-static size_t a_c16rtomb(char *out, uint16_t c, State *st) {
+// Takes the whole register: AAPCS64 lets an ELF caller leave the upper bits of a char16_t set, which Apple's arm64 ABI,
+// and so a uint16_t parameter compiled for the Mac, does not allow for.
+static size_t a_c16rtomb(char *out, unsigned int x, State *st) {
+  uint16_t c = (uint16_t)x;
   st = STATE(st);
   if (!out) return a_wcrtomb(NULL, 0, st);
   if (st->kind == SURROGATE) {

@@ -206,6 +206,9 @@ static const char *check_multibyte(void) {
     FAIL("mbrtoc16 gave %04x %04x", u16[0], u16[1]);
   size_t first = c16rtomb(mb, 0xd83d, &st.v);
   if (first != 0 || c16rtomb(mb, 0xde00, &st.v) != 4 || memcmp(mb, text + 6, 4)) FAIL("c16rtomb");
+  // AAPCS64 lets a caller leave the upper bits of a 16-bit argument's register set; Apple's arm64 ABI does not.
+  size_t (*volatile dirty)(char *, uint32_t, mbstate_t *) = (void *)c16rtomb;
+  if (dirty(mb, 0xdead0041u, &st.v) != 1 || mb[0] != 'A') FAIL("c16rtomb with upper bits set");
   char32_t u32 = 0;
   if (mbrtoc32(&u32, text + 6, 4, &st.v) != 4 || u32 != 0x1f600) FAIL("mbrtoc32");
   if (c32rtomb(mb, 0xe9, &st.v) != 2) FAIL("c32rtomb");
