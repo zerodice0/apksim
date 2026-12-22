@@ -3,6 +3,7 @@ package dev.apksim.surface;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.PorterDuff;
+import android.graphics.Rect;
 import android.graphics.SurfaceTexture;
 import android.media.ImageReader;
 import android.view.Surface;
@@ -49,6 +50,8 @@ public final class Surfaces {
     volatile boolean produced;
     int x, y, w, h;
     boolean onTop;
+    /** A window over the view's covers it: an on-top view's layer is then below the app's frame (stack). */
+    boolean covered;
     /** The view has been drawn, so the window shows the layer (read by the producer's thread). */
     volatile boolean placed;
     /** The layer's place among the placed layers, bottom first ({@link #order}). */
@@ -235,7 +238,7 @@ public final class Surfaces {
 
   /**
    * A SurfaceView draws: with a native producer behind its surface it punches its hole in the window and says where it
-   * is (the window shows the producer's frames there, below the app's frame, or above it for setZOrderOnTop).
+   * is (the window shows the producer's frames there, below the app's frame, or above it for setZOrderOnTop; stack).
    */
   public static void drawn(Surface surface, View view, Canvas canvas) {
     drawn(surface, view, canvas, 0, view.getHeight());
@@ -289,7 +292,12 @@ public final class Surfaces {
     e.w = w;
     e.h = h;
     e.onTop = onTop;
-    NativeWindows.place(e.id, x, y, w, h, onTop, e.order);
+    place(e);
+  }
+
+  /** The window's layer and a capture's go above all of the app's frame only while no window covers the view. */
+  private static void place(Entry e) {
+    NativeWindows.place(e.id, e.x, e.y, e.w, e.h, e.onTop && !e.covered, e.order);
   }
 
   /**
@@ -310,7 +318,7 @@ public final class Surfaces {
       Entry e = layers[i];
       if (e.order == i) continue;
       e.order = i;
-      NativeWindows.place(e.id, e.x, e.y, e.w, e.h, e.onTop, i);
+      place(e);
     }
   }
 
@@ -377,13 +385,41 @@ public final class Surfaces {
   }
 
   /**
-   * Above its window: a positive sub-layer (setZOrderOnTop), as SurfaceView.isZOrderedOnTop. The sub-layer the app asked
-   * for, since mSubLayer follows it only where the framework makes a surface of its own; setZOrderMediaOverlay's is
-   * negative, below the window as the default is.
+   * The screen's renderer has drawn the window {@code root} into {@code canvas} (translated to the window's place), and
+   * windows come after it: {@code covered} says whether one of them covers a part of the screen (it overlaps it, or dims
+   * everything). An on-top view of the window is above its own window and below the ones over it, as on a device. The
+   * layers have one place above the whole app, so while a window covers the view its layer is below the app's frame
+   * instead, with a hole punched through everything drawn so far: its own window, whose views it still covers, and the
+   * windows under that.
+   */
+  public static void stack(View root, Canvas canvas, java.util.function.Predicate<Rect> covered) {
+    for (Entry e : BY_ID.values()) {
+      if (e.kind != SURFACE_VIEW || !e.placed || !e.onTop || e.view.getRootView() != root) continue;
+      boolean under = covered.test(new Rect(e.x, e.y, e.x + e.w, e.y + e.h));
+      if (under != e.covered) {
+        e.covered = under;
+        place(e);
+      }
+      if (!under || !e.view.isShown()) continue;
+      int[] screen = new int[2], window = new int[2];
+      e.view.getLocationOnScreen(screen);
+      e.view.getLocationInWindow(window);
+      int left = e.x - screen[0] + window[0], top = e.y - screen[1] + window[1];
+      int save = canvas.save();
+      canvas.clipRect(left, top, left + e.w, top + e.h);
+      canvas.drawColor(0, PorterDuff.Mode.CLEAR);
+      canvas.restoreToCount(save);
+    }
+  }
+
+  /**
+   * Above its window: a sub-layer of 0 or more (setZOrderOnTop, setCompositionOrder), as SurfaceView.isAboveParent. The
+   * sub-layer the app asked for, since mSubLayer follows it only where the framework makes a surface of its own;
+   * setZOrderMediaOverlay's is negative, below the window as the default is.
    */
   private static boolean isOnTop(View view) {
     try {
-      return (int) ReflectionHelpers.getField(view, "mRequestedSubLayer") > 0;
+      return (int) ReflectionHelpers.getField(view, "mRequestedSubLayer") >= 0;
     } catch (RuntimeException e) {
       return false;
     }

@@ -1,5 +1,6 @@
 package dev.apksim.composeapp
 
+import android.app.Dialog
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Paint
@@ -8,16 +9,20 @@ import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.media.Image
 import android.media.ImageReader
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.view.Gravity
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.TextureView
 import android.view.View
+import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.PopupWindow
 import android.widget.TextView
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
@@ -30,7 +35,10 @@ import kotlin.concurrent.thread
  * 822x1782 stride 822 format 2". `?view=texture` draws into a TextureView's SurfaceTexture instead, from
  * onSurfaceTextureAvailable and onSurfaceTextureSizeChanged ("textureAvailable ...").
  * `&parent=invisible` puts the SurfaceView inside an INVISIBLE FrameLayout, which a tap on the blue square shows.
- * `&ontop=1` asks for the SurfaceView above the window (setZOrderOnTop), where it covers the blue square.
+ * `&ontop=1` asks for the SurfaceView above the window (setZOrderOnTop), where it covers the blue square; a tap there
+ * then shows a Dialog with a yellow square in the middle of the screen, and with `&ontop=popup` a PopupWindow of the
+ * same, which dims nothing. `&toggle=1` starts below the window and a tap on the blue square switches setZOrderOnTop on
+ * and off while the surface is up; `&toggle=order` does the same with setCompositionOrder(0) and (-2).
  * `?view=imagereader` has the native code draw into an ImageReader's Surface instead (no view), and logs what the reader
  * hands out: "imagereader halves ...", "imagereader latest ...", "imagereader held ...", "imagereader hardwarebuffer ...",
  * "hardwarebuffer wrap ...", and "imagereader done".
@@ -69,11 +77,12 @@ class NativeWindowActivity : android.app.Activity(), SurfaceHolder.Callback {
     } else {
       val surface = SurfaceView(this)
       surface.holder.addCallback(this)
-      if (intent?.data?.getQueryParameter("ontop") == "1") surface.setZOrderOnTop(true)
+      if (intent?.data?.getQueryParameter("ontop") != null) surface.setZOrderOnTop(true)
       shown = surface
     }
     val marker = View(this)
     marker.setBackgroundColor(Color.BLUE)
+    switchesOnTap(marker, shown)
     if (intent?.data?.getQueryParameter("parent") == "invisible") {
       val parent = FrameLayout(this)
       parent.visibility = View.INVISIBLE
@@ -85,6 +94,28 @@ class NativeWindowActivity : android.app.Activity(), SurfaceHolder.Callback {
     }
     root.addView(marker, FrameLayout.LayoutParams(120, 120))
     setContentView(root)
+  }
+
+  /** What a tap on the blue square does under `&ontop` and `&toggle`. */
+  private fun switchesOnTap(marker: View, shown: View) {
+    val ontop = intent?.data?.getQueryParameter("ontop")
+    val toggle = intent?.data?.getQueryParameter("toggle")
+    val yellow = { View(this).apply { setBackgroundColor(Color.YELLOW) } }
+    if (ontop == "1") {
+      marker.setOnClickListener {
+        Dialog(this).apply { setContentView(yellow(), ViewGroup.LayoutParams(400, 400)) }.show()
+      }
+    } else if (ontop == "popup") {
+      marker.setOnClickListener { PopupWindow(yellow(), 400, 400, true).showAtLocation(marker, Gravity.CENTER, 0, 0) }
+    } else if (toggle != null) {
+      var above = false
+      marker.setOnClickListener {
+        above = !above
+        val surface = shown as SurfaceView
+        if (toggle != "order") surface.setZOrderOnTop(above)
+        else if (Build.VERSION.SDK_INT >= 36) surface.compositionOrder = if (above) 0 else -2
+      }
+    }
   }
 
   override fun surfaceCreated(holder: SurfaceHolder) = paint("surfaceCreated", holder.surface, holder)

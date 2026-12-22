@@ -886,6 +886,9 @@ done
 }
 
 run_lanes "main::app_main_session" "aux::app_aux_containers" "crashes::app_crashes_and_exits"
+# A frame a message asks for waits for its vsync, and a key's comes at once under a cap. Alone, after the lanes: it
+# counts and times frames.
+python3 "$ROOT/scripts/frame-request-check.py" --image "$IMAGE" --apk "$OUT/app.apk" --port 7412 --logs "$OUT/frame-request"
 fi  # app
 
 if part device; then

@@ -255,6 +255,11 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   (a Flutter engine's, from its own thread) is then pending when the clock moves, and its frame waits for that vsync;
   asked for inside the step, it ran at once, between two of the display's vsyncs. Under a frame rate cap the frame delay
   is set before them as after (1 ms after input). `scripts/frame-request-check.py` checks it.
+- **Time the catch-up leaves to the step is not a stall.** The step then may wait for the display's vsync, over one or
+  more turns, so the stall cap (`MAX_CATCH_UP_MS`, 50) is that much higher until the clock moves (`deferredCatchUpMs`).
+  Without it a sleep of up to 50 ms plus the wait lost what was over 50: in a window with a screen updated every
+  42-54 ms the clock fell 319 ms behind in 20 s (1 ms after, 2026-12-22). Headless and under `--max-fps` the step moves
+  the clock in the same turn, so only a window shows it (`scripts/frame-request-check.py`).
 - Vsync uses `ShadowChoreographer.setPaused(true)` + frame delay 1 ms. The loop only advances the clock to 120 Hz
   grid lines while a frame is wanted (`lineAtOrBefore`). Unpaused Robolectric vsync spins forever on infinite
   animations. Line k is at k * 1000 / hz ms rounded down, and `ms * hz / 1000` rounded down is not its inverse (8 ms

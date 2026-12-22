@@ -546,8 +546,7 @@ SurfaceTexture's Surface came with the platform views (below), for a TextureView
   locked and posted each frame and drew nothing. `SurfaceHolder.setFormat` now sets the window's format.
 - **Still open for B**: the hole and the layer follow a view only when it draws (a view that scrolls with its parent, or turns
   INVISIBLE, keeps its last place or frame); a `setZOrderOnTop` view's layer is above all of `appLayer` (z 5), which also holds
-  dialogs, the home screen and the keyboard, so it can show over them where a device would not (the window's layers are one
-  flat list here; a view's own window level would need those windows as layers of their own); the Linux image links `nativewindow.c` since track D ("D" above); `observer-gate.py` and `bench.py` have not been run on this.
+  the home screen and the keyboard, so it can show over those where a device would not (the app's windows: below); the Linux image links `nativewindow.c` since track D ("D" above); `observer-gate.py` and `bench.py` have not been run on this.
 
 ## Surfaces: phase 2, the consumers (2026-12-21)
 
@@ -907,7 +906,17 @@ Surface" describe each).
   software Canvas, and a null lock waits 100 ms.
 - **`setZOrderOnTop` shows the layer above the app's frame:** `Surfaces` reads SurfaceView's `mRequestedSubLayer`. The `mSubLayer`
   it read before follows it only where the framework makes a surface of its own, so every view counted as below its window.
-  `scripts/nativewindow-check.py` checks it (`?ontop=1`).
+  A sub-layer of 0 or more is above (`setCompositionOrder(0)` too, as `isAboveParent`), and `setZOrderOnTop` and
+  `setCompositionOrder` redraw the view, which the framework does only with a surface control, so a change while the surface
+  is up shows at once. `scripts/nativewindow-check.py` checks it (`?ontop=1`, `?toggle=1`, `?toggle=order`).
+- **An on-top view stays under the windows over its own** (dialogs, popups). The layers have one place above the whole app
+  frame, so while a later window overlaps the view or dims the screen, the renderer (`Surfaces.stack`, after it draws the
+  view's window) puts the layer below the frame and punches a hole through all drawn so far; the windows drawn after it,
+  and the dim, are over the surface, and the view still covers its own window. The difference from a device: a translucent
+  surface then shows black, not its window's views, through its transparent pixels (a HUD drawn over the app's UI blacks it
+  out while a dialog is up). Keeping both needs the windows over the view as a layer of their own above the SurfaceView's,
+  in `simwindow.m`, and in `nativewindow_compose` for captures. `scripts/nativewindow-check.py` checks a Dialog and a
+  PopupWindow (`?ontop=1`, `?ontop=popup`).
 - **The surface goes as on a device:** when the view or its window stops being visible, and when the activity stops (Robolectric
   preserves a stopped activity's window, so `Instrumentation.callActivityOnStop` tells the SurfaceViews of the windows with the
   activity's token, its dialogs' too, and their popups, before `onStop` as a device's `Activity.performStop` does; an overlay

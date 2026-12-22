@@ -63,6 +63,11 @@ public class Host {
   private static final long IDLE_SLEEP_MAX_MS = Long.getLong("apksim.idleSleepMaxMs", 250);
   /** Actual ms slept in the previous turn's idleWait (0 if not idle-slept), so the stall clamp does not drop it. */
   private long lastIdleSleepMs;
+  /**
+   * Ms of catch-up after an idle sleep that the loop left to the step (run), until the clock moves: the stall clamp
+   * allows them on top of MAX_CATCH_UP_MS, since that step may wait for the display's vsync first.
+   */
+  private long deferredCatchUpMs;
   /** Input more recent than this keeps the loop polling: a gesture's events come a few ms apart. */
   private static final long IDLE_AFTER_INPUT_NANOS = 100_000_000L;
   private static final long FRAME_NANOS = 1_000_000_000L / 120;
@@ -264,7 +269,9 @@ public class Host {
         turnWakes = wakeCount.get();  // a wake from here on cuts this turn's idleWait short
         Watchdog.turn(firstFrame);  // the ANR watchdog: this thread answers (--anr-timeout)
         long framesAtTurnStart = frames;
+        long wokenNanos = 0;  // what the catch-up and its messages took: part of the turn's looper time
         if (lastIdleSleepMs > 0) {
+          long woken = System.nanoTime();
           // Catch the simulated clock up to the time elapsed in idleWait before input, TimeTick or `stats` reads it.
           // A message that ended the sleep may ask for a vsync (a Flutter engine's, from a thread of its own). Inside the
           // catch-up its frame would run at once, so it runs first, and after a short sleep the step below moves the
@@ -274,11 +281,16 @@ public class Host {
           last += ShadowRealSleep.takeMainAdvancedMs() * 1_000_000L;
           long catchMs = Math.min((System.nanoTime() - last) / 1_000_000L, lastIdleSleepMs + MAX_CATCH_UP_MS);
           lastIdleSleepMs = 0;
-          if (catchMs > 0 && (catchMs > MAX_CATCH_UP_MS || ShadowChoreographer.getNextVsyncTimeNanos() == 0)) {
+          deferredCatchUpMs = 0;
+          if (catchMs > MAX_CATCH_UP_MS || catchMs > 0 && ShadowChoreographer.getNextVsyncTimeNanos() == 0) {
             last += catchMs * 1_000_000L;
             VsyncClock.clockMoved(last - (SystemClock.uptimeMillis() + catchMs) * 1_000_000L);
             looper.idleFor(Duration.ofMillis(catchMs));
+          } else if (catchMs > 0) {
+            deferredCatchUpMs = catchMs;
           }
+          wokenNanos = System.nanoTime() - woken;
+          looperNanos += wokenNanos;
         }
         long start = System.nanoTime();
         // About one event per 8 ms: a gesture needs time and looper turns between its events, or the app's
@@ -448,12 +460,14 @@ public class Host {
         }
         long vsyncDue = ShadowChoreographer.getNextVsyncTimeNanos();
         if (!firstFrame && gridHz() < 120) setCapFrameDelay();
-        if (!boosting && availableMs > MAX_CATCH_UP_MS) {
+        long maxStepMs = MAX_CATCH_UP_MS + deferredCatchUpMs;
+        if (!boosting && availableMs > maxStepMs) {
           // A long stall: time spent stalled is not replayed.
-          last += (availableMs - MAX_CATCH_UP_MS) * 1_000_000;
-          stepMs = Math.min(stepMs, MAX_CATCH_UP_MS);
+          last += (availableMs - maxStepMs) * 1_000_000;
+          stepMs = Math.min(stepMs, maxStepMs);
         }
         if (stepMs > 0) {
+          deferredCatchUpMs = 0;
           if (!boosting) last += stepMs * 1_000_000;
           // The real time (the app's System.nanoTime()) of the line the simulated clock is about to stand on, which is what
           // a Flutter app's vsync delay is corrected by (VsyncClock): its frame time is then the line's, however late this
@@ -546,7 +560,7 @@ public class Host {
         // the rest of the frame interval for it (Inspect).
         if (Inspect.wanted()) {
           Inspect.serve(roots, frames != framesAtTurnStart, !firstFrame && ShadowChoreographer.getNextVsyncTimeNanos() != 0,
-              System.nanoTime() - looperStart, w, h, stack.peek().get().getClass().getName());
+              wokenNanos + System.nanoTime() - looperStart, w, h, stack.peek().get().getClass().getName());
         }
         if (events != null) events.sample(stack.peek().get(), roots);
         if (settle != null) settle.roots = roots;
@@ -983,7 +997,8 @@ public class Host {
    */
   private void runDueMessages(ShadowLooper looper) {
     if (ShadowChoreographer.getNextVsyncTimeNanos() != 0) return;
-    if (gridHz() < 120) setCapFrameDelay();
+    // Not before the first frame, whose 1 ms delay a cap's grid line would replace (--no-activity sleeps before it).
+    if (!firstFrame && gridHz() < 120) setCapFrameDelay();
     looper.idle();
   }
 

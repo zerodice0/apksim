@@ -195,6 +195,22 @@ public class ShadowSimSurfaceView extends ShadowSurfaceView {
     org.robolectric.util.reflector.Reflector.reflector(SurfaceViewReflector.class, real).onDetachedFromWindow();
   }
 
+  // SurfaceView.setZOrderedOnTop (setZOrderOnTop's) and setCompositionOrder redraw the view only once it has a surface
+  // control, which none has here, so a change while the surface is up waited for whatever else drew the view next.
+  @Implementation
+  protected boolean setZOrderedOnTop(boolean onTop, boolean allowDynamicChange) {
+    boolean changed = org.robolectric.util.reflector.Reflector.reflector(SurfaceViewReflector.class, real)
+        .setZOrderedOnTop(onTop, allowDynamicChange);
+    if (changed) real.postInvalidate();
+    return changed;
+  }
+
+  @Implementation(minSdk = 36)
+  protected void setCompositionOrder(int order) {
+    org.robolectric.util.reflector.Reflector.reflector(SurfaceViewReflector.class, real).setCompositionOrder(order);
+    real.postInvalidate();
+  }
+
   // The framework's own draw is not called: it ends in View.draw, which comes back here.
   @Implementation
   protected void draw(Canvas canvas) {
@@ -235,6 +251,12 @@ public class ShadowSimSurfaceView extends ShadowSurfaceView {
 
     @org.robolectric.util.reflector.Direct
     void setVisibility(int visibility);
+
+    @org.robolectric.util.reflector.Direct
+    boolean setZOrderedOnTop(boolean onTop, boolean allowDynamicChange);
+
+    @org.robolectric.util.reflector.Direct
+    void setCompositionOrder(int order);
   }
 
   private final class Holder implements SurfaceHolder {

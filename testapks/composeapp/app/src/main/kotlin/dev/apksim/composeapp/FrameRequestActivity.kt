@@ -19,7 +19,8 @@ import kotlin.concurrent.thread
  * Choreographer.postFrameCallback, and once a second the page logs "frames: N a second". Nothing is drawn, so the frames
  * must come at the display's rate, one for each of its vsyncs, and not between them (scripts/frame-request-check.py).
  * `?key=1` asks for nothing by itself: a key posts a message that asks for a frame, the page logs "frames: key answered
- * after N ms" when it runs, and draws a few frames more.
+ * after N ms" when it runs, and draws a few frames more. `?every=1`: the thread changes the view's colour every 42 to
+ * 54 ms instead, as a screen that a worker updates a few times a second, with the app still in between.
  */
 class FrameRequestActivity : Activity(), Choreographer.FrameCallback {
   private val handler = Handler(Looper.getMainLooper())
@@ -35,6 +36,10 @@ class FrameRequestActivity : Activity(), Choreographer.FrameCallback {
     view.setBackgroundColor(Color.DKGRAY)
     setContentView(view)
     if (intent?.data?.getQueryParameter("key") == "1") return
+    if (intent?.data?.getQueryParameter("every") == "1") {
+      requests = thread(name = "frame-updates") { updateNowAndThen() }
+      return
+    }
     requests = thread(name = "frame-requests") {
       var soon = false
       try {
@@ -50,6 +55,19 @@ class FrameRequestActivity : Activity(), Choreographer.FrameCallback {
     }
     since = System.nanoTime()
     next.release()
+  }
+
+  private fun updateNowAndThen() {
+    var n = 0
+    try {
+      while (true) {
+        Thread.sleep(42L + n++ * 5 % 13)
+        val color = if (n % 2 == 0) Color.GRAY else Color.DKGRAY
+        handler.post { view.setBackgroundColor(color) }
+      }
+    } catch (e: InterruptedException) {
+      // the activity is gone
+    }
   }
 
   override fun doFrame(frameTimeNanos: Long) {
