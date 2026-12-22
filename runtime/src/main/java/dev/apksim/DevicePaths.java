@@ -52,8 +52,10 @@ public final class DevicePaths {
    * /system/etc/security/cacerts and /apex/com.android.conscrypt/cacerts, for every file call of this process, are
    * [certs] (the runtime's root certificates folder, Android's layout: scripts/gen-cacerts.java). An app's native TLS
    * reads them (Dart's dart:io in a Flutter app, through BoringSSL's hash-directory lookup) and trusts nothing else.
-   * Nothing without the library in front of libc, with the folder missing, or with {@code -Dapksim.devicePaths=false}
-   * or {@code APKSIM_DEVICE_PATHS=0}.
+   * Mapped whether or not the folder is there at this moment: the mapping holds the path, and scripts/gen-cacerts.java
+   * replaces the folder with two renames, between which it is briefly missing (a launch then would otherwise lose the
+   * mapping for good). With no folder at all an app finds no files at those paths, as without the mapping. Nothing
+   * without the library in front of libc, or with {@code -Dapksim.devicePaths=false} or {@code APKSIM_DEVICE_PATHS=0}.
    */
   static synchronized void systemCerts(Path certs) {
     if ("false".equals(System.getProperty("apksim.devicePaths")) || "0".equals(System.getenv("APKSIM_DEVICE_PATHS"))) {
@@ -61,9 +63,9 @@ public final class DevicePaths {
     }
     try {
       System.load(HostOs.runtimeLib("libdevicepaths").toString());
-      if (nativePreloaded() && Files.isDirectory(certs)) nativeSystemCerts(certs.toAbsolutePath().toString());
+      if (nativePreloaded()) nativeSystemCerts(certs.toAbsolutePath().toString());
     } catch (Throwable e) {
-      // no library or folder: native TLS finds no root certificates, as before
+      // no library: native TLS finds no root certificates, as before
     }
   }
 

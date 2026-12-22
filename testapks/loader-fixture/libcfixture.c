@@ -28,6 +28,7 @@
 #include <sys/statfs.h>
 #include <sys/statvfs.h>
 #include <sys/time.h>
+#include <sys/un.h>
 #include <sys/utsname.h>
 #include <termios.h>
 #include <uchar.h>
@@ -715,6 +716,21 @@ static const char *check_errno_after_clear(void) {
     got = i ? recv(s[0], &c, 1, 0) : read(p[0], &c, 1);
     if (got != -1 || errno != EAGAIN) FAIL("%s of nothing after errno = 0: %zd, errno %d, not EAGAIN", what, got, errno);
   }
+  // The socket, poll and ioctl calls that fail for reasons of their own, each after errno = 0 as above.
+  struct sockaddr_un un = {.sun_family = AF_UNIX};
+  strcpy(un.sun_path, "/no-such-folder/socket");
+  int ov = 0;
+  socklen_t ol = sizeof ov;
+  struct winsize { unsigned short row, col, x, y; } ws;
+  struct pollfd pf = {.fd = p[0], .events = POLLIN};
+  struct timespec bad = {0, -1};
+  struct { const char *what; int expect; int r; int e; } cs[4];
+  errno = 0; cs[0].what = "bind to a folder that is not there"; cs[0].expect = ENOENT; cs[0].r = bind(s[0], (struct sockaddr *)&un, sizeof un); cs[0].e = errno;
+  errno = 0; cs[1].what = "getsockopt of an option no one has"; cs[1].expect = ENOPROTOOPT; cs[1].r = getsockopt(s[0], SOL_SOCKET, 9999, &ov, &ol); cs[1].e = errno;
+  errno = 0; cs[2].what = "ioctl TIOCGWINSZ of a pipe"; cs[2].expect = ENOTTY; cs[2].r = ioctl(p[0], TIOCGWINSZ, &ws); cs[2].e = errno;
+  errno = 0; cs[3].what = "ppoll with a negative timeout"; cs[3].expect = EINVAL; cs[3].r = ppoll(&pf, 1, &bad, NULL); cs[3].e = errno;
+  for (int i = 0; i < 4; i++)
+    if (cs[i].r != -1 || cs[i].e != cs[i].expect) FAIL("%s after errno = 0: %d, errno %d, not %d", cs[i].what, cs[i].r, cs[i].e, cs[i].expect);
   close(p[0]); close(p[1]); close(s[0]); close(s[1]);
   return "ok";
 }

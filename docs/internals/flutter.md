@@ -344,8 +344,8 @@ flowchart LR
   fixture's error is the loader's EGL refusal itself, no longer FlutterLoader's `Looked for: [armeabi-v7a]`. Checked:
   `NativeLoaderTest.inotifyReportsAFoldersChanges` and `systemFontListAndFontsAreThere` (fails with
   `APKSIM_DEVICE_PATHS=0`), `DeviceIdentityTest.theAbisAreA64BitDevicesOfTheHostsArchitecture`, the profile fixture with the bypass to
-  frame 3 as before. Not checked: the Linux image (glibc has inotify and the poll family; the fonts mapping is the same
-  library's there), and text on screen (it needs B).
+  frame 3 as before. The Linux image was checked later: its test run is under the TLS status below.
+  Not checked: text on screen (it needs B).
 - **Status, TLS (2026-12-21): works.** Dart's `dart:io` TLS failed with `TlsException: Failed to find root cert cache`
   (the fixture, a large Flutter app and the corpus's apps): the engine looks for root certificates at
   `/apex/com.android.conscrypt/cacerts` and `/system/etc/security/cacerts`, which a Mac and the image lack. Both paths now
@@ -354,7 +354,10 @@ flowchart LR
   (native.md "errno after the code's own assignment"). The profile fixture with a local `main.dart` that fetches
   `https://example.com` got `200` over `HttpClient`, connected with `SecureSocket`, refused a self-signed loopback server
   with `HandshakeException`, in 5 of 5 runs after the second fix (before: `TlsException`, then `Read failed`).
-  Not checked: the large app's own network stack (Cronet's Java-side certificate checks are separate), the Linux image.
+  Linux (arm64 image, built 2026-12-21): `work/runtime/cacerts` held 143 certificates, `NativeLoaderTest` and
+  `DeviceIdentityTest` ran 87 tests (73 passed, 14 skipped, 0 failed) and the corpus's four Flutter apps were `ok`.
+  Not checked: Dart's TLS end to end on Linux, and the large app's own network stack (Cronet's Java-side certificate
+  checks are separate).
 - **Status, debug JIT (2026-12-21): the VM starts and runs.** `native/bionic_jit.c` (native.md): option (1), MAP_JIT
   with `pthread_jit_write_protect_np` switched on faults, was tried in a standalone program and left (a switch back to
   execute made inside the handler did not last past it, and a thread HotSpot also runs would have its own switching

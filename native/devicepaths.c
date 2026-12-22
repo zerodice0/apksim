@@ -934,7 +934,7 @@ JNIEXPORT jboolean JNICALL Java_dev_apksim_DevicePaths_nativeSystemFonts(JNIEnv 
 }
 
 /**
- * Map /system/etc/security/cacerts and /apex/com.android.conscrypt/cacerts to [folder] (absolute, existing: Android's
+ * Map /system/etc/security/cacerts and /apex/com.android.conscrypt/cacerts to [folder] (absolute; Android's
  * root certificate folder layout, one HASH.N PEM file per certificate, written by scripts/gen-cacerts.java).
  */
 JNIEXPORT jboolean JNICALL Java_dev_apksim_DevicePaths_nativeSystemCerts(JNIEnv *env, jclass c, jstring folder) {
