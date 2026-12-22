@@ -124,8 +124,11 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
 - Bionic-only names a large libuv-based library imports (issue 829; Mac and Linux): `__fgets_chk`, `__fread_chk`,
   `__memchr_chk`, `__pread_chk`, `__pwrite_chk`, `__readlink_chk` and `__strncpy_chk2`, which abort as bionic does
   when the call would go past the compiler's buffer size and otherwise make the call (glibc's own `__fgets_chk` and
-  `__fread_chk` take their arguments in another order, so Linux must not find them by name); `__assert2` (assert: logs
-  bionic's `F/libc: file:line: function: assertion "x" failed`, then aborts); `__get_h_errno` (the host's h_errno:
+  `__fread_chk` take their arguments in another order, so Linux must not find them by name); `__pread64_chk` and
+  `__pwrite64_chk` (Flutter 3.50.0's debug engine imports the first) are the same checks with an `off64_t`, which is
+  `off_t` on both hosts (Linux's glibc has its own `__pread64_chk` with bionic's arguments; `__readlinkat_chk` is
+  with `readlinkat` below); `__assert2` (assert: logs bionic's `F/libc: file:line: function: assertion "x" failed`,
+  then aborts); `__get_h_errno` (the host's h_errno:
   macOS's global, glibc's per-thread one); libandroid's `ATrace_beginSection`, `endSection`, `isEnabled` (false),
   `begin`/`endAsyncSection` and `setCounter` as no-ops. `loaderfixture.c` `bionicExtras` /
   `NativeLoaderTest.bionicFortifyHErrnoAndATraceWork`.
@@ -306,8 +309,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   the signal mask ignored as `epoll_pwait`'s), and FORTIFY's `__poll_chk` (Dart 3.11 and later import it),
   `__ppoll_chk` and `__ppoll64_chk`, which abort as bionic does when the pollfds would not fit in the caller's array.
   Linux's image has glibc's, except `ppoll64` and `__ppoll64_chk`. Still missing on the Mac of FORTIFY's:
-  `__getcwd_chk`, `__mempcpy_chk`, `__memrchr_chk`, `__pread64_chk`, `__pwrite64_chk`, `__readlinkat_chk`,
-  `__recvfrom_chk`, `__sendto_chk`, `__umask_chk` (no app in the corpus imports them).
+  `__getcwd_chk`, `__mempcpy_chk`, `__memrchr_chk`, `__recvfrom_chk`, `__sendto_chk`, `__stpncpy_chk2`, `__umask_chk`
+  (no app in the corpus imports them; `awk -F'\t' '$2=="c" && $3=="missing" && $1 ~ /_chk2?$/' scripts/native-census.tsv`).
 - Also for Flutter (Mac only): `__system_property_find` answers NULL for every name, as `__system_property_get`
   answers "" (no property has a value; Linux's shim did so already), and `__system_property_read_callback`/`_read` take
   the NULL (before, the stub's -1 came back as a pointer); `sched_setaffinity` succeeds and changes nothing,
@@ -334,7 +337,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `mkostemps`, `newlocale` (`bionic.c`), `fopen`, `freopen`, `popen`, `fseek`, `pread64`, `pwrite64`, `ftruncate64`,
   `truncate64` (`bionic_libc.c`), `getifaddrs`, `inet_pton`, `inet_ntop` (`bionic_net.c`). Not a complete
   list: the candidates are the libc shims, `awk -F'\t' '$2=="c" && $3=="shim" {print $1}' scripts/native-census.tsv`
-  (553), less those whose shim reaches `bionic_set_errno` (`grep -n 'bionic_set_errno\|KEEP_ERRNO' native/bionic*.c`).
+  (555), less those whose shim reaches `bionic_set_errno` (`grep -n 'bionic_set_errno\|KEEP_ERRNO' native/bionic*.c`).
   Add the same two lines to one of them when code is seen reading its errno after clearing it.
   `loaderfixture.c` `errnoAfterClear` / `NativeLoaderTest.errnoOfAFailedReadSurvivesTheCodesOwnAssignment` (read of an
   empty nonblocking pipe and `recv` of a socket pair after `errno = 0`: fails with `errno 0` before; then `bind` into a

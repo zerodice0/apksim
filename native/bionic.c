@@ -1949,6 +1949,8 @@ static const Entry table[] = {
     E("__memchr_chk", s_memchr_chk),
     E("__strncpy_chk2", s_strncpy_chk2), E("__fgets_chk", s_fgets_chk), E("__fread_chk", s_fread_chk), E("__pread_chk", s_pread_chk),
     E("__pwrite_chk", s_pwrite_chk), E("__readlink_chk", s_readlink_chk), E("__readlinkat_chk", s_readlinkat_chk), E("readlink", s_readlink),
+    // A 64-bit offset is off_t on macOS: the same checks (a Flutter engine's debug build imports __pread64_chk).
+    E("__pread64_chk", s_pread_chk), E("__pwrite64_chk", s_pwrite_chk),
     E("__gnu_strerror_r", s_gnu_strerror_r), E("__assert2", s_assert2), E("__get_h_errno", s_get_h_errno),
     E("__cxa_finalize", s_cxa_finalize), E("__cxa_atexit", s_cxa_atexit), E("__cxa_thread_atexit_impl", s_cxa_thread_atexit),
     E("dladdr", s_dladdr), E("dl_iterate_phdr", s_dl_iterate_phdr),
