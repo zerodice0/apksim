@@ -13,7 +13,11 @@ this starts a headless instance of its own and checks, in `shot`:
   - after the page is left, no window and no buffer is left;
   - `?parent=invisible`, the SurfaceView inside an INVISIBLE parent: its surface comes all the same (surfaceChanged in the
     log, a frame queued), and the two halves show once the parent does (a tap on the blue square);
-  - `?ontop=1`, the SurfaceView above the window (setZOrderOnTop): red where the blue square is, which it covers;
+  - `?ontop=1`, the SurfaceView above the window (setZOrderOnTop): red where the blue square is, which it covers; a
+    Dialog it shows then (a tap there) is over the surface, which its dim dims, and still covers the blue square; once
+    the Dialog is gone the view is above the window again. `?ontop=popup`: the same with a PopupWindow, which dims nothing;
+  - `?toggle=1` and `?toggle=order`: setZOrderOnTop, and setCompositionOrder(0), on and off while the surface is up: the
+    surface covers the blue square and uncovers it at once;
   - the same page with `?view=texture`, a TextureView drawn into through its SurfaceTexture's Surface: the same pixels
     (its frames reach the view as pictures, drawn with the app's frame), and again no window left;
   - with `--gles on` (the instance here has it), apksim://gltexture (GltextureActivity: a thread of the app's own draws
@@ -131,6 +135,24 @@ def check_shot(ctl, path, when, marker, covered=False):
     if bad:
         fail(f"{when}: pixels (got, wanted) {bad} in {path} ({w}x{h})")
     print(f"  {when}: {w}x{h}: top {got['top']}, bottom {got['bottom']}" + (f", marker {got['marker']}" if marker else ""))
+
+
+def check_covered_by_window(ctl, path, when, dim):
+    """A window of 400x400 yellow over an on-top SurfaceView: it shows, and around it the surface still covers its own
+    window's blue square. `dim`: the window dims what is under it (a Dialog: 0.6)."""
+    answer = ctl(f"shot {path}")
+    if answer != "ok":
+        fail(f"{when}: shot: {answer}")
+    w, h, rows, bpp = read_png(path)
+    at = lambda fx, fy: pixel(rows, bpp, int(w * fx), int(h * fy))
+    got = {"window": at(0.5, 0.5), "top": at(0.5, 0.25), "bottom": at(0.5, 0.75), "marker": at(0.03, 0.02)}
+    level = 102 if dim else 255
+    near = lambda v, want: all(abs(a - b) <= 2 for a, b in zip(v, want))
+    want = {"window": (255, 255, 0), "top": (level, 0, 0), "bottom": (0, level, 0), "marker": (level, 0, 0)}
+    bad = {k: (v, want[k]) for k, v in got.items() if not near(v, want[k])}
+    if bad:
+        fail(f"{when}: pixels (got, wanted) {bad} in {path} ({w}x{h})")
+    print(f"  {when}: {w}x{h}: " + ", ".join(f"{k} {v}" for k, v in got.items()))
 
 
 def check_green(ctl, path, when):
@@ -275,9 +297,41 @@ def main():
         until(ctl, "no frame queued into the on-top SurfaceView's window", lambda n, b, l: n == 1 and l and "frames=0" not in l[0])
         ctl("settle")
         check_shot(ctl, str(shots / "on-top.png"), "on top", marker=True, covered=True)
+        for page, name, dim in (("1", "a Dialog", True), ("popup", "a PopupWindow", False)):
+            if page != "1":
+                ctl("back")
+                until(ctl, "the window and its buffers were not freed", lambda n, b, l: n == 0 and b == 0)
+                ctl(f"open apksim://nativewindow?ontop={page}")
+                until(ctl, "no frame queued into the on-top SurfaceView's window", lambda n, b, l: n == 1 and l and "frames=0" not in l[0])
+                ctl("settle")
+            ctl("tap 60 60")
+            ctl("settle")
+            check_covered_by_window(ctl, str(shots / f"on-top-{page}.png"), f"{name} over it", dim)
+            ctl("back")
+            until(ctl, f"the view is not above its window again once {name} is gone",
+                  lambda n, b, l: n == 1 and l and "placed above" in l[0])
+            ctl("settle")
+            check_shot(ctl, str(shots / f"on-top-{page}-gone.png"), f"{name} gone", marker=True, covered=True)
         ctl("back")
         until(ctl, "the window and its buffers were not freed", lambda n, b, l: n == 0 and b == 0)
         print("  no window, no buffer")
+
+        for page, name in (("1", "setZOrderOnTop"), ("order", "setCompositionOrder")):
+            print(f"{name} while the surface is up:")
+            answer = ctl(f"open apksim://nativewindow?toggle={page}")
+            if answer.startswith("error"):
+                fail(f"open: {answer}")
+            until(ctl, "no frame queued into the SurfaceView's window", lambda n, b, l: n == 1 and l and "frames=0" not in l[0])
+            ctl("settle")
+            check_shot(ctl, str(shots / f"toggle-{page}.png"), "below", marker=True)
+            for above in (True, False):
+                ctl("tap 60 60")
+                ctl("settle")
+                check_shot(ctl, str(shots / f"toggle-{page}-{above}.png"), "switched above" if above else "switched back",
+                           marker=True, covered=above)
+            ctl("back")
+            until(ctl, "the window and its buffers were not freed", lambda n, b, l: n == 0 and b == 0)
+            print("  no window, no buffer")
 
         print("a TextureView:")
         answer = ctl("open apksim://nativewindow?view=texture")

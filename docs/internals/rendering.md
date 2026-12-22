@@ -193,7 +193,8 @@ window is RGB 565 until its holder is asked for another format (`SurfaceHolder.s
 the one Flutter's software rasterizer needs: it draws only 565 and RGBA_8888 and left the window empty with RGBX); a TextureView's is RGBA.
 - **A SurfaceView's frames are not drawn by HWUI.** The view punches a hole in its window's frame (`PorterDuff.CLEAR`, its
   bounds from `getLocationOnScreen`; none for `setZOrderOnTop`) from its first queued frame on, and `simwindow.m` shows the
-  producer's latest buffer as a CALayer under the app's frame (above it for `setZOrderOnTop`). The first view moves the app's
+  producer's latest buffer as a CALayer under the app's frame (above it for `setZOrderOnTop`, or `setCompositionOrder` 0 or
+  more, while no window covers the view; flutter.md "Surfaces"). The first view moves the app's
   frame into a layer of its own (`appLayer`; before that it is the root layer's contents, so an app with no native window pays
   nothing). The layer's contents are the IOSurface, with nothing copied per frame; `nativePresent` of the app's frame is as it was.
   A hidden (INVISIBLE or GONE) view keeps its last frame on screen: not done.

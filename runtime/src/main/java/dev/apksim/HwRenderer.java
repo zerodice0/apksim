@@ -263,21 +263,28 @@ final class HwRenderer {
     if (!covered) c.drawColor(0xff000000);
     // One dim layer, as the window manager's Dimmer keeps: beneath the top-most drawn window with FLAG_DIM_BEHIND, at
     // its dimAmount. Dims of lower windows do not stack on it (issue 507).
-    View dimmer = null;
-    for (View root : roots) {
+    int dimmed = -1;
+    for (int i = 0; i < roots.size(); i++) {
+      View root = roots.get(i);
       if (drawn(root) && root.getLayoutParams() instanceof WindowManager.LayoutParams lp
-          && (lp.flags & WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0) dimmer = root;
+          && (lp.flags & WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0) dimmed = i;
     }
-    for (View root : roots) {
+    for (int i = 0; i < roots.size(); i++) {
+      View root = roots.get(i);
       if (!drawn(root)) continue;
       int save = c.save();
-      if (root == dimmer) {
+      if (i == dimmed) {
         c.drawColor((int) (((WindowManager.LayoutParams) root.getLayoutParams()).dimAmount * 255) << 24);
       }
       int[] at = placer.position(root);
       c.translate(at[0], at[1]);
       DrawingTime.stamp(root);  // legacy view Animations read AttachInfo.mDrawingTime
       c.drawRenderNode(displayList(root));
+      // A setZOrderOnTop SurfaceView of this window goes under the windows over it (Surfaces.stack).
+      if (WindowLayers.composing()) {
+        int index = i, dim = dimmed;
+        dev.apksim.surface.Surfaces.stack(root, c, area -> dim > index || overlapped(roots, index, area, placer));
+      }
       c.restoreToCount(save);
     }
     rootNode.endRecording();
@@ -318,6 +325,16 @@ final class HwRenderer {
     } finally {
       if (tracing) dev.apksim.trace.PerfettoTracer.endSection("gfx");
     }
+  }
+
+  /** Whether a window after {@code roots}' {@code index}th is over a part of {@code area} of the screen. */
+  private static boolean overlapped(List<View> roots, int index, android.graphics.Rect area, Placer placer) {
+    for (View root : roots.subList(index + 1, roots.size())) {
+      if (!drawn(root)) continue;
+      int[] at = placer.position(root);
+      if (area.intersects(at[0], at[1], at[0] + root.getWidth(), at[1] + root.getHeight())) return true;
+    }
+    return false;
   }
 
   /** Percentiles of the time between frames reaching the window since the last call. */
