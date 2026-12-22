@@ -140,6 +140,10 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   Robolectric 4.18.1 adopted the sparse `Theme.SetTo` and reverse-loop `Theme.ApplyStyle` optimizations upstream;
   apksim's copy keeps clearing absent types (`packages_[p].types[t] = null`) in `Theme.SetTo` and adds `trimIdle()`
   (clearing `cached_bags_` and `cachedResolvedValues` via `ConcurrentHashMap` on standby ready and first idle trim).
+  `GetResourceId` drops a name's leading `@` before `ExtractResourceName`, as AOSP's does since Android 9
+  (Robolectric's port lacks it): `getIdentifier("@mipmap/ic_launcher", "drawable", pkg)`, how
+  flutter_local_notifications looks up a notification's icon, answered 0 and the plugin failed with `invalid_icon`
+  (`ResourceIdentifierTest`).
 - `org.robolectric.internal.bytecode.ShadowWrangler` (apksim's copy of Robolectric 4.18.1's, ahead of it on the class
   path): Robolectric 4.18.1 added a permanent `ClassValueMap<ShadowMethods>` cache (`cachedShadowMethods`) that eagerly
   calls `method.getParameters()` on every shadow method and pins ~1.9 MB of reflected `Method`, `Parameter`,
