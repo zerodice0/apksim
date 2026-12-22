@@ -1,5 +1,5 @@
 name: flutterapp
-description: "apksim's Flutter fixture: a list, a text field, an animation and two platform views."
+description: "apksim's Flutter fixture: a list, a text field, an animation, platform views and webview_flutter."
 publish_to: 'none'
 version: 0.1.0
 
@@ -9,6 +9,8 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  webview_flutter: ^4.13.1
+  webview_flutter_android: ^4.12.0
 
 dev_dependencies:
   flutter_test:

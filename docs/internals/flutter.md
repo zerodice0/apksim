@@ -38,6 +38,8 @@ deep linking: the link's path is the route):
 | `/hybrid` | an Android view in `PlatformViewLink` + `initExpensiveAndroidView` (Hybrid Composition) |
 | `/texture` | the same view in `AndroidView` (Texture Layer composition) |
 | `/virtual` | `AndroidView` around the view and a GONE `SurfaceView`, which Texture Layer composition cannot draw: Flutter puts it on a virtual display |
+| `/webview` | `webview_flutter`'s `WebViewWidget` as the plugin composes it by default (Texture Layer Hybrid Composition), a page from `loadHtmlString` with a JavaScript channel (webview.md "Flutter's webview_flutter") |
+| `/webview-hc` | the same with `displayWithHybridComposition: true` |
 
 The Android view (`TwoHalvesFactory` in `MainActivity.kt`) draws its top half red and its bottom half green, as
 issue 899's repro does, so a screenshot shows where it was composed, and logs each touch it gets
@@ -421,7 +423,7 @@ flowchart LR
   texture import.
 - **WebView:** the gaps plan's F1 (`android.webkit.WebView` over WKWebView, its layer through B's surface). A Flutter
   `webview_flutter` view is a platform view around it, so E needs F1, and F1 needs B. Not part of this plan's
-  estimate.
+  estimate. Both landed: how `webview_flutter` shows is webview.md "Flutter's webview_flutter".
 - **Google Maps:** the Maps SDK (`com.google.android.gms.maps`) loads its renderer from Google Play services at run
   time (a dynamite module in the services APK); apksim has no Play services, and shipping Google's binaries is not
   allowed (gaps plan G0's reading applies). Decided 2026-12-21: apps that need real maps run with the droidsim engine

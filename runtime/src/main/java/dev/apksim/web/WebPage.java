@@ -1,9 +1,13 @@
 package dev.apksim.web;
 
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Rect;
 import android.graphics.SurfaceTexture;
 import android.net.Uri;
 import android.util.Log;
 import android.view.Surface;
+import android.view.View;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.ConsoleMessage;
 import android.webkit.DownloadListener;
@@ -25,6 +29,7 @@ import dev.apksim.video.VideoSurfaces;
 import java.lang.ref.Cleaner;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.nio.ByteBuffer;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -107,6 +112,13 @@ final class WebPage {
   private int scrollY;
   private boolean editable;
   private boolean firstFrame;
+  // How the view is drawn (paint): whether the window's renderer has drawn it since it was attached; whether it is only
+  // ever drawn into canvases; and the frame as such a canvas gets it, with its number.
+  private boolean inWindow;
+  private boolean canvasOnly;
+  private Bitmap frame;
+  private ByteBuffer framePixels;
+  private long frameNumber;
   // WebKit's back-forward list, as its last HISTORY event gave it (a page's own history.back() included).
   private List<WebHistory.Entry> entries = new ArrayList<>();
   private int index = -1;
@@ -669,7 +681,7 @@ final class WebPage {
           if (editable && view.isFocused()) imm.showSoftInput(view, 0);
         }
       }
-      case WebHost.FIRST_FRAME -> {
+      case WebHost.FRAME -> {
         firstFrame = true;
         view.invalidate();
       }
@@ -800,6 +812,59 @@ final class WebPage {
     WebNative.setWrap(handle, on);
   }
 
+  /**
+   * The view is being drawn: true when into a canvas that is not the window's renderer (a software one over a Bitmap),
+   * where a hole and a layer of the window would be wrong, and the frame has to be painted ({@link #paint}).
+   *
+   * <p>A view that only ever gets such canvases is not shown where it lies in the window: Flutter's Texture Layer platform
+   * views draw it into a Surface of an ImageReader, which Flutter samples as a texture. Its frames then cover the whole
+   * view, no layer is placed, and each new one is reported so that the view draws again. So does a view with a software
+   * layer. A view the window draws that is also drawn into a Bitmap (a screenshot the app takes) keeps its layer.
+   */
+  boolean drawsIntoBitmap(Canvas canvas) {
+    boolean bitmap = !canvas.isHardwareAccelerated();
+    if (!bitmap) {
+      inWindow = true;
+      canvasOnly(false);
+    } else if (!inWindow || view.getLayerType() == View.LAYER_TYPE_SOFTWARE) {
+      inWindow = false;
+      canvasOnly(true);
+    }
+    return bitmap;
+  }
+
+  private void canvasOnly(boolean on) {
+    if (on == canvasOnly || destroyed) return;
+    canvasOnly = on;
+    WebNative.setFrameEvents(handle, on);
+    // A layer that was placed leaves the screen; drawn() puts it back.
+    if (on && firstFrame) Surfaces.placed(surface, view, 0, 0);
+  }
+
+  /** The latest frame, into a Bitmap canvas, at its slice of the view. */
+  void paint(Canvas canvas) {
+    if (surface == null || bufferHeight <= 0) return;
+    if (frame == null || frame.getWidth() != bufferWidth || frame.getHeight() != bufferHeight) {
+      releaseFrame();
+      frame = Bitmap.createBitmap(bufferWidth, bufferHeight, Bitmap.Config.ARGB_8888);
+      framePixels = ByteBuffer.allocateDirect(bufferWidth * bufferHeight * 4);
+    }
+    long number = WebNative.readFrame(handle, framePixels, bufferWidth, bufferHeight, frameNumber);
+    if (number == 0) return;
+    if (number != frameNumber) {
+      frame.copyPixelsFromBuffer(framePixels.rewind());  // Skia's order on a Mac is the frame's: B, G, R, A
+      frameNumber = number;
+    }
+    canvas.drawBitmap(frame, null, new Rect(0, sliceTop, bufferWidth, sliceTop + bufferHeight), null);
+  }
+
+  private void releaseFrame() {
+    if (frame != null) frame.recycle();
+    frame = null;
+    framePixels = null;
+    frameNumber = 0;
+  }
+
   /** The view's size or attachment changed: the window of the page's frames follows it, and its on-screen slice. */
   void updateSurface() {
     if (destroyed || !view.isAttachedToWindow()) return;
@@ -841,7 +906,7 @@ final class WebPage {
         VideoSurfaces.bufferSize(texture, w, sliceHeight);
       }
       sendVisible();
-      if (firstFrame) Surfaces.placed(surface, view, sliceTop, sliceHeight);
+      if (firstFrame && !canvasOnly) Surfaces.placed(surface, view, sliceTop, sliceHeight);
     }
     updateActive();
   }
@@ -853,9 +918,17 @@ final class WebPage {
     WebNative.setVisible(handle, sliceTop, sliceHeight);
   }
 
-  /** The part of the view inside the window and its parents' clips: its pixels from the view's top, or none. */
+  /**
+   * The part of the view inside the window and its parents' clips: its pixels from the view's top, or none. All of a view
+   * that only canvases draw: where it lies in the window says nothing about what of it is seen.
+   */
   private void computeSlice(int height) {
-    android.graphics.Rect r = new android.graphics.Rect();
+    if (canvasOnly) {
+      sliceTop = 0;
+      sliceHeight = height;
+      return;
+    }
+    Rect r = new Rect();
     int[] at = new int[2];
     if (!view.getGlobalVisibleRect(r)) {
       sliceTop = sliceHeight = 0;
@@ -869,7 +942,7 @@ final class WebPage {
   }
 
   /** What the view draws for the frames' layer: its hole, and the layer's place at the slice. */
-  void drawn(android.graphics.Canvas canvas) {
+  void drawn(Canvas canvas) {
     if (surface != null && firstFrame && dev.apksim.WindowLayers.composing()) Surfaces.drawn(surface, view, canvas, sliceTop, sliceHeight);
   }
 
@@ -909,6 +982,9 @@ final class WebPage {
   void detached() {
     stopObserving();
     releaseSurface();
+    // Where it is attached next may draw it otherwise.
+    inWindow = false;
+    canvasOnly(false);
     updateActive();
     if (activityGone) reclaimWhenFree();
   }
@@ -1041,6 +1117,7 @@ final class WebPage {
     bufferWidth = bufferHeight = 0;
     sentTop = sentHeight = -1;
     firstFrame = false;
+    releaseFrame();
   }
 
   void windowVisibility(boolean visible) {

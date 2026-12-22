@@ -6,6 +6,8 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
+import 'package:webview_flutter/webview_flutter.dart';
+import 'package:webview_flutter_android/webview_flutter_android.dart';
 
 void main() {
   // One line per frame in logcat, so a run tells how far the engine got without a screenshot.
@@ -29,6 +31,8 @@ const screens = <String, String>{
   '/hybrid': 'Platform view: Hybrid Composition',
   '/texture': 'Platform view: Texture Layer',
   '/virtual': 'Platform view: virtual display',
+  '/webview': 'WebView: default composition',
+  '/webview-hc': 'WebView: Hybrid Composition',
 };
 
 class FixtureApp extends StatelessWidget {
@@ -50,6 +54,8 @@ class FixtureApp extends StatelessWidget {
           '/hybrid' => const PlatformViewScreen(mode: 'hybrid'),
           '/texture' => const PlatformViewScreen(mode: 'texture'),
           '/virtual' => const PlatformViewScreen(mode: 'virtual'),
+          '/webview' => const WebViewScreen(hybrid: false),
+          '/webview-hc' => const WebViewScreen(hybrid: true),
           _ => const HomeScreen(),
         };
         debugPrint('fixture: route $name');
@@ -226,6 +232,79 @@ class _TimedScreenState extends State<TimedScreen> with SingleTickerProviderStat
           width: 240,
           child: AnimatedBuilder(animation: controller, builder: (context, _) => LinearProgressIndicator(value: controller.value)),
         ),
+      ),
+    );
+  }
+}
+
+/// The page the WebView screens load: a red block 300 CSS pixels high, with a text field and a button, over a green
+/// block that makes it scroll. The field and the button tell the app through the `Fixture` channel.
+const webViewPage = '''
+<!DOCTYPE html>
+<html>
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  body { margin: 0; }
+  #red { position: relative; height: 300px; background: #ff0000; }
+  #green { height: 2000px; background: #00ff00; }
+  input, button { position: absolute; box-sizing: border-box; left: 50px; width: 140px; height: 50px; }
+  input { top: 40px; }
+  button { top: 140px; }
+</style>
+</head>
+<body>
+<div id="red">
+  <input id="field" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+  <button onclick="Fixture.postMessage('click')">Send</button>
+</div>
+<div id="green"></div>
+<script>
+  document.getElementById('field').addEventListener('input', (e) => Fixture.postMessage('input=' + e.target.value));
+</script>
+</body>
+</html>
+''';
+
+/// webview_flutter's WebView, composed as the plugin does by default (Texture Layer Hybrid Composition: the Android
+/// WebView is drawn into a texture Flutter samples) or with Hybrid Composition (the WebView itself in the window).
+class WebViewScreen extends StatefulWidget {
+  const WebViewScreen({super.key, required this.hybrid});
+
+  final bool hybrid;
+
+  @override
+  State<WebViewScreen> createState() => _WebViewScreenState();
+}
+
+class _WebViewScreenState extends State<WebViewScreen> {
+  late final WebViewController controller = WebViewController()
+    ..setJavaScriptMode(JavaScriptMode.unrestricted)
+    ..addJavaScriptChannel('Fixture', onMessageReceived: (m) => debugPrint('fixture: webview message ${m.message}'))
+    ..setNavigationDelegate(NavigationDelegate(onPageFinished: (url) async {
+      debugPrint('fixture: webview finished');
+      debugPrint('fixture: webview result ${await controller.runJavaScriptReturningResult('6*7')}');
+    }))
+    ..loadHtmlString(webViewPage);
+
+  @override
+  Widget build(BuildContext context) {
+    final view = widget.hybrid
+        ? WebViewWidget.fromPlatformCreationParams(
+            params: AndroidWebViewWidgetCreationParams(
+              controller: controller.platform,
+              displayWithHybridComposition: true,
+            ),
+          )
+        : WebViewWidget(controller: controller);
+    return Scaffold(
+      appBar: AppBar(title: Text(screens[widget.hybrid ? '/webview-hc' : '/webview']!)),
+      body: Column(
+        children: [
+          const Padding(padding: EdgeInsets.all(8), child: Text('Flutter above the web view')),
+          SizedBox(height: 450, child: view),
+          const Padding(padding: EdgeInsets.all(8), child: Text('Flutter below the web view')),
+        ],
       ),
     );
   }

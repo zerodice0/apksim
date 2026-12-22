@@ -4,7 +4,8 @@
 // block on the Cocoa main thread's run loop, so the Android main thread never waits for WebKit and the order of calls
 // is kept. Callbacks into Java (WebHost's static methods) come from that thread too and only post work elsewhere.
 // Frames are snapshots of the view, drawn into buffers of the page's native window (nativewindow.h) on a queue of the
-// page's own, and an unchanged snapshot is cancelled instead of queued.
+// page's own, and an unchanged snapshot is cancelled instead of queued. The last queued frame is kept too: a view that
+// is drawn into a canvas and not into the window reads it (readFrame).
 //
 // Not the GCD main queue: simwindow.m's [NSApp run] never returns from a block queued there. Blocks and timers go on
 // the main run loop in the common modes instead, which NSApp's own event loop and the launcher's park loop both run.
@@ -168,6 +169,12 @@ enum { TK_NAV = 1, TK_BRIDGE, TK_ALERT, TK_CONFIRM, TK_PROMPT };
   BOOL active;
   long frames;
   BOOL dead;
+  // The last frame queued (under `lock`): its image, the device rows of it above the slice and its number; and whether
+  // Java is told of every frame (a view drawn into canvases), not the window's first one alone.
+  CGImageRef frameImage;
+  double frameOffY;
+  long long frameNumber;
+  BOOL everyFrame;
   // The main thread's own.
   WKWebView *wv;
   NSWindow *win;
@@ -429,24 +436,15 @@ static uint64_t hashRows(const uint8_t *base, size_t bpr, size_t rowBytes, size_
   return h;
 }
 
-// On the page's copy queue: draws `cg` into a buffer of the window and queues it unless it equals the last one queued.
-// `offY`: device rows of `cg` above the slice's first row (the image starts at a whole point, the slice may not), or
-// negative when the whole view is the frame: the image is then drawn over the whole buffer. A slice's image is drawn at
-// its own size, so that no row is resampled; its extra rows fall outside the buffer.
-static BOOL copyFrame(WPage *p, CGImageRef cg, ANativeWindow *win, double offY) {
-  apksim_buffer *buf = NULL;
-  if (W.dequeue(win, &buf) < 0 || !buf) return NO;
-  IOSurfaceRef s = (IOSurfaceRef)buf->iosurface;
-  if (!s || buf->format != APKSIM_FORMAT_BGRA_8888) { W.cancel(win, buf); return NO; }
-  IOSurfaceLock(s, 0, NULL);
-  uint8_t *base = IOSurfaceGetBaseAddress(s);
-  size_t bpr = IOSurfaceGetBytesPerRow(s);
-  size_t bw = (size_t)buf->width, bh = (size_t)buf->height;
+// Draws `cg` into bw x bh of B, G, R, A pixels. `offY`: device rows of `cg` above the slice's first row (the image starts
+// at a whole point, the slice may not), or negative when the whole view is the frame: the image is then drawn over all
+// of it. A slice's image is drawn at its own size, so that no row is resampled; its extra rows fall outside the pixels.
+static BOOL drawFrame(void *base, size_t bw, size_t bh, size_t bpr, CGImageRef cg, double offY) {
   static CGColorSpaceRef cs;
   static dispatch_once_t once;
   dispatch_once(&once, ^{ cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB); });
   CGContextRef ctx = CGBitmapContextCreate(base, bw, bh, 8, bpr, cs, kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
-  if (!ctx) { IOSurfaceUnlock(s, 0, NULL); W.cancel(win, buf); return NO; }
+  if (!ctx) return NO;
   CGContextSetBlendMode(ctx, kCGBlendModeCopy);
   CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
   if (offY >= 0) {
@@ -456,6 +454,31 @@ static BOOL copyFrame(WPage *p, CGImageRef cg, ANativeWindow *win, double offY) 
     CGContextDrawImage(ctx, CGRectMake(0, 0, bw, bh), cg);
   }
   CGContextRelease(ctx);
+  return YES;
+}
+
+// The frame kept for readFrame: `cg` (retained here) or none.
+static void keepFrame(WPage *p, CGImageRef cg, double offY) {
+  pthread_mutex_lock(&p->lock);
+  CGImageRef old = p->frameImage;
+  p->frameImage = cg && !p->dead ? CGImageRetain(cg) : NULL;
+  p->frameOffY = offY;
+  if (p->frameImage) p->frameNumber++;
+  pthread_mutex_unlock(&p->lock);
+  CGImageRelease(old);
+}
+
+// On the page's copy queue: draws `cg` into a buffer of the window and queues it unless it equals the last one queued.
+static BOOL copyFrame(WPage *p, CGImageRef cg, ANativeWindow *win, double offY) {
+  apksim_buffer *buf = NULL;
+  if (W.dequeue(win, &buf) < 0 || !buf) return NO;
+  IOSurfaceRef s = (IOSurfaceRef)buf->iosurface;
+  if (!s || buf->format != APKSIM_FORMAT_BGRA_8888) { W.cancel(win, buf); return NO; }
+  IOSurfaceLock(s, 0, NULL);
+  uint8_t *base = IOSurfaceGetBaseAddress(s);
+  size_t bpr = IOSurfaceGetBytesPerRow(s);
+  size_t bw = (size_t)buf->width, bh = (size_t)buf->height;
+  if (!drawFrame(base, bw, bh, bpr, cg, offY)) { IOSurfaceUnlock(s, 0, NULL); W.cancel(win, buf); return NO; }
   uint64_t hash = hashRows(base, bpr, bw * 4, bh);
   IOSurfaceUnlock(s, 0, NULL);
   BOOL same = p->haveHash && hash == p->lastHash && p->lastBW == buf->width && p->lastBH == buf->height;
@@ -464,6 +487,7 @@ static BOOL copyFrame(WPage *p, CGImageRef cg, ANativeWindow *win, double offY) 
   p->haveHash = YES;
   p->lastBW = buf->width;
   p->lastBH = buf->height;
+  keepFrame(p, cg, offY);  // before the queue: the view's redraw that a queued frame asks for reads this one
   return W.queue(win, buf, APKSIM_TIMESTAMP_AUTO) >= 0;
 }
 
@@ -511,8 +535,9 @@ static void snapshot(WPage *p) {
         if (queued) {
           pthread_mutex_lock(&p->lock);
           p->frames++;
+          BOOL every = p->everyFrame;
           pthread_mutex_unlock(&p->lock);
-          if (p->firstFramePending) {
+          if (p->firstFramePending || every) {
             p->firstFramePending = NO;
             hostEvent(p, 11, nil, nil, 0, 0);
           }
@@ -1335,6 +1360,7 @@ static void teardown(WPage *p) {
     W.release(p->window);
     p->window = NULL;
   }
+  keepFrame(p, NULL, 0);
 }
 
 // ---- Input ------------------------------------------------------------------------------------------------------
@@ -1437,7 +1463,10 @@ NATIVE(void, setWindow, jlong page, jlong window) {
     p->snapGen++;
     p->inflight = NO;
     p->firstFramePending = (w != NULL);
-    dispatch_async(p->copyQueue, ^{ p->haveHash = NO; });
+    dispatch_async(p->copyQueue, ^{  // after a copy that was under way
+      p->haveHash = NO;
+      keepFrame(p, NULL, 0);
+    });
     if (w) {
       p->lastStart = 0;
       boost(p);
@@ -1445,6 +1474,32 @@ NATIVE(void, setWindow, jlong page, jlong window) {
       disarmTimer(p);
     }
   });
+}
+
+// Java draws the view into canvases, not the window: it is told of every frame, to draw the view again.
+NATIVE(void, setFrameEvents, jlong page, jboolean on) {
+  PAGE(page);
+  pthread_mutex_lock(&p->lock);
+  p->everyFrame = on;
+  pthread_mutex_unlock(&p->lock);
+}
+
+// The last frame into `pixels` (width x height of B, G, R, A), unless it is the one numbered `have`. Answers the frame's
+// number, 0 when there is none yet. On the caller's thread.
+JNIEXPORT jlong JNICALL Java_dev_apksim_web_WebNative_readFrame(JNIEnv *env, jclass cls, jlong page, jobject pixels,
+                                                                jint width, jint height, jlong have) {
+  PAGE(page) 0;
+  uint8_t *base = (*env)->GetDirectBufferAddress(env, pixels);
+  if (!base || width < 1 || height < 1 || (*env)->GetDirectBufferCapacity(env, pixels) < (jlong)width * height * 4) return 0;
+  pthread_mutex_lock(&p->lock);
+  long long number = p->frameImage ? p->frameNumber : 0;
+  CGImageRef cg = number && number != have ? CGImageRetain(p->frameImage) : NULL;
+  double offY = p->frameOffY;
+  pthread_mutex_unlock(&p->lock);
+  if (!cg) return number;
+  BOOL drawn = drawFrame(base, (size_t)width, (size_t)height, (size_t)width * 4, cg, offY);
+  CGImageRelease(cg);
+  return drawn ? number : 0;
 }
 
 NATIVE(void, resize, jlong page, jint wpx, jint hpx, jfloat density) {

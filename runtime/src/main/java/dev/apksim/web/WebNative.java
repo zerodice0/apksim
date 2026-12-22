@@ -48,6 +48,15 @@ final class WebNative {
   /** Only this slice of the view is on screen (device px from its top; height 0: none): snapshots take it alone. */
   static native void setVisible(long page, int topPx, int heightPx);
 
+  /** Whether every frame is reported ({@link WebHost#FRAME}), not the window's first alone: the view is drawn into canvases. */
+  static native void setFrameEvents(long page, boolean on);
+
+  /**
+   * The last frame into {@code pixels} (direct, width x height of B, G, R, A), unless it is the one numbered {@code have}:
+   * its number, or 0 when there is none yet.
+   */
+  static native long readFrame(long page, java.nio.ByteBuffer pixels, int width, int height, long have);
+
   /** {@code headers}: name, value, name, value..., or null. */
   static native void loadUrl(long page, String url, String[] headers);
 

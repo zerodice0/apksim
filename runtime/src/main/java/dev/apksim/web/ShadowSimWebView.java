@@ -481,8 +481,9 @@ public class ShadowSimWebView extends ShadowWebView {
   }
 
   /**
-   * The page's background until its first frame is in the window, then the hole the frames show through. (A WebView has
-   * no draw() of its own to take over, as SurfaceView does: this runs inside the view's.)
+   * The page's background until its first frame is in the window, then the hole the frames show through; into a Bitmap
+   * canvas, the background and the latest frame. (A WebView has no draw() of its own to take over, as SurfaceView does:
+   * this runs inside the view's.)
    */
   @Implementation
   protected void onDraw(Canvas canvas) {
@@ -491,9 +492,11 @@ public class ShadowSimWebView extends ShadowWebView {
       return;
     }
     WebPage p = live();
+    boolean bitmap = p != null && p.drawsIntoBitmap(canvas);
     if (p != null) p.updateSurface();
-    if (p == null || !p.firstFrame()) canvas.drawColor(background);
-    if (p != null) p.drawn(canvas);
+    if (p == null || bitmap || !p.firstFrame()) canvas.drawColor(background);
+    if (bitmap) p.paint(canvas);
+    else if (p != null) p.drawn(canvas);
   }
 
   @Implementation

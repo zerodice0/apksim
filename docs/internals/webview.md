@@ -84,6 +84,9 @@ captures (`shot`, `record`, `FrameStream`, headless runs) compose them on demand
   with a transparent background shows the window's black under the page, not the views behind it (a SurfaceView's hole
   is opaque); a WebView moved by a scroll of its parent keeps its last place until it draws (as a SurfaceView).
 
+**A view drawn into a Bitmap** (a canvas whose `isHardwareAccelerated()` is false) gets the background and the latest
+frame painted into it instead, with no hole and no layer: see "Flutter's webview_flutter".
+
 ## Input
 
 Coordinates reach native code in CSS pixels of the page (the view's local pixels / density).
@@ -349,3 +352,42 @@ pixels, 4600 at density 2) with the page drawn, and no native window left after 
 - Not done, besides the lists above: `WebSettings.getDefaultUserAgent(Context)` (a static call into the provider),
   `pageUp`/`pageDown`, `flingScroll`, `onScrollChanged`; WebKit's overlay scrollbars can show in a frame taken while it
   scrolls.
+
+## Flutter's webview_flutter
+
+`webview_flutter_android` composes its `WebViewWidget` in one of two ways, and both show the page and take input.
+
+- **Default: Texture Layer Hybrid Composition.** Flutter's `PlatformViewWrapper.draw` draws the WebView into an
+  ImageReader's Surface with `lockHardwareCanvas`, here `CanvasFrames`' software canvas over a Bitmap (rendering.md
+  "Java drawing into a consumer's Surface"), and the engine samples it as a texture. A hole in that canvas and a layer of
+  the window showed nothing: the texture was empty where the view is. So `ShadowSimWebView.onDraw` asks the canvas:
+  one that is not hardware accelerated is pixels (a window's own canvas is a RecordingCanvas, a software window's
+  included), and `WebPage.paint` draws the background and the latest frame as a Bitmap. A view the window has not drawn
+  since it was attached, or one with a software layer, is shown through such canvases alone (`canvasOnly`): its buffer
+  is the whole view, not the on-screen slice (where the wrapper lies says nothing about what Flutter shows), no layer is
+  placed, and native code reports every queued frame (`setFrameEvents`, event `FRAME`), which invalidates the view and
+  so has the wrapper draw it again. An idle page reports nothing: unchanged snapshots are not queued. The next draw by
+  the window switches back. A view the window draws that the app also draws into a Bitmap (a screenshot of its own)
+  gets the frame painted and keeps its layer.
+- **The frame Java reads** is the snapshot's image, which `webview.m` keeps and draws into a direct buffer on the calling
+  thread (`readFrame`, only when its number changed), so the window path pays nothing for it. In the Bitmap case a frame
+  is drawn twice (into the window's buffer, which also carries the unchanged-frame test, and into Java's).
+- **`displayWithHybridComposition: true`.** The WebView is in the window over Flutter's views, so the hole and the layer
+  work as for any app. Flutter's SurfaceView stays under it with its last frame (the engine draws into FlutterImageViews
+  meanwhile), and captures composed the older layer over the newer one: a `shot` showed the home screen where the page
+  is, while the window was right. `nativewindow_compose` now stacks the layers under the app's frame as the window does,
+  the later over the earlier.
+- **Input** needed nothing: Flutter dispatches touches to the view with its own coordinates, and `type` reaches the
+  focused field through the WebView's input connection.
+- **Checked** (2026-12-22, Flutter 3.35.7, webview_flutter 4.13.1, webview_flutter_android 4.12.0, the fixture's release
+  build): `scripts/webview-flutter-check.py` (port 7455) passes headless and with `--window`: on `/webview` and
+  `/webview-hc` `onPageFinished`, `runJavaScriptReturningResult('6*7')`, the red and green blocks in `shot` (and
+  `wshot`), a tap on the page's button and typing into its field through a `JavaScriptChannel`, a swipe that scrolls
+  the page. Without the change it failed at `/webview` (no page in `shot`), and `/webview-hc`'s `shot` showed the home
+  screen over the page. Also seen: both routes right after `home` and `resume`, and no frames drawn while the page is idle.
+- **Not done.** A window recording (`record` with a window) still blends the two layers of Hybrid Composition the other
+  way round (`simwindow.m`). A SurfaceView made after the WebView is over it even where the WebView is drawn later (two
+  layers under the app's frame are in the order they were made). Not run: a WebView on a virtual display (its windows are
+  drawn into a software canvas too, `VirtualDisplays`, so it takes the Bitmap path; the plugin does not use one for a
+  WebView), a software layer (`LAYER_TYPE_SOFTWARE`) on a WebView, an app's own screenshot of one, the profile build,
+  Linux (no WKWebView).
