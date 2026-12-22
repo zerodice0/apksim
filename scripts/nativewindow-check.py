@@ -16,7 +16,8 @@ this starts a headless instance of its own and checks, in `shot`:
   - `?ontop=1`, the SurfaceView above the window (setZOrderOnTop): red where the blue square is, which it covers; a
     Dialog it shows then (a tap there) is over the surface, which its dim dims, and still covers the blue square; once
     the Dialog is gone the view is above the window again. `?ontop=popup`: the same with a PopupWindow, which dims nothing;
-    `?ontop=hide`: once its parent is hidden (GONE) the view no longer covers the blue square, nor shows its halves;
+    `?ontop=hide`, over a second SurfaceView below the window (yellow): once its parent is hidden (GONE) the second view
+    shows through its hole, with the blue square over it, and none of the hidden view's halves; shown again, it is on top;
   - `?toggle=1` and `?toggle=order`: setZOrderOnTop, and setCompositionOrder(0), on and off while the surface is up: the
     surface covers the blue square and uncovers it at once;
   - the same page with `?view=texture`, a TextureView drawn into through its SurfaceTexture's Surface: the same pixels
@@ -50,7 +51,7 @@ import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-RED, GREEN, BLUE = (255, 0, 0), (0, 255, 0), (0, 0, 255)
+RED, GREEN, BLUE, YELLOW = (255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0)
 
 
 def fail(why):
@@ -316,11 +317,11 @@ def main():
         ctl("back")
         until(ctl, "the window and its buffers were not freed", lambda n, b, l: n == 0 and b == 0)
         ctl("open apksim://nativewindow?ontop=hide")
-        until(ctl, "no frame queued into the on-top SurfaceView's window", lambda n, b, l: n == 1 and l and "frames=0" not in l[0])
+        until(ctl, "no frame queued into the two SurfaceViews' windows", lambda n, b, l: n == 2 and not any("frames=0" in x for x in l))
         ctl("settle")
         check_shot(ctl, str(shots / "on-top-hide.png"), "on top, parent shown", marker=True, covered=True)
         ctl("tap 60 60")
-        until(ctl, "the hidden view's layer is still above its window", lambda n, b, l: n == 1 and l and "placed below" in l[0])
+        until(ctl, "the hidden view's layer is still above its window", lambda n, b, l: n == 2 and not any("placed above" in x for x in l))
         ctl("settle")
         path = str(shots / "on-top-hidden.png")
         answer = ctl(f"shot {path}")
@@ -328,9 +329,13 @@ def main():
             fail(f"parent hidden: shot: {answer}")
         w, h, rows, bpp = read_png(path)
         got = {k: pixel(rows, bpp, int(w * fx), int(h * fy)) for k, fx, fy in (("top", 0.5, 0.25), ("bottom", 0.5, 0.75), ("marker", 0.03, 0.02))}
-        if got["marker"] != BLUE or got["top"] in (RED, GREEN) or got["bottom"] in (RED, GREEN):
-            fail(f"parent hidden: pixels {got} in {path}, wanted the blue square and no halves")
+        if got["marker"] != BLUE or got["top"] != YELLOW or got["bottom"] != YELLOW:
+            fail(f"parent hidden: pixels {got} in {path}, wanted the blue square over the second view's yellow")
         print(f"  parent hidden: {got}")
+        ctl("tap 60 60")
+        until(ctl, "the view shown again is not above its window", lambda n, b, l: n == 2 and any("placed above" in x for x in l))
+        ctl("settle")
+        check_shot(ctl, str(shots / "on-top-shown-again.png"), "parent shown again", marker=True, covered=True)
         ctl("back")
         until(ctl, "the window and its buffers were not freed", lambda n, b, l: n == 0 and b == 0)
         print("  no window, no buffer")

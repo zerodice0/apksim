@@ -52,7 +52,9 @@ public final class Surfaces {
     boolean onTop;
     /** A window over the view's covers it: an on-top view's layer is then below the app's frame (stack). */
     boolean covered;
-    /** covered changed: order places the layer again. */
+    /** An on-top view that is not on screen (a parent hidden, scrolled away): its layer is off screen (stack). */
+    boolean hidden;
+    /** covered or hidden changed: order places the layer again. */
     boolean restack;
     /** The view has been drawn, so the window shows the layer (read by the producer's thread). */
     volatile boolean placed;
@@ -289,6 +291,7 @@ public final class Surfaces {
       }
     }
     e.placed = true;
+    e.hidden = false;  // it draws, so it is on screen
     e.x = x;
     e.y = y;
     e.w = w;
@@ -297,9 +300,13 @@ public final class Surfaces {
     place(e);
   }
 
-  /** The window's layer and a capture's go above all of the app's frame only while no window covers the view. */
+  /**
+   * The window's layer and a capture's go above all of the app's frame only while no window covers the view, and off
+   * screen while the view is not on it.
+   */
   private static void place(Entry e) {
-    NativeWindows.place(e.id, e.x, e.y, e.w, e.h, e.onTop && !e.covered, e.order);
+    if (e.hidden) NativeWindows.place(e.id, -100000, -100000, 1, 1, false, e.order);
+    else NativeWindows.place(e.id, e.x, e.y, e.w, e.h, e.onTop && !e.covered, e.order);
   }
 
   /**
@@ -412,14 +419,15 @@ public final class Surfaces {
     for (Entry e : BY_ID.values()) {
       if (e.kind != SURFACE_VIEW || !e.placed || !e.onTop || e.view.getRootView() != root) continue;
       // A view not on screen (a parent hidden, scrolled away) does not draw, so nothing would move its layer: a device
-      // hides its surface then. Here the layer goes below the app's frame, which has no hole there.
+      // hides its surface then. Here the layer goes off screen, as a hidden WebView's does, until the view is shown again.
       boolean shown = e.view.isShown() && e.view.getGlobalVisibleRect(new Rect());
-      boolean under = !shown || covered.test(new Rect(e.x, e.y, e.x + e.w, e.y + e.h));
-      if (under != e.covered) {
+      boolean under = shown && covered.test(new Rect(e.x, e.y, e.x + e.w, e.y + e.h));
+      if (under != e.covered || shown == e.hidden) {
         e.covered = under;
+        e.hidden = !shown;
         e.restack = true;  // placed by order, once the frame before this one is on screen
       }
-      if (!under || !shown) continue;
+      if (!under) continue;
       int[] screen = new int[2], window = new int[2];
       e.view.getLocationOnScreen(screen);
       e.view.getLocationInWindow(window);
