@@ -3472,9 +3472,9 @@ final class Session {
           + "| billing( product (add [A-Za-z0-9_.]{1,150} (inapp|subs) [0-9]{1,9}(\\.[0-9]{1,6})? [A-Z]{3}( .{1,80})?"
           + "|remove [A-Za-z0-9_.]{1,150}|clear)| next (ok|cancel|pending|error -?[0-9]{1,3})| purchases"
           + "| (complete|refund) [A-Za-z0-9_.-]{1,200}| clear)?"
-          + "| integrity( verdict( device=(MEETS_DEVICE_INTEGRITY|MEETS_BASIC_INTEGRITY|none)"
-          + "| app=(PLAY_RECOGNIZED|UNRECOGNIZED_VERSION|UNEVALUATED)| licensing=(LICENSED|UNLICENSED|UNEVALUATED))+"
-          + "| next (ok|error -[0-9]{1,3}))?"
+          + "| integrity( verdict( (device|app|licensing|sdk|recent|access|protect|recall)=[A-Za-z0-9_,]{1,250})+"
+          + "| optin( (all|labels|attributes|recent|recall|access|protect)=(on|off))+"
+          + "| next (ok|error -[0-9]{1,3}|dialog (successful|cancelled|failed|unavailable))| expire)?"
           + "| activity( (STILL|WALKING|RUNNING|ON_BICYCLE|IN_VEHICLE|ON_FOOT|TILTING|UNKNOWN)( (100|[0-9]{1,2}))?)?)?")
           ? s : null;
     }

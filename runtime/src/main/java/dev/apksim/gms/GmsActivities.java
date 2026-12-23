@@ -11,11 +11,13 @@ public final class GmsActivities {
 
   /**
    * Whether {@code className} is a client library's own activity between the app and a screen here: the old
-   * GoogleSignIn's hub, or the billing library's purchase proxy. A test run, which starts no activity, starts these.
+   * GoogleSignIn's hub, the billing library's purchase proxy, or Play Core's dialog wrapper (Play Integrity). A test
+   * run, which starts no activity, starts these.
    */
   public static boolean libraryActivity(String className) {
     return className.equals("com.google.android.gms.auth.api.signin.internal.SignInHubActivity")
-        || className.equals("com.android.billingclient.api.ProxyBillingActivity");
+        || className.equals("com.android.billingclient.api.ProxyBillingActivity")
+        || className.equals("com.google.android.play.core.common.PlayCoreDialogWrapperActivity");
   }
 
   /**
@@ -39,6 +41,11 @@ public final class GmsActivities {
       @Override
       public Gms gms() {
         return gms;
+      }
+
+      @Override
+      public Activity requester() {
+        return requester;
       }
 
       @Override

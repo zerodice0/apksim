@@ -1,14 +1,56 @@
 """Play Integrity on the fixture's integrity screen: the test tokens of classic and standard requests (their format, the
-nonce and request hash, the verdict `gms integrity` sets), its errors and the request checks, and a dialog; with the
-simulation off, no service and no dev.apksim.gms class."""
+nonce and request hash, the running APK's package, version code and certificate), its errors and the request checks,
+the verdicts `gms integrity` sets and the optional ones it opts in to, the remediation dialogs and what a successful one
+changes, the standard providers' expiry, and a dialog in a test run; with the simulation off, no service and no
+dev.apksim.gms class."""
 import base64
+import hashlib
 import json
+from pathlib import Path
 import re
+import struct
+import subprocess
+import time
 
+ROOT = Path(__file__).resolve().parents[2]
 PREFIX = "apksim-test."
 NONCE = base64.urlsafe_b64encode(b"gms-fixture-integrity-nonce").decode()  # as IntegrityScreen encodes it
 HASH = "gms-fixture-request-hash"
 PACKAGE = "dev.apksim.gmsfixture"
+DIALOG_TITLE = "Google Play (apksim stand-in)"
+TESTS = "dev.apksim.gmsfixture.IntegrityDialogTest"
+BASIC, DEVICE, STRONG, VIRTUAL = (f"MEETS_{name}_INTEGRITY" for name in ("BASIC", "DEVICE", "STRONG", "VIRTUAL"))
+
+
+def signer_digests(apk):
+    """The SHA-256 (base64url, no padding) of each signer's certificate in the APK's v3 or v2 signing block."""
+    data = Path(apk).read_bytes()
+    end = data.rfind(b"PK\x05\x06")
+    directory = struct.unpack_from("<I", data, end + 16)[0]
+    assert data[directory - 16:directory] == b"APK Sig Block 42", "no APK signing block"
+    size = struct.unpack_from("<Q", data, directory - 24)[0]
+    at = directory - size  # past the block's leading size
+    blocks = {}
+    while at < directory - 24:
+        length, key = struct.unpack_from("<QI", data, at)
+        blocks[key] = data[at + 12:at + 8 + length]
+        at += 8 + length
+
+    def parts(buffer):
+        offset = 0
+        while offset < len(buffer):
+            length = struct.unpack_from("<I", buffer, offset)[0]
+            yield buffer[offset + 4:offset + 4 + length]
+            offset += 4 + length
+
+    signers = next(parts(blocks.get(0xf05368c0) or blocks[0x7109871a]))
+    digests = []
+    for signer in parts(signers):
+        signed_data = next(parts(signer))
+        certificates = list(parts(signed_data))[1]
+        digest = hashlib.sha256(next(parts(certificates))).digest()
+        digests.append(base64.urlsafe_b64encode(digest).decode().rstrip("="))
+    return digests
 
 
 def press(ctx, app, button, item, *wants):
@@ -24,6 +66,7 @@ def press(ctx, app, button, item, *wants):
 def command(ctx, app, line, want="ok"):
     answer = app.command(line)
     ctx.expect(answer.startswith(want), f"{line}: {answer}")
+    return answer
 
 
 def token(ctx, app, button, item):
@@ -36,13 +79,19 @@ def token(ctx, app, button, item):
     return json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
 
 
-def verdicts(ctx, payload, device, recognition, licensing):
-    got = (payload.get("deviceIntegrity"), payload.get("appIntegrity"), payload.get("accountDetails"))
-    app = {"appRecognitionVerdict": recognition}
-    if recognition != "UNEVALUATED":
-        app["packageName"] = PACKAGE
+def verdicts(ctx, payload, device=(DEVICE,), app="PLAY_RECOGNIZED", licensing="LICENSED", optional=None,
+             environment=None):
+    """The payload beside its requestDetails: optional = deviceIntegrity's opted-in fields."""
+    integrity = {"appRecognitionVerdict": app}
+    if app != "UNEVALUATED":  # the running APK's, recognized or not
+        integrity.update(packageName=PACKAGE, versionCode="1", certificateSha256Digest=ctx.digests)
     # A device that meets no label has no deviceRecognitionVerdict at all.
-    want = ({"deviceRecognitionVerdict": device} if device else {}, app, {"appLicensingVerdict": licensing})
+    want = {"appIntegrity": integrity,
+            "deviceIntegrity": {**({"deviceRecognitionVerdict": list(device)} if device else {}), **(optional or {})},
+            "accountDetails": {"appLicensingVerdict": licensing}}
+    if environment is not None:
+        want["environmentDetails"] = environment
+    got = {key: value for key, value in payload.items() if key != "requestDetails"}
     ctx.expect(got == want, f"the token's verdicts are {want}: {got}")
 
 
@@ -51,6 +100,33 @@ def request(ctx, payload, key, value):
     millis = details.pop("timestampMillis", "")
     ctx.expect(details == {"requestPackageName": PACKAGE, key: value} and millis.isdigit(),
                f"the token names the request's {key}: {payload.get('requestDetails')}")
+
+
+def classic(ctx, app):
+    return token(ctx, app, "Classic token", "integrity.classic")
+
+
+def standard(ctx, app):
+    return token(ctx, app, "Standard token", "integrity.request")
+
+
+def shown(ctx, app, button, name):
+    """Presses a dialog button and waits for the stand-in dialog of type name."""
+    app.mark()
+    answer = app.command("tap-text " + button)
+    ctx.expect(not answer.startswith("not found"), "tapped " + button)
+    end = time.time() + 30
+    nodes = app.command("nodes")
+    while DIALOG_TITLE not in nodes and time.time() < end:
+        time.sleep(0.1)
+        nodes = app.command("nodes")
+    ctx.expect(DIALOG_TITLE in nodes and name + "\\n" in nodes, f"{button} shows the {name} dialog: {nodes[:300]}")
+
+
+def answer_dialog(ctx, app, choice, code):
+    command(ctx, app, "tap-text " + choice, "tapped")
+    line = app.wait_line("integrity.dialog ")
+    ctx.expect(line == f"integrity.dialog ok code={code}", f"{choice}: {line}")
 
 
 def open_screen(ctx, options):
@@ -64,7 +140,10 @@ def run(ctx):
     if ctx.mode == "off":
         off(ctx)
     else:
+        ctx.digests = signer_digests(ctx.apk)
         sim(ctx)
+        if ctx.cold and ctx.apk.parent.name == "debug":  # the test APK is built against the debug app
+            test_run(ctx)
 
 
 def off(ctx):
@@ -81,36 +160,201 @@ def off(ctx):
 
 def sim(ctx):
     app = open_screen(ctx, ["--no-network"])
-    payload = token(ctx, app, "Classic token", "integrity.classic")
+    requests(ctx, app)
+    optional(ctx, app)
+    dialogs(ctx, app)
+    errors(ctx, app)
+    expiry(ctx, app)
+
+
+def requests(ctx, app):
+    payload = classic(ctx, app)
     request(ctx, payload, "nonce", NONCE)
-    verdicts(ctx, payload, ["MEETS_DEVICE_INTEGRITY"], "PLAY_RECOGNIZED", "LICENSED")
+    verdicts(ctx, payload)
     answer = app.command("gms integrity")
-    ctx.expect(answer.startswith("simulated Play Integrity")
+    ctx.expect(answer.startswith("simulated Play Integrity") and "; optin: none; " in answer
                and f"classic nonce={NONCE} cloudProjectNumber=123456789012 -> ok" in answer,
                "`gms integrity` shows the request: " + answer)
-    press(ctx, app, "Dialog", "integrity.dialog", "ok code=0")
     press(ctx, app, "Short nonce", "integrity.short", "failure ", " code=-10:")
 
     press(ctx, app, "Prepare", "integrity.prepare", "integrity.prepare ok")
-    payload = token(ctx, app, "Standard token", "integrity.request")
+    payload = standard(ctx, app)
     request(ctx, payload, "requestHash", HASH)
-    verdicts(ctx, payload, ["MEETS_DEVICE_INTEGRITY"], "PLAY_RECOGNIZED", "LICENSED")
+    verdicts(ctx, payload)
     press(ctx, app, "Long hash", "integrity.long", "failure ", " code=-17:")
     answer = app.command("gms")
     ctx.expect("integrity x" in answer and "integrity-standard x" in answer and "unknown codes: none" in answer,
                "`gms` lists both services: " + answer)
 
     command(ctx, app, "gms integrity verdict device=none app=UNEVALUATED licensing=UNLICENSED")
-    payload = token(ctx, app, "Classic token", "integrity.classic")
-    verdicts(ctx, payload, [], "UNEVALUATED", "UNLICENSED")
-    command(ctx, app, "gms integrity verdict device=MEETS_BASIC_INTEGRITY app=UNRECOGNIZED_VERSION")
-    payload = token(ctx, app, "Standard token", "integrity.request")  # the prepared provider again
-    verdicts(ctx, payload, ["MEETS_BASIC_INTEGRITY"], "UNRECOGNIZED_VERSION", "UNLICENSED")
+    verdicts(ctx, classic(ctx, app), device=(), app="UNEVALUATED", licensing="UNLICENSED")
+    command(ctx, app, f"gms integrity verdict device={VIRTUAL},{DEVICE} app=UNRECOGNIZED_VERSION")
+    verdicts(ctx, standard(ctx, app), device=(DEVICE, VIRTUAL), app="UNRECOGNIZED_VERSION",  # the same provider
+             licensing="UNLICENSED")
     command(ctx, app, "gms integrity verdict device=MEETS_STRONG", "error: usage")
+    command(ctx, app, f"gms integrity verdict app=PLAY_RECOGNIZED recall=12", "error: usage")
+    command(ctx, app, f"gms integrity verdict device={DEVICE} app=PLAY_RECOGNIZED licensing=LICENSED")
+    verdicts(ctx, classic(ctx, app))  # a refused command changed nothing
 
+
+def optional(ctx, app):
+    """The optional verdicts, each only in tokens once opted in."""
+    values = (f"device={STRONG},{BASIC},{DEVICE} sdk=33 recent=LEVEL_3 recall=101 "
+              "access=UNKNOWN_CAPTURING,KNOWN_INSTALLED protect=MEDIUM_RISK")
+    answer = command(ctx, app, "gms integrity verdict " + values)
+    ctx.expect("not opted in, so not in tokens: access,attributes,labels,protect,recall,recent" in answer,
+               "the answer names what is not opted in: " + answer)
+    verdicts(ctx, classic(ctx, app))  # BASIC and STRONG are optional labels, too
+
+    command(ctx, app, "gms integrity optin all=on", "ok: optin access,attributes,labels,protect,recall,recent")
+    month = int(time.strftime("%Y%m", time.gmtime()))
+    attributes = {"deviceAttributes": {"sdkVersion": 33}, "recentDeviceActivity": {"deviceActivityLevel": "LEVEL_3"},
+                  "deviceRecall": {"values": {"bitFirst": True, "bitSecond": False, "bitThird": True},
+                                   "writeDates": {"yyyymmFirst": month, "yyyymmThird": month}}}
+    detected = {"appsDetected": ["KNOWN_INSTALLED", "UNKNOWN_CAPTURING"]}
+    verdicts(ctx, classic(ctx, app), device=(BASIC, DEVICE, STRONG), optional=attributes,
+             environment={"appAccessRiskVerdict": detected, "playProtectVerdict": "MEDIUM_RISK"})
+    # A standard request may opt out of app access risk, which is then unevaluated.
+    verdicts(ctx, token(ctx, app, "Opt-out token", "integrity.optout"), device=(BASIC, DEVICE, STRONG),
+             optional=attributes, environment={"appAccessRiskVerdict": {}, "playProtectVerdict": "MEDIUM_RISK"})
+
+    command(ctx, app, "gms integrity verdict device=none app=UNEVALUATED sdk=none recent=UNEVALUATED recall=none "
+                      "access=none protect=UNEVALUATED")
+    verdicts(ctx, classic(ctx, app), device=(), app="UNEVALUATED",
+             optional={"deviceAttributes": {}, "recentDeviceActivity": {"deviceActivityLevel": "UNEVALUATED"},
+                       "deviceRecall": {"values": {}, "writeDates": {}}},
+             environment={"appAccessRiskVerdict": {}, "playProtectVerdict": "UNEVALUATED"})
+    command(ctx, app, "gms integrity verdict sdk=current app=PLAY_RECOGNIZED")
+    payload = classic(ctx, app)
+    sdk = payload.get("deviceIntegrity", {}).get("deviceAttributes", {}).get("sdkVersion")
+    ctx.expect(isinstance(sdk, int) and sdk >= 26, f"sdk=current is the running SDK: {sdk}")
+
+    command(ctx, app, "gms integrity optin attributes=off recent=off recall=off protect=off", "ok: optin access,labels")
+    verdicts(ctx, classic(ctx, app), device=(), environment={"appAccessRiskVerdict": {}})
+    command(ctx, app, "gms integrity optin all=off", "ok: optin none")
+    command(ctx, app, "gms integrity optin everything=on", "error: usage")
+    command(ctx, app, f"gms integrity verdict device={DEVICE} protect=NO_ISSUES access=KNOWN_INSTALLED")
+    verdicts(ctx, classic(ctx, app))
+
+
+def dialogs(ctx, app):
+    command(ctx, app, "gms integrity verdict device=none app=UNRECOGNIZED_VERSION licensing=UNLICENSED")
+    classic(ctx, app)
+    shown(ctx, app, "Licensed dialog", "GET_LICENSED")
+    answer_dialog(ctx, app, "Cancel", 2)
+    press(ctx, app, "Licensed dialog", "integrity.dialog", "ok code=0")  # the library asks once per token
+    verdicts(ctx, classic(ctx, app), device=(), app="UNRECOGNIZED_VERSION", licensing="UNLICENSED")
+
+    shown(ctx, app, "Licensed dialog", "GET_LICENSED")
+    answer_dialog(ctx, app, "Get license", 3)
+    verdicts(ctx, classic(ctx, app), device=())  # licensed and recognized; the device as it was
+
+    shown(ctx, app, "Integrity dialog", "GET_INTEGRITY")
+    answer_dialog(ctx, app, "Fail", 1)
+    verdicts(ctx, classic(ctx, app), device=())
+    shown(ctx, app, "Integrity dialog", "GET_INTEGRITY")
+    answer_dialog(ctx, app, "Fix", 3)
+    verdicts(ctx, classic(ctx, app))  # BASIC too, which shows once labels are opted in
+
+    # A dialog outlives its activity, which a rotation recreates. The back key then cancels it.
+    shown(ctx, app, "Integrity dialog", "GET_INTEGRITY")
+    command(ctx, app, "rotate left")
+    app.command("wait 1000")
+    nodes = app.command("nodes")
+    ctx.expect(DIALOG_TITLE in nodes, "the dialog is up again after a rotation: " + nodes[:300])
+    command(ctx, app, "back")
+    line = app.wait_line("integrity.dialog ")
+    ctx.expect(line == "integrity.dialog ok code=2", f"back: {line}")
+    command(ctx, app, "rotate portrait")
+    app.open("gmsfixture://integrity")  # the recreated screen is the launch's menu
+    app.command("wait 1000")
+
+    command(ctx, app, "gms integrity optin access=on labels=on protect=on")
+    command(ctx, app, "gms integrity verdict device=none licensing=UNLICENSED protect=HIGH_RISK "
+                      "access=KNOWN_INSTALLED,KNOWN_CAPTURING,UNKNOWN_CONTROLLING")
+    # `next dialog` answers one dialog, without showing it.
+    for button, outcome, code in (("Licensed dialog", "unavailable", 0), ("Licensed dialog", "cancelled", 2),
+                                  ("Licensed dialog", "failed", 1)):
+        classic(ctx, app)
+        command(ctx, app, "gms integrity next dialog " + outcome)
+        press(ctx, app, button, "integrity.dialog", f"ok code={code}")
+    for button, apps, device, licensing, protect in (
+            ("Unknown access dialog", ["KNOWN_INSTALLED", "KNOWN_CAPTURING", "UNKNOWN_INSTALLED"], (), "UNLICENSED",
+             "HIGH_RISK"),
+            ("All access dialog", ["KNOWN_INSTALLED", "UNKNOWN_INSTALLED"], (), "UNLICENSED", "HIGH_RISK"),
+            ("Strong dialog", ["KNOWN_INSTALLED", "UNKNOWN_INSTALLED"], (BASIC, DEVICE, STRONG), "LICENSED",
+             "NO_ISSUES")):
+        classic(ctx, app)
+        command(ctx, app, "gms integrity next dialog successful")
+        press(ctx, app, button, "integrity.dialog", "ok code=3")
+        verdicts(ctx, classic(ctx, app), device=device, licensing=licensing,
+                 environment={"appAccessRiskVerdict": {"appsDetected": apps}, "playProtectVerdict": protect})
+    answer = app.command("gms integrity")
+    ctx.expect("verdict device=" + f"{BASIC},{DEVICE},{STRONG} " in answer, "the verdict the dialogs left: " + answer)
+    command(ctx, app, f"gms integrity verdict device={DEVICE} access=KNOWN_INSTALLED")
+    command(ctx, app, "gms integrity optin all=off")
+
+    command(ctx, app, "gms integrity verdict licensing=UNLICENSED")
+    press(ctx, app, "Prepare", "integrity.prepare", "integrity.prepare ok")
+    verdicts(ctx, standard(ctx, app), licensing="UNLICENSED")
+    command(ctx, app, "gms integrity next dialog successful")
+    press(ctx, app, "Standard dialog", "integrity.dialog", "ok code=3")
+    verdicts(ctx, standard(ctx, app))
+
+
+def errors(ctx, app):
     # `next` answers one request each, whichever comes first.
     for button, item, code in (("Classic token", "integrity.classic", -3), ("Prepare", "integrity.prepare", -8),
                                ("Standard token", "integrity.request", -19)):
         command(ctx, app, f"gms integrity next error {code}")
         press(ctx, app, button, item, "failure ", f" code={code}:")
         press(ctx, app, button, item, item + " ok")
+
+    # The errors Google's dialogs can fix are remediable, and only for those does the library ask.
+    command(ctx, app, "gms integrity next error -3")
+    press(ctx, app, "Classic token", "integrity.classic", " code=-3:", "remediable=true")
+    shown(ctx, app, "Error dialog", "GET_INTEGRITY")
+    nodes = app.command("nodes")
+    ctx.expect("failed with error -3" in nodes, "the dialog names the error: " + nodes[:300])
+    answer_dialog(ctx, app, "Fix", 3)
+    classic(ctx, app)
+    command(ctx, app, "gms integrity next error -15")
+    press(ctx, app, "Standard token", "integrity.request", " code=-15:", "remediable=true")
+    command(ctx, app, "gms integrity next dialog successful")
+    press(ctx, app, "Standard error dialog", "integrity.dialog", "ok code=3")
+    command(ctx, app, "gms integrity next error -8")
+    press(ctx, app, "Classic token", "integrity.classic", " code=-8:", "remediable=false")
+    press(ctx, app, "Error dialog", "integrity.dialog", "ok code=0")
+
+
+def expiry(ctx, app):
+    press(ctx, app, "Prepare", "integrity.prepare", "integrity.prepare ok")
+    command(ctx, app, "gms integrity expire")
+    press(ctx, app, "Standard token", "integrity.request", "failure ", " code=-19:", "remediable=false")
+    press(ctx, app, "Prepare", "integrity.prepare", "integrity.prepare ok")
+    standard(ctx, app)
+
+    # A provider works for 24 hours of the app's clock.
+    command(ctx, app, "clock 2031-01-01T00:00:00Z", "2031-01-01")
+    press(ctx, app, "Prepare", "integrity.prepare", "integrity.prepare ok")
+    command(ctx, app, "clock 2031-01-01T23:59:00Z", "2031-01-01")
+    millis = standard(ctx, app).get("requestDetails", {}).get("timestampMillis", "0")
+    ctx.expect(millis.startswith("19250"), "the token's time is the app's clock: " + millis)
+    command(ctx, app, "clock 2031-01-02T00:00:01Z", "2031-01-02")
+    press(ctx, app, "Standard token", "integrity.request", "failure ", " code=-19:")
+    command(ctx, app, "clock real", "2")
+
+
+def test_run(ctx):
+    """--instrument starts Play Core's dialog wrapper too, and `apksim gms` answers its dialog."""
+    test_apk = ctx.apk.parents[1] / "androidTest/debug/gms-fixture-debug-androidTest.apk"
+    if not ctx.expect(test_apk.is_file(), f"the test APK is built: {test_apk}"):
+        return
+    command = [str(ROOT / "apksim"), "--play-services", "sim", "--no-network", "--instrument", str(test_apk),
+               "-e", "class", TESTS, str(ctx.apk)]
+    out = subprocess.run(command, cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
+                         timeout=300)
+    text = out.stdout + out.stderr
+    log = ROOT / "work/gms-check/integrity-instrument.log"
+    log.write_text(text)
+    ctx.expect(out.returncode == 0 and "OK (1 test)" in text, f"a dialog's result reaches the test ({log})")

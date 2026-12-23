@@ -87,7 +87,8 @@ either way.
 A test run has no activity stack of apksim's (`Host`): a start is only recorded. With the simulation on,
 `TestActivities.playServicesStart` carries out the ones a screen needs, at the main queue's next turn:
 
-- A start of `SignInHubActivity` (the old `GoogleSignIn`) or `ProxyBillingActivity` (`GmsActivities.libraryActivity`)
+- A start of `SignInHubActivity` (the old `GoogleSignIn`), `ProxyBillingActivity` or `PlayCoreDialogWrapperActivity`
+  (Play Integrity's dialogs; `GmsActivities.libraryActivity`)
   launches it as `--start-activities` would, with or without that option. When it finishes, the result of a for-result
   start goes back through `ActivityResults`, before the requester resumes. Without this neither screen is ever asked
   for: it is the library's activity that starts it. Its result is waited for from before its lifecycle runs, and the
@@ -268,10 +269,11 @@ A generated `Parcelable` argument is written as `writeInt(1)` then the object (`
 
 ```java
 interface GmsActivity { void start(GmsActivityRequest request); }                 // main thread
-interface GmsActivityRequest { Gms gms(); Intent intent(); void finish(int resultCode, Intent data); }
+interface GmsActivityRequest { Gms gms(); Activity requester(); Intent intent(); void finish(int resultCode, Intent data); }
 ```
 
-`finish` posts the result to the requester's `onActivityResult`, once. No window is shown.
+`finish` posts the result to the requester's `onActivityResult`, once. No window is shown, except Play Integrity's dialog
+on `requester()` ([below](#remediation-dialogs-dialogactivity)).
 
 ### Commands and system services
 
@@ -1176,8 +1178,56 @@ Every call is one-way, `writeInt(1)`, a Bundle and a callback binder; every call
 | `IExpressIntegrityService` | 6 | remediation dialog | `IRequestDialogCallback` 2 |
 
 A failure is the same callback with `error` (an `IntegrityErrorCode` or `StandardIntegrityErrorCode`) and
-`is.error.remediable` false. A dialog is answered without `dialog.intent`, which the library turns into
-`DIALOG_UNAVAILABLE`; leaving the code unanswered would leave the app's Task open for ever.
+`is.error.remediable`. A standard token request also carries `request.verdict.opt.out` (a list of
+`StandardIntegrityVerdictOptOut`, `APP_ACCESS_RISK` = 1), and a dialog request `dialog.intent.type`, the response's
+`request.token.sid` and, for an exception, `error.to.remediate`.
+
+`is.error.remediable` is true for -3, -6 and -15: the error-codes page offers the `GET_INTEGRITY` dialogs for those
+three, and the library's own messages say so. Which codes the Play Store marks has not been compared with a device.
+
+### Remediation dialogs (`DialogActivity`)
+
+The flow was read from integrity 1.7.0 and core-common 2.0.4 with `javap`. `onRequestDialog` gets a Bundle; with
+`error` the app's Task fails, without `dialog.intent` it succeeds with 0 (`DIALOG_UNAVAILABLE`). Else the library starts
+`PlayCoreDialogWrapperActivity` (in the app's manifest, from core-common) for a result on the app's Activity, with the
+PendingIntent (`confirmation_intent`) and a ResultReceiver (`result_receiver`). The wrapper starts the PendingIntent for
+a result and sends the receiver 1 for `RESULT_OK` and 2 for `RESULT_CANCELED`, and 3 itself when the PendingIntent cannot
+be sent; the library maps them to `DIALOG_SUCCESSFUL` (3), `DIALOG_CANCELLED` (2) and `DIALOG_FAILED` (1).
+
+Our `dialog.intent` is a PendingIntent of a `GmsTable` screen. `DialogActivity` shows an AlertDialog on the wrapper
+(`GmsActivityRequest.requester()`), or none when `next dialog` chose the result, sends the code to `result_receiver`
+itself (the only way to get a 3 out of a wrapper that has started its PendingIntent) and finishes the wrapper. A
+rotation recreates the wrapper, which then waits for a result it will not get: the dialog is shown again on the new
+instance, posted, since a window added during the resume sits under the activity's own. A test run starts the wrapper
+too (`GmsActivities.libraryActivity`).
+
+Before sending a success, `Verdict.remediate` changes the verdicts as the remediation guide describes each type. The
+library itself shows one dialog per token or exception (a second call answers 0 without asking), and asks about an
+exception only for types 4 and 5 and a remediable one.
+
+The verdicts change for every provider at once. On a device the standard API caches its attestation at the prepare, and
+Google tells apps to prepare again after a dialog: an app that does not passes here.
+
+The stand-in dialog has not been compared with a device: which types the Play Store answers `DIALOG_UNAVAILABLE` or
+`DIALOG_FAILED` for, and what each leaves in the next verdict, come from the guide alone.
+
+### Verdicts (`Verdict`)
+
+The payload's fields and values are those of the `TokenPayloadExternal` schema (playintegrity.googleapis.com's discovery
+document) and the verdicts guide. `appIntegrity` has `packageName`, `versionCode` (a string) and
+`certificateSha256Digest` unless `UNEVALUATED` (also with `UNRECOGNIZED_VERSION`, as the schema says), from the running
+APK's `PackageInfo` (`getApkContentsSigners`, as `ShadowSimPackageManager` reads them). The digest's padding (none, here)
+has not been compared with a real payload. Optional verdicts are opted in by `gms integrity optin`, all off at first, as
+Play Console's "Change responses". `MEETS_VIRTUAL_INTEGRITY` is not optional: Play Games for PC apps get it without
+opting in. Not in the public guides and left out: `environmentDetails.locationSpoofingRiskVerdict`,
+`accountDetails.accountActivity` (restricted access) and `testingDetails` (Play Console's test responses).
+
+### Standard providers
+
+`warm.up.sid` numbers a provider; its prepare time is kept on the app's clock (`SimClock`). A request with one prepared
+24 hours or more ago, or before the last `expire`, fails with -19. Google documents no lifetime ("too long"), so the 24
+hours are ours. A sid this Application did not prepare (an earlier test's: the app's provider outlives a test's
+Application, as its process does on a device) has no time, and only `expire` ends it.
 
 The nonce's and request hash's lengths are checked here (16 to 499 bytes decoded, -10 and -11; under 500 bytes, -17), as
 the library leaves them to the Play Store; the limits are the ones its own error messages state. Google's documentation
@@ -1190,11 +1240,9 @@ The token is `apksim-test.` and base64url JSON, unsigned, in the shape of `decod
 test server can read it. It deliberately does not imitate a Google token: a server can only take it as a verdict if it
 was written to read it.
 
-**State** (`IntegrityService.State`): the verdict, `next` and the last request, in memory, gone with the Application.
-`warm.up.sid` is only a counter and no standard request checks it: the app's provider outlives a test's Application, as
-its process does on a device.
+**State** (`IntegrityService.State`): the verdicts and opt-ins, `next`, the providers and the last request, in memory,
+gone with the Application.
 
-**Not done:** `-19` (provider invalid) or `-5` (app not installed) on their own (only by `next error`), verdict opt-outs,
-optional verdicts, dialogs.
+**Not done:** `-5` (app not installed) and the other environment errors on their own (only by `next error`).
 
 **Checked** by `scripts/gms_checks/integrity.py`.

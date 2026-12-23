@@ -45,6 +45,9 @@ final class GmsTable {
     new Screen("signin", GmsGate.GMS, "com.google.android.gms.auth.GOOGLE_SIGN_IN", "dev.apksim.gms.signin.SignInActivity"),
     // The action of the PendingIntent the billing service answers getBuyIntent with.
     new Screen("billing", GmsGate.VENDING, "dev.apksim.gms.billing.BUY", "dev.apksim.gms.billing.BuyActivity"),
+    // The action of the PendingIntent the integrity services answer a remediation dialog with.
+    new Screen("integrity", GmsGate.VENDING, "dev.apksim.gms.integrity.DIALOG",
+        "dev.apksim.gms.integrity.DialogActivity"),
   };
 
   /** The framework services published on the app's first lookup, by ServiceManager name. */
