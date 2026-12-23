@@ -2,6 +2,7 @@ package dev.apksim.gmsfixture;
 
 import android.Manifest;
 import android.content.Context;
+import com.google.android.gms.cloudmessaging.Rpc;
 import com.google.android.gms.tasks.Task;
 import com.google.firebase.installations.FirebaseInstallations;
 import com.google.firebase.installations.InstallationTokenResult;
@@ -23,6 +24,7 @@ final class FcmScreen extends Screen {
 
   @Override
   void open() {
+    activity.columns = 2;
     activity.button("get token", this::getToken);
     activity.button("request notification permission",
         () -> activity.requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, 3));
@@ -35,8 +37,32 @@ final class FcmScreen extends Screen {
         () -> FirebaseInstallations.getInstance().delete(), done -> Report.line("fcm.fis-delete", "ok")));
     activity.button("fis through a proxy",
         () -> new Thread(FcmScreen::createThroughProxy, "fixture-fis-proxy").start());
+    // Notification delegation: who posts the app's notification messages.
+    activity.button("delegation", () -> delegation("fcm.delegation"));
+    activity.button("delegation on", () -> delegate(true));
+    activity.button("delegation off", () -> delegate(false));
+    // What firebase-messaging asks Play services for, to count the notifications it proxied.
+    activity.button("retain proxied", () -> report("fcm.retain",
+        () -> new Rpc(activity).setRetainProxiedNotifications(true), done -> Report.line("fcm.retain", "ok")));
+    activity.button("proxied data", () -> report("fcm.proxied",
+        () -> new Rpc(activity).getProxiedNotificationData(), message -> Report.line("fcm.proxied",
+            message == null ? "none" : "id=" + message.getMessageId() + " title="
+                + message.getIntent().getStringExtra("gcm.notification.title"))));
     Config.initFirebase(activity, activity.getIntent());
     getToken();
+  }
+
+  private void delegation(String item) {
+    try {
+      Report.line(item, "enabled=" + FirebaseMessaging.getInstance().isNotificationDelegationEnabled());
+    } catch (RuntimeException e) {
+      Report.failure(item, e);
+    }
+  }
+
+  private void delegate(boolean enabled) {
+    report("fcm.delegate", () -> FirebaseMessaging.getInstance().setNotificationDelegationEnabled(enabled),
+        done -> delegation("fcm.delegate"));
   }
 
   /** Firebase Installations' create, sent by the app itself through a proxy of its own that nothing listens on. */

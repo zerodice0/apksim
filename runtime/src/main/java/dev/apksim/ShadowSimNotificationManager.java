@@ -64,6 +64,24 @@ public class ShadowSimNotificationManager extends ShadowNotificationManager {
     return op == null || op == android.app.AppOpsManager.MODE_ALLOWED || op == android.app.AppOpsManager.MODE_DEFAULT;
   }
 
+  /**
+   * With --play-services sim the delegate is kept in the data slot (NotificationProxy), as a device keeps it past the
+   * app's process: firebase-messaging sets it once and remembers that it did.
+   */
+  @Implementation(minSdk = 29)
+  @Override
+  protected String getNotificationDelegate() {
+    return GmsGate.on() ? dev.apksim.gms.fcm.NotificationProxy.delegate(super.getNotificationDelegate())
+        : super.getNotificationDelegate();
+  }
+
+  @Implementation(minSdk = 29)
+  @Override
+  protected void setNotificationDelegate(String delegate) {
+    super.setNotificationDelegate(delegate);
+    if (GmsGate.on()) dev.apksim.gms.fcm.NotificationProxy.delegateSet(delegate);
+  }
+
   @Implementation
   @Override
   protected void setInterruptionFilter(int interruptionFilter) {

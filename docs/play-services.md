@@ -36,7 +36,7 @@ send it over the [control channel](https://apksim.dev/latest/automation/) (`--co
 | `GoogleApiAvailability` | Play services are available | |
 | Fused location, geofences, mock mode | Fixes from the simulated location | `--location`, `location` |
 | Activity recognition | The activity you name | `gms activity` |
-| Firebase Cloud Messaging | A registration token (`--fcm`), messages you send | `gms fcm`, `push` |
+| Firebase Cloud Messaging | A registration token (`--fcm`), messages you send, proxied notifications | `gms fcm`, `push` |
 | Google sign-in (Credential Manager and `GoogleSignIn`) | Your test account, a cancel or an error; or a real sign-in with Google's ID token | `--google-account`, `gms signin` |
 | Passwords and passkeys (Credential Manager) | Saved in the data slot and given back; passkeys sign real WebAuthn answers | `gms signin password`, `gms signin passkey` |
 | Play Billing | Your products, and the outcome of each purchase | `--billing`, `--billing-key`, `gms billing` |
@@ -92,6 +92,38 @@ app asks for before it can be messaged:
 `gms fcm` shows the mode, the connection and the start of the token. `gms fcm mode local` (or `off`) switches a running
 instance that was started without `--fcm`. Use `local` and `push` in tests.
 
+The old client libraries that ask for a token with a `com.google.iid.TOKEN_REQUEST` broadcast (firebase-iid up to 11.4,
+GCM's `play-services-iid` up to 11.8) get one too, as do later libraries, which bind to Play services.
+
+### Priority and proxied notifications
+
+A message `push` sends has the priority Google's servers tell the app (`RemoteMessage.getPriority()` and
+`getOriginalPriority()`): normal, or what these flags say, put before the payload:
+
+| Flag | Values | Meaning |
+|---|---|---|
+| `--priority` | `high`, `normal` (default) | The priority the sender asked for |
+| `--delivered-priority` | `high`, `normal` | The priority it arrived with, if it was lowered (default: the sender's) |
+| `--proxy` | `allow`, `deny`, `if_priority_lowered` (default) | As FCM's `android.notification.proxy` |
+
+On Android, Play services can post an app's notification messages itself (notification delegation): the app gets no
+`onMessageReceived`. firebase-messaging delegates by default, and
+`FirebaseMessaging.setNotificationDelegationEnabled(false)` or the manifest's
+`firebase_messaging_notification_delegation_enabled` turns it off. With `--play-services sim`, apksim does the same for
+a notification message of an app that delegates when the message is `--proxy allow`, or when it is
+`--priority high --delivered-priority normal` and not `--proxy deny`:
+
+```bash
+push --proxy allow {"notification":{"title":"Order shipped","body":"On its way"}}
+```
+
+The notification is posted with the app's channel, icon and color settings, and a tap opens the app; `notifications`
+lists it. The app can turn delegation off, ask to read the messages that were proxied, and read them, as with Play
+services. Without the permission to post notifications, the app is given the message instead. **Not compared with a
+device:** which messages Google proxies is decided by Google's servers and Play services; apksim follows the documented
+`proxy` values, proxies also while the app is in front (as a public bug report of firebase-messaging's users shows), and
+builds the notification the way firebase-messaging does.
+
 With `local`, apksim can also stand in for Firebase Installations (`firebaseinstallations.googleapis.com`), which an
 app's Firebase library registers with before it asks for a token. The requests go to Google first, and a real Firebase
 project gets its real answers, so Remote Config and the rest keep working. apksim answers only when Google cannot be
@@ -135,6 +167,13 @@ Also:
   the Firebase console or your server with the project's credentials.
 - Delivery time, order and Google's answers differ from run to run.
 - It cannot be combined with `--instrument`, `--network replay` or `--no-network`.
+- A proxy set for the JVM carries these connections too: `--jvm -Dhttps.proxyHost=HOST --jvm -Dhttps.proxyPort=PORT` (an
+  HTTP proxy, which is asked to `CONNECT`; the push connection tries port 5228, then 443), else `-DsocksProxyHost` and
+  `-DsocksProxyPort` (SOCKS 5), with `http.nonProxyHosts` and `socksNonProxyHosts`. A proxy that asks for a password is
+  not supported. Proxies the app sets are not used.
+- Messages that arrive keep the priority Google's server gives them. Whether Google proxies a message cannot be read from
+  it, so apksim proxies a real message only when its priority was lowered (`proxy: DENY` is honoured), and never for
+  `proxy: ALLOW`.
 - apksim's connections to Google show in the network tap beside the app's own, and network conditions apply to them.
   `record` keeps the checkin and token requests with the device ID, security token, tokens and `Authorization` header
   replaced by `REDACTED` (both checkin bodies as a whole). Of the push connection it keeps only that it was made and how

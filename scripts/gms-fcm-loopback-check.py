@@ -7,8 +7,10 @@ Google, and it takes some seconds.
 Checkin and register3: the answers, a 401 refusal, oversized and cut-off answers, a certificate for another name, a
 certificate the JDK does not trust, and that what an app sets for its own HTTPS (default factory and verifier, cookies,
 proxy selector) changes none of it. MCS: login, a message and its ack, no second delivery, the port fallback, going
-offline in the middle of an attempt, refusals by error code, a server's tiny heartbeat interval, and close(). The
-credential files: a damaged one is set aside; what `--fresh` and Wipe Data leave of a slot's (dev.apksim.Storage), so
+offline in the middle of an attempt, refusals by error code, a server's tiny heartbeat interval, and close(); the
+priority extras a message is delivered with. A proxy set for the JVM: checkin, register3 and MCS through an HTTP
+CONNECT proxy (the MCS port fallback too) and a SOCKS 5 one, the hosts `http.nonProxyHosts` leaves direct, and a proxy
+that asks for a password. The credential files: a damaged one is set aside; what `--fresh` and Wipe Data leave of a slot's (dev.apksim.Storage), so
 that the next token request asks for no new checkin; `gms fcm forget-device`'s deletion. The app's network tap, with a
 recording: the checkin, register3 and MCS connections are in it and none of the credentials or tokens, also with
 `--network-redact -authorization`; the network conditions slow and drop the connections, and `--network-host` moves none
@@ -38,6 +40,7 @@ import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.ProxySelector;
 import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.SocketAddress;
 import java.net.SocketTimeoutException;
 import java.net.URI;
@@ -85,6 +88,8 @@ public final class LoopbackCheck {
     appSetsItsDefaults();
     http(server, other, trust);
     mcs(server, other, trust, dir);
+    priorities();
+    proxies(server, trust, dir);
     credentials(dir.resolve("damaged"));
     fresh(server, trust, dir.resolve("slot.device"));
     tap(server, trust, dir); // last: it turns the network layer on
@@ -339,6 +344,195 @@ public final class LoopbackCheck {
     }
   }
 
+  // ------------------------------------------------------------------ priorities
+
+  private static Map<String, Object> extras(Map<String, String> data) {
+    return new Mcs.Message("1", "p", "123", "a.b", null, data, null, 0, 0).extras();
+  }
+
+  private static void priorities() {
+    Map<String, Object> both = extras(Map.of("google.original_priority", "high", "google.delivered_priority", "normal",
+        "google.other", "x", "k", "v"));
+    check("high".equals(both.get("google.original_priority")) && "normal".equals(both.get("google.delivered_priority"))
+        && "v".equals(both.get("k")) && !both.containsKey("google.other"),
+        "priority: the server's two are passed on, other google.* keys are not: " + both);
+    Map<String, Object> original = extras(Map.of("google.original_priority", "high"));
+    check("high".equals(original.get("google.delivered_priority")),
+        "priority: told only the original, it was delivered with it");
+    Map<String, Object> reduced = extras(Map.of("google.priority", "high", "google.priority_reduced", "1"));
+    check(!reduced.containsKey("google.delivered_priority") && "1".equals(reduced.get("google.priority_reduced")),
+        "priority: the older keys are passed on as they are");
+    check(!extras(Map.of("k", "v")).containsKey("google.delivered_priority"), "priority: none without the server's");
+  }
+
+  // ------------------------------------------------------------------ a proxy of the JVM's
+
+  /** An HTTP CONNECT or SOCKS 5 proxy on the loopback: it notes what it is asked for, and carries it to TARGETS. */
+  private static final class Forwarder implements AutoCloseable {
+    final ServerSocket socket = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
+    final List<String> asked = new CopyOnWriteArrayList<>();
+    private final Map<String, InetSocketAddress> targets;
+    private final boolean socks;
+    volatile boolean wantsPassword;
+
+    Forwarder(boolean socks, Map<String, InetSocketAddress> targets) throws IOException {
+      this.socks = socks;
+      this.targets = targets;
+      daemon(() -> {
+        while (true) {
+          Socket client;
+          try {
+            client = socket.accept();
+          } catch (IOException e) {
+            return;
+          }
+          daemon(() -> serve(client));
+        }
+      });
+    }
+
+    private void serve(Socket client) {
+      try (client) {
+        InputStream in = client.getInputStream();
+        OutputStream out = client.getOutputStream();
+        String authority = socks ? socks(in, out) : connect(in, out);
+        InetSocketAddress target = authority == null ? null : targets.get(authority);
+        if (authority != null) asked.add(authority);
+        if (target == null) {
+          if (authority != null) out.write(socks ? new byte[] {5, 4, 0, 1, 0, 0, 0, 0, 0, 0}
+              : "HTTP/1.1 403 Forbidden\r\n\r\n".getBytes());
+          return;
+        }
+        out.write(socks ? new byte[] {5, 0, 0, 1, 127, 0, 0, 1, 0, 0}
+            : "HTTP/1.1 200 Connection established\r\nX: y\r\n\r\n".getBytes());
+        out.flush();
+        try (Socket server = new Socket(Proxy.NO_PROXY)) {
+          server.connect(target);
+          daemon(() -> pipe(server, client));
+          pipe(client, server);
+        }
+      } catch (IOException e) {
+        // the client went
+      }
+    }
+
+    private static void pipe(Socket from, Socket to) {
+      try {
+        from.getInputStream().transferTo(to.getOutputStream());
+        to.shutdownOutput();
+      } catch (IOException e) {
+        // either end went
+      }
+    }
+
+    /** The CONNECT line's authority, its headers read. */
+    private String connect(InputStream in, OutputStream out) throws IOException {
+      StringBuilder head = new StringBuilder();
+      while (!head.toString().endsWith("\r\n\r\n")) {
+        int b = in.read();
+        if (b < 0) return null;
+        head.append((char) b);
+      }
+      if (wantsPassword) {
+        out.write("HTTP/1.1 407 Proxy Authentication Required\r\n\r\n".getBytes());
+        return null;
+      }
+      String[] line = head.toString().split("\r\n")[0].split(" ");
+      return line[0].equals("CONNECT") ? line[1] : null;
+    }
+
+    private String socks(InputStream in, OutputStream out) throws IOException {
+      byte[] hello = in.readNBytes(3);
+      if (hello.length != 3 || hello[0] != 5) return null;
+      out.write(new byte[] {5, (byte) (wantsPassword ? 2 : 0)});
+      if (wantsPassword) return null;
+      byte[] head = in.readNBytes(5);
+      if (head.length != 5 || head[1] != 1 || head[3] != 3) return null;
+      String host = new String(in.readNBytes(head[4]), StandardCharsets.US_ASCII);
+      byte[] port = in.readNBytes(2);
+      return host + ":" + ((port[0] & 255) << 8 | port[1] & 255);
+    }
+
+    int port() {
+      return socket.getLocalPort();
+    }
+
+    @Override public void close() throws IOException {
+      socket.close();
+    }
+  }
+
+  private static void proxies(SSLContext right, KeyStore trust, Path dir) throws Exception {
+    BlockingQueue<String> requests = new LinkedBlockingQueue<>();
+    BlockingQueue<byte[]> answers = new LinkedBlockingQueue<>();
+    Handler push = socket -> {
+      InputStream in = new BufferedInputStream(socket.getInputStream());
+      if (in.read() != 41 || in.read() != 2) return;
+      byte[] login = in.readNBytes((int) Proto.readVarint(in));
+      Push p = new Push(socket, in, login);
+      p.answerLogin(new Proto.Writer().string(1, "ok"));
+      while (p.frame() >= 0) {
+        // until the client goes
+      }
+    };
+    Credentials store = new Credentials(dir.resolve("proxied"), System.out::println);
+    Checkin.Result device = new Checkin.Result(1234567890123L, 987654321L, "d", System.currentTimeMillis());
+    store.saveDevice(device);
+    try (Server google = new Server(right, answering(requests, answers)); Server mtalk = new Server(right, push)) {
+      Map<String, InetSocketAddress> targets = Map.of("android.clients.google.com:443", google.address(),
+          "mtalk.google.com:443", mtalk.address());
+      for (boolean socks : new boolean[] {false, true}) {
+        String kind = socks ? "SOCKS 5" : "HTTP";
+        try (Forwarder proxy = new Forwarder(socks, targets)) {
+          clearProxies();
+          System.setProperty(socks ? "socksProxyHost" : "https.proxyHost", "127.0.0.1");
+          System.setProperty(socks ? "socksProxyPort" : "https.proxyPort", Integer.toString(proxy.port()));
+          // Nothing is looked up or reached directly: a direct connection would get an address nothing listens on.
+          Https https = new Https(trust, (host, port) -> nothing(), JvmProxy.fromSystem());
+          answers.add(answer(200, "", "token=through-the-proxy\n".getBytes()));
+          check(Register.register(https, device, DEVICE, APP, "1", Map.of()).equals("through-the-proxy")
+              && proxy.asked.equals(List.of("android.clients.google.com:443")),
+              kind + " proxy: register3 goes through it, by name: " + proxy.asked);
+          requests.clear();
+          proxy.asked.clear();
+          Events events = new Events();
+          try (Mcs mcs = new Mcs(https, store, events, () -> true, 60_000, 5_000, 20)) {
+            mcs.start();
+            check(await(() -> events.logins.get() == 1) && proxy.asked.equals(
+                List.of("mtalk.google.com:5228", "mtalk.google.com:443")),
+                kind + " proxy: MCS logs in through it, on 443 where it refuses 5228: " + proxy.asked);
+          }
+          await(() -> threads() == 0);
+          proxy.wantsPassword = true;
+          refused(() -> Register.register(https, device, DEVICE, APP, "1", Map.of()),
+              kind + " proxy: one that asks for a password is not used, nor passed by");
+        }
+      }
+
+      clearProxies();
+      System.setProperty("https.proxyHost", "proxy.example");
+      System.setProperty("socksProxyHost", "socks.example");
+      JvmProxy.Selector both = JvmProxy.fromSystem();
+      check(both.to("mtalk.google.com").equals(new JvmProxy(JvmProxy.Type.HTTP, "proxy.example", 443)),
+          "proxy: https.proxyHost before socksProxyHost, port 443 by default");
+      System.setProperty("http.nonProxyHosts", "*.google.com|localhost");
+      check(JvmProxy.fromSystem().to("mtalk.google.com") == null
+          && JvmProxy.fromSystem().to("example.invalid") != null, "proxy: http.nonProxyHosts are reached directly");
+      System.clearProperty("https.proxyHost");
+      check(JvmProxy.fromSystem().to("mtalk.google.com").equals(
+          new JvmProxy(JvmProxy.Type.SOCKS, "socks.example", 1080)), "proxy: else socksProxyHost, port 1080");
+      clearProxies();
+      check(JvmProxy.fromSystem().to("mtalk.google.com") == null, "proxy: none set, none used");
+    }
+  }
+
+  private static void clearProxies() {
+    for (String name : new String[] {"https.proxyHost", "https.proxyPort", "http.nonProxyHosts", "socksProxyHost",
+        "socksProxyPort"}) {
+      System.clearProperty(name);
+    }
+  }
+
   // ------------------------------------------------------------------ the credential files
 
   private static void credentials(Path dir) throws Exception {
@@ -490,8 +684,25 @@ public final class LoopbackCheck {
         check(strays.get() == 0, "nothing went where --network-host sends the names, directly or shaped");
       }
 
-      Net.command(new String[] {"network", "offline"});
-      requests.clear();
+      // Through a proxy on this machine, which the conditions reach all the same.
+      try (Forwarder proxy = new Forwarder(false, Map.of("android.clients.google.com:443", google.address()))) {
+        System.setProperty("https.proxyHost", "127.0.0.1");
+        System.setProperty("https.proxyPort", Integer.toString(proxy.port()));
+        Https through = new Https(trust, (host, port) -> nothing(), JvmProxy.fromSystem());
+        clearProxies();
+        long start = System.nanoTime();
+        answers.add(answer(200, "", "token=push-token-secret\n".getBytes()));
+        Register.register(through, device, DEVICE, APP, "1", Map.of());
+        long took = (System.nanoTime() - start) / 1_000_000;
+        check(took >= 600 && proxy.asked.equals(List.of("android.clients.google.com:443")),
+            "network 3g: register3 through a proxy is shaped too: " + took + " ms");
+        Net.command(new String[] {"network", "offline"});
+        requests.clear();
+        proxy.asked.clear();
+        refused(() -> Register.register(through, device, DEVICE, APP, "1", Map.of()),
+            "network offline: no connection to a proxy on this machine either");
+        check(proxy.asked.isEmpty(), "network offline: the proxy is not asked");
+      }
       refused(() -> Register.register(https, device, DEVICE, APP, "1", Map.of()), "network offline: no connection");
       check(requests.poll(200, TimeUnit.MILLISECONDS) == null, "network offline: nothing reaches the server");
       Net.command(new String[] {"network", "online"});

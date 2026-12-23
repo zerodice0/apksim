@@ -599,8 +599,8 @@ arrive as objects. `IidService` answers with the request's `what` and `arg1`:
 | 1 with `delete` | `deleteToken` | `data`: `unregistered`=the package |
 | 1 with `gcm.topic` | a topic, from older libraries (25.x subscribes over HTTPS itself) | `data`: `registration_id` |
 | 2, 3, one-way | a received message, then handled | `ack` |
-| 4, one-way | proxy retention | `ack` |
-| 5, two-way | proxied notification data | no `data`: none is ever proxied |
+| 4, one-way | proxy retention: `proxy_retention` (`Rpc.setRetainProxiedNotifications`) | `ack` |
+| 5, two-way | a proxied message the app has not read (`Rpc.getProxiedNotificationData`) | `data`: `notification_data`, its RECEIVE intent; empty when none |
 
 | `--fcm` | a token request | messages | what apksim itself connects to |
 |---|---|---|---|
@@ -609,12 +609,25 @@ arrive as objects. `IidService` answers with the request's `what` and `arg1`:
 | `real` | Google's | Google's push server, and `push` | `android.clients.google.com`, `mtalk.google.com` |
 
 With `off` the bind is still taken: a client that sees this new a Play services binds without asking anything first, and
-refusing would say `SERVICE_NOT_AVAILABLE` (which the library retries). `off` starts no thread and writes nothing. A
-library that looks for Play services before the bind (`Metadata`) logs `Failed to resolve IID implementation package,
-falling back` in every mode: the simulated package lists no `com.google.iid.TOKEN_REQUEST` receiver, the path of Android
-7 and older, and the library goes on to the Messenger.
+refusing would say `SERVICE_NOT_AVAILABLE` (which the library retries). `off` starts no thread and writes nothing but
+the notification delegate ([below](#proxied-notifications)). A library that looks for Play services before the bind
+(`Metadata`) logs `Failed to resolve IID implementation package, falling back` in every mode: the simulated package
+lists no `com.google.iid.TOKEN_REQUEST` receiver, and the library goes on to Play services all the same.
 
-`push` is unchanged in every mode. The app's own Firebase Installations requests, which a token request waits for first,
+**Old libraries** (`TokenRequests`). A client from before the `REGISTER` binding asks by broadcast: `sendBroadcast` of
+`com.google.iid.TOKEN_REQUEST` to `com.google.android.gms` (on Android 7 and older, `startService` of `REGISTER`; apksim's
+Android is newer). Its extras are the request (`sender`, `scope`, `subtype`, `appid`, `delete`, `gcm.topic`, ...), a
+`kid` of `|ID|N|`, and `google.messenger`: the answer is a Message there whose `obj` is a
+`com.google.android.c2dm.intent.REGISTRATION` intent with `registration_id`, `unregistered` or `error`, each prefixed
+with the `kid` (firebase-iid 11.4.2's `zzl` splits it back). `ShadowSimContextImpl.sendBroadcast` hands it over; the
+request is answered like the binding's, on the same thread. Read from the bytecode: which libraries take this path with a
+Play services of 12000000 or later, as this one: firebase-iid up to 11.4.2 and play-services-iid up to 11.8.0, which
+have no version check; firebase-iid 11.6 and later, play-services-iid 16 and later, and play-services-cloud-messaging 16
+and later bind. The fixture's `legacyfcm` module checks both (firebase-messaging 11.4.2 and 21.1.0, the latter with
+cloud-messaging 16.0.0).
+
+`push` delivers in every mode, with the priority extras below. The app's own Firebase Installations requests, which a
+token request waits for first,
 go out as its other traffic does with `off` and `real`: with `--no-network` or a fake project they fail,
 firebase-messaging 25.1.3 logs `Failed to get FIS auth token` and asks all the same, with the installation ID it made
 itself. With `local` apksim answers those that fail so (below).
@@ -622,6 +635,47 @@ itself. With `local` apksim answers those that fail so (below).
 `gms fcm` (mode, connection, the token's first 12 characters, the last 4 digits of the device ID), `gms fcm mode
 off|local` (a session without `--fcm`; a test run's is put back after the test), `gms fcm disconnect|connect` (`real`),
 `gms fcm forget-device` (any mode; not in a test run, which keeps none).
+
+### Priority
+
+A RECEIVE broadcast carries `google.original_priority` (the sender's) and `google.delivered_priority` (what the message
+arrived with), `high` or `normal`; firebase-messaging's `RemoteMessage.getPriority()` reads the second (else
+`google.priority_reduced`, then `google.priority`), `getOriginalPriority()` the first (else `google.priority`).
+
+- `push` sets both: `--priority` (default `normal`, HTTP v1's default) and `--delivered-priority` (default the same).
+- Real FCM passes on the server's `google.original_priority`, `google.delivered_priority`, `google.priority` and
+  `google.priority_reduced` (no sender can send `google.*`; every other such key is still dropped), and sets the
+  delivered one to the original when only that came. **Not compared with a device:** that the server sends these keys in
+  the MCS stanza's data, and what a device sets when it does not (no field of `mcs.proto` names a priority).
+
+### Proxied notifications
+
+`NotificationProxy`. Android 10 lets an app name a delegate that posts its notifications
+(`NotificationManager.setNotificationDelegate`); FCM calls Play services posting a notification message itself
+*proxying*. The library side was read from firebase-messaging 25.1.3 and cloud-messaging 17.4.0:
+
+- `FirebaseMessaging` at its first launch sets `com.google.android.gms` as the delegate
+  (`ProxyNotificationInitializer`), unless the manifest's `firebase_messaging_notification_delegation_enabled` is false;
+  it remembers that it did (`proxy_notification_initialized`) and does not set it again. So the delegate has to outlive
+  the app's process, as the system's does: `ShadowSimNotificationManager` keeps it in the slot (with the stand-in on).
+- `isNotificationDelegationEnabled()` compares the delegate with `com.google.android.gms`;
+  `setNotificationDelegationEnabled` sets or clears it.
+- Retention (what 4) is asked for when the app counts delivery metrics (analytics, or export to BigQuery), and the
+  library then reads the proxied messages one by one (what 5) to log them. Kept: up to 100.
+
+The Play services side is not published. apksim proxies a message when all of: a notification message (`gcm.n.e`, or
+the older `gcm.notification.e`), not `gcm.n.noui` or `gcm.n.dnp` (`proxy: DENY`), the app delegates to Play services and
+may post notifications, and either the sender said `proxy: ALLOW` or its priority was lowered (original `high`, delivered
+`normal`: FCM's default `IF_PRIORITY_LOWERED`). `ALLOW` has no known mark in a message, so real FCM's messages are
+proxied only when lowered. It posts as firebase-messaging's `CommonNotificationBuilder` does (title and body or their
+loc keys, channel, icon, color, tag, click action or link, the data as the launch intent's extras) and gives the app
+neither the broadcast nor `onMessageReceived`. Both `push` and real FCM's delivery (`DeviceControls.receivePush`) go
+through it. **Not compared with a device:** that Play services proxies while the app is in front (one public report of
+firebase-messaging's users), which extras a tap on a proxied notification gives the app, its tag and channel, and what
+happens without the notification permission.
+
+`<slot>.device/gms/fcm-proxy.properties` holds the delegate and the retention, `gms/private/fcm-proxied.json` (0600) the
+messages not read yet; recordings leave the latter out. In memory in a test run.
 
 ### `--fcm local`
 
@@ -693,8 +747,19 @@ theirs): tests use `local` and `push`.
 
 The three connections have their own TLS (`Https`): the JDK's provider and trust store, the server's name checked, a
 direct socket (the engine's relay while the network is shaped). The app runs in the same JVM, but what it sets for its
-own HTTPS (default socket factory or verifier, security providers, cookies, proxy selector) reaches none of them; a
-proxy set for the JVM is not used either.
+own HTTPS (default socket factory or verifier, security providers, cookies, proxy selector) reaches none of them.
+
+**A proxy set for the JVM** (`JvmProxy`) carries all three: `https.proxyHost`/`https.proxyPort` (an HTTP proxy, asked to
+`CONNECT`), else `socksProxyHost`/`socksProxyPort` (SOCKS 5), with `http.nonProxyHosts`/`socksNonProxyHosts`, as the
+JDK reads them. The properties are read once, when `RealFcm` is made (`Gms.install`, before the app's code), so that a
+later `System.setProperty` by the app does not move Google's traffic; a `ProxySelector` or `Authenticator` is never
+asked. Both handshakes are written on the socket (no `java.net.Proxy` socket, which would ask the app's default
+`Authenticator` for SOCKS credentials and could not be carried by the engine's relay), then the TLS to Google goes through
+the tunnel and is checked as without a proxy. MCS is a raw TLS connection on 5228 or 443, not HTTPS, which the JDK would
+leave direct with only `https.proxyHost`; it tunnels too, since a network that needs an HTTP proxy usually blocks 5228
+directly, and many proxies allow `CONNECT` to 443 alone: the port loop tries 5228, then 443. A proxy that asks for a
+password is not supported (no standard property carries one), and there is no fallback to a direct connection. A proxy
+on this machine is reached through `Net.connectOwnViaProxy`, so that offline and the shaped profiles still apply.
 
 The app needs a real Firebase project's values, as on a device: a request for a made-up project is refused
 (`FIS_AUTH_ERROR`). At the app's first token request (`apksim-gms-iid`):
@@ -766,17 +831,17 @@ host gets, and the engine connects to that address.
 `McsInputStream`, `McsOutputStream`, `McsConstants`, and Chromium's `mcs.proto` (BSD) through it. No code is copied; the
 protobuf is `Proto`'s own reader and writer. Google publishes none of these protocols and may change them.
 
-**Checks.** `scripts/gms_checks/fcm.py` (`off` and `local`) and `scripts/gms-fcm-loopback-check.py` (checkin, register3,
-MCS, the credential files, `--fresh`, the tap and the conditions against TLS servers on the loopback), neither of which
-reaches Google; by hand,
+**Checks.** `scripts/gms_checks/fcm.py` (`off` and `local`: tokens, messages, priority, delegation and proxied messages,
+and the `legacyfcm` module's old libraries) and `scripts/gms-fcm-loopback-check.py` (checkin, register3, MCS, a proxy
+set for the JVM, the priority extras, the credential files, `--fresh`, the tap and the conditions against TLS servers on
+the loopback), neither of which reaches Google; by hand,
 `scripts/gms-fcm-real-check.py`: the protocol classes and then the fixture against Google's servers.
 
 **Checked** (2026-12-23): checkin, login, heartbeat, reconnect, `network offline`/`online`, `disconnect`/`connect`; an
 app with a real project's values got a token and the next launch of its slot connected with no request.
 
-**Not done:** proxied notifications, the `com.google.iid.TOKEN_REQUEST` path of cloud-messaging 16 and older,
-`google.delivered_priority`. A TLS handshake with Google that fails leaves no entry in the tap (a failed TCP connect
-does). `--fresh` does not unregister the old token with Google: a message sent to it may still arrive on the device's
+**Not done:** proxy authentication. A TLS handshake with Google that fails leaves no entry in the tap (a failed TCP
+connect does). `--fresh` does not unregister the old token with Google: a message sent to it may still arrive on the device's
 connection once the new install has connected. Moving a slot to a beam host (`SlotPack`) takes `gms/private` along, as
 it did before.
 

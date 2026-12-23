@@ -14,6 +14,7 @@ public class MessagingService extends FirebaseMessagingService {
     RemoteMessage.Notification n = message.getNotification();
     Report.line("fcm.message", "from=" + message.getFrom() + " id=" + message.getMessageId()
         + " data=" + new java.util.TreeMap<>(message.getData())
-        + (n == null ? "" : " title=" + n.getTitle() + " body=" + n.getBody()));
+        + (n == null ? "" : " title=" + n.getTitle() + " body=" + n.getBody())
+        + " priority=" + message.getPriority() + " original=" + message.getOriginalPriority());
   }
 }

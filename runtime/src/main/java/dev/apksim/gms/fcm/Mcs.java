@@ -16,6 +16,7 @@ import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.BooleanSupplier;
 import javax.net.ssl.SSLSocket;
 
@@ -78,6 +79,9 @@ public final class Mcs implements Closeable {
     default void loginRefused(int consecutive) {}
   }
 
+  private static final Set<String> PRIORITY_KEYS =
+      Set.of("google.delivered_priority", "google.original_priority", "google.priority", "google.priority_reduced");
+
   /** A DataMessageStanza. {@code category} is the package it is for, {@code from} the sender ID or topic. */
   public record Message(String id, String persistentId, String from, String category, String collapseKey,
       Map<String, String> data, byte[] rawData, int ttlSeconds, long sentTime) {
@@ -98,12 +102,19 @@ public final class Mcs implements Closeable {
         extras.put("rawData", rawData);
       }
       data.forEach((key, value) -> {
-        // "from" and google.* (but not google.c.*) are Play services' to set, not the sender's.
+        // "from" and google.* (but not google.c.*) are Play services' to set, not the sender's. The priority ones are
+        // Google's server's (no sender can send google.*), and Play services passes them on.
         if (!key.equalsIgnoreCase("from")
-            && (!key.regionMatches(true, 0, "google.", 0, 7) || key.regionMatches(true, 0, "google.c.", 0, 9))) {
+            && (!key.regionMatches(true, 0, "google.", 0, 7) || key.regionMatches(true, 0, "google.c.", 0, 9)
+                || PRIORITY_KEYS.contains(key))) {
           extras.put(key, value);
         }
       });
+      // Told only the sender's priority, the delivery had it: RemoteMessage.getPriority() reads delivered_priority.
+      if (extras.get("google.original_priority") instanceof String original
+          && !extras.containsKey("google.priority_reduced")) {
+        extras.putIfAbsent("google.delivered_priority", original);
+      }
       return extras;
     }
   }
@@ -132,7 +143,11 @@ public final class Mcs implements Closeable {
 
   /** ONLINE is asked before each connection attempt; going offline also needs {@link #reconnect} to drop one. */
   public Mcs(Credentials store, Listener listener, BooleanSupplier online) {
-    this(Https.GOOGLE, store, listener, online, 4 * 60_000, 60_000, FIRST_BACKOFF_MILLIS);
+    this(Https.GOOGLE, store, listener, online);
+  }
+
+  Mcs(Https https, Credentials store, Listener listener, BooleanSupplier online) {
+    this(https, store, listener, online, 4 * 60_000, 60_000, FIRST_BACKOFF_MILLIS);
   }
 
   Mcs(Https https, Credentials store, Listener listener, BooleanSupplier online, int heartbeatMillis,
@@ -371,7 +386,7 @@ public final class Mcs implements Closeable {
       }
       try {
         long t0 = System.nanoTime();
-        Net.connectOwn(tcp, https.address(HOST, port), HOST, CONNECT_TIMEOUT_MILLIS);
+        https.connect(tcp, HOST, port, CONNECT_TIMEOUT_MILLIS);
         long millis = (System.nanoTime() - t0) / 1_000_000;
         return new Line(tcp, https.wrap(tcp, HOST, port), port, millis);
       } catch (IOException e) {

@@ -1,7 +1,8 @@
 #!/bin/bash
 # Builds build/outputs/apk/debug/gms-fixture-debug.apk, its androidTest APK and, from the legacy module (old location
 # libraries), build/outputs/apk/legacy/gms-fixture-legacy-{19,20,21}.apk with the test app's Gradle wrapper and an
-# Android SDK, or with --release the R8-minified build/outputs/apk/release/gms-fixture-release.apk and
+# Android SDK, and build/outputs/apk/legacyfcm/gms-fixture-legacyfcm-{11,21}.apk (old FCM libraries, debug only), or with
+# --release the R8-minified build/outputs/apk/release/gms-fixture-release.apk and
 # build/outputs/apk/legacy/gms-fixture-legacy-{19,20,21}-release.apk. The APKs (several MB of Google's client libraries)
 # are not committed.
 set -euo pipefail
@@ -16,6 +17,15 @@ legacy() {
     echo "wrote $out/gms-fixture-legacy-$v$2.apk"
   done
 }
+# The legacyfcm module's APKs, one per library.
+legacyfcm() {
+  local out="$HERE/build/outputs/apk/legacyfcm" v
+  mkdir -p "$out"
+  for v in 11 21; do
+    cp "$HERE/legacyfcm/build/outputs/apk/v$v/debug/legacyfcm-v$v-debug.apk" "$out/gms-fixture-legacyfcm-$v.apk"
+    echo "wrote $out/gms-fixture-legacyfcm-$v.apk"
+  done
+}
 if [[ "${1:-}" == --release ]]; then
   shift
   "$HERE/../composeapp/gradlew" -p "$HERE" assembleRelease "$@"
@@ -24,6 +34,7 @@ if [[ "${1:-}" == --release ]]; then
 else
   "$HERE/../composeapp/gradlew" -p "$HERE" assembleDebug assembleDebugAndroidTest "$@"
   legacy debug ""
+  legacyfcm
   echo "wrote $HERE/build/outputs/apk/debug/gms-fixture-debug.apk"
   echo "wrote $HERE/build/outputs/apk/androidTest/debug/gms-fixture-debug-androidTest.apk"
 fi

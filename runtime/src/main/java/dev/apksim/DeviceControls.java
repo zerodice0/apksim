@@ -135,7 +135,9 @@ public final class DeviceControls {
    * a running instance (a test run), or an app without an FCM receiver.
    */
   public static boolean receivePush(Intent receive) {
-    return running != null && running.deliver(receive) != null;
+    // A notification message Play services proxies is posted by it, and the app is not given it.
+    return running != null && (dev.apksim.gms.fcm.NotificationProxy.take(receive, false)
+        || running.deliver(receive) != null);
   }
 
   /** Launch options (--appearance, --locale, --font-scale), applied before the first activity starts. */
@@ -166,7 +168,20 @@ public final class DeviceControls {
     return work == null ? android.app.ActivityManager.PROCESS_STATE_CACHED_EMPTY : work.processState();
   }
 
-  private String push(String spec) {
+  private static final String PUSH_USAGE = "usage: push [--priority high|normal] [--delivered-priority high|normal]"
+      + " [--proxy allow|deny|if_priority_lowered] key=value... | {json}";
+
+  private String push(String[] args) {
+    String priority = null, delivered = null, proxy = null;
+    int i = 0;
+    for (; i < args.length && args[i].startsWith("--"); i += 2) {
+      String value = i + 1 < args.length ? args[i + 1] : "";
+      if (args[i].equals("--priority") && value.matches("high|normal")) priority = value;
+      else if (args[i].equals("--delivered-priority") && value.matches("high|normal")) delivered = value;
+      else if (args[i].equals("--proxy") && value.matches("allow|deny|if_priority_lowered")) proxy = value;
+      else return PUSH_USAGE;
+    }
+    String spec = String.join(" ", java.util.Arrays.copyOfRange(args, Math.min(i, args.length), args.length));
     // Play Services hands a message to the app's FCM receiver (FirebaseInstanceIdReceiver) as this broadcast; FCM
     // then queues it for the app's FirebaseMessagingService, which BackgroundWork starts.
     Intent intent = new Intent("com.google.android.c2dm.intent.RECEIVE").setPackage(app.getPackageName());
@@ -198,11 +213,24 @@ public final class DeviceControls {
     } catch (org.json.JSONException e) {
       return "bad JSON: " + e.getMessage();
     }
-    if (data.isEmpty() && !intent.hasExtra("gcm.n.e")) return "usage: push key=value... | push {json}";
+    if (data.isEmpty() && !intent.hasExtra("gcm.n.e")) return PUSH_USAGE;
     data.forEach(intent::putExtra);
     intent.putExtra("google.message_id", "apksim-" + System.nanoTime());
     intent.putExtra("google.sent_time", System.currentTimeMillis());
     intent.putExtra("from", "apksim");
+    // As Google's server tells them: the sender's priority (normal unless it said high), and the one it was delivered
+    // with, which the server or the device may have lowered.
+    if (priority != null || !intent.hasExtra("google.original_priority")) {
+      intent.putExtra("google.original_priority", priority != null ? priority : "normal");
+    }
+    if (delivered != null || !intent.hasExtra("google.delivered_priority")) {
+      intent.putExtra("google.delivered_priority",
+          delivered != null ? delivered : intent.getStringExtra("google.original_priority"));
+    }
+    if ("deny".equals(proxy)) intent.putExtra("gcm.n.dnp", "1");
+    if (GmsGate.on() && dev.apksim.gms.fcm.NotificationProxy.take(intent, "allow".equals(proxy))) {
+      return "proxied by Play services: posted as a notification, the app was not given it: " + data;
+    }
     String receiver = deliver(intent);
     if (receiver == null) return "the app has no FCM receiver (com.google.android.c2dm.intent.RECEIVE)";
     return "pushed through " + receiver + ": " + data;
@@ -674,9 +702,10 @@ public final class DeviceControls {
         return gms(a);
       }
       case "push" -> {
-        // push key=value... | push {"data":{...},"notification":{"title":..,"body":..}}: an FCM message, delivered to
-        // the app's FirebaseMessagingService as Play Services would (`simctl push` for Android).
-        return push(String.join(" ", java.util.Arrays.copyOfRange(a, 1, a.length)));
+        // push [--priority high|normal] [--delivered-priority high|normal] [--proxy allow|deny|if_priority_lowered]
+        // key=value... | {"data":{...},"notification":{"title":..,"body":..}}: an FCM message, delivered to the app's
+        // FirebaseMessagingService as Play Services would (`simctl push` for Android).
+        return push(java.util.Arrays.copyOfRange(a, 1, a.length));
       }
       case "jobs", "services", "alarms" -> {
         // jobs [run ID] | services | alarms: background work the app scheduled (BackgroundWork).
