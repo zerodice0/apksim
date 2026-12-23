@@ -1,8 +1,9 @@
 #!/bin/bash
-# Builds build/outputs/apk/debug/gms-fixture-debug.apk, its androidTest APK and, from the legacy module (old location
-# libraries), build/outputs/apk/legacy/gms-fixture-legacy-{19,20,21}.apk with the test app's Gradle wrapper and an
-# Android SDK, and build/outputs/apk/legacyfcm/gms-fixture-legacyfcm-{11,21}.apk (old FCM libraries, debug only), or with
-# --release the R8-minified build/outputs/apk/release/gms-fixture-release.apk and
+# Builds build/outputs/apk/debug/gms-fixture-debug.apk, its androidTest APK, the same without the AD_ID permission
+# (build/outputs/apk/noAdId/gms-fixture-noAdId.apk), from the legacy module (old location libraries)
+# build/outputs/apk/legacy/gms-fixture-legacy-{19,20,21}.apk and, from the legacyfcm module (old FCM libraries, debug
+# only), build/outputs/apk/legacyfcm/gms-fixture-legacyfcm-{11,21}.apk, with the test app's Gradle wrapper and an
+# Android SDK; or with --release the R8-minified build/outputs/apk/release/gms-fixture-release.apk and
 # build/outputs/apk/legacy/gms-fixture-legacy-{19,20,21}-release.apk. The APKs (several MB of Google's client libraries)
 # are not committed.
 set -euo pipefail
@@ -32,9 +33,10 @@ if [[ "${1:-}" == --release ]]; then
   legacy release -release
   echo "wrote $HERE/build/outputs/apk/release/gms-fixture-release.apk"
 else
-  "$HERE/../composeapp/gradlew" -p "$HERE" assembleDebug assembleDebugAndroidTest "$@"
+  "$HERE/../composeapp/gradlew" -p "$HERE" assembleDebug assembleDebugAndroidTest assembleNoAdId "$@"
   legacy debug ""
   legacyfcm
   echo "wrote $HERE/build/outputs/apk/debug/gms-fixture-debug.apk"
+  echo "wrote $HERE/build/outputs/apk/noAdId/gms-fixture-noAdId.apk"
   echo "wrote $HERE/build/outputs/apk/androidTest/debug/gms-fixture-debug-androidTest.apk"
 fi

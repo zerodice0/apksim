@@ -73,6 +73,8 @@ public class MainActivity extends Activity {
         case "signin": screen = new SignInScreen(this); break;
         case "billing": screen = new BillingScreen(this); break;
         case "integrity": screen = new IntegrityScreen(this); break;
+        case "adsid": screen = new AdIdScreen(this); break;
+        case "safetynet": screen = new SafetyNetScreen(this); break;
         default: Report.line("screen", "unknown " + name);
       }
     }
@@ -80,7 +82,8 @@ public class MainActivity extends Activity {
       screen.open();
       return;
     }
-    for (String each : new String[] {"availability", "location", "fcm", "signin", "billing", "integrity"}) {
+    for (String each : new String[] {"availability", "location", "fcm", "signin", "billing", "integrity", "adsid",
+        "safetynet"}) {
       button(each, () -> open(new Intent(Intent.ACTION_VIEW, Uri.parse("gmsfixture://" + each))));
     }
   }

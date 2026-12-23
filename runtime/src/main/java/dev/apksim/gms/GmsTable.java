@@ -39,6 +39,10 @@ final class GmsTable {
         "com.google.android.play.core.expressintegrityservice.BIND_EXPRESS_INTEGRITY_SERVICE",
         "com.google.android.finsky.expressintegrityservice.ExpressIntegrityService", DIRECT,
         "dev.apksim.gms.integrity.IntegrityService$Standard"),
+    new Service("adsid", GmsGate.GMS, "com.google.android.gms.ads.identifier.service.START",
+        "com.google.android.gms.ads.identifier.service.AdvertisingIdService", DIRECT, "dev.apksim.gms.adid.AdIdService"),
+    new Service("safetynet", GmsGate.GMS, "com.google.android.gms.safetynet.service.START",
+        "com.google.android.gms.chimera.GmsApiService", 45, "dev.apksim.gms.safetynet.SafetyNetService"),
   };
 
   static final Screen[] SCREENS = {
@@ -63,6 +67,8 @@ final class GmsTable {
       case "billing" -> "dev.apksim.gms.billing.BillingCommand";
       case "integrity" -> "dev.apksim.gms.integrity.IntegrityCommand";
       case "activity" -> "dev.apksim.gms.location.ActivityCommand";
+      case "adsid" -> "dev.apksim.gms.adid.AdIdCommand";
+      case "safetynet" -> "dev.apksim.gms.safetynet.SafetyNetCommand";
       default -> null;
     };
   }

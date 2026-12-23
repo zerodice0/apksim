@@ -47,7 +47,7 @@ link sends nothing (`Viewers` refuses every message but acknowledgements, keyfra
 A tab's `gms` commands pass `Session.check`, which lists each form (as mcp.py's `DEVICE` does): **a new `gms`
 subcommand is refused in a tab until it is added there.** `fcm mode real`, `fcm connect` and `fcm disconnect` are not
 listed (only real FCM has a connection). A password of `gms signin password add` is `*` in the instance's `[apksim]
-control` line, so in the session's log too. The queries (`gms`, `gms fcm|signin|billing|integrity|activity`, `gms
+control` line, so in the session's log too. The queries (`gms`, `gms fcm|signin|billing|integrity|activity|adsid|safetynet`, `gms
 billing purchases`, `gms signin jwks`, `gms signin password|passkey list`) are not input for `--idle`. The same check
 admits them all in a recording's "Go live from here" journal. A session on a real device refuses `gms`
 (`Session.SIMULATOR_ONLY`), and viewers send no commands. Not done: a control for them in the page (serve.html), and
@@ -143,10 +143,12 @@ action, serviceId or new row edits `GmsTable`.
 | service | billing | vending | `com.android.vending.billing.InAppBillingService.BIND` | direct | `billing.BillingService` |
 | service | integrity | vending | `com.google.android.play.core.integrityservice.BIND_INTEGRITY_SERVICE` | direct | `integrity.IntegrityService` |
 | service | integrity-standard | vending | `com.google.android.play.core.expressintegrityservice.BIND_EXPRESS_INTEGRITY_SERVICE` | direct | `integrity.IntegrityService$Standard` |
+| service | adsid | gms | `com.google.android.gms.ads.identifier.service.START` | direct | `adid.AdIdService` |
+| service | safetynet | gms | `com.google.android.gms.safetynet.service.START` | 45 | `safetynet.SafetyNetService` |
 | screen | signin | gms | `com.google.android.gms.auth.GOOGLE_SIGN_IN` | | `signin.SignInActivity` |
 | screen | billing | vending | `dev.apksim.gms.billing.BUY` (the action of apksim's buy PendingIntent) | | `billing.BuyActivity` |
 | system service | | | `credential` | | `signin.CredentialService` |
-| command | | | `gms fcm` / `signin` / `billing` / `integrity` / `activity` | | `fcm.FcmCommand`, `signin.SignInCommand`, `billing.BillingCommand`, `integrity.IntegrityCommand`, `location.ActivityCommand` |
+| command | | | `gms fcm` / `signin` / `billing` / `integrity` / `activity` / `adsid` / `safetynet` | | `fcm.FcmCommand`, `signin.SignInCommand`, `billing.BillingCommand`, `integrity.IntegrityCommand`, `location.ActivityCommand`, `adid.AdIdCommand`, `safetynet.SafetyNetCommand` |
 
 Every class needs a public no-argument constructor. One instance per `Gms` is kept.
 
@@ -304,7 +306,7 @@ which `ICredentialManager.Stub.asInterface` returns as is, with no Parcel.
   `signingInfo` whatever the flags. A device fills them only with `GET_SIGNATURES` / `GET_SIGNING_CERTIFICATES`, so an
   app's signature check that forgets the flag fails there and passes here.
 - Replay restores the launch's options and what the slot holds, not what commands left in memory. What `gms signin
-  next`, `gms billing next`, `gms integrity` or `gms activity` set, geofences, mock mode, and a `gms billing product`
+  next`, `gms billing next`, `gms integrity`, `gms activity` or `gms safetynet` set, geofences, mock mode, and a `gms billing product`
   change to one of `--billing`'s products, before the checkpoint a replay starts from are not there, since that command
   or call is not run again. Purchases (`gms/billing.json`), products added under other IDs
   (`gms/billing-products.json`) and the account of `gms signin account` (`gms/signin-account.properties`) are in the
@@ -350,6 +352,8 @@ already in the driver's `MODULES`):
 `instrument.py` runs the fixture's `PlayScreensTest` with `--instrument`: the old `GoogleSignIn` and a purchase, each
 succeeding and cancelled, through both of the screens above, and a test that ends with a sign-in under way, after which
 the next finds no activity left.
+
+`adsid.py` and `safetynet.py` check those two on their screens; `adsid.py` also runs the fixture's noAdId build.
 
 `availability.py` checks the base: with the switch off every screen's lines equal `baseline-off.txt` (recorded on the
 runtime without the simulation, `--record-baseline`), no `dev.apksim.gms` class loads, no `apksim-gms-` thread, and a
@@ -1391,3 +1395,70 @@ pads it has not been compared, so a server under test should compare decoded byt
 **Not done:** `-5` (app not installed) and the other environment errors on their own (only by `next error`).
 
 **Checked** by `scripts/gms_checks/integrity.py`.
+
+## Advertising ID
+
+`adid.AdIdService` answers `play-services-ads-identifier` 18.3.0 (read with `javap`). The client checks that
+`com.android.vending` is installed and Play services is at least 12451000, binds
+`com.google.android.gms.ads.identifier.service.START` itself (no broker) and calls
+`com.google.android.gms.ads.identifier.internal.IAdvertisingIdService` two-way: 1 `getId` (a String), 2
+`isLimitAdTrackingEnabled` (an int argument, answered with a boolean), 6 the flag behind
+`getIsAdIdFakeForDebugLogging` (false). Its telemetry binds a Play services module that is not served; the refusal only
+reaches its failure listener.
+
+| What | Value | Source |
+|---|---|---|
+| The ID | a version 4 UUID from SHA-256(seed, resets); the seed is random, made at first use | `adsid.properties` in `<slot>.device/gms`; a test run: a fixed seed, in memory |
+| Limit ad tracking on | zeros, `isLimitAdTrackingEnabled` true | Android 12: an ad ID the user turned off reads as zeros ([Play Console help](https://support.google.com/googleplay/android-developer/answer/6048248), checked 2026-12-24) |
+| Target SDK 33+ without `com.google.android.gms.permission.AD_ID` | zeros, the limit as set | the same page and [`AdvertisingIdClient.Info.getId`](https://developers.google.com/android/reference/com/google/android/gms/ads/identifier/AdvertisingIdClient.Info) (checked 2026-12-24); not compared with a device |
+
+The ID is per data slot, so two apps see different IDs where a device gives every app the same one. A recording carries
+`adsid.properties`; a replay from before the app first read the ID makes another.
+
+**androidx.ads.identifier is not served.** `ads-identifier` 1.0.0-alpha05 does not use Play services' action: it looks
+for a service answering `androidx.ads.identifier.provider.GET_AD_ID`, binds it and calls
+`androidx.ads.identifier.provider.IAdvertisingIdService` (1 `getId`, 2 `isLimitAdTrackingEnabled`). Neither of two
+phones offers one (`cmd package query-services --brief -a androidx.ads.identifier.provider.GET_AD_ID`: "No services
+found"; Android 16, Play services 26.45.31 and 26.48.32, 2026-12-24; both list
+`com.google.android.gms/.ads.identifier.service.AdvertisingIdService` for the Play services action), so there as here
+`getAdvertisingIdInfo` fails with `AdvertisingIdNotAvailableException`. The library is deprecated.
+
+## SafetyNet
+
+`safetynet.SafetyNetService` is a broker service (serviceId 45,
+`com.google.android.gms.safetynet.service.START`, `com.google.android.gms.safetynet.internal.ISafetyNetService`; read
+from `play-services-safetynet` 18.1.0 with `javap`). Each call passes an `ISafetyNetCallbacks` binder first; the answer
+is one-way, a `Status` then the result (nullable).
+
+| Code | Call | Answer (callback code) |
+|---|---|---|
+| 3 | `lookupUri` | status 12002, no data (3) |
+| 4 | `enableVerifyApps` | a boolean (4) |
+| 5 | `listHarmfulApps` | `HarmfulAppsData` list (8): 2 last scan (long ms), 3 apps (2 package, 3 SHA-256, 4 category), 4 hours since a scan found one, 5 whether 4 says so |
+| 6 | `verifyWithRecaptcha` | status 7, no token (6) |
+| 7 | `attest` | status 7, no result (1) |
+| 12 | `initSafeBrowsing` | success (11) |
+| 13 | `shutdownSafeBrowsing` | no callback: 18.1.0's `RemoteCall` sets no result, so the app's `Task` never completes |
+| 14 | `isVerifyAppsEnabled` | a boolean (4) |
+
+Why these answers (all sources checked 2026-12-24; none compared with a device):
+
+- **attest: 7.** Google's turndown notice: from 2025-01-31 the task always fails with an `ApiException` of status code 7,
+  `NETWORK_ERROR` (<https://groups.google.com/g/safetynet-api-clients/c/qcMXTCpHReg>).
+- **reCAPTCHA: 7.** SafetyNet reCAPTCHA is listed as shut down in Q3 2025
+  (<https://docs.cloud.google.com/recaptcha/docs/deprecation-policy-mobile>,
+  <https://developer.android.com/privacy-and-security/safetynet/recaptcha>); the notices name no client status code, so
+  attest's was taken. A device may give another, or a token the server then rejects.
+- **Verify Apps: works.** No turndown is announced and the guide presents it as current
+  (<https://developer.android.com/privacy-and-security/safetynet/verify-apps>). The default is a usual phone: enabled, no
+  harmful apps. `enableVerifyApps` has no consent dialog to show, so with it off it answers as if declined. With it off
+  `listHarmfulApps` fails with 12005 `VERIFY_APPS_NOT_ENABLED`
+  (<https://developers.google.com/android/reference/com/google/android/gms/safetynet/SafetyNetStatusCodes>). The
+  SHA-256 of an added app is of its package name: there is no APK.
+- **Safe Browsing: 12002** `SAFE_BROWSING_API_NOT_AVAILABLE` for every `lookupUri`, "an internal error occurred causing
+  the call to be unavailable" (the status codes page). No turndown notice for it was found
+  (<https://developer.android.com/privacy-and-security/safetynet/safebrowsing> still documents it), but a lookup needs
+  Google's threat lists and nothing reaches Google. `initSafeBrowsing` succeeds so that an app gets as far as the
+  lookup. A device's 12001 (no API key) and 12009 (not initialized) are not told apart.
+
+**State** (`SafetyNetState`): in memory, gone with the Application.

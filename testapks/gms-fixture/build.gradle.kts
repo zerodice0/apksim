@@ -22,6 +22,10 @@ android {
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
       signingConfig = signingConfigs.getByName("debug")
     }
+    // The debug build without the AD_ID permission that play-services-ads-identifier's manifest adds (src/noAdId).
+    create("noAdId") {
+      initWith(getByName("debug"))
+    }
   }
   compileOptions {
     sourceCompatibility = JavaVersion.VERSION_17
@@ -43,6 +47,9 @@ dependencies {
   implementation("com.google.android.libraries.identity.googleid:googleid:1.2.0")
   implementation("com.android.billingclient:billing:9.2.1")
   implementation("com.google.android.play:integrity:1.7.0")
+  implementation("com.google.android.gms:play-services-ads-identifier:18.3.0")
+  implementation("androidx.ads:ads-identifier:1.0.0-alpha05")
+  implementation("com.google.android.gms:play-services-safetynet:18.1.0")
   androidTestImplementation("androidx.test:runner:1.7.0")
   androidTestImplementation("androidx.test:core:1.7.0")
 }
