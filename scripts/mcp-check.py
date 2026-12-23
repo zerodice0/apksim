@@ -190,6 +190,13 @@ img = [x for x in r["content"] if x["type"] == "image"]
 check(len(img) == 1 and len(img[0]["data"]) > 100, "screenshot returns an image")
 print("screenshot (640 px): %d bytes base64" % len(img[0]["data"]))
 check(c.tool("device", setting="appearance", value="; rm -rf")[1].get("isError"), "device value validated")
+# The Play services words the device tool takes: this app runs without the stand-in, and its instance says so.
+for value in ("integrity verdict sdk=33 access=KNOWN_INSTALLED,UNKNOWN_CAPTURING", "integrity optin all=on",
+              "integrity next dialog failed", "integrity expire"):
+    t = c.tool("device", setting="gms", value=value)[0]
+    check("Play services simulation is off" in t, "gms %s reaches the instance: %s" % (value, t[:200]))
+t = c.tool("device", setting="gms", value="integrity optin foo=on")[0]
+check(t.startswith("setting/value:"), "an unknown gms integrity optin is refused: " + t[:100])
 check(c.tool("record", action="save", name="../evil")[1].get("isError"), "record name cannot hold a path")
 t = c.ok("record", action="save", name="journey")
 path = os.path.join(out, "journey.apkrec")

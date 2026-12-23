@@ -18,7 +18,7 @@ NONCE = base64.urlsafe_b64encode(b"gms-fixture-integrity-nonce").decode()  # as 
 HASH = "gms-fixture-request-hash"
 PACKAGE = "dev.apksim.gmsfixture"
 DIALOG_TITLE = "Google Play (apksim stand-in)"
-TESTS = "dev.apksim.gmsfixture.IntegrityDialogTest"
+TESTS = "dev.apksim.gmsfixture.IntegrityTest"
 BASIC, DEVICE, STRONG, VIRTUAL = (f"MEETS_{name}_INTEGRITY" for name in ("BASIC", "DEVICE", "STRONG", "VIRTUAL"))
 
 
@@ -183,12 +183,15 @@ def requests(ctx, app):
                and f"classic nonce={NONCE} cloudProjectNumber=123456789012 -> ok" in answer,
                "`gms integrity` shows the request: " + answer)
     press(ctx, app, "Short nonce", "integrity.short", "failure ", " code=-10:")
+    request(ctx, token(ctx, app, "Max nonce", "integrity.maxnonce"), "nonce",  # 500 bytes, the longest
+            base64.urlsafe_b64encode(b"n" * 500).decode())
     press(ctx, app, "Long nonce", "integrity.nonce", "failure ", " code=-11:")
 
     press(ctx, app, "Prepare", "integrity.prepare", "integrity.prepare ok")
     payload = standard(ctx, app)
     request(ctx, payload, "requestHash", HASH)
     verdicts(ctx, payload)
+    request(ctx, token(ctx, app, "Max hash", "integrity.maxhash"), "requestHash", "x" * 500)
     press(ctx, app, "Long hash", "integrity.long", "failure ", " code=-17:")
     answer = app.command("gms")
     ctx.expect("integrity x" in answer and "integrity-standard x" in answer and "unknown codes: none" in answer,
@@ -292,7 +295,7 @@ def dialogs(ctx, app):
     verdicts(ctx, classic(ctx, app), device=())
     shown(ctx, app, "Integrity dialog", "GET_INTEGRITY")
     answer_dialog(ctx, app, "Fix", 3)
-    verdicts(ctx, classic(ctx, app))  # BASIC too, which shows once labels are opted in
+    verdicts(ctx, classic(ctx, app))  # DEVICE alone: the guide names no BASIC
 
     # A dialog outlives its activity, which a rotation recreates. The back key then cancels it.
     shown(ctx, app, "Integrity dialog", "GET_INTEGRITY")
@@ -306,6 +309,24 @@ def dialogs(ctx, app):
     command(ctx, app, "rotate portrait")
     app.open("gmsfixture://integrity")  # the recreated screen is the launch's menu
     app.command("wait 1000")
+    # `restart` takes a dialog that is up with it; the next one is shown once.
+    classic(ctx, app)
+    shown(ctx, app, "Licensed dialog", "GET_LICENSED")
+    command(ctx, app, "restart")
+    app.open("gmsfixture://integrity")
+    app.command("wait 1000")
+    nodes = app.command("nodes")
+    ctx.expect(DIALOG_TITLE not in nodes, "no dialog after a restart: " + nodes[:300])
+    classic(ctx, app)
+    shown(ctx, app, "Licensed dialog", "GET_LICENSED")
+    ctx.expect(app.command("nodes").count(DIALOG_TITLE) == 1, "one dialog")
+    answer_dialog(ctx, app, "Cancel", 2)
+    # An unknown type is unavailable, preset or not.
+    command(ctx, app, "gms integrity next dialog unavailable")
+    classic(ctx, app)
+    press(ctx, app, "Unknown dialog", "integrity.dialog", "ok code=0")
+    classic(ctx, app)
+    press(ctx, app, "Unknown dialog", "integrity.dialog", "ok code=0")
 
     command(ctx, app, "gms integrity optin access=on labels=on protect=on")
     command(ctx, app, "gms integrity verdict device=none licensing=UNLICENSED protect=HIGH_RISK "
@@ -394,7 +415,8 @@ def expiry(ctx, app):
 
 
 def test_run(ctx):
-    """--instrument starts Play Core's dialog wrapper too, and `apksim gms` answers its dialog."""
+    """--instrument starts Play Core's dialog wrapper too, and `apksim gms` answers its dialog; `expire` also ends a
+    standard provider an earlier test prepared."""
     test_apk = ctx.apk.parents[1] / "androidTest/debug/gms-fixture-debug-androidTest.apk"
     if not ctx.expect(test_apk.is_file(), f"the test APK is built: {test_apk}"):
         return
@@ -405,4 +427,5 @@ def test_run(ctx):
     text = out.stdout + out.stderr
     log = ROOT / "work/gms-check/integrity-instrument.log"
     log.write_text(text)
-    ctx.expect(out.returncode == 0 and "OK (1 test)" in text, f"a dialog's result reaches the test ({log})")
+    ctx.expect(out.returncode == 0 and "OK (3 tests)" in text,
+               f"a dialog's result reaches the test, and an earlier test's provider expires ({log})")

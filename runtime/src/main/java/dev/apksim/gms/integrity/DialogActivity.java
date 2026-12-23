@@ -35,18 +35,16 @@ public final class DialogActivity implements GmsActivity {
 
   @Override
   public void start(GmsActivityRequest request) {
-    // Posted: the requester is still in the call that started the screen.
-    request.gms().onMain(() -> {
-      Intent intent = request.intent();
-      int type = intent.getIntExtra("type", 0);
-      String outcome = intent.getStringExtra("outcome");
-      Activity wrapper = request.requester();
-      if (outcome != null) {
-        answer(request, wrapper, type, outcome);
-      } else {
-        new Shown(request, type, intent.getIntExtra("error", 0)).show(wrapper);
-      }
-    });
+    Intent intent = request.intent();
+    int type = intent.getIntExtra("type", 0);
+    String outcome = intent.getStringExtra("outcome");
+    Activity wrapper = request.requester();
+    // Both posted: the requester is still in the call that started the screen.
+    if (outcome != null) {
+      request.gms().onMain(() -> answer(request, wrapper, type, outcome));
+    } else if (!wrapper.isDestroyed()) {
+      new Shown(request, wrapper, type, intent.getIntExtra("error", 0)).showSoon();
+    }
   }
 
   private static void answer(GmsActivityRequest request, Activity wrapper, int type, String outcome) {
@@ -62,31 +60,41 @@ public final class DialogActivity implements GmsActivity {
     wrapper.finish();
   }
 
-  /** The dialog on the wrapper, and on the wrapper that replaces it when a configuration change recreates it. */
+  /**
+   * The dialog on the wrapper, and on the wrapper that replaces it when the activity is recreated. A wrapper destroyed
+   * for good (`restart`, a test's end) takes it with it.
+   */
   private static final class Shown implements Application.ActivityLifecycleCallbacks {
     private final GmsActivityRequest request;
     private final int type;
     private final int error;
-    private Parcelable confirmation;
-    private Class<?> wrapperClass;
+    private final Parcelable confirmation;
+    private final Class<?> wrapperClass;
+    /** Null between a destroy and the instance that replaces it. */
     private Activity wrapper;
     private AlertDialog dialog;
 
-    Shown(GmsActivityRequest request, int type, int error) {
+    Shown(GmsActivityRequest request, Activity activity, int type, int error) {
       this.request = request;
       this.type = type;
       this.error = error;
+      wrapper = activity;
+      wrapperClass = activity.getClass();
+      confirmation = activity.getIntent().getParcelableExtra("confirmation_intent", Parcelable.class);
+      request.gms().app().registerActivityLifecycleCallbacks(this);
+      request.gms().log("integrity", "dialog " + NAMES[type - 1] + " is up: tap " + ACCEPT[type - 1]
+          + ", Cancel or Fail");
     }
 
-    void show(Activity activity) {
-      if (confirmation == null) {
-        wrapperClass = activity.getClass();
-        confirmation = activity.getIntent().getParcelableExtra("confirmation_intent", Parcelable.class);
-        request.gms().app().registerActivityLifecycleCallbacks(this);
-        request.gms().log("integrity", "dialog " + NAMES[type - 1] + " is up: tap " + ACCEPT[type - 1]
-            + ", Cancel or Fail");
-      }
-      wrapper = activity;
+    /** Posted: a window added from inside a resume would sit under the activity's own. */
+    void showSoon() {
+      Activity activity = wrapper;
+      request.gms().onMain(() -> {
+        if (wrapper == activity && dialog == null && !activity.isDestroyed()) show(activity);
+      });
+    }
+
+    private void show(Activity activity) {
       dialog = new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
           .setTitle("Google Play (apksim stand-in)")
           .setMessage(NAMES[type - 1] + "\n" + ASKS[type - 1] + (error == 0 ? "" : "\nThe request failed with error " + error + "."))
@@ -99,31 +107,38 @@ public final class DialogActivity implements GmsActivity {
     }
 
     private void choose(String outcome) {
-      request.gms().app().unregisterActivityLifecycleCallbacks(this);
+      release();
       answer(request, wrapper, type, outcome);
+    }
+
+    private void release() {
+      request.gms().app().unregisterActivityLifecycleCallbacks(this);
+    }
+
+    @Override
+    public void onActivityCreated(Activity activity, Bundle state) {
+      if (wrapper == null && activity.getClass() == wrapperClass && Objects.equals(confirmation,
+          activity.getIntent().getParcelableExtra("confirmation_intent", Parcelable.class))) {
+        wrapper = activity;
+      }
     }
 
     @Override
     public void onActivityResumed(Activity activity) {
-      if (wrapper == null && activity.getClass() == wrapperClass && Objects.equals(confirmation,
-          activity.getIntent().getParcelableExtra("confirmation_intent", Parcelable.class))) {
-        wrapper = activity;
-        // Posted: a dialog shown from inside the resume would sit under the activity's own window.
-        request.gms().onMain(() -> {
-          if (wrapper == activity) show(activity);
-        });
-      }
+      if (activity == wrapper && dialog == null) showSoon();
     }
 
     @Override
     public void onActivityPreDestroyed(Activity activity) {
       if (activity != wrapper) return;
-      if (dialog.isShowing()) dialog.dismiss();
+      if (dialog != null && dialog.isShowing()) dialog.dismiss();
+      dialog = null;
       wrapper = null;
+      // A recreation makes the next instance in the same main-thread step, before this runs.
+      request.gms().onMain(() -> {
+        if (wrapper == null) release();
+      });
     }
-
-    @Override
-    public void onActivityCreated(Activity activity, Bundle state) {}
 
     @Override
     public void onActivityStarted(Activity activity) {}

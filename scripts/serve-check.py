@@ -717,9 +717,13 @@ def play_services_check(url, token, apk, a):
             s.pump(15, until=lambda: any(t.startswith(("r gms: ", "r refused")) for t in s.texts[n:]))
             return next((t for t in s.texts[n:] if t.startswith(("r gms: ", "r refused"))), "")
 
-        for command in ["gms integrity", "gms activity STILL", "gms signin passkey list", "gms billing product clear"]:
+        for command in ["gms integrity", "gms integrity verdict sdk=33 access=KNOWN_INSTALLED,UNKNOWN_CAPTURING",
+                        "gms integrity optin all=on", "gms integrity next dialog failed", "gms integrity expire",
+                        "gms activity STILL", "gms signin passkey list", "gms billing product clear"]:
             reply = answer(command)
             check(reply.startswith("r gms: ") and not reply.startswith("r gms: error"), f"`{command}` is taken ({reply!r})")
+        reply = answer("gms integrity optin foo=on")
+        check(reply.startswith("r refused: gms integrity"), f"an unknown `gms integrity optin` is refused ({reply!r})")
         secret = "tab-check-secret"
         reply = answer(f"gms signin password add tab-check {secret}")
         check(reply.startswith("r gms: ") and not reply.startswith("r gms: error") and secret not in reply,

@@ -1198,8 +1198,9 @@ Our `dialog.intent` is a PendingIntent of a `GmsTable` screen. `DialogActivity` 
 (`GmsActivityRequest.requester()`), or none when `next dialog` chose the result, sends the code to `result_receiver`
 itself (the only way to get a 3 out of a wrapper that has started its PendingIntent) and finishes the wrapper. A
 rotation recreates the wrapper, which then waits for a result it will not get: the dialog is shown again on the new
-instance, posted, since a window added during the resume sits under the activity's own. A test run starts the wrapper
-too (`GmsActivities.libraryActivity`).
+instance, posted, since a window added during the resume sits under the activity's own. A wrapper destroyed with no
+successor in the same main-thread step (`restart`, a test's end) takes the dialog and its lifecycle callbacks with it;
+the app's Task then never ends. A test run starts the wrapper too (`GmsActivities.libraryActivity`).
 
 Before sending a success, `Verdict.remediate` changes the verdicts as the
 [remediation guide](https://developer.android.com/google/play/integrity/remediation) describes each type. `GET_INTEGRITY`
@@ -1258,14 +1259,16 @@ activity, app access risk and Play Protect; the setup guide limits the license o
 `warm.up.sid` numbers a provider; its prepare time is kept on the app's clock (`SimClock`). A request with one prepared
 24 hours or more ago, or before the last `expire`, fails with -19. Google documents no lifetime ("too long"), so the 24
 hours are ours. A sid this Application did not prepare (an earlier test's: the app's provider outlives a test's
-Application, as its process does on a device) has no time, and only `expire` ends it.
+Application, as its process does on a device) has no time, and only `expire` ends it. So the numbers come from one counter
+of the process (`State.SESSIONS`), the module's one static that changes: counted per Application, an earlier test's
+provider would share a number with a new one, or pass an `expire` of a State that had handed out none. The library prints
+the number in its logcat lines; a process that sends the same requests gets the same numbers.
 
-The nonce's and request hash's lengths are checked here (16 to 499 bytes decoded, -10 and -11; under 500 bytes, -17), as
-the library leaves them to the Play Store; the limits are the ones its own error messages state. Google's documentation
-states them differently: a classic nonce of 16 to 500 characters (read as of its base64 form), and a request hash of at
-most 500 bytes. So a 12-byte nonce (16 characters) and a request hash of exactly 500 bytes fail here though the
-documentation allows them, and a 400-byte nonce (536 characters) passes though it does not. The library's wording was
-followed; neither has been compared with a device.
+The nonce's and request hash's lengths are checked here (16 to 500 bytes decoded, -10 and -11; at most 500 bytes, -17),
+as the library leaves them to the Play Store. Two Android 16 phones (Galaxy A24 and A25, a made-up cloud project number,
+2026-12-24) answered -10 below 16 bytes, -11 from 501, and -17 from 501 of request hash; up to those limits they got as
+far as the project check (-16), or, for the request hash, sent with a made-up provider number, -19. The library's error
+messages say "less than 500 bytes" for both, one short.
 
 The token is `apksim-test.` and base64url JSON, unsigned, in the shape of `decodeIntegrityToken`'s payload so that a
 test server can read it. It deliberately does not imitate a Google token: a server can only take it as a verdict if it

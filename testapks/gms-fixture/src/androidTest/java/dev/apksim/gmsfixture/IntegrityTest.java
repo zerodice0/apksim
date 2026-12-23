@@ -9,18 +9,63 @@ import android.widget.Button;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.platform.app.InstrumentationRegistry;
+import com.google.android.gms.tasks.Task;
+import com.google.android.play.core.integrity.IntegrityManagerFactory;
+import com.google.android.play.core.integrity.StandardIntegrityException;
+import com.google.android.play.core.integrity.StandardIntegrityManager;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.Assert;
+import org.junit.FixMethodOrder;
 import org.junit.Test;
+import org.junit.runners.MethodSorters;
 
 /**
- * A Play Integrity remediation dialog in an instrumented test: the library's PlayCoreDialogWrapperActivity is started
- * and the outcome `apksim gms integrity next dialog` set reaches the app. For apksim with --play-services sim.
+ * Play Integrity in instrumented tests. A remediation dialog: the library's PlayCoreDialogWrapperActivity is started
+ * and the outcome `apksim gms integrity next dialog` set reaches the app. A standard token provider that one test
+ * prepares and keeps in a static, as an app keeps one for its process: `apksim gms integrity expire` in a later test
+ * ends it. For apksim with --play-services sim.
  */
-public class IntegrityDialogTest {
+@FixMethodOrder(MethodSorters.NAME_ASCENDING)
+public class IntegrityTest {
+  private static StandardIntegrityManager.StandardIntegrityTokenProvider kept;
+
+  @Test
+  public void providerAPreparesAndKeeps() throws Exception {
+    kept = prepare();
+    Assert.assertNull(request(kept).getException());
+  }
+
+  @Test
+  public void providerBExpiresInTheNextTest() throws Exception {
+    Assert.assertNotNull("runs after providerAPreparesAndKeeps", kept);
+    gms("integrity expire");
+    Exception failure = request(kept).getException();
+    Assert.assertNotNull("the earlier test's provider still works", failure);
+    Assert.assertEquals(-19, ((StandardIntegrityException) failure).getErrorCode());
+    Assert.assertNull(request(prepare()).getException());
+  }
+
+  private static StandardIntegrityManager.StandardIntegrityTokenProvider prepare() throws Exception {
+    return completed(IntegrityManagerFactory.createStandard(ApplicationProvider.getApplicationContext())
+        .prepareIntegrityToken(StandardIntegrityManager.PrepareIntegrityTokenRequest.builder()
+            .setCloudProjectNumber(123456789012L).build())).getResult();
+  }
+
+  private static Task<StandardIntegrityManager.StandardIntegrityToken> request(
+      StandardIntegrityManager.StandardIntegrityTokenProvider provider) throws InterruptedException {
+    return completed(provider.request(StandardIntegrityManager.StandardIntegrityTokenRequest.builder().build()));
+  }
+
+  /** Waits as the screen waits below: a test runs on the main thread, which a sleep lets answer. */
+  private static <T> Task<T> completed(Task<T> task) throws InterruptedException {
+    for (int i = 0; i < 200 && !task.isComplete(); i++) Thread.sleep(50);
+    Assert.assertTrue("no answer", task.isComplete());
+    return task;
+  }
+
   @Test
   public void dialogSucceeds() throws Exception {
     gms("integrity next dialog successful");
