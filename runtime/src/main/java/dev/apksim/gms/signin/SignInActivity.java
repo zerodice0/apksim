@@ -1,5 +1,6 @@
 package dev.apksim.gms.signin;
 
+import android.accounts.Account;
 import android.app.Activity;
 import android.content.Intent;
 import android.os.Parcel;
@@ -29,38 +30,45 @@ public final class SignInActivity implements GmsActivity {
     final List<String> scopes = new ArrayList<>();
     boolean idToken;
     String serverClientId;
+    /** Not acted on: the simulated account answers whatever the app asked for. */
+    Account account;
+    String hostedDomain;
   }
 
   @Override
   public void start(GmsActivityRequest request) {
     Accounts accounts = Accounts.of(request.gms());
-    ClassLoader loader = request.gms().app().getClassLoader();
-    Intent intent = request.intent();
-    intent.setExtrasClassLoader(loader);
-    Options options = options(intent.getParcelableExtra("config"));
-    String asked = "google-sign-in serverClientId=" + options.serverClientId + " idToken=" + options.idToken;
-
     Accounts.Outcome outcome = accounts.take();
-    switch (outcome.kind()) {
-      case OK -> {
-        try {
+    String asked = "google-sign-in";
+    // The config and the account are the app's own classes: a library version this does not read fails the sign-in,
+    // not the app.
+    try {
+      ClassLoader loader = request.gms().app().getClassLoader();
+      Intent intent = request.intent();
+      intent.setExtrasClassLoader(loader);
+      Options options = options(intent.getParcelableExtra("config"));
+      asked += " serverClientId=" + options.serverClientId + " idToken=" + options.idToken
+          + (options.account == null ? "" : " account=" + options.account.name + " (ignored)")
+          + (options.hostedDomain == null ? "" : " hostedDomain=" + options.hostedDomain + " (ignored)");
+      switch (outcome.kind()) {
+        case OK -> {
           Intent result = new Intent().putExtra("signInAccount", account(loader, outcome.account(), options));
           accounts.authorize(outcome.account());
-          accounts.answered(asked, "ok " + outcome.account().email());
+          accounts.answered(asked, "ok " + outcome.account().email() + (options.idToken ? IdToken.MARK : ""));
           request.finish(Activity.RESULT_OK, result);
-        } catch (ReflectiveOperationException e) {
-          accounts.answered(asked, "failed: " + e);
-          fail(request, INTERNAL_ERROR);
+        }
+        case NO_ACCOUNT, CANCEL -> {
+          accounts.answered(asked, outcome.kind() == Accounts.Kind.CANCEL ? "canceled" : "no account");
+          fail(request, SIGN_IN_CANCELLED);
+        }
+        case ERROR -> {
+          accounts.answered(asked, "error " + outcome.code());
+          fail(request, outcome.code());
         }
       }
-      case NO_ACCOUNT, CANCEL -> {
-        accounts.answered(asked, outcome.kind() == Accounts.Kind.CANCEL ? "canceled" : "no account");
-        fail(request, SIGN_IN_CANCELLED);
-      }
-      case ERROR -> {
-        accounts.answered(asked, "error " + outcome.code());
-        fail(request, outcome.code());
-      }
+    } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+      accounts.answered(asked, "failed: " + e);
+      fail(request, INTERNAL_ERROR);
     }
   }
 
@@ -88,7 +96,7 @@ public final class SignInActivity implements GmsActivity {
     }
   }
 
-  /** GoogleSignInOptions: 2 scopes, 4 idTokenRequested, 7 serverClientId. */
+  /** GoogleSignInOptions: 2 scopes, 3 account, 4 idTokenRequested, 7 serverClientId, 8 hostedDomain. */
   private static Options readOptions(Parcel p, Options options) {
     int end = SafeParcel.beginRead(p);
     while (p.dataPosition() < end) {
@@ -98,8 +106,10 @@ public final class SignInActivity implements GmsActivity {
           List<String> scopes = SafeParcel.readList(p, h, SignInActivity::readScope);
           if (scopes != null) options.scopes.addAll(scopes);
         }
+        case 3 -> options.account = SafeParcel.readParcelable(p, h, Account.CREATOR);
         case 4 -> options.idToken = SafeParcel.readBoolean(p, h);
         case 7 -> options.serverClientId = SafeParcel.readString(p, h);
+        case 8 -> options.hostedDomain = SafeParcel.readString(p, h);
         default -> SafeParcel.skip(p, h);
       }
     }

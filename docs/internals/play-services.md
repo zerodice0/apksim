@@ -3,8 +3,9 @@
 A stand-in for Google Play services (`com.google.android.gms`) and the Play Store (`com.android.vending`), off unless
 asked. It answers where the app's own client libraries look: the two packages in the PackageManager, `bindService` to
 them, their screens started for a result, and Credential Manager's `credential` system service. It references none of
-Google's client classes (R8 renames them in an app): only the wire protocol, which R8 cannot rename (interface
-descriptors, transaction codes, SafeParcelable field numbers), and framework types.
+Google's client classes at compile time (R8 renames them in an app): only the wire protocol, which R8 cannot rename
+(interface descriptors, transaction codes, SafeParcelable field numbers), and framework types. The one class loaded
+from the app, `SignInAccount`, is by a name R8 keeps ([Google sign-in](#the-old-api-in-an-r8-release-build)).
 
 No result is a real one: there is no real account, signature or purchase. Nothing reaches Google either, except with
 `--fcm real` (see "FCM"), which registers with Google's push servers and receives from them.
@@ -238,7 +239,8 @@ which `ICredentialManager.Stub.asInterface` returns as is, with no Parcel.
   app's signature check that forgets the flag fails there and passes here.
 - Replay does not restore the switches: the checkpoint records neither `--play-services` nor the options above, so
   `apksim replay x.apkrec` of a simulated run answers the recorded `gms` commands with "is off". Pass
-  `--play-services sim` (and the others) to `replay`.
+  `--play-services sim` (and the others) to `replay`. An account set with `gms signin account` (or a `next`) is in
+  memory: a replay that starts at a later checkpoint does not run that command, so also give it `--google-account`.
 
 ## Checks
 
@@ -453,7 +455,11 @@ Both of an app's ways to sign in, answered without a screen or an account choose
 The account is `--google-account EMAIL[,NAME]`, or `gms signin account EMAIL [NAME...]|none` (this process only). Its ID
 is 21 digits from the email's SHA-256, the same in every run; without a name it has the email's local part.
 `gms signin next ok|cancel|error CODE` sets what one sign-in request answers, after which the account applies again.
-`gms signin` shows the account, that choice and the last request (its server client ID, nonce and filter).
+`gms signin` shows the account, that choice and the last request (its server client ID, nonce and filter, and what was
+ignored).
+
+**Not acted on:** a hosted domain (`setHostedDomainFilter`, `setHostedDomain`) and an account the app names
+(`setAccountName`). The simulated account signs in whatever its domain or name, and its token has no `hd` claim.
 
 | Case | Credential Manager | GoogleSignIn |
 |---|---|---|
@@ -465,14 +471,17 @@ is 21 digits from the email's SHA-256, the same in every run; without a name it 
 | the simulation off | never answered (Robolectric's binder), as without it | fails with 12500, as without it |
 
 Which accounts have signed in is kept in `<slot>.device/gms/signin.properties` (`--fresh` empties it; in memory in a
-test run). `--instrument` runs answer Credential Manager, but start no GoogleSignIn screen.
+test run). A recording copies that file, emails included: use a made-up address. `--instrument` runs answer Credential
+Manager, but start no GoogleSignIn screen.
 
 **The ID token is fake.** It is a JWT of the account's claims (`iss` `https://accounts.google.com`, `aud` the server
 client ID, `sub`, `email`, `name`, `nonce`, `iat`, `exp` an hour on the app's clock) whose signature is fixed bytes.
-**Google's tokeninfo, Firebase Auth (`signInWithCredential`) and an app's server reject it.** What can be tried is the
-app's side of the flow: the request, cancel and error handling, what it shows of the account. Past that, point the app
-at a test server or answer its server's calls with `--network replay`. There is no `serverAuthCode`, access token or
-photo, and no One Tap (`beginSignIn`), `AuthorizationClient` or account chooser.
+**Whatever verifies the signature rejects it** (Google's tokeninfo, Firebase Auth's `signInWithCredential`, an app
+server's Google library). A server that only decodes the payload, or Firebase Auth's emulator, may accept it, as that
+account. `gms signin` and the log line of a sign-in that gave one out say it is fake. What can be tried against real
+services is the app's side of the flow: the request, cancel and error handling, what it shows of the account. Past
+that, point the app at a test server or the emulator, or answer its server's calls with `--network replay`. There is no
+`serverAuthCode`, access token or photo, and no One Tap (`beginSignIn`), `AuthorizationClient` or account chooser.
 
 ### The old API in an R8 release build
 
@@ -480,14 +489,15 @@ The library's `SignInHubActivity` reads the screen's success result as a `signIn
 class `SignInAccount`, so the simulation must make one of the app's objects. It can, in a release build too:
 `SignInAccount`, `GoogleSignInAccount` and `SignInConfiguration` implement `ReflectedParcelable`, and
 play-services-basement's consumer rules keep the names of those classes and every `Parcelable`'s `CREATOR`. The
-simulation loads the class by name from the app's loader and calls its `CREATOR` on SafeParcel bytes (checked with the
-fixture built with `isMinifyEnabled = true`). A failure needs no object: the hub makes the `Status` from an int extra
-`errorCode`.
+simulation loads the class by name from the app's loader and calls its `CREATOR` on SafeParcel bytes. A failure needs no
+object: the hub makes the `Status` from an int extra `errorCode`. A library version whose classes this cannot read
+fails the sign-in with `INTERNAL_ERROR`. Check the release build with `testapks/gms-fixture/build.sh --release`, then
+`scripts/gms-check.py all --only signin --apk .../apk/release/gms-fixture-release.apk`.
 
 | | SafeParcel fields used |
 |---|---|
 | `SignInConfiguration` (extra `config`, read) | 5 `GoogleSignInOptions` |
-| `GoogleSignInOptions` | 2 scopes, 4 idTokenRequested, 7 serverClientId |
+| `GoogleSignInOptions` | 2 scopes, 3 account, 4 idTokenRequested, 7 serverClientId, 8 hostedDomain |
 | `SignInAccount` (written) | 4 email, 7 `GoogleSignInAccount`, 8 user ID (4 and 8 must not be empty) |
 | `GoogleSignInAccount` | 2 id, 3 idToken, 4 email, 5 displayName, 8 expiry, 9 storage key, 10 scopes, 11, 12 names |
 | `Scope` | 1 version, 2 URI |
