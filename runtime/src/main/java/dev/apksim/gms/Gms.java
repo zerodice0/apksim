@@ -43,7 +43,7 @@ public final class Gms {
   private final Map<String, Integer> refused = new LinkedHashMap<>();
   private final Map<String, Integer> unknown = new LinkedHashMap<>();
   private ExecutorService replies;
-  private boolean closed;
+  private volatile boolean closed;
 
   private Gms(Application app, Path deviceDir) {
     this.app = app;
@@ -52,18 +52,23 @@ public final class Gms {
 
   /**
    * Each launch and each test, from InstallState when the switch is on: closes the last Application's instance (its
-   * threads and connections) and adds the two packages. Starts nothing.
+   * threads and connections), adds the two packages and tells the last one's connections that they are disconnected.
+   * Starts nothing.
    */
   public static synchronized void install(Application app, Path deviceDir) {
-    if (current != null) current.close();
-    current = new Gms(app, deviceDir);
-    GmsPackages.add(current);
+    Gms last = current;
+    if (last != null) last.close();
+    Gms gms = new Gms(app, deviceDir);
+    current = gms;
+    GmsPackages.add(gms);
     // Robolectric has a do-nothing binder for "credential", which never answers a request: out of the way, so that the
     // lookup misses into LazyBinderServices.onMiss and gets the simulation's. Kept while this build has none.
     if (GmsTable.present(GmsTable.systemService("credential"))) {
       java.util.Map<String, ?> services = ReflectionHelpers.getStaticField(ShadowServiceManager.class, "binderServices");
       services.remove("credential");
     }
+    // Last: these are the app's callbacks, and one that binds again at once must find the new instance.
+    if (last != null) GmsBinds.disconnect(last, gms);
   }
 
   /** The instance of the current Application, or null. */
@@ -112,10 +117,13 @@ public final class Gms {
 
   /**
    * Calls a client's callback binder: on the one apksim-gms-binder thread, in the order asked, never the caller's stack
-   * and never the main thread.
+   * and never the main thread. After close the call is logged and not made: its client was told it is disconnected.
    */
   public synchronized void reply(Runnable call) {
-    if (closed) return;
+    if (closed) {
+      log("binder", "a callback after close was not delivered");
+      return;
+    }
     if (replies == null) {
       replies = Executors.newSingleThreadExecutor(task -> {
         Thread t = new Thread(task, "apksim-gms-binder");
@@ -132,8 +140,13 @@ public final class Gms {
         }
       });
     } catch (RejectedExecutionException e) {
-      // closing
+      log("binder", "a callback was not delivered: " + e);
     }
+  }
+
+  /** A new Application replaced this one's: its binders are dead. */
+  boolean closed() {
+    return closed;
   }
 
   /** Delivers an FCM message as `push` does (the c2dm RECEIVE broadcast, the messaging service bound first). */
@@ -248,6 +261,9 @@ public final class Gms {
         log("close", e.toString());
       }
     }
-    if (executor != null) executor.shutdownNow();
+    if (executor != null) {
+      int dropped = executor.shutdownNow().size();
+      if (dropped > 0) log("binder", dropped + " callbacks still queued at close were not delivered");
+    }
   }
 }
