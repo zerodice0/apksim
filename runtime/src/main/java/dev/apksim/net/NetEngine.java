@@ -36,7 +36,7 @@ import javax.net.ssl.TrustManagerFactory;
 /**
  * apksim's in-process network, for the connections something must stand in the way of (Net.route): they arrive here
  * on a loopback port, each saying where it was going and how it is to be treated ("APKSIM host port timeout address
- * answer|relay"), or as an HTTP proxy request (the JDK's HttpURLConnection). A relayed connection is carried
+ * answer|relay|own"), or as an HTTP proxy request (the JDK's HttpURLConnection). A relayed connection is carried
  * untouched, shaped by Net.conditions: its TLS is the app's, end to end, and the tap reads it on the app's side. An
  * answered one is read here as HTTP/1.1: replaying, the answer comes from the recording; live, the real connection
  * is made and each exchange relayed, with the inspector's rules applied and the exchange kept (docs/network.md).
@@ -281,6 +281,8 @@ final class NetEngine {
     volatile boolean tunnelled;
     /** Answered here (read as HTTP, TLS ended here) rather than carried untouched: what Net.route said for it. */
     boolean answered;
+    /** apksim's own connection (Net.connectOwn): carried to where it was going, past mappings and any proxy. */
+    boolean own;
 
     Conn(Socket client) {
       this.client = client;
@@ -331,6 +333,7 @@ final class NetEngine {
         if (p.length > 3 && Integer.parseInt(p[3]) > 0) timeout = Integer.parseInt(p[3]);
         if (p.length > 4 && !p[4].equals("-")) address = p[4];
         answered = Net.mode == Net.Mode.REPLAY || p.length > 5 && p[5].equals("answer");
+        own = p.length > 5 && p[5].equals("own");
         String err = inspected(connectUpstream());
         cout.write((err != null ? err : "OK\r\n").getBytes(StandardCharsets.ISO_8859_1));
         cout.flush();
@@ -657,6 +660,8 @@ final class NetEngine {
      * works (issue 447). A mapped host or a name that has no other address fails as before.
      */
     private Socket connectAny() throws IOException {
+      // apksim's own: the address it came with and no other, past --network-host.
+      if (own) return connectTo(new InetSocketAddress(address, port));
       InetSocketAddress first = target(host, address, port);
       try {
         return connectTo(first);
@@ -691,7 +696,7 @@ final class NetEngine {
 
     private Socket connectTo(InetSocketAddress to) throws IOException {
       if (closed) throw new java.net.SocketException("connection closed");
-      Socket s = new Socket();
+      Socket s = own ? new Socket(java.net.Proxy.NO_PROXY) : new Socket();
       try {
         s.setTcpNoDelay(true);
         s.connect(to, timeout);

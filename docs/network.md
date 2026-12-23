@@ -291,7 +291,7 @@ unless it ran `apksim network unmatched clear` (a test that checks the unmatched
   - `Socket.connect(...)`, `SocketFactory.createSocket(host, port)` and `createSocket(address, port)`: where the
     connection goes is decided here (`Net.route`). Directly, it is the app's own call, and the socket is remembered
     with the host it went to. Through the engine, the socket connects to the engine instead and tells it the real
-    destination and whether to answer or relay (`APKSIM host port timeout address answer|relay`); the engine answers
+    destination and whether to answer or relay (`APKSIM host port timeout address answer|relay|own`); the engine answers
     `OK` or the error the real connect gave (`ERR ConnectException ...`), so a refused or unreachable server fails the
     app's connect as it would have.
   - `SSLSocketFactory.createSocket(socket, host, port, autoClose)`: on a direct or relayed socket, the app's factory

@@ -501,7 +501,8 @@ are what a token request waits for first): with `--no-network` or a fake project
 logs `Failed to get FIS auth token` and asks all the same, with the installation ID it made itself.
 
 `gms fcm` (mode, connection, the token's first 12 characters, the last 4 digits of the device ID), `gms fcm mode
-off|local` (a session without `--fcm`; a test run's is put back after the test), `gms fcm disconnect|connect` (`real`).
+off|local` (a session without `--fcm`; a test run's is put back after the test), `gms fcm disconnect|connect` (`real`),
+`gms fcm forget-device` (any mode; not in a test run, which keeps none).
 
 ### `--fcm local`
 
@@ -516,8 +517,9 @@ For trying an app by hand and for demos. **It is not deterministic** (delivery t
 theirs): tests use `local` and `push`.
 
 The three connections have their own TLS (`Https`): the JDK's provider and trust store, the server's name checked, a
-direct socket. The app runs in the same JVM, but what it sets for its own HTTPS (default socket factory or verifier,
-security providers, cookies, proxy selector) reaches none of them; a proxy set for the JVM is not used either.
+direct socket (the engine's relay while the network is shaped). The app runs in the same JVM, but what it sets for its
+own HTTPS (default socket factory or verifier, security providers, cookies, proxy selector) reaches none of them; a
+proxy set for the JVM is not used either.
 
 The app needs a real Firebase project's values, as on a device: a request for a made-up project is refused
 (`FIS_AUTH_ERROR`). At the app's first token request (`apksim-gms-iid`):
@@ -542,25 +544,43 @@ three times, the slot checks in as a new device and forgets its tokens: the app'
 the library asks again (a new app version, or a week). A launch does that once; refused again, it keeps retrying and
 `gms fcm` shows the error.
 
-**Kept** in `<slot>.device/gms/private/` (0700, files 0600, renamed into place): `checkin.properties` (device ID and
-security token), `fcm-real.properties` (package, sender, time, **the token**), `mcs.properties` (received message IDs not
-yet acked). The token is kept whole, unlike the design's "no token stored", so that a push can be tried by hand: the
-file is where to read what to send to. A damaged file is renamed to `NAME.corrupt`, said in the log, and counts as
-absent. `--fresh` clears the folder: the next request is a new device.
+**Kept** in `<slot>.device/gms/private/` (0700, files 0600, renamed into place): `fcm-real.properties` (package, sender,
+time, **the token**), and in `device/` under it `checkin.properties` (device ID and security token) and `mcs.properties`
+(received message IDs not yet acked). The token is kept whole, unlike the design's "no token stored", so that a push can
+be tried by hand: the file is where to read what to send to. A damaged file is renamed to `NAME.corrupt`, said in the
+log, and counts as absent.
+
+`--fresh` empties the device folder but for `device/` (`Storage.prepareDeviceDir`): an install's tokens go, the slot's
+device stays, so that scripts which always pass `--fresh` do not register a new device with Google on every run. The
+device is the slot's, as a phone's GSF ID outlives an app's data. `device/` is inside `.device`, so whatever erases a
+slot (`ctl.py erase`, serve's and beam's cleanup) takes it; Wipe Data of an AVD (`--avd-wipe`, a factory reset) and
+`gms fcm forget-device` do too. Files an earlier build kept beside the tokens move into `device/` at the slot's next
+launch, before `--fresh` empties anything.
+
+`forget-device` deletes every file of the two folders and counts up (`Credentials.generation`): a token request or
+checkin under way saves nothing from before it, and the request answers `SERVICE_NOT_AVAILABLE`. The app's own library
+keeps its token, which no message reaches any more, until its data is cleared or it asks again; the command says so.
 
 Nothing apksim logs or `gms fcm` prints holds the whole token, the device ID or the security token, and recordings leave
 `private/` out. The app's own client library keeps the same token in its data
 (`shared_prefs/com.google.android.gms.appid.xml`), which a recording copies with the slot, as it does all app data.
 
-**The network switches.** The three connections are Play services', not the app's: they are not tapped, recorded or
-shaped.
+**The network switches.** The tap lists the three connections and the conditions apply to them, so that what a session
+did on the network is all in one place. What they carry is this machine's device credentials, so the tap is never given
+their bytes (`OwnConnection`): for checkin and register3 it gets a rendering of each exchange (`Authorization` blanked,
+whatever `--network-redact` says; both checkin bodies blanked whole; every register3 form field and answer line but a
+few known ones blanked), for MCS only byte counts, which lists it as `opaque (not HTTP)`. With the tap off their bytes
+and timing are what they were. `Net.connectOwn` connects them: not to mapped hosts, inspector rules, replay or the
+JVM's proxy selector. Their names are looked up in the system's DNS (`Net.ownAddress`), past the placeholder a mapped
+host gets, and the engine connects to that address.
 
 | | `--fcm real` |
 |---|---|
 | `--network replay`, `--no-network`, `--instrument` | refused by the launcher |
-| `--network record` | the three connections are not in the HAR; the app's Installations exchange is, with its token (`--network-redact`) |
+| `--network record` | the checkin and register3 exchanges, blanked, and the MCS connection are in the HAR; so is the app's Installations exchange, with its token (`--network-redact`) |
 | `network offline`, `--network-profile offline` | token requests fail with `SERVICE_NOT_AVAILABLE`; the connection is dropped, and reopened at `network online` |
-| `3g`, `lossy`, latency, bandwidth | not applied |
+| `3g`, `lossy`, latency, bandwidth | carried by the engine's relay, shaped as the app's; an open MCS connection closes when shaping begins |
+| `network reconnect` | closes the MCS connection; it reconnects |
 | the macOS sandbox | allows the connections (checked on port 5228) |
 
 **Source.** Written from microG GmsCore (Apache 2.0, commit `998388eba3cc2e09deae4a5387c962e3fc6770e4`):
@@ -569,14 +589,18 @@ shaped.
 protobuf is `Proto`'s own reader and writer. Google publishes none of these protocols and may change them.
 
 **Checks.** `scripts/gms_checks/fcm.py` (`off` and `local`) and `scripts/gms-fcm-loopback-check.py` (checkin, register3,
-MCS and the credential files against TLS servers on the loopback), neither of which reaches Google; by hand,
+MCS, the credential files, `--fresh`, the tap and the conditions against TLS servers on the loopback), neither of which
+reaches Google; by hand,
 `scripts/gms-fcm-real-check.py`: the protocol classes and then the fixture against Google's servers.
 
 **Checked** (2026-12-23): checkin, login, heartbeat, reconnect, `network offline`/`online`, `disconnect`/`connect`; an
 app with a real project's values got a token and the next launch of its slot connected with no request.
 
 **Not done:** proxied notifications, the `com.google.iid.TOKEN_REQUEST` path of cloud-messaging 16 and older,
-`google.delivered_priority`, network shaping of the three connections.
+`google.delivered_priority`. A TLS handshake with Google that fails leaves no entry in the tap (a failed TCP connect
+does). `--fresh` does not unregister the old token with Google: a message sent to it may still arrive on the device's
+connection once the new install has connected. Moving a slot to a beam host (`SlotPack`) takes `gms/private` along, as
+it did before.
 
 ## Google sign-in
 

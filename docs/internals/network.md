@@ -55,7 +55,7 @@ its certificate). Any option turns it on; without one, the hooks cost one static
   socket, so Conscrypt's and gRPC's own calls on the socket's class are untouched),
   `SocketFactory`/`SSLSocketFactory.createSocket(host, port)`, `SSLSocketFactory.createSocket(socket,
   host, port, autoClose)`, `URL.openConnection`/`openStream` and `HttpsURLConnection.setSSLSocketFactory`. A connection
-  routed to the engine goes to its loopback port instead (a first line says where it was going and `answer|relay`;
+  routed to the engine goes to its loopback port instead (a first line says where it was going and `answer|relay|own`;
   the engine answers with the real connect's result). Answered, TLS on such a socket is a `FakeTlsSocket`: its
   handshake gets the server's certificates from the engine (the real chain, so hostname checks and pins pass) and the
   bytes stay plain text, so HTTP/1.1 is readable (a client offering h2 without http/1.1, as gRPC does, sends hello
@@ -185,7 +185,9 @@ restarted later keeps recorded networking only for `replayNetwork=recorded`.
 
 ## Code notes
 - `net/`: the app's network observed (`Tap`, `TapHttp1`, `TapHttp2`, `Hpack`, `TapWebSocket`, `TapSslSocket`:
-  the app's own connections read as they pass) and changed (`NetEngine`, `FakeTlsSocket`: replay, conditions,
+  the app's own connections read as they pass; `OwnConnection`: the ones apksim makes itself, real FCM's, listed
+  with what their maker hands over and connected by `Net.connectOwn`, `own` in the engine's first line:
+  play-services.md "FCM") and changed (`NetEngine`, `FakeTlsSocket`: replay, conditions,
   mapped hosts, inspector rules), `Net` deciding which per connection, `NetResolver`, `Recording`, and
   `NetConnectivity`: offline as ConnectivityManager shows it (see "Network").
 - In the beam sandbox (`Net.inMemory`; `-Dapksim.netInMemory=true` elsewhere, for checks) loopback is denied, so the network

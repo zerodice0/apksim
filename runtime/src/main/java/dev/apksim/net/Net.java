@@ -865,18 +865,72 @@ public final class Net {
     String host = hostOf(isa);
     NetFailures.Attempt counted = NetFailures.attempt(host, isa.getPort(), isa.getAddress());
     try {
-      connectOut(s, raw, isa, host, timeout, counted);
+      connectOut(s, raw, isa, host, timeout, counted, route(host), false);
     } finally {
       NetFailures.failed(counted, null);  // ended some other way; done already otherwise
     }
   }
 
-  /** {@link #connect} past loopback: directly, or through the engine; [counted] is what `network failures` hears of it. */
-  private static void connectOut(Socket s, Socket raw, InetSocketAddress isa, String host, int timeout, NetFailures.Attempt counted) throws IOException {
+  /**
+   * Where a connection of apksim's own ({@link #connectOwn}) goes for `host`: an address the system's DNS has, IPv4 if
+   * there is one, never the placeholder a mapped host gets (NetResolver). Offline, or with no address, unresolved: the
+   * connect fails then.
+   */
+  public static InetSocketAddress ownAddress(String host, int port) {
+    if (!conditions.offline()) {
+      try {
+        InetAddress[] all = NetResolver.systemLookup(host);
+        InetAddress chosen = all[0];
+        for (InetAddress a : all) {
+          if (a instanceof java.net.Inet4Address) {
+            chosen = a;
+            break;
+          }
+        }
+        return new InetSocketAddress(chosen, port);
+      } catch (UnknownHostException e) {
+        NetFailures.note("DNS lookup of " + host + " failed: " + e.getMessage());
+      }
+    }
+    return InetSocketAddress.createUnresolved(host, port);
+  }
+
+  /**
+   * The TCP connect of a TLS connection apksim makes itself on the app's behalf (real FCM's, to Google; see
+   * {@link OwnConnection}), under the network conditions as the app's connects are: offline fails it, a shaping profile
+   * carries it through the engine's relay (latency, bandwidth, loss), and going offline, new conditions and
+   * `network reconnect` close it. What is done to the app's requests (inspector rules, replay, mapped hosts) is not
+   * done to it, and a proxy the app set is not used.
+   */
+  public static void connectOwn(Socket s, InetSocketAddress to, String host, int timeout) throws IOException {
+    // Never to the engine without an address: it would look the name up as it does the app's.
+    if (to.isUnresolved()) throw new UnknownHostException(conditions.offline() ? host + ": the network is offline" : host);
+    if (bypass(to)) {
+      s.connect(to, timeout);
+      return;
+    }
+    NetFailures.Attempt counted = NetFailures.attempt(host, to.getPort(), to.getAddress());
+    try {
+      connectOut(s, s, to, host, timeout, counted, conditions.shaped() ? Route.RELAY : Route.DIRECT, true);
+    } finally {
+      NetFailures.failed(counted, null);
+    }
+  }
+
+  /** Whether `s` was connected through the engine's relay. */
+  static boolean carried(Socket s) {
+    return redirected.get(s) == Route.RELAY;
+  }
+
+  /**
+   * {@link #connect} past loopback: directly, or through the engine; [counted] is what `network failures` hears of it,
+   * [own] that the connection is apksim's ({@link #connectOwn}).
+   */
+  private static void connectOut(Socket s, Socket raw, InetSocketAddress isa, String host, int timeout, NetFailures.Attempt counted,
+      Route route, boolean own) throws IOException {
     Conditions c = conditions;
     String where = host + (isa.isUnresolved() ? "" : "/" + isa.getAddress().getHostAddress()) + " (port " + isa.getPort() + ")";
     if (c.offline()) throw failed(counted, new ConnectException("failed to connect to " + where + ": connect failed: ENETUNREACH (Network is unreachable)"));
-    Route route = route(host);
     if (route != Route.DIRECT && s instanceof SSLSocket) {
       // TLS from the start, named by the address it connects to: going through the engine would lose that name (SNI,
       // hostname checks). Connects directly; Net.createSocket layers TLS on a plain socket instead where it can.
@@ -939,7 +993,8 @@ public final class Net {
       // whether the engine answers this connection itself or only carries it.
       String ip = isa.isUnresolved() || NetResolver.hostFor(isa.getAddress().getHostAddress()) != null
           ? "-" : isa.getAddress().getHostAddress();
-      out.write(("APKSIM " + host + " " + isa.getPort() + " " + left + " " + ip + " " + (route == Route.MITM ? "answer" : "relay") + "\r\n")
+      String how = route == Route.MITM ? "answer" : own ? "own" : "relay";
+      out.write(("APKSIM " + host + " " + isa.getPort() + " " + left + " " + ip + " " + how + "\r\n")
           .getBytes(StandardCharsets.ISO_8859_1));
       out.flush();
       s.setSoTimeout(left > 0 ? left + 1000 : 0);

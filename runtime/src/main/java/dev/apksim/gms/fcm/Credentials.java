@@ -7,7 +7,9 @@ import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
+import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -24,21 +26,25 @@ import java.util.Set;
 import java.util.function.Consumer;
 
 /**
- * What real FCM keeps between launches, in one folder only its owner can read (0700, the files 0600): the checked-in
- * device ({@code checkin.properties}), the tokens registered ({@code fcm-real.properties}) and the IDs of received
- * messages the server has not heard an ack for ({@code mcs.properties}). The device's security token lets its holder
- * receive this device's pushes: the folder must not be in a recording, a bundle or a log. The tokens are kept whole, so
- * that whoever tries a push by hand can read one here to send to. A file is replaced by a rename, so a killed process
- * leaves the old or the new one; one that cannot be read is set aside as NAME.corrupt and counts as absent. Every method
- * is safe from any thread; one instance per folder.
+ * What real FCM keeps between launches, in folders only their owner can read (0700, the files 0600): the tokens
+ * registered ({@code fcm-real.properties}), and in {@code device/} under it the checked-in device
+ * ({@code checkin.properties}) and the IDs of received messages the server has not heard an ack for
+ * ({@code mcs.properties}). {@code --fresh} empties the folder but for {@code device/} (dev.apksim.Storage): the device
+ * is the slot's, the tokens are an install's. The device's security token lets its holder receive this device's pushes:
+ * the folder must not be in a recording, a bundle or a log. The tokens are kept whole, so that whoever tries a push by
+ * hand can read one here to send to. A file is replaced by a rename, so a killed process leaves the old or the new one;
+ * one that cannot be read is set aside as NAME.corrupt and counts as absent. Every method is safe from any thread; one
+ * instance per folder.
  */
 public final class Credentials {
+  private static final String REGISTRATION = "device";
   private static final String DEVICE = "checkin.properties";
   private static final String TOKENS = "fcm-real.properties";
   private static final String MCS = "mcs.properties";
 
   private final Path dir;
   private final Consumer<String> log;
+  private int forgotten; // guarded by this
 
   /** DIR is made on the first save, not here. LOG is told of a file set aside. */
   public Credentials(Path dir, Consumer<String> log) {
@@ -52,6 +58,41 @@ public final class Credentials {
     public String toString() {
       return "Registration[" + packageName + ", " + sender + "]";
     }
+  }
+
+  /**
+   * Deletes the checked-in device with what belongs to it, its tokens among them; whether there was a device. Every file
+   * of the two folders goes: a damaged one and one a killed process half wrote hold the same secrets.
+   */
+  public synchronized boolean forgetDevice() throws IOException {
+    forgotten++;
+    boolean had = Files.exists(file(DEVICE));
+    for (Path folder : new Path[] {dir.resolve(REGISTRATION), dir}) {
+      if (!Files.isDirectory(folder)) continue;
+      try (DirectoryStream<Path> files = Files.newDirectoryStream(folder)) {
+        for (Path f : files) if (!Files.isDirectory(f, LinkOption.NOFOLLOW_LINKS)) Files.deleteIfExists(f);
+      }
+    }
+    return had;
+  }
+
+  /** How often {@link #forgetDevice} ran: what a request made before it brings back is not saved. */
+  synchronized int generation() {
+    return forgotten;
+  }
+
+  /** As {@link #saveDevice(Checkin.Result)}, unless the device was forgotten since `generation`; whether it was saved. */
+  synchronized boolean saveDevice(Checkin.Result device, int generation) throws IOException {
+    if (generation != forgotten) return false;
+    saveDevice(device);
+    return true;
+  }
+
+  /** As {@link #saveRegistration(Registration)}, unless the device was forgotten since `generation`; whether it was. */
+  synchronized boolean saveRegistration(Registration r, int generation) throws IOException {
+    if (generation != forgotten) return false;
+    saveRegistration(r);
+    return true;
   }
 
   /** The checked-in device, or null. */
@@ -133,7 +174,7 @@ public final class Credentials {
 
   private Properties load(String name) throws IOException {
     Properties p = new Properties();
-    try (Reader in = Files.newBufferedReader(dir.resolve(name), StandardCharsets.UTF_8)) {
+    try (Reader in = Files.newBufferedReader(file(name), StandardCharsets.UTF_8)) {
       p.load(in);
     } catch (NoSuchFileException e) {
       // nothing saved yet
@@ -144,16 +185,23 @@ public final class Credentials {
     return p;
   }
 
+  /** Where NAME (also as NAME.corrupt) is kept. */
+  private Path file(String name) {
+    return (name.startsWith(TOKENS) ? dir : dir.resolve(REGISTRATION)).resolve(name);
+  }
+
   private void setAside(String name) throws IOException {
-    Files.move(dir.resolve(name), dir.resolve(name + ".corrupt"), StandardCopyOption.REPLACE_EXISTING);
+    Files.move(file(name), file(name + ".corrupt"), StandardCopyOption.REPLACE_EXISTING);
     log.accept(name + " is damaged: kept as " + name + ".corrupt, starting over");
   }
 
   private void store(String name, Properties p) throws IOException {
     Set<PosixFilePermission> folder = PosixFilePermissions.fromString("rwx------");
-    Files.createDirectories(dir, PosixFilePermissions.asFileAttribute(folder));
+    Path parent = file(name).getParent();
+    Files.createDirectories(parent, PosixFilePermissions.asFileAttribute(folder));
     Files.setPosixFilePermissions(dir, folder);
-    Path temp = Files.createTempFile(dir, name, ".tmp",
+    Files.setPosixFilePermissions(parent, folder);
+    Path temp = Files.createTempFile(parent, name, ".tmp",
         PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
     try {
       try (FileChannel channel = FileChannel.open(temp, StandardOpenOption.WRITE);
@@ -162,7 +210,7 @@ public final class Credentials {
         out.flush();
         channel.force(true);
       }
-      Files.move(temp, dir.resolve(name), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+      Files.move(temp, file(name), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
     } finally {
       Files.deleteIfExists(temp);
     }
