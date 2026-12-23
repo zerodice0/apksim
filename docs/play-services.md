@@ -633,7 +633,7 @@ Google has turned parts of SafetyNet down, and the stand-in answers as a device 
 | `listHarmfulApps` | No apps, or the ones you add; `ApiException` 12005 with Verify Apps off |
 | `initSafeBrowsing` | Succeeds |
 | `shutdownSafeBrowsing` | Nothing comes back, as on a device: the library never completes its `Task` |
-| `lookupUri` | `ApiException` 12002 (`SAFE_BROWSING_API_NOT_AVAILABLE`) |
+| `lookupUri` | `ApiException` 12001 (`SAFE_BROWSING_MISSING_API_KEY`) without a key in the call or the manifest, 12009 (`SAFE_BROWSING_API_NOT_INITIALIZED`) without `initSafeBrowsing`, else 12002 (`SAFE_BROWSING_API_NOT_AVAILABLE`) |
 
 | Command | Does |
 |---|---|

@@ -23,7 +23,9 @@ import java.util.function.Consumer;
 public final class SafetyNetService implements GmsService {
   private static final String PACKAGE = "com.google.android.gms.safetynet.internal.";
   private static final int NETWORK_ERROR = 7;
+  private static final int SAFE_BROWSING_MISSING_API_KEY = 12001;
   private static final int SAFE_BROWSING_API_NOT_AVAILABLE = 12002;
+  private static final int SAFE_BROWSING_API_NOT_INITIALIZED = 12009;
   private static final int VERIFY_APPS_NOT_ENABLED = 12005;
   // ISafetyNetCallbacks' transactions.
   private static final int ON_ATTEST = 1;
@@ -41,17 +43,21 @@ public final class SafetyNetService implements GmsService {
       protected boolean call(int code, Parcel data, Parcel reply, boolean oneway) {
         SafetyNetState state = SafetyNetState.of(gms);
         switch (code) {
-          case 3 -> fail(gms, state, "lookupUri", data.readStrongBinder(), ON_LOOKUP, SAFE_BROWSING_API_NOT_AVAILABLE);
+          case 3 -> lookupUri(gms, state, data.readStrongBinder(), data.readString());
           case 4 -> verifyApps(gms, state, "enableVerifyApps", data.readStrongBinder());
           case 5 -> harmfulApps(gms, state, data.readStrongBinder());
           case 6 -> fail(gms, state, "verifyWithRecaptcha", data.readStrongBinder(), ON_RECAPTCHA, NETWORK_ERROR);
           case 7 -> fail(gms, state, "attest", data.readStrongBinder(), ON_ATTEST, NETWORK_ERROR);
           case 12 -> {  // initSafeBrowsing
             IBinder callback = data.readStrongBinder();
+            state.browsing(true);
             state.asked("initSafeBrowsing", 0);
             answer(gms, callback, ON_STATUS, 0, out -> {});
           }
-          case 13 -> state.asked("shutdownSafeBrowsing", 0);  // no callback
+          case 13 -> {  // shutdownSafeBrowsing: no callback
+            state.browsing(false);
+            state.asked("shutdownSafeBrowsing", 0);
+          }
           case 14 -> verifyApps(gms, state, "isVerifyAppsEnabled", data.readStrongBinder());
           default -> {
             return false;
@@ -67,6 +73,16 @@ public final class SafetyNetService implements GmsService {
   private static void fail(Gms gms, SafetyNetState state, String name, IBinder callback, int code, int status) {
     state.asked(name, status);
     answer(gms, callback, code, status, out -> out.writeInt(0));
+  }
+
+  /**
+   * {@code apiKey}: the call's, else the manifest's com.google.android.safetynet.API_KEY, else empty (the library fills
+   * it in). A lookup that lacks nothing is unavailable: nothing reaches Google's threat lists.
+   */
+  private static void lookupUri(Gms gms, SafetyNetState state, IBinder callback, String apiKey) {
+    int status = apiKey == null || apiKey.isEmpty() ? SAFE_BROWSING_MISSING_API_KEY
+        : state.browsing() ? SAFE_BROWSING_API_NOT_AVAILABLE : SAFE_BROWSING_API_NOT_INITIALIZED;
+    fail(gms, state, "lookupUri", callback, ON_LOOKUP, status);
   }
 
   /** enableVerifyApps has no dialog to show, so it answers like isVerifyAppsEnabled: as if the user declined it. */

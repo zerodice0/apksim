@@ -38,11 +38,16 @@ final class SafetyNetScreen extends Screen {
       return s.toString().trim() + "]";
     });
     call("Browsing init", "safetynet.browsing.init", client::initSafeBrowsing, r -> "");
-    call("Lookup URI", "safetynet.browsing.lookup",
-        () -> client.lookupUri("https://example.com/", "fixture-api-key",
-            SafeBrowsingThreat.TYPE_SOCIAL_ENGINEERING),
-        r -> "threats=" + r.getDetectedThreats().size());
+    lookup("Lookup URI", "safetynet.browsing.lookup", "fixture-api-key");
+    // No key, and the manifest has none either.
+    lookup("Lookup no key", "safetynet.browsing.nokey", "");
     call("Browsing stop", "safetynet.browsing.stop", client::shutdownSafeBrowsing, r -> "");
+  }
+
+  private void lookup(String button, String item, String apiKey) {
+    call(button, item,
+        () -> client.lookupUri("https://example.com/", apiKey, SafeBrowsingThreat.TYPE_SOCIAL_ENGINEERING),
+        r -> "threats=" + r.getDetectedThreats().size());
   }
 
   private interface Call<T> {
