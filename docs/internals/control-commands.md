@@ -4,11 +4,14 @@ Agent reference notes, moved out of AGENTS.md so they are read only when needed.
 code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's index says which.
 
 ## Control commands
-Control commands: `tap x y`, `swipe x1 y1 x2 y2 [ms]` (a finger moving over ms of real time, 300 by default as `input swipe`, lifting in the same turn as the last move (#948) so the release
-velocity flings as on a device; Host's `Drag` follows the clock, not a count of queued events; before 2026-11-13 it held
-120 ms before every lift, so a timed swipe never flung), `drag x1 y1 x2 y2 [ms]` (the same path, then still at the end for 120 ms and 24 moves, or 250 ms, before lifting:
+Control commands: `tap x y`, `swipe x1 y1 x2 y2 [ms]` (a finger moving over ms of the app's clock, 300 by default as `input swipe`, lifting with the last move (#948) so the release
+velocity flings as on a device; before 2026-11-13 it held 120 ms before every lift, so a timed swipe never flung. Its
+moves are a fixed series, one every 8 ms of MS, each with its own event time; a loop turn that finds several due sends
+them all, so the same swipe scrolls the same distance however loaded the machine is. Until 2026-12-23 the positions
+followed real time and the event times the simulated clock: after a long turn a list did not fling at all, or flung
+nearly twice as far; `scripts/swipe-check.py`, in ci-smoke.sh), `drag x1 y1 x2 y2 [ms]` (the same path, then still at the end for 120 ms and 24 moves, or 250 ms, before lifting:
 no fling, so a scroll by the same distance every time; what screenshot specs, crawl.py and the MCP swipe tool send. Its
-moves are a fixed series of points, one per 8.3 ms of MS, one per loop turn, not read off the clock: a list that takes
+moves are a fixed series of points too, one per 8.3 ms of MS, but one per loop turn: a list that takes
 a touch over at the slop starts from the first sample past it, which the clock put anywhere within a step; and
 Robolectric's VelocityTracker reads its last 20 samples in 200 ms, so a 120 ms hold of ~16 moves still flung. The same
 drag landed up to ~50 px apart before. On a screen slower than 120 fps the moves take longer than MS (a turn each: a
