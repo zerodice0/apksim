@@ -7,6 +7,10 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
 - `scripts/canvas-check.py APK` (Mac, `mac-native`) starts three instances together, with a canvas menu of their own
   (`APKSIM_CANVAS`, so the Mac's other instances neither join it nor count). Checks one menu, launch labels, offscreen `wshot`, a parked camera permission sheet and its indicator through
   host death and re-election, dismissal, a parked process restart and standalone and headless opt-outs.
+- `scripts/warm-state-check.py STATE APK [APKSIM]` (`mac-native`; ci-smoke's device leg in the Linux image) launches the
+  test app from a standby of STATE's own and checks what the standby's warm-up must not use up: the host's networks
+  (`apksim://system-sources`: INTERNET, VALIDATED, Wi-Fi), an exact alarm and a job (the Settings tab's Background
+  button) and, on the Mac, that the one Conscrypt library mapped is `work/runtime`'s.
 - `scripts/`: `setup.sh` (one-time; fetches Temurin 24 with `fetch-jdk.sh` and the released test app with
   `fetch-testapp.sh` when there is no JDK 24 or Android SDK; retries Gradle `deps` on HTTP 429 after
   20 and 60 seconds, as hosted Mac runners can hit Maven Central’s rate limit), `jdk.sh` (sourced: finds the JDK 24 every build script

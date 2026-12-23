@@ -85,8 +85,9 @@ def prepare_tree(root, identity, tmp, keychain=None):
         binaries.append(path)
 
     # These two unsigned jars also contain Mach-O code. sqlite4java's
-    # Intel-only library cannot run on Apple Silicon. Conscrypt extracts its
-    # library at runtime, so sign the actual bytes it will load.
+    # Intel-only library cannot run on Apple Silicon. apksim loads Conscrypt's
+    # library from work/runtime (signed with the tree above); Conscrypt's own
+    # loader, the fallback, extracts the jar's, so sign those bytes too.
     lib = root / "work/runtime/lib"
     conscrypt, = lib.glob("conscrypt-openjdk-uber-*.jar")
     shadows, = lib.glob("shadows-framework-*.jar")

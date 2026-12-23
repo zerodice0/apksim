@@ -83,7 +83,7 @@ public final class FrameworkFlattener {
   private static final String FOR_TYPE_DESC = "Lorg/robolectric/util/reflector/ForType;";
   private static final String DIRECT_DESC = "Lorg/robolectric/util/reflector/Direct;";
   private static final String WITH_NAME_DESC = "Lorg/robolectric/util/reflector/WithType;";
-  private static final String VERSION = "b2-v16";
+  private static final String VERSION = "b2-v17";
   /** Classes whose static fields live in {@code X$ApksimStatics} (see the class comment). */
   private static final Set<String> STATICS_APART = Set.of("org/ccil/cowan/tagsoup/HTMLScanner");
   private static final String STATICS_SUFFIX = "$ApksimStatics";
@@ -1568,6 +1568,8 @@ public final class FrameworkFlattener {
         m.visitInsn(Opcodes.ACONST_NULL);
         m.visitInsn(Opcodes.ARETURN);
         m.visitLabel(gotFetcher);
+        m.visitVarInsn(Opcodes.ALOAD, 0);
+        m.visitMethodInsn(Opcodes.INVOKESTATIC, lazy, "onLookup", "(Ljava/lang/String;)V", false);
         m.visitVarInsn(Opcodes.ALOAD, 1);
         m.visitInsn(Opcodes.ARETURN);
       } else if (("getSystemServiceName".equals(m.name) || m.name.endsWith("$getSystemServiceName"))

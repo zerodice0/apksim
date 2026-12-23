@@ -168,18 +168,32 @@ public final class LazySystemServices {
         throw new RuntimeException("lazy system service init failed for " + serviceName, t);
       }
     }
-    if (result != null) {
-      loadedServices.add(serviceName);
-      if ("connectivity".equals(serviceName) || "wifi".equals(serviceName)) {
-        HostNetworks.ensureInstalled();
-      } else if ("alarm".equals(serviceName) && !TestActivities.testRun()) {
-        BackgroundWork.enableAlarms();
-      }
-    }
     return result;
   }
 
-  /** Whether {@code serviceName} has been resolved by the app (always true when lazy mode is off). */
+  /**
+   * Called by {@code SystemServiceRegistry.getSystemServiceFetcher} on every lookup that finds a fetcher, not only the one
+   * that made it: what a service's use sets up hangs on this, since a fetcher stays registered when Robolectric resets
+   * everything else, and a standby's warm-up looks services up before the app does (StandbyWarmup).
+   */
+  public static void onLookup(String serviceName) {
+    if (!loadedServices.contains(serviceName)) loadedServices.add(serviceName);
+    switch (serviceName) {
+      case "connectivity", "wifi" -> HostNetworks.ensureInstalled();
+      case "alarm" -> {
+        if (!TestActivities.testRun()) BackgroundWork.enableAlarms();
+      }
+      default -> {
+      }
+    }
+  }
+
+  /** Between tests, and after a standby's warm-up: who looked what up before is not the next app's doing. */
+  static void forgetLookups() {
+    loadedServices.clear();
+  }
+
+  /** Whether {@code serviceName} has been looked up since the last reset (always true when lazy mode is off). */
   static boolean isLoaded(String serviceName) {
     return !LAZY || loadedServices.contains(serviceName);
   }

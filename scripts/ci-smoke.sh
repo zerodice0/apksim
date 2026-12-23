@@ -933,6 +933,9 @@ device_standby_and_pressure() {
   # --init: a JVM a standby became is not the script's child, and only PID 1 can reap it.
   docker run --rm --init --platform "$PLATFORM" -v "$OUT:/work" -v "$ROOT/scripts:/checks:ro" --entrypoint bash "$IMAGE" \
     /checks/standby-pool-check.sh /opt/apksim/work app.apk apksim 3
+  # A warm launch has the host's networks and alarms that fire, as a cold one does.
+  docker run --rm --init --platform "$PLATFORM" -v "$OUT:/work" -v "$ROOT/scripts:/checks:ro" --entrypoint python3 "$IMAGE" \
+    /checks/warm-state-check.py /opt/apksim/work app.apk apksim
   # Standby spawns at once (apksim serve's refills can overlap) leave exactly one standby, reachable.
   docker run --rm --init --platform "$PLATFORM" -v "$ROOT/scripts:/checks:ro" --entrypoint bash "$IMAGE" \
     /checks/standby-race-check.sh /opt/apksim/work apksim
