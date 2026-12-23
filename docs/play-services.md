@@ -467,6 +467,8 @@ are those of the APK you run; as Google documents, all three are left out only w
 | `recall` (`deviceRecall`) | the three bits, as `101`; `none` (not available) | `000` |
 | `access` (`appAccessRiskVerdict`) | `none` (not evaluated: `{}`), or `appsDetected` values with commas: `KNOWN_INSTALLED`, `UNKNOWN_CAPTURING`, … | `KNOWN_INSTALLED` |
 | `protect` (`playProtectVerdict`) | `NO_ISSUES`, `NO_DATA`, `POSSIBLE_RISK`, `MEDIUM_RISK`, `HIGH_RISK`, `UNEVALUATED` | `NO_ISSUES` |
+| `location` (`locationSpoofingRiskVerdict`) | `none` (left out), or values with commas: `LOW_`, `MEDIUM_` or `HIGH_RISK_` + `DEVICE` or `NETWORK` | `LOW_RISK_DEVICE,LOW_RISK_NETWORK` |
+| `account` (`accountActivity.activityLevel`) | `UNEVALUATED`, `UNUSUAL`, `UNKNOWN`, `TYPICAL_BASIC`, `TYPICAL_STRONG` | `TYPICAL_BASIC` |
 
 A recall bit's write date is the month (UTC, on the app's clock) in which `recall` last set it.
 
@@ -480,10 +482,22 @@ A recall bit's write date is the month (UTC, on the app's clock) in which `recal
 | `recall` | `deviceIntegrity.deviceRecall` |
 | `access` | `environmentDetails.appAccessRiskVerdict` |
 | `protect` | `environmentDetails.playProtectVerdict` |
+| `location` | `environmentDetails.locationSpoofingRiskVerdict` |
+| `account` | `accountDetails.accountActivity` (Google restricts who gets it) |
+| `testing` | `testingDetails` (`{"isTestingResponse": true}`, as Play Console's test responses have) |
 
-A standard request with `setVerdictOptOut` for app access risk gets `appAccessRiskVerdict: {}`. The verdicts are the ones
-you set: apksim does not apply Google's rules between them (an unlicensed app on Android 13 getting no `BASIC` or
-`STRONG` label, an untrusted device getting `UNEVALUATED` for the rest).
+A standard request with `setVerdictOptOut` for app access risk gets `appAccessRiskVerdict: {}`.
+
+**Rules between verdicts.** A token follows the ones Google documents, whatever you set; `sdk` is the device's version
+they go by (the running app's with `current` or `none`):
+
+- From Android 13 (`sdk` 33), `MEETS_STRONG_INTEGRITY` requires `MEETS_DEVICE_INTEGRITY`, which is added with it.
+- From Android 13, an app that is not `LICENSED` gets no `BASIC` or `STRONG` label.
+- App access risk requires Android 6: below, `appAccessRiskVerdict` is `{}`.
+- With `app=UNEVALUATED`, `appIntegrity` has the verdict alone.
+
+Other combinations are given as set. Google's documentation says some verdicts *can* be unevaluated (an untrusted
+device, an unrecognized version) without saying when they are, so apksim leaves those to you.
 
 **Remediation dialogs** (`showDialog`, on a token or on a remediable exception) show a stand-in dialog on your screen,
 with the dialog's name and three buttons: **Get license**, **Close all** or **Fix** (`DIALOG_SUCCESSFUL`), **Cancel**
@@ -495,12 +509,13 @@ result beforehand. A successful dialog changes the verdicts, as Google's remedia
 | `GET_LICENSED` | `licensing=LICENSED app=PLAY_RECOGNIZED` |
 | `CLOSE_UNKNOWN_ACCESS_RISK` | no `UNKNOWN_CAPTURING` or `UNKNOWN_CONTROLLING` in `access` (`UNKNOWN_INSTALLED` stays) |
 | `CLOSE_ALL_ACCESS_RISK` | the same for `KNOWN_` and `UNKNOWN_` |
-| `GET_INTEGRITY` | as `GET_LICENSED`, and the device meets `BASIC` and `DEVICE` |
+| `GET_INTEGRITY` | as `GET_LICENSED`, and the device meets `DEVICE` |
 | `GET_STRONG_INTEGRITY` | as `GET_INTEGRITY`, the device also meets `STRONG`, and `protect=NO_ISSUES` |
 
-The next token has the new verdicts, from a standard provider prepared earlier too; on a device, Google's advice is to
-prepare a new one. As in the library, a token or exception shows one dialog, and only `-3`, `-6` and `-15` (`next error`)
-are remediable, for the two `GET_…INTEGRITY` dialogs.
+The next classic request has the new verdicts. A standard token provider prepared before the dialog keeps the old ones,
+as on a device: call `prepareIntegrityToken` again. (`gms integrity verdict` changes every provider's.) As in the
+library, a token or exception shows one dialog, and only `-3`, `-6` and `-15` (`next error`) are remediable, for the two
+`GET_…INTEGRITY` dialogs.
 
 `next error` answers one request: a classic one, a prepare or a standard one, whichever comes first. So to fail a standard
 `request`, give it after the prepare. A nonce under 16 or of 500 bytes and more, and a request hash of 500 bytes and

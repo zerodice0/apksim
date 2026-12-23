@@ -133,7 +133,7 @@ only to a registered binder). Checked with the owner's app: its messaging servic
 Google Play services and the Play Store, off unless asked. `gms` alone reports the FCM mode, binds per service, the
 binds it refused and the transaction codes it does not know; off, every `gms` command says so.
 `gms integrity` shows Play Integrity's verdicts, next answers and last request; `gms integrity verdict
-device=LABEL[,LABEL…]|none app=… licensing=… sdk=… recent=… recall=… access=… protect=…` (any of them) sets what the test
+device=LABEL[,LABEL…]|none app=… licensing=… sdk=… recent=… recall=… access=… protect=… location=… account=…` (any of them) sets what the test
 tokens say, `gms integrity optin NAME=on|off` which optional verdicts they carry, `gms integrity next error
 CODE|dialog RESULT` (or `ok`) what the next request or dialog gets, and `gms integrity expire` ends the standard token
 providers (values: docs/play-services.md "Play Integrity").

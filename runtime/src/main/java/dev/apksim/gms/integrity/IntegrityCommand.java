@@ -13,7 +13,8 @@ public final class IntegrityCommand implements GmsCommand {
       + " [app=PLAY_RECOGNIZED|UNRECOGNIZED_VERSION|UNEVALUATED] [licensing=LICENSED|UNLICENSED|UNEVALUATED]"
       + " [sdk=N|current|none] [recent=LEVEL_1|LEVEL_2|LEVEL_3|LEVEL_4|UNEVALUATED] [access=APP[,APP...]|none]"
       + " [protect=NO_ISSUES|NO_DATA|POSSIBLE_RISK|MEDIUM_RISK|HIGH_RISK|UNEVALUATED] [recall=BITS|none]"
-      + " | optin all|labels|attributes|recent|recall|access|protect=on|off..."
+      + " [location=RISK[,RISK...]|none] [account=UNEVALUATED|UNUSUAL|UNKNOWN|TYPICAL_BASIC|TYPICAL_STRONG]"
+      + " | optin all|labels|attributes|recent|recall|access|protect|location|account|testing=on|off..."
       + " | next ok|error CODE|dialog successful|cancelled|failed|unavailable | expire]";
 
   @Override
