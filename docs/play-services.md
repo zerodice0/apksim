@@ -41,8 +41,10 @@ send it over the [control channel](https://apksim.dev/latest/automation/) (`--co
 | Passwords and passkeys (Credential Manager) | Saved in the data slot and given back; passkeys sign real WebAuthn answers | `gms signin password`, `gms signin passkey` |
 | Play Billing | Your products, and the outcome of each purchase | `--billing`, `--billing-key`, `gms billing` |
 | Play Integrity (classic and standard requests, remediation dialogs) | A test token with the verdicts you choose, or an error, and a stand-in dialog. Google rejects the token | `gms integrity` |
+| Advertising ID (`AdvertisingIdClient`) | An ID of the data slot's own, or zeros ([Advertising ID](#advertising-id)) | `gms adsid` |
+| SafetyNet | What a device answers now: attestation and reCAPTCHA fail, Verify Apps works ([SafetyNet](#safetynet)) | `gms safetynet` |
 | Google Maps | No map: run the app with [`--engine droidsim`](droidsim-engine.md) | |
-| SafetyNet, Wearable, ads ID, analytics and other modules | Refused, as on a device whose Play services lacks them | |
+| Wearable, analytics and other modules | Refused, as on a device whose Play services lacks them | |
 
 ## Location
 
@@ -601,12 +603,53 @@ A request the app makes as it starts, before your command arrives, gets the defa
 sets a verdict. Set it, then `restart`, which starts the activities again and keeps what you set (`Application.onCreate`
 does not run again). An instrumented test runs `apksim gms …` before it starts the activity.
 
+## Advertising ID
+
+`AdvertisingIdClient.getAdvertisingIdInfo` (`play-services-ads-identifier`) gives an ID that stays for the data slot:
+`--fresh` or a new slot gives another. An instrumented test run has the same one every time.
+
+| Command | Does |
+|---|---|
+| `gms adsid` | Shows the ID, the setting and what the app gets |
+| `gms adsid reset` | A new ID, as resetting it in the device's settings does |
+| `gms adsid limit on`, `limit off` | Limits ad tracking: the app gets `00000000-0000-0000-0000-000000000000` and `isLimitAdTrackingEnabled()` is true |
+
+An app that targets Android 13 or later without the `com.google.android.gms.permission.AD_ID` permission also gets
+zeros, as on a device (the library's manifest declares it for you unless you remove it).
+
+`androidx.ads.identifier` asks for a separate "AndroidX provider", which Google Play services on a device does not
+offer: `isAdvertisingIdProviderAvailable` is false and `getAdvertisingIdInfo` fails with
+`AdvertisingIdNotAvailableException`, with the stand-in as on the phone.
+
+## SafetyNet
+
+Google has turned parts of SafetyNet down, and the stand-in answers as a device does now, not as SafetyNet once did.
+
+| `SafetyNetClient` | Answer |
+|---|---|
+| `attest` | `ApiException` 7 (`NETWORK_ERROR`), as Google announced for the shutdown of January 2025 |
+| `verifyWithRecaptcha` | `ApiException` 7: the service shut down in 2025; which code a device gives has not been compared |
+| `isVerifyAppsEnabled`, `enableVerifyApps` | Enabled; with `gms safetynet verifyapps off`, not enabled (no consent dialog is shown) |
+| `listHarmfulApps` | No apps, or the ones you add; `ApiException` 12005 with Verify Apps off |
+| `initSafeBrowsing` | Succeeds |
+| `shutdownSafeBrowsing` | Nothing comes back, as on a device: the library never completes its `Task` |
+| `lookupUri` | `ApiException` 12002 (`SAFE_BROWSING_API_NOT_AVAILABLE`) |
+
+| Command | Does |
+|---|---|
+| `gms safetynet` | Shows the settings and the last request |
+| `gms safetynet verifyapps on`, `off` | Whether Verify Apps is on (it is until you say otherwise) |
+| `gms safetynet harmful add PACKAGE CATEGORY` | Adds an app `listHarmfulApps` reports, with a `VerifyAppsConstants` category (1 to 21) |
+| `gms safetynet harmful clear` | Removes them |
+
+To move off SafetyNet, see [Play Integrity](#play-integrity).
+
 ## Tests, browser sessions and recordings
 
 - **Determinism.** Apart from `--fcm real` and `--google-account oauth`, the account's ID follows from its email, and
-  order IDs and purchase tokens from the order of purchases. A local token stays the same only while the install does:
-  `--fresh` or a new data slot gives another. Passkeys are new keys each time one is registered. Times follow the app's
-  clock, which is the computer's unless `--clock` sets it.
+  order IDs and purchase tokens from the order of purchases. A local token stays the same only while the install does,
+  and the advertising ID while the data slot does: `--fresh` or a new data slot gives another. Passkeys are new keys
+  each time one is registered. Times follow the app's clock, which is the computer's unless `--clock` sets it.
 - **Instrumented tests** (`--instrument`) take the same options, and a test can run `gms` commands through
   `UiAutomation.executeShellCommand("apksim gms …")`. Every test starts with an empty stand-in. Sign-in and purchases
   give their results as in a running instance: the app's `onActivityResult`, `ActivityResultLauncher` or purchases
@@ -625,8 +668,8 @@ does not run again). An instrumented test runs `apksim gms …` before it starts
     inside a title). A product that cannot be sold is refused as the app is added.
 
   A session's own tab may send `gms` commands over its socket and is answered `r gms: …`: `gms`, `gms fcm`,
-  `gms fcm mode off|local`, `gms fcm forget-device`, and the `gms signin …`, `gms billing …`, `gms integrity …` and
-  `gms activity …` commands above. `gms fcm mode real`, `connect` and `disconnect` are refused, a view-only link sends
+  `gms fcm mode off|local`, `gms fcm forget-device`, and the `gms signin …`, `gms billing …`, `gms integrity …`,
+  `gms activity …`, `gms adsid …` and `gms safetynet …` commands above. `gms fcm mode real`, `connect` and `disconnect` are refused, a view-only link sends
   nothing, and a session on a real device has no stand-in.
 
   A tab can also send `push …` (answered `r push: …`), with or without the stand-in, so `--fcm local` can be tried there
@@ -643,7 +686,7 @@ does not run again). An instrumented test runs `apksim gms …` before it starts
   the app checks signatures. Purchases, products added with `gms billing product add` and the account chosen with
   `gms signin account` are in the data slot, which the recording carries (a recorded `--google-account` wins over that
   account). Not restored from before the point a replay starts: what `gms signin next`, `gms billing next`,
-  `gms integrity` or `gms activity` set, geofences and mock mode, and a removal or replacement of one of `--billing`'s
+  `gms integrity`, `gms activity` or `gms safetynet` set, geofences and mock mode, and a removal or replacement of one of `--billing`'s
   products.
 - **Saved passwords and passkeys** are not in a recording. A replay that reads one saved before the recording's start
   finds no credential. A `gms signin password add` in a recording keeps the ID, not the password.

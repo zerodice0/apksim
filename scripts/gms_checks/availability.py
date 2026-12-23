@@ -14,6 +14,12 @@ SCREENS = [
     # (Without Play services, androidx.credentials never answers the Credential Manager request.)
     ("signin", ["signin.legacy "], ["Credential Manager", "GoogleSignIn"]),
     ("billing", ["billing.connect "], []),
+    ("adsid", ["adsid.info ", "adsid.androidx "], []),
+    ("safetynet", ["safetynet.attest ", "safetynet.recaptcha ", "safetynet.verifyapps ", "safetynet.enable ",
+                   "safetynet.harmful ", "safetynet.browsing.init ", "safetynet.browsing.lookup ",
+                   "safetynet.browsing.stop "],
+     ["Attest", "Recaptcha", "Verify apps", "Enable verify", "Harmful apps", "Browsing init", "Lookup URI",
+      "Browsing stop"]),
 ]
 
 

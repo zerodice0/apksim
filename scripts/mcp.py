@@ -53,7 +53,9 @@ DEVICE = {"appearance": r"dark|light|toggle", "locale": r"[A-Za-z]{2,3}([-_][A-Z
                  r"=[A-Za-z0-9_,]{1,250})+"
                  r"| optin( (all|labels|attributes|recent|recall|access|protect|location|account|testing)=(on|off))+"
                  r"| next (ok|error -[0-9]{1,3}|dialog (successful|cancelled|failed|unavailable))| expire)?"
-                 r"|activity( (STILL|WALKING|RUNNING|ON_BICYCLE|IN_VEHICLE|ON_FOOT|TILTING|UNKNOWN)( (100|[0-9]{1,2}))?)?"}
+                 r"|activity( (STILL|WALKING|RUNNING|ON_BICYCLE|IN_VEHICLE|ON_FOOT|TILTING|UNKNOWN)( (100|[0-9]{1,2}))?)?"
+                 r"|adsid( reset| limit (on|off))?"
+                 r"|safetynet( verifyapps (on|off)| harmful (add [A-Za-z0-9_.]{1,150} ([1-9]|1[0-9]|2[01])|clear))?"}
 KEYS = re.compile(r"^[A-Za-z0-9_]{1,24}$")
 ANSWER_LINES = 30  # most changed nodes an action's answer lists before pointing at `nodes`
 
@@ -1112,7 +1114,8 @@ TOOLS = [
               "billing purchases, integrity verdict device=.. app=.. licensing=.. sdk=.. recent=.. access=.. "
               "protect=.. recall=.. location=.. account=.., integrity optin all=on|off, integrity next error CODE|dialog RESULT, "
               "integrity expire, "
-              "activity STILL|WALKING|RUNNING|ON_BICYCLE|IN_VEHICLE|ON_FOOT|TILTING|UNKNOWN [CONFIDENCE]).", S(
+              "activity STILL|WALKING|RUNNING|ON_BICYCLE|IN_VEHICLE|ON_FOOT|TILTING|UNKNOWN [CONFIDENCE], adsid "
+              "[reset|limit on|off], safetynet verifyapps on|off|harmful add PACKAGE CATEGORY|clear).", S(
         {"setting": {"type": "string", "enum": sorted(DEVICE)}, "value": STR}, ["setting"])),
     ("nodes", "The screen as compact lines: ref \"label\" click|field. text filters by substring; selector lists its "
               "matches with #tag, role and actions.", S({"text": STR, "selector": SEL, "bounds": {"type": "boolean"}})),
