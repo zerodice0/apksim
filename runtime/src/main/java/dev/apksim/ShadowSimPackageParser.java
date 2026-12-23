@@ -94,6 +94,10 @@ public class ShadowSimPackageParser {
       pkg.applicationInfo.splitNames = names.clone();
       pkg.applicationInfo.splitSourceDirs = codePaths.clone();
       pkg.applicationInfo.splitPublicSourceDirs = codePaths.clone();
+      // android:isolatedSplits (Google Play services) asks for a class loader and Resources per feature split, loaded on
+      // demand by each split's dependencies. apksim loads every split into the app's one loader and AssetManager, so
+      // LoadedApk must treat them so too: asking for the dependencies, which the parser leaves null, crashed it.
+      pkg.applicationInfo.privateFlags &= ~ApplicationInfo.PRIVATE_FLAG_ISOLATED_SPLIT_LOADING;
     }
   }
 

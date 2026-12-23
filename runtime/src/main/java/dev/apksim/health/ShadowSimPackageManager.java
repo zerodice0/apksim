@@ -309,7 +309,9 @@ public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
   }
 
   private void syncPackageInfo(String packageName) {
-    android.app.Application app = RuntimeEnvironment.getApplication();
+    // Not RuntimeEnvironment.getApplication(), which makes the Application when there is none yet: a getPackageInfo in
+    // the app's attachBaseContext made it again, and again, until the stack overflowed. Null there, as on a device.
+    android.app.Application app = android.app.ActivityThread.currentApplication();
     if (app == null || packageName == null || !packageName.equals(app.getPackageName())) return;
     PackageInfo info = getInternalMutablePackageInfo(packageName);
     if (info == null || info.requestedPermissions == null) return;

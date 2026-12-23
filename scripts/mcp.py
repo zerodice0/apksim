@@ -627,6 +627,8 @@ class Server:
                 if k + 1 >= len(opts):
                     raise Fail("%s needs a value" % o)
                 v = opts[k + 1]
+                if o == "--play-services" and v not in ("off", "sim"):
+                    raise Fail("--play-services takes off or sim here")
                 if o == "--camera" and v not in ("off", "fake"):
                     raise Fail("--camera: off or fake")
                 # The Play services stand-in's, narrowed as for serve (Catalog.launchOptions): no connection to Google's

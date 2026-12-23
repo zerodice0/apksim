@@ -83,7 +83,7 @@ public final class FrameworkFlattener {
   private static final String FOR_TYPE_DESC = "Lorg/robolectric/util/reflector/ForType;";
   private static final String DIRECT_DESC = "Lorg/robolectric/util/reflector/Direct;";
   private static final String WITH_NAME_DESC = "Lorg/robolectric/util/reflector/WithType;";
-  private static final String VERSION = "b2-v17";
+  private static final String VERSION = "b2-v18";
   /** Classes whose static fields live in {@code X$ApksimStatics} (see the class comment). */
   private static final Set<String> STATICS_APART = Set.of("org/ccil/cowan/tagsoup/HTMLScanner");
   private static final String STATICS_SUFFIX = "$ApksimStatics";
@@ -516,6 +516,9 @@ public final class FrameworkFlattener {
   }
 
   private static boolean skipEntry(String name) {
+    // org/brotli: a device's copy is renamed (jarjar), android-all's is not, and it is package-private. An app's own,
+    // of the same name, would get the framework's: Google Play services' died with IllegalAccessError.
+    if (name.startsWith("org/brotli/")) return true;
     // Unpacked into work/runtime/ (prepare-runtime.sh) or read from work/lib/android-all-instrumented-*.jar.
     return name.startsWith("native/")
         || name.startsWith("icu/")

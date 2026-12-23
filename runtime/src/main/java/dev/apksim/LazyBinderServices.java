@@ -77,6 +77,10 @@ public final class LazyBinderServices {
     if ("netstats".equals(name)) return NetworkStatsService.BINDER;
     // Credential Manager's provider is Play services' on a device: --play-services sim publishes it.
     if ("credential".equals(name)) return GmsGate.on() ? dev.apksim.gms.Gms.systemService(name) : null;
+    if (GmsGate.real()) {
+      IBinder real = RealGms.service(name);
+      if (real != null) return real;
+    }
     if (!"healthconnect".equals(name)) return simService(name);
     if (Boolean.TRUE.equals(IN_MISS.get())) return null;
     IN_MISS.set(Boolean.TRUE);

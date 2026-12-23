@@ -16,6 +16,14 @@ public final class GmsGate {
     return "sim".equals(System.getProperty("apksim.playServices"));
   }
 
+  /**
+   * --play-services real: Google's own Play services, Play Store and Services Framework run as apps (no stand-in; no
+   * dev.apksim.gms class loads), and apksim answers what they need of a device. Read on every call, as {@link #on}.
+   */
+  public static boolean real() {
+    return "real".equals(System.getProperty("apksim.playServices"));
+  }
+
   /** "off", "local" or "real" (--fcm); "off" unless {@link #on}. */
   public static String fcm() {
     String mode = on() ? System.getProperty("apksim.fcm") : null;

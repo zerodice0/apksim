@@ -3,6 +3,7 @@ package dev.apksim;
 import static org.robolectric.Shadows.shadowOf;
 
 import android.app.Application;
+import android.content.Context;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -70,15 +71,23 @@ final class SystemLink {
 
   /** `system peer APK`: another app the system runs. Answers "ok PACKAGE visible|hidden". */
   static String addPeer(Application app, String apk) throws Exception {
+    Peer p = installPackage(app, apk);
+    if (p == null) return "ok " + app.getPackageName() + " self";
+    boolean visible = VISIBLE.contains(p.pkg());
+    RemoteProviders.peer(app, p, visible);
+    return "ok " + p.pkg() + (visible ? " visible" : " hidden");
+  }
+
+  /** Registers another app's package and components in this app's PackageManager; null when it is this app itself. */
+  static Peer installPackage(Context app, String apk) throws Exception {
     Peer p = parse(apk);
-    if (p.pkg().equals(app.getPackageName())) return "ok " + p.pkg() + " self";
+    if (p.pkg().equals(app.getPackageName())) return null;
     PEERS.put(p.pkg(), p);
     boolean visible = visible(app, p);
     if (visible) VISIBLE.add(p.pkg());
     else VISIBLE.remove(p.pkg());
     if (visible && !installed(app, p.pkg())) install(app, p);
-    RemoteProviders.peer(app, p, visible);
-    return "ok " + p.pkg() + (visible ? " visible" : " hidden");
+    return p;
   }
 
   /**
@@ -205,7 +214,7 @@ final class SystemLink {
     }
   }
 
-  private static boolean installed(Application app, String pkg) {
+  private static boolean installed(Context app, String pkg) {
     try {
       app.getPackageManager().getPackageInfo(pkg, 0);
       return true;
@@ -214,7 +223,7 @@ final class SystemLink {
     }
   }
 
-  private static void install(Application app, Peer p) {
+  private static void install(Context app, Peer p) {
     var pm = shadowOf(app.getPackageManager());
     ApplicationInfo ai = new ApplicationInfo();
     ai.packageName = p.pkg();
@@ -222,6 +231,14 @@ final class SystemLink {
     ai.sourceDir = ai.publicSourceDir = p.sourceDir();
     ai.flags |= ApplicationInfo.FLAG_INSTALLED;
     ai.enabled = true;
+    // A data folder of its own, kept with the app's slot: createPackageContext of a peer that shares its user ID
+    // (Google Play services of the Google Services Framework) opens it, and failed with none ("No data directory").
+    try {
+      ai.dataDir = SlotDevice.dirFor(Storage.appDataSlot()).resolve("peers").resolve(p.pkg()).toString();
+      ai.deviceProtectedDataDir = ai.credentialProtectedDataDir = ai.dataDir;
+    } catch (IOException e) {
+      // No slot (the launch says so where it is used): the peer has no data folder.
+    }
     PackageInfo pi = new PackageInfo();
     pi.packageName = p.pkg();
     pi.applicationInfo = ai;
@@ -252,7 +269,7 @@ final class SystemLink {
    * Package visibility (Android 11): an app targeting 30 or later sees another package only when it asks for all,
    * names the package in {@code <queries>}, or queries an intent one of its activities handles. Below 30 it sees all.
    */
-  private static boolean visible(Application app, Peer p) throws Exception {
+  private static boolean visible(Context app, Peer p) throws Exception {
     if (app.getApplicationInfo().targetSdkVersion < 30) return true;
     String own = System.getProperty("apksim.apk");
     if (own == null) return true;

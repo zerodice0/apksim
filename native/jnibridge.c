@@ -408,6 +408,18 @@ static jclass JNICALL s_find_class(JNIEnv *env, const char *name) {
   return find_class(env, name);
 }
 
+// ART names java.io.FileDescriptor's int "descriptor", OpenJDK "fd". Android's Conscrypt (Google Play services' own copy)
+// looks it up in its JNI_OnLoad and aborts when it is missing.
+static jfieldID (JNICALL *get_field_id)(JNIEnv *, jclass, const char *, const char *);
+static jclass file_descriptor;
+
+static jfieldID JNICALL s_get_field_id(JNIEnv *env, jclass c, const char *name, const char *sig) {
+  if (name && sig && !strcmp(name, "descriptor") && !strcmp(sig, "I") && (*env)->IsSameObject(env, c, file_descriptor)) {
+    name = "fd";
+  }
+  return get_field_id(env, c, name, sig);
+}
+
 static void install_table(JNIEnv *env, jclass cls) {
   static int done;
   if (done) return;
@@ -435,6 +447,9 @@ static void install_table(JNIEnv *env, jclass cls) {
   find_from_elf = (*env)->GetStaticMethodID(env, cls, "findFromNative", "(Ljava/lang/ClassLoader;Ljava/lang/String;)Ljava/lang/Class;");
   find_class = orig->FindClass;
   copy->FindClass = s_find_class;
+  file_descriptor = (*env)->NewGlobalRef(env, (*env)->FindClass(env, "java/io/FileDescriptor"));
+  get_field_id = orig->GetFieldID;
+  copy->GetFieldID = s_get_field_id;
   (*jvmti)->SetJNIFunctionTable(jvmti, copy);
 }
 

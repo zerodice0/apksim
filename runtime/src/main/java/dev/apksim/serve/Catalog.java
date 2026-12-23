@@ -315,6 +315,9 @@ final class Catalog {
       if (o.equals("--google-account") && (v.equals("oauth") || v.startsWith("oauth:"))) {
         throw new IOException("--google-account takes an email or none here: oauth opens a browser on this computer");
       }
+      if (o.equals("--play-services") && !v.matches("off|sim")) {
+        throw new IOException("--play-services takes off or sim here: real signs in to Google on the server's machine");
+      }
       if (o.equals("--broadcast")) {
         try {
           dev.apksim.BroadcastSpec.parse(v);

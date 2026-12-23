@@ -281,6 +281,8 @@ final class AppCallbacks {
         }
         DeviceIdentity.beforeAttach();
       }
+      if (GmsGate.real()) RealGms.beforeAttach(context);
+      if (instance) InstallState.installPeerPackages(context);
       super.callAttach(context);
     }
 

@@ -38,8 +38,8 @@ final class Splits {
 
   /** At most this many APKs in an archive or folder (bundletool's largest sets have a few dozen). */
   private static final int MAX_APKS = 256;
-  /** And a manifest of at most 1 MB, as ApkCache.manifestPackage reads one. */
-  private static final int MAX_MANIFEST = 1 << 20;
+  /** And a manifest of at most 4 MB: most are tens of KB, Google Play services' is 1.2 MB. */
+  private static final int MAX_MANIFEST = 4 << 20;
   private static final java.util.Set<String> ABIS = java.util.Set.of("armeabi", "armeabi_v7a", "arm64_v8a", "x86", "x86_64",
       "mips", "mips64", "riscv64");
 
@@ -216,7 +216,7 @@ final class Splits {
         raw = in.readNBytes(MAX_MANIFEST + 1);
       }
     }
-    if (raw.length > MAX_MANIFEST) throw new IOException(apk.getFileName() + "'s manifest is over 1 MB");
+    if (raw.length > MAX_MANIFEST) throw new IOException(apk.getFileName() + "'s manifest is over 4 MB");
     Map<String, String> attrs = new LinkedHashMap<>();
     try {
       Axml.parse(raw, 1, false, (name, a) -> {
