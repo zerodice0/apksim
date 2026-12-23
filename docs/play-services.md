@@ -19,13 +19,14 @@ nothing is sent to Google. The one exception is `--fcm real`, which you ask for 
 |---|---|---|---|
 | `--play-services` | `off`, `sim` | `off` | The stand-in for Play services and the Play Store |
 | `--fcm` | `off`, `local`, `real` | `off` | How the app gets a push registration token |
-| `--google-account` | `EMAIL[,NAME]` | none | The account Google sign-in answers with |
-| `--billing` | a JSON file or inline JSON, repeatable | none | The products the Play Store sells |
+| `--google-account` | `EMAIL[,NAME]` or `none` | none | The account Google sign-in answers with |
+| `--billing` | a JSON file or inline JSON, repeatable, or `none` | none | The products the Play Store sells |
 | `--billing-key` | an RSA private key file (PEM or PKCS#8 DER) | none | [Signs the purchases](#signed-purchases) |
 
-The last four need `--play-services sim`. The `gms` control command shows and changes the stand-in while the app runs:
-send it over the [control channel](https://apksim.dev/latest/automation/) (`--control PORT`) or as
-`adb shell apksim gms` (`--adb PORT`). `gms` alone reports what the app has connected to and what was refused.
+The last four need `--play-services sim`. `none` drops an account or products given earlier on the line, by a [saved
+option](saved-options.md) for one. The `gms` control command shows and changes the stand-in while the app runs: send it
+over the [control channel](https://apksim.dev/latest/automation/) (`--control PORT`) or as `adb shell apksim gms`
+(`--adb PORT`). `gms` alone reports what the app has connected to and what was refused.
 
 ## What works
 
@@ -306,9 +307,15 @@ the call itself (`isAlternativeBillingOnlyAvailableAsync`, `isExternalOfferAvail
   (`apksim beam config allow-adb on`, and a session that asked for adb): `apksim gms …` works there.
 - **MCP** sessions accept `--play-services` and `--google-account`, and run `gms` commands with the `device` tool
   (`gms fcm mode local`, `gms billing product add …`).
-- **Replays** do not remember the options: pass the same ones to `apksim replay`, except `--fcm real`. A replay answers
-  from the recording and refuses it: give `--fcm local` instead, or add `--live-network` (the recording does not carry
-  the registration).
+- **Replays** restore the options: a recording made with `--play-services sim` keeps it, the `--fcm` mode,
+  `--google-account` and the products of `--billing` (their content, not the file's path), and `apksim replay` launches
+  with them. An option you give to `replay` wins over the recorded one; [saved options](saved-options.md) do not change
+  these. The account's email is in the recording, so use a made-up one. `--fcm real` is replayed as `--fcm local`, with
+  a line saying so; with `--live-network` it is not restored, so add `--fcm real` if you mean to register with Google
+  again (the recording does not carry the registration). Products added with `gms billing product add` and the account
+  chosen with `gms signin account` are in the data slot, which the recording carries (a recorded `--google-account`
+  wins over that account). Not restored from before the point a replay starts: `gms signin next`, and a removal or
+  replacement of one of `--billing`'s products.
 - **Saved passwords and passkeys** are not in a recording. A replay that reads one saved before the recording's start
   finds no credential. A `gms signin password add` in a recording keeps the ID, not the password.
 

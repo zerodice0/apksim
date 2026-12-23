@@ -61,6 +61,8 @@ public final class Catalog {
   private final Map<String, Product> added = new LinkedHashMap<>();
   /** The saved file did not read: the next save keeps it under another name rather than writing over it. */
   private boolean unread;
+  /** --billing's JSON as this launch read it, in order. */
+  private final List<String> options = new ArrayList<>();
 
   private Catalog(Gms gms) {
     this.gms = gms;
@@ -79,6 +81,11 @@ public final class Catalog {
     PurchaseKey.of(gms);
   }
 
+  /** For a flight recording: what the files held at launch, whatever they hold now. */
+  public static List<String> options(Gms gms) {
+    return of(gms).options;
+  }
+
   static Catalog of(Gms gms) {
     return gms.state(Catalog.class, () -> new Catalog(gms));
   }
@@ -88,6 +95,7 @@ public final class Catalog {
     for (int i = 0; (option = System.getProperty("apksim.billing." + i)) != null; i++) {
       try {
         String json = option.startsWith("{") || option.startsWith("[") ? option : Files.readString(Path.of(option));
+        options.add(json);
         JSONArray list = json.trim().startsWith("[") ? new JSONArray(json) : new JSONObject(json).getJSONArray("products");
         for (int p = 0; p < list.length(); p++) {
           Product product = product(list.getJSONObject(p));

@@ -18,8 +18,8 @@ either, except with
 |---|---|---|---|
 | `--play-services` | `off`, `sim` | `-Dapksim.playServices=sim` | off |
 | `--fcm` | `off`, `local`, `real` | `-Dapksim.fcm=local\|real` | off |
-| `--google-account` | `EMAIL[,NAME]` | `-Dapksim.googleAccount=` | none |
-| `--billing` | `FILE\|JSON`, repeatable | `-Dapksim.billing.N=` (files as absolute paths) | none |
+| `--google-account` | `EMAIL[,NAME]\|none` | `-Dapksim.googleAccount=` | none |
+| `--billing` | `FILE\|JSON`, repeatable, or `none` | `-Dapksim.billing.N=` (files as absolute paths) | none |
 | `--billing-key` | `FILE` (RSA private key) | `-Dapksim.billingKey=` (absolute path) | none |
 
 The launcher refuses the last four without `--play-services sim`, and `--fcm real` with `--instrument`,
@@ -46,7 +46,8 @@ loads and no thread starts.
 | `ServiceManager` lookup of `credential` | `LazyBinderServices.onMiss` → `Gms.systemService` |
 | `gms` control command | `DeviceControls` → `GmsCommands.run` |
 | Settings flush (periodic and at exit) | `SlotDevice.flush` → `Gms.flush` |
-| A recording's checkpoint | `FlightRecorder` leaves `<slot>.device/gms/private/` out; `gms` commands that change state are recorded |
+| A recording's checkpoint | `FlightRecorder` leaves `<slot>.device/gms/private/` out; `gms` commands that change state are recorded; with the switch on, the checkpoint's `device.playServices` holds the options |
+| `apksim replay` | `ReplayPlan.playServicesOptions` turns `device.playServices` back into launch options |
 
 `startIntentSenderForResult` needs no hook: Robolectric's `ShadowActivity` sends the PendingIntent through
 `Instrumentation.execStartActivity`, so it reaches `Host.updateActivityStack` like `startActivityForResult` (checked
@@ -249,21 +250,43 @@ which `ICredentialManager.Stub.asInterface` returns as is, with no Parcel.
 - Signatures without asking: `getPackageInfo` and `getInstalledPackages` give the two packages' `signatures` and
   `signingInfo` whatever the flags. A device fills them only with `GET_SIGNATURES` / `GET_SIGNING_CERTIFICATES`, so an
   app's signature check that forgets the flag fails there and passes here.
-- Replay does not restore the switches: the checkpoint records neither `--play-services` nor the options above, so
-  `apksim replay x.apkrec` of a simulated run answers the recorded `gms` commands with "is off". Pass
-  `--play-services sim` (and the others) to `replay`. A `gms signin next` is in memory, and an account of
-  `--google-account` is nowhere in the slot: a replay that starts at a later checkpoint needs them given again
-  (`gms signin account`'s account is in the slot). Saved passwords and passkeys are in `gms/private`, which no
-  recording has.
+- Replay restores the launch's options and what the slot holds, not what commands left in memory. A `gms signin next`,
+  and a `gms billing product` change to one of `--billing`'s products, before the checkpoint a replay starts from are
+  not there, since that command is not run again. Products added under other IDs (`gms/billing-products.json`) and the
+  account of `gms signin account` (`gms/signin-account.properties`) are in the slot, which the checkpoint copies; a
+  recorded `--google-account` wins over that account, as at the recorded launch. Saved passwords and passkeys are in
+  `gms/private`, which no recording has. The FCM mode is recorded as it is at the checkpoint, `gms fcm mode` included.
+  Recording reads the launch's properties and the `--billing` files only, so that it creates nothing in the simulation.
+- The trace viewer's replay in `apksim serve` (`ReplayPlan.hosted`) does not read the checkpoint's values: the session
+  gets the catalog app's own launch options instead, as every session of that app does.
+
+## Recording and replay
+
+A replay of a simulated run has to answer like the run did, so the checkpoint's device records, only with the switch on
+(a recording made without it is as before): `fcm` (the mode), `googleAccount` and `billing`, the content of each
+`--billing` in order as the launch read it (`billing.Catalog.options`), since a path means nothing on another machine
+and the file may have changed. `ReplayPlan` gives each back unless the replay has that option itself, and none of them
+when the replay says `--play-services off`. Each `--billing` content goes to a file in the replay's folder, because a
+launch argument cannot hold line breaks. `--fcm real` comes back as `local`: a replay must not register a device with
+Google because a recording did. With `--live-network` it is `off` instead, for the person to ask for it.
+
+The launcher puts saved options (`defaults.conf`, `--config`) in front of the arguments the plan gives it, so leaving
+an option out would leave theirs in. For a recording with `playServices` the plan therefore always says `--fcm` (`off`
+too) and starts with `--google-account none --billing none`, which drop what came before; the recorded values and then
+the replay's own follow.
 
 ## Checks
+
+`gms_checks/replay.py` records a run and replays it: the same `gms` state, the replay's own options over the recorded
+ones, `--fcm real` (set in a copy of the bundle, so nothing reaches Google) and a recording without the key.
 
 `scripts/gms-check.py [off|sim|all] [--only NAME] [--apk PATH] [--cold|--warm]` drives `testapks/gms-fixture` (build it
 with its `build.sh`), each module cold and then warm. Add `scripts/gms_checks/NAME.py` with `def run(ctx)` (the name is
 already in the driver's `MODULES`):
 
 - `ctx.mode` `"off"`/`"sim"`, `ctx.cold`, `ctx.expect(cond, message)`;
-- `ctx.launch(options=(), fresh=True, mode=None) -> App` (adds `--play-services sim` in the sim mode);
+- `ctx.launch(options=(), fresh=True, mode=None, bundle=None) -> App` (adds `--play-services sim` in the sim mode;
+  `bundle=` runs `apksim replay` of that recording with these options alone);
 - `App.open(url)`, `App.command(line) -> str`, `App.wait_line(prefix, timeout=30) -> str | None`, `App.lines()` (the
   fixture's lines since the last `open`), `App.mark()`, `App.output`, `App.threads()`, `App.quit()`.
 

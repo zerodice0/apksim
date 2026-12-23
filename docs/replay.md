@@ -63,6 +63,12 @@ prints):
    recording made with `--clock` keeps its date; the checkpoint's real time for older bundles), so the Application
    and its providers already see that date; `--network replay network.har --network-replay-timing recorded
    --network-replay-mark off`; `--data-slots rp<hex>`; `--no-autofill`.
+   A recording made with `--play-services sim` ([play-services.md](play-services.md)) also gets `--play-services sim`,
+   its `--fcm` mode as of the checkpoint (`real` as `local`, said in one line; with `--live-network` it is left out),
+   `--google-account` and each `--billing`, whose content the checkpoint holds (`device.playServices` in the manifest,
+   the account's email among it), written to a file in the replay's folder. Each of these that `apksim replay` is given
+   itself wins, and `--play-services off` leaves them all out. A [saved option](saved-options.md) (`defaults.conf`,
+   `--config`) for `--fcm`, `--google-account` or `--billing` does not reach a replay of such a recording.
 
 **In the app's process** (`Replay`):
 

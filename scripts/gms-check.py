@@ -25,14 +25,14 @@ ROOT = Path(__file__).resolve().parents[1]
 APK = ROOT / "testapks/gms-fixture/build/outputs/apk/debug/gms-fixture-debug.apk"
 CLIENT = ROOT / "work/runtime/apksim-client"
 OUT = ROOT / "work/gms-check"
-MODULES = ["availability", "location", "fcm", "signin", "billing"]  # a missing file is skipped
+MODULES = ["availability", "location", "fcm", "signin", "billing", "replay"]  # a missing file is skipped
 LINE = re.compile(r"gms-fixture: (.*)$")
 
 
 class App:
     """One launched instance. wait_line and lines look at what was logged since the last open() (or the launch)."""
 
-    def __init__(self, ctx, options, fresh, name):
+    def __init__(self, ctx, options, fresh, name, bundle=None):
         self.ctx = ctx
         self.output = []
         self.port = None
@@ -44,8 +44,8 @@ class App:
             env["APKSIM_STANDBY"] = "0"
         else:
             standby_ready("n" if "--no-network" in options else "")
-        command = [str(ROOT / "apksim"), "--headless", "--control", "0", *(["--fresh"] if fresh else []),
-                   *options, str(ctx.apk)]
+        command = [str(ROOT / "apksim"), *(["replay"] if bundle else []), "--headless", "--control", "0",
+                   *(["--fresh"] if fresh else []), *options, str(bundle or ctx.apk)]
         self.log_file = OUT / (name + ".log")
         self.process = subprocess.Popen(command, cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                         stderr=subprocess.STDOUT, text=True, errors="replace")
@@ -176,14 +176,17 @@ class Context:
         self.failures = 0
         self.launches = 0
 
-    def launch(self, options=(), fresh=True, mode=None):
-        """An instance of the fixture, with --play-services sim in the sim mode (mode= overrides ctx.mode)."""
+    def launch(self, options=(), fresh=True, mode=None, bundle=None):
+        """An instance of the fixture, with --play-services sim in the sim mode (mode= overrides ctx.mode). With bundle=,
+        `apksim replay` of that recording with these options alone."""
         options = list(options)
-        if (mode or self.mode) == "sim" and "--play-services" not in options:
+        if bundle:
+            fresh = False  # it would erase the data the checkpoint restored
+        elif (mode or self.mode) == "sim" and "--play-services" not in options:
             options = ["--play-services", "sim", *options]
         self.launches += 1
         way = "cold" if self.cold else "warm"
-        app = App(self, options, fresh, f"{self.name}-{self.mode}-{way}-{self.launches}")
+        app = App(self, options, fresh, f"{self.name}-{self.mode}-{way}-{self.launches}", bundle)
         self.apps.append(app)
         return app
 
