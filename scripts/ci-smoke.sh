@@ -25,7 +25,8 @@ part() { [[ " ${SMOKE_PARTS:-all} " == *" all "* || " ${SMOKE_PARTS:-all} " == *
 # limit SECONDS CMD...: CMD, stopped after SECONDS where coreutils' timeout exists (not on a Mac).
 limit() { if command -v timeout >/dev/null; then timeout "$@"; else shift; "$@"; fi; }
 
-# run_lanes: runs "label::function_or_cmd" items in parallel, printing each lane's output in order; fails if any failed.
+# run_lanes: runs "label::function_or_cmd" items in parallel, printing each lane's output in order, ending with the
+# seconds it took; fails if any failed.
 # Logs are kept as $OUT/lane-LABEL.log so CI uploads capture pending lanes even on timeout.
 run_lanes() {
   local pids=() labels=() logs=() item label fn log
@@ -36,7 +37,7 @@ run_lanes() {
     rm -f "$OUT/.lane-${label}-done"
     labels+=("$label")
     logs+=("$log")
-    ( trap "touch '$OUT/.lane-${label}-done'" EXIT; ( "$fn" ) ) > "$log" 2>&1 &
+    ( SECONDS=0; trap "echo \"ci-smoke: lane '$label': \$SECONDS s\"; touch '$OUT/.lane-${label}-done'" EXIT; ( "$fn" ) ) > "$log" 2>&1 &
     pids+=("$!")
   done
   local status=0 rc i
