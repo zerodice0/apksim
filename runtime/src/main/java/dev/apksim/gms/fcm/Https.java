@@ -1,0 +1,145 @@
+package dev.apksim.gms.fcm;
+
+import java.io.BufferedInputStream;
+import java.io.ByteArrayInputStream;
+import java.io.EOFException;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.security.KeyStore;
+import java.util.Locale;
+import java.util.Map;
+import java.util.function.BiFunction;
+import java.util.zip.GZIPInputStream;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.TrustManagerFactory;
+
+/**
+ * TLS to Google's servers, and the one kind of HTTPS request checkin and register3 are. The app runs in this JVM, while
+ * Play services is a process of its own, so nothing the app can set for its HTTPS may apply here: each connection has
+ * its own context from the JDK's own provider and trust store, the server's name is always checked, and the request is
+ * written on the socket, past HttpsURLConnection's default factory and verifier, cookies, authenticator and proxy
+ * selector.
+ */
+final class Https {
+  /** Google's servers: their names' addresses, the JDK's trust store. */
+  static final Https GOOGLE = new Https(null, InetSocketAddress::new);
+
+  private static final int PORT = 443;
+  private static final int TIMEOUT_MILLIS = 30_000;
+  private static final int MAX_BODY_BYTES = 4 << 20;
+  private static final int MAX_LINE_BYTES = 16 << 10;
+
+  private final KeyStore trust;
+  private final BiFunction<String, Integer, InetSocketAddress> resolve;
+
+  /** For a check against a server of its own: what to trust (null: the JDK's) and where a name and port lead. */
+  Https(KeyStore trust, BiFunction<String, Integer, InetSocketAddress> resolve) {
+    this.trust = trust;
+    this.resolve = resolve;
+  }
+
+  /** Where to connect for HOST and PORT. */
+  InetSocketAddress address(String host, int port) {
+    return resolve.apply(host, port);
+  }
+
+  /** An unconnected socket that goes direct: a plain one would ask the app's ProxySelector for a SOCKS proxy. */
+  static Socket socket() {
+    return new Socket(Proxy.NO_PROXY);
+  }
+
+  /** TLS over the connected TCP, which closes with it; the handshake fails unless the certificate is HOST's. */
+  SSLSocket wrap(Socket tcp, String host, int port) throws IOException {
+    SSLContext context;
+    try {
+      TrustManagerFactory managers = TrustManagerFactory.getInstance("PKIX", "SunJSSE");
+      managers.init(trust);
+      context = SSLContext.getInstance("TLS", "SunJSSE");
+      context.init(null, managers.getTrustManagers(), null);
+    } catch (GeneralSecurityException e) {
+      throw new IOException("no TLS in this JDK", e);
+    }
+    SSLSocket ssl = (SSLSocket) context.getSocketFactory().createSocket(tcp, host, port, true);
+    SSLParameters parameters = ssl.getSSLParameters();
+    parameters.setEndpointIdentificationAlgorithm("HTTPS");
+    ssl.setSSLParameters(parameters);
+    return ssl;
+  }
+
+  /** An answer, whatever its status; the body is decompressed. */
+  record Response(int status, byte[] body) {}
+
+  /**
+   * One POST, as HTTP/1.0 so that the answer is never chunked. Redirects are not followed, and an answer over 4 MiB,
+   * compressed or not, is an error.
+   */
+  Response post(String host, String path, Map<String, String> headers, byte[] body) throws IOException {
+    try (Socket tcp = socket()) {
+      tcp.connect(address(host, PORT), TIMEOUT_MILLIS);
+      SSLSocket ssl = wrap(tcp, host, PORT);
+      ssl.setSoTimeout(TIMEOUT_MILLIS);
+      ssl.startHandshake();
+      StringBuilder head = new StringBuilder("POST ").append(path).append(" HTTP/1.0\r\nHost: ").append(host)
+          .append("\r\nContent-Length: ").append(body.length).append("\r\n");
+      headers.forEach((name, value) -> head.append(name).append(": ").append(value).append("\r\n"));
+      OutputStream out = ssl.getOutputStream();
+      out.write(head.append("\r\n").toString().getBytes(StandardCharsets.UTF_8));
+      out.write(body);
+      out.flush();
+      return read(new BufferedInputStream(ssl.getInputStream()));
+    }
+  }
+
+  private static Response read(InputStream in) throws IOException {
+    String[] status = line(in).split(" ", 3);
+    if (status.length < 2 || !status[0].startsWith("HTTP/1.")) throw new IOException("not an HTTP answer");
+    int code;
+    long length = -1;
+    boolean gzip = false;
+    try {
+      code = Integer.parseInt(status[1]);
+      for (String header = line(in); !header.isEmpty(); header = line(in)) {
+        int colon = header.indexOf(':');
+        if (colon < 0) continue;
+        String value = header.substring(colon + 1).trim();
+        switch (header.substring(0, colon).toLowerCase(Locale.ROOT)) {
+          case "content-length" -> length = Long.parseLong(value);
+          case "content-encoding" -> gzip = value.equalsIgnoreCase("gzip");
+          case "transfer-encoding" -> throw new IOException("a transfer encoding in an HTTP/1.0 answer");
+          default -> {}
+        }
+      }
+    } catch (NumberFormatException e) {
+      throw new IOException("not an HTTP answer", e);
+    }
+    if (length > MAX_BODY_BYTES) throw new IOException("answer of " + length + " bytes");
+    byte[] body = bounded(in, length < 0 ? MAX_BODY_BYTES + 1 : (int) length);
+    if (body.length < length) throw new EOFException("connection closed inside the answer");
+    if (gzip) body = bounded(new GZIPInputStream(new ByteArrayInputStream(body)), MAX_BODY_BYTES + 1);
+    return new Response(code, body);
+  }
+
+  private static byte[] bounded(InputStream in, int limit) throws IOException {
+    byte[] bytes = in.readNBytes(limit);
+    if (bytes.length > MAX_BODY_BYTES) throw new IOException("answer over " + MAX_BODY_BYTES + " bytes");
+    return bytes;
+  }
+
+  private static String line(InputStream in) throws IOException {
+    StringBuilder line = new StringBuilder();
+    for (int b = in.read(); b != '\n'; b = in.read()) {
+      if (b < 0) throw new EOFException("connection closed inside the headers");
+      if (line.length() == MAX_LINE_BYTES) throw new IOException("header line too long");
+      if (b != '\r') line.append((char) b);
+    }
+    return line.toString();
+  }
+}

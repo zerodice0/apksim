@@ -53,12 +53,12 @@ public final class RealCheck {
             "", "unknown", 1696000000L, "husky", "husky", 34, "Pixel 8 Pro", "Google", "UD1A.230803.041", "en_US",
             "UTC");
 
-    Credentials store = new Credentials(dir);
-    Checkin.Result first = Checkin.ensure(store, device);
+    Credentials store = new Credentials(dir, System.out::println);
+    Checkin.Result first = Checkin.ensure(Https.GOOGLE, store, device);
     check(first.androidId() != 0 && first.securityToken() != 0, "checkin: android_id and security_token received");
     check(store.device().equals(first), "checkin saved and read back");
-    check(Checkin.ensure(store, device).equals(first), "a second ensure() does not check in again");
-    Checkin.Result refreshed = Checkin.request(device, first);
+    check(Checkin.ensure(Https.GOOGLE, store, device).equals(first), "a second ensure() does not check in again");
+    Checkin.Result refreshed = Checkin.request(Https.GOOGLE, device, first);
     check(refreshed.androidId() == first.androidId(), "refresh keeps the android_id");
     store.saveDevice(refreshed);
     check(mode(dir).equals("rwx------") && mode(dir.resolve("checkin.properties")).equals("rw-------"),
@@ -66,7 +66,7 @@ public final class RealCheck {
 
     AtomicBoolean online = new AtomicBoolean(true);
     int[] logins = {0};
-    Mcs mcs = new Mcs(store, new Mcs.Listener() {
+    Mcs mcs = new Mcs(Https.GOOGLE, store, new Mcs.Listener() {
       @Override public void message(Mcs.Message message) {
         System.out.println("     message for " + message.category());
       }
@@ -78,7 +78,7 @@ public final class RealCheck {
       @Override public void disconnected(String reason, long retryInMillis) {
         System.out.println("     disconnected: " + reason + " (retry in " + retryInMillis + " ms)");
       }
-    }, online::get, 5_000, 20_000);
+    }, online::get, 5_000, 20_000, 5_000);
     mcs.start();
     check(await(() -> logins[0] == 1), "MCS login accepted (LoginResponse without error)");
     check(threads() == 1, "one apksim-gms-mcs thread");
@@ -93,9 +93,9 @@ public final class RealCheck {
     online.set(true);
     check(await(() -> logins[0] == 3), "online again: logs in");
     mcs.close();
-    check(!mcs.connected() && threads() == 0, "close() ends the thread");
+    check(!mcs.connected() && await(() -> threads() == 0), "close() ends the thread");
 
-    Credentials wrong = new Credentials(Path.of(args[0], "wrong"));
+    Credentials wrong = new Credentials(Path.of(args[0], "wrong"), System.out::println);
     wrong.saveDevice(new Checkin.Result(refreshed.androidId(), refreshed.securityToken() ^ 1, refreshed.digest(), 0));
     int[] refusals = {0};
     try (Mcs refused = new Mcs(wrong, new Mcs.Listener() {
@@ -108,20 +108,20 @@ public final class RealCheck {
       @Override public void disconnected(String reason, long retryInMillis) {
         System.out.println("     disconnected: " + reason + " (retry in " + retryInMillis + " ms)");
       }
-    })) {
+    }, () -> true)) {
       refused.start();
       check(await(() -> refusals[0] == 2), "a wrong security token is refused, and retried after the delay");
       check(!refused.connected(), "refused: not connected");
     }
-    check(threads() == 0, "close() during the retry delay ends the thread");
+    check(await(() -> threads() == 0), "close() during the retry delay ends the thread");
 
     Register.App app = new Register.App("dev.apksim.gmsfixture", Register.certSha1(new byte[] {1}), 1, "1.0", 36);
     String sender = "1234567890";
     Map<String, String> extras = Map.of("scope", "*", "subtype", sender);
     try {
-      Register.register(store.device(), device, app, sender, extras);
+      Register.register(Https.GOOGLE, store.device(), device, app, sender, extras);
       System.out.println("     register3 (no FIS token, unknown sender): a token was issued");
-      Register.unregister(store.device(), device, app, sender, extras);
+      Register.unregister(Https.GOOGLE, store.device(), device, app, sender, extras);
       System.out.println("     register3 delete: confirmed");
     } catch (Register.Rejected e) {
       System.out.println("     register3 (no FIS token, unknown sender): Error=" + e.code());

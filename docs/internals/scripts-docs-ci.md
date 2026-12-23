@@ -13,8 +13,11 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   button) and, on the Mac, that the one Conscrypt library mapped is `work/runtime`'s.
 - `scripts/gms-check.py [off|sim|all]` (by hand) drives `testapks/gms-fixture` with `--play-services` off and sim, each
   module cold and then warm, with its checks in `scripts/gms_checks/` (play-services.md "Checks").
+- `scripts/gms-fcm-loopback-check.py` (a few seconds, after `build.sh`; needs only the JDK) checks the `--fcm real`
+  protocol code (`dev.apksim.gms.fcm`) against TLS servers of its own on the loopback: TLS isolation from the app's
+  settings, checkin, register3 and its refusals, MCS delivery, port fallback, offline, login errors, damaged files.
 - `scripts/gms-fcm-real-check.py [pixel|robolectric]` (by hand, never in CI: every run registers an anonymous Android
-  device with Google) checks the `--fcm real` protocol code (`dev.apksim.gms.fcm`) against Google's servers.
+  device with Google) checks the same code and then the fixture under `--fcm real` against Google's servers.
 - `scripts/`: `setup.sh` (one-time; fetches Temurin 24 with `fetch-jdk.sh` and the released test app with
   `fetch-testapp.sh` when there is no JDK 24 or Android SDK; retries Gradle `deps` on HTTP 429 after
   20 and 60 seconds, as hosted Mac runners can hit Maven Central’s rate limit), `jdk.sh` (sourced: finds the JDK 24 every build script
