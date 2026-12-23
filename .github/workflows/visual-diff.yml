@@ -19,6 +19,10 @@ concurrency:
 env:
   SPEC: testapks/composeapp/snapshots/ci.json
   GOLDENS_DIR: testapks/composeapp/snapshots/goldens
+  # These jobs run on pull requests only, where setup-gradle writes no cache, so they have none of their own and would
+  # restore whichever job saved last, one without the runtime's libraries: several hundred MB from Maven Central each
+  # run, which answers 429. ci.yml's `build` job saves them on the default branch.
+  GRADLE_BUILD_ACTION_CACHE_KEY_JOB: build
 
 permissions:
   actions: read

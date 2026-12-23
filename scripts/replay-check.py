@@ -152,6 +152,14 @@ def report(name):
     return json.load(open(path)) if os.path.exists(path) else {}
 
 
+def keep_diffs(name):
+    """A failed replay's difference maps, copied beside the check's folder, where CI's artifact upload takes *.png."""
+    points = os.path.join(a.out, name, "points")
+    for f in os.listdir(points) if os.path.isdir(points) else []:
+        if f.endswith("-diff.png"):
+            shutil.copy(os.path.join(points, f), os.path.join(os.path.dirname(os.path.abspath(a.out)), f"replay-{name}-{f}"))
+
+
 def show(r):
     pts = r.get("points", [])
     return ", ".join(f"{p['n']}:{p['pixels']}{'!' if p['diverged'] else ''}" for p in pts) + f" (threshold {r.get('threshold')})"
@@ -230,7 +238,8 @@ def replay_control(bundle, until=None):
             break
         time.sleep(0.2)
     took = time.time() - t0
-    check(status.startswith("replay: matched"), f"replay matched: {status[:160]}")
+    if not check(status.startswith("replay: matched"), f"replay matched: {status[:160]}"):
+        keep_diffs(name)
     r = report(name)
     if until is not None:
         check([p["label"] for p in r.get("points", [])] == ["cutoff"], "compared the active touch exactly once")
@@ -263,7 +272,8 @@ def replay_exit(name, bundle, extra, want, what):
         subprocess.run(["docker", "rm", "-f", f"replaycheck-{name}"], capture_output=True)
     took = time.time() - t0
     log = read(os.path.join(a.out, f"{name}.log"))
-    check(code == want, f"exit {code} (want {want}) in {took:.1f} s" + ("" if code == want else ": " + log[-1500:]))
+    if not check(code == want, f"exit {code} (want {want}) in {took:.1f} s" + ("" if code == want else ": " + log[-1500:])):
+        keep_diffs(name)
     r = report(name)
     print(f"  ..    points {show(r)}")
     return r
