@@ -143,10 +143,14 @@ if [[ "${APKSIM_PACKAGE_DIR_ONLY:-0}" == 1 ]]; then
 fi
 
 TAR="$OUTDIR/$NAME.tar.gz"
+# No Mac metadata in the archive: where files carry extended attributes (com.apple.provenance on everything a
+# self-hosted runner writes), macOS's tar adds `._NAME` entries, one beside the top folder, which promote-release.py
+# refuses.
+export COPYFILE_DISABLE=1
 if command -v pigz >/dev/null 2>&1; then
-  tar -C "$STAGE" -cf - "$NAME" | pigz -6 > "$TAR.tmp"
+  tar --no-xattrs -C "$STAGE" -cf - "$NAME" | pigz -6 > "$TAR.tmp"
 else
-  tar -C "$STAGE" -czf "$TAR.tmp" "$NAME"
+  tar --no-xattrs -C "$STAGE" -czf "$TAR.tmp" "$NAME"
 fi
 mv -f "$TAR.tmp" "$TAR"
 (cd "$OUTDIR" && shasum -a 256 "$NAME.tar.gz" "apksim-testapp-$VERSION.apk")
