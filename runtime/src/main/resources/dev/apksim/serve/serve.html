@@ -110,6 +110,7 @@ dd { font-weight: 550; margin: 0; text-align: right; }
 .gms ul { list-style: none; padding: 0; margin-bottom: 0; }
 .gms li span { margin-right: auto; min-width: 0; }
 .gms li button { flex-shrink: 0; }
+.gms .gmsRefresh { display: flex; width: fit-content; margin-left: auto; }
 .gms li { display: flex; gap: 8px; align-items: center; justify-content: flex-end; overflow-wrap: anywhere; padding: 2px 0; }
 .gmsNow, #gmsSaid { overflow-wrap: anywhere; }
 #gmsSaid:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
@@ -1014,7 +1015,7 @@ const gmsShow = {
     const r = await gmsSend("gms billing"), m = r && r.match(/; products: (.*); next purchase: (.*); purchases: \d+$/);
     if (m) gmsNextShown("gmsBillingNext", "gmsBillingCode", m[2]);
     $("gmsBillingNow").textContent = m ? "Next purchase: " + m[2] + "." : r || "";
-    gmsRows($("gmsProducts"), m ? (m[1] === "none" ? [["No products"]] : m[1].split(", ").map(p => [p])) : []);
+    gmsRows($("gmsProducts"), m ? (m[1] === "none" ? [["No products"]] : m[1].split(", ").map(p => [p, ["Remove", "gms billing product remove " + p.split(" ")[0]]])) : []);
     const p = await gmsSend("gms billing purchases");
     gmsRows($("gmsPurchases"), !p || p.startsWith("error") ? [] : p === "no purchases" ? [["No purchases"]] : p.split("; ").map(line => {
       const [token, ...rest] = line.split(" ");
@@ -1035,7 +1036,15 @@ const gmsShow = {
   },
 };
 const gmsGroups = [...document.querySelectorAll("#gmsCard details")];
-for (const d of gmsGroups) d.addEventListener("toggle", () => { if (d.open) gmsShow[d.dataset.gms](); });
+// Read when a group opens and by its Refresh button, not on a timer: what the app did since shows only then.
+for (const d of gmsGroups) {
+  d.addEventListener("toggle", () => { if (d.open) gmsShow[d.dataset.gms](); });
+  const b = document.createElement("button"), summary = d.querySelector("summary");
+  b.type = "button"; b.className = "gmsRefresh"; b.textContent = "Refresh";
+  b.setAttribute("aria-label", "Refresh " + summary.textContent);
+  b.onclick = () => gmsShow[d.dataset.gms]();
+  summary.after(b);
+}
 // A new session, one taken back after a reload, or the app's restart: the open groups as the instance has them now.
 function gmsRefresh() { for (const d of gmsGroups) if (d.open) gmsShow[d.dataset.gms](); }
 function gmsSession(on) {
