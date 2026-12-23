@@ -40,6 +40,8 @@ public class StandbyWarmup {
       InstallState.warm(app);
       AppLoader.warm();
       conscrypt();
+      services(app);
+      tls();
     } catch (Exception e) {
       System.err.println("[apksim] standby: warm-up step failed: " + e);
     }
@@ -68,6 +70,39 @@ public class StandbyWarmup {
     } catch (ReflectiveOperationException | LinkageError e) {
       System.err.println("[apksim] standby: conscrypt: " + e);
     }
+  }
+
+  /**
+   * The first lookup of these costs a launch's main thread: each makes its Binder proxy classes, and the first network
+   * callback reads NetworkInterface's static state (androidx.work starts all of it from a content provider, before
+   * Application.onCreate). android.R.styleable is the large table AppCompat's and Material's views are read with. The
+   * service objects are the warm-up's and go with Robolectric's reset; the classes stay.
+   */
+  private static void services(android.app.Application app) throws java.net.SocketException, ClassNotFoundException {
+    for (String name : new String[] {android.content.Context.CONNECTIVITY_SERVICE, android.content.Context.WIFI_SERVICE,
+        android.content.Context.JOB_SCHEDULER_SERVICE, android.content.Context.ALARM_SERVICE,
+        android.content.Context.NOTIFICATION_SERVICE}) {
+      app.getSystemService(name);
+    }
+    java.net.NetworkInterface.getNetworkInterfaces();
+    Class.forName("android.R$styleable", true, StandbyWarmup.class.getClassLoader());
+  }
+
+  /** Held: the JDK keeps its default trust managers only softly, and the standby's collections clear soft references. */
+  private static javax.net.ssl.TrustManager[] trust;
+
+  /**
+   * JSSE's one-time work, which an app's first HTTPS client (OkHttp's constructor) otherwise pays for on the main thread:
+   * the ~150 root certificates read and parsed, and the TLS classes set up. No socket is opened and no provider
+   * installed. A launch that names another javax.net.ssl.trustStore has it read afresh. No SSLEngine is made: that added
+   * about 4 MB more to a waiting standby.
+   */
+  private static void tls() throws java.security.GeneralSecurityException {
+    javax.net.ssl.TrustManagerFactory factory =
+        javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
+    factory.init((java.security.KeyStore) null);
+    trust = factory.getTrustManagers();
+    javax.net.ssl.SSLContext.getInstance("TLS").init(null, trust, null);
   }
 
   private static void activityRound(int round) {
