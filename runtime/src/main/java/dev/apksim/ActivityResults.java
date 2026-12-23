@@ -22,13 +22,26 @@ import org.robolectric.shadows.ShadowActivity;
  * the file as a content:// URI (PickedFiles); anything else is cancelled, as if the user pressed Back.
  */
 final class ActivityResults {
-  private record Request(Activity requester, Intent intent) {}
+  /**
+   * A relaunch (a configuration change, recreate()) replaces an activity with a new instance, which is the one a result
+   * then goes to, as on a device: the requester and the started activity are known by their controllers, which stay.
+   */
+  private record Request(ActivityController<?> controller, Activity asked, Intent intent) {
+    Request(Activity requester, Intent intent) {
+      this(TestActivities.controller(requester), requester, intent);
+    }
 
-  private final Map<Activity, Request> inApp = new IdentityHashMap<>();
+    /** The requester's instance of now. */
+    Activity requester() {
+      return controller == null ? asked : (Activity) controller.get();
+    }
+  }
+
+  private final Map<Object, Request> inApp = new IdentityHashMap<>();
   // Across apps (SystemLink): this app's requests waiting on another app's activity, by id; and this app's activities
   // the system started for another app's request, with the token their result goes back under.
   private final Map<Integer, Request> elsewhere = new java.util.HashMap<>();
-  private final Map<Activity, Integer> forOther = new IdentityHashMap<>();
+  private final Map<Object, Integer> forOther = new IdentityHashMap<>();
   private int nextId = 1;
   private Request picking;
   private int pickTicket = -1;
@@ -45,7 +58,12 @@ final class ActivityResults {
 
   /** An in-app activity started for a result: its result goes to the requester when it finishes. */
   void started(ActivityController<? extends Activity> c, Activity requester, Intent intent) {
-    inApp.put(c.get(), new Request(requester, intent));
+    inApp.put(c, new Request(requester, intent));
+  }
+
+  private static Object key(Activity a) {
+    ActivityController<?> c = TestActivities.controller(a);
+    return c == null ? a : c;
   }
 
   /** A for-result intent the system starts in another app: the id its result comes back under. */
@@ -71,16 +89,17 @@ final class ActivityResults {
 
   /** An activity started here for another app's request: its result goes back to the system under {@code token}. */
   void startedFor(Activity a, int token) {
-    forOther.put(a, token);
+    forOther.put(key(a), token);
   }
 
   void finished(Activity done) {
-    Integer token = forOther.remove(done);
+    Object key = key(done);
+    Integer token = forOther.remove(key);
     if (token != null) {
       ShadowActivity s = shadowOf(done);
       SystemLink.result(token, s.getResultCode(), s.getResultIntent());
     }
-    Request r = inApp.remove(done);
+    Request r = inApp.remove(key);
     if (r == null) return;
     ShadowActivity s = shadowOf(done);
     deliver(r, s.getResultCode(), s.getResultIntent());
@@ -183,7 +202,8 @@ final class ActivityResults {
   }
 
   private static void deliver(Request r, int code, Intent data) {
-    if (r.requester().isDestroyed()) return;
-    shadowOf(r.requester()).receiveResult(r.intent(), code, data);
+    Activity requester = r.requester();
+    if (requester.isDestroyed()) return;
+    shadowOf(requester).receiveResult(r.intent(), code, data);
   }
 }

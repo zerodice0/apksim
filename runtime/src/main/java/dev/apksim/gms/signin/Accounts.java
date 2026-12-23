@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Properties;
@@ -77,6 +78,8 @@ final class Accounts {
   static final String EMAIL = "[^@,\\s]+@[^@,\\s]+";
 
   private static final String AUTHORIZED = "signin.properties";
+  /** A real sign-in's addresses: in gms/private, which recordings leave out. */
+  private static final String AUTHORIZED_REAL = "private/signin.properties";
   private static final String CHOSEN = "signin-account.properties";
 
   private final Gms gms;
@@ -89,7 +92,9 @@ final class Accounts {
   private Kind next;
   private int nextCode;
   private String last = "none";
+  /** The accounts that have signed in to the app: the simulated ones, and real sign-ins'. */
   private Properties authorized;
+  private Properties authorizedReal;
 
   private Accounts(Gms gms) {
     this.gms = gms;
@@ -169,8 +174,9 @@ final class Accounts {
     else GoogleOAuth.of(gms).signIn(port, ask, then);
   }
 
+  /** Whether any account has signed in to the app in a real sign-in. */
   synchronized boolean anyAuthorized() {
-    return !authorized().isEmpty();
+    return !authorized(true).isEmpty();
   }
 
   /** Records a request and what it got, for `gms signin`. */
@@ -184,30 +190,39 @@ final class Accounts {
     String who = oauthPort != 0 ? "oauth (browser sign-in, " + GoogleOAuth.redirectUri(oauthPort) + ")"
         : account == null ? "none" : account.email() + " (" + account.name() + ")";
     String then = next == null ? "ok" : next == Kind.ERROR ? "error " + nextCode : "cancel";
-    return "google account " + who + ", next " + then + ", last: " + last + "; "
-        + (oauthPort != 0 ? "ID tokens are Google's" : IdToken.WARNING);
+    String tokens = oauthPort == 0 ? IdToken.WARNING
+        : GoogleOAuth.testServer() == null ? "ID tokens are Google's" : "test keys, not Google's";
+    return "google account " + who + ", next " + then + ", last: " + last + "; " + tokens;
   }
 
   synchronized boolean isAuthorized(Account account) {
-    return authorized().containsKey(account.email());
+    return authorized(account.google() != null).containsKey(account.email());
   }
 
   synchronized void authorize(Account account) {
-    if (authorized().put(account.email(), "1") != null) return;
-    save(AUTHORIZED, authorized, "accounts that have signed in to this app");
+    boolean real = account.google() != null;
+    Properties accounts = authorized(real);
+    if (accounts.put(account.email(), "1") != null) return;
+    save(real ? AUTHORIZED_REAL : AUTHORIZED, accounts, "accounts that have signed in to this app");
   }
 
   /** revokeAccess: no account has signed in to this app any more. False when none had. */
   synchronized boolean revoke() {
-    if (authorized().isEmpty()) return false;
+    if (authorized(false).isEmpty() && authorized(true).isEmpty()) return false;
     authorized = new Properties();
+    authorizedReal = new Properties();
     save(AUTHORIZED, null, null);
+    save(AUTHORIZED_REAL, null, null);
     return true;
   }
 
-  private Properties authorized() {
-    if (authorized == null) authorized = load(AUTHORIZED);
-    return authorized;
+  private Properties authorized(boolean real) {
+    if (!real) {
+      if (authorized == null) authorized = load(AUTHORIZED);
+      return authorized;
+    }
+    if (authorizedReal == null) authorizedReal = load(AUTHORIZED_REAL);
+    return authorizedReal;
   }
 
   /** The slot's file, empty when there is none (or no slot: a test run keeps all in memory). */
@@ -236,11 +251,18 @@ final class Accounts {
         Files.deleteIfExists(dir.resolve(name));
         return;
       }
+      Path file = dir.resolve(name);
+      if (!file.getParent().equals(dir)) {  // gms/private, its user's alone, as PrivateList makes it
+        var own = PosixFilePermissions.fromString("rwx------");
+        Files.createDirectories(file.getParent(), PosixFilePermissions.asFileAttribute(own));
+        Files.setPosixFilePermissions(file.getParent(), own);
+      }
       Path temp = dir.resolve(name + ".tmp");
       try (Writer out = Files.newBufferedWriter(temp)) {
         properties.store(out, comment);
       }
-      Files.move(temp, dir.resolve(name), StandardCopyOption.ATOMIC_MOVE);
+      if (!file.getParent().equals(dir)) Files.setPosixFilePermissions(temp, PosixFilePermissions.fromString("rw-------"));
+      Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE);
     } catch (IOException e) {
       gms.log("signin", "not saved: " + e);
     }

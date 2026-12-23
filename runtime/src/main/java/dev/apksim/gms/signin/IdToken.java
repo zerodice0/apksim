@@ -19,7 +19,8 @@ final class IdToken {
       + "reject them; a server that trusts `gms signin jwks` accepts them";
   /** Said of each sign-in that gave one out. */
   static String mark(Accounts.Account account) {
-    return account.google() == null ? " (fake ID token)" : " (Google's ID token)";
+    if (account.google() == null) return " (fake ID token)";
+    return GoogleOAuth.testServer() == null ? " (Google's ID token)" : " (a test server's ID token, not Google's)";
   }
   /** Seconds a token lasts, as Google's do. */
   static final long LIFETIME = 3600;

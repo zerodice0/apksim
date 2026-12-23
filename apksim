@@ -1095,6 +1095,7 @@ else
     if [[ -n "${APKSIM_GOOGLE_OAUTH_TEST:-}" ]]; then
       [[ "$APKSIM_GOOGLE_OAUTH_TEST" =~ ^http://127\.0\.0\.1:[0-9]+$ ]] || { echo "APKSIM_GOOGLE_OAUTH_TEST takes http://127.0.0.1:PORT" >&2; exit 2; }
       EXTRA+=("-Dapksim.googleOAuthTest=$APKSIM_GOOGLE_OAUTH_TEST")
+      echo "apksim: APKSIM_GOOGLE_OAUTH_TEST is set: sign-ins go to $APKSIM_GOOGLE_OAUTH_TEST, not to Google" >&2
     fi
     [[ -z "${APKSIM_GOOGLE_OAUTH_TIMEOUT:-}" ]] || EXTRA+=("-Dapksim.googleOAuthTimeout=$APKSIM_GOOGLE_OAUTH_TIMEOUT")
   fi

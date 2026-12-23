@@ -5,6 +5,7 @@ import dev.apksim.net.OwnConnection;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
 import java.io.EOFException;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -26,16 +27,17 @@ import javax.net.ssl.SSLSocket;
 import javax.net.ssl.TrustManagerFactory;
 
 /**
- * TLS to Google's servers, and the one kind of HTTPS request checkin and register3 are. The app runs in this JVM, while
- * Play services is a process of its own, so nothing the app can set for its HTTPS may apply here: each connection has
- * its own context from the JDK's own provider and trust store, the server's name is always checked, and the request is
- * written on the socket, past HttpsURLConnection's default factory and verifier, cookies, authenticator and proxy
- * selector. The app's network tap and conditions do apply ({@link OwnConnection}): the tap gets a copy of each exchange
- * with its secrets blanked, not the bytes sent.
+ * TLS to Google's servers, and the two kinds of HTTPS request apksim makes itself: checkin's and register3's POSTs, and
+ * the GET of the keys a real sign-in's ID token is checked with. The app runs in this JVM, while Play services is a
+ * process of its own, so nothing the app can set for its HTTPS may apply here: each connection has its own context from
+ * the JDK's own provider and trust store, the server's name is always checked, and the request is written on the socket,
+ * past HttpsURLConnection's default factory and verifier, cookies, authenticator and proxy selector. The app's network
+ * tap and conditions do apply ({@link OwnConnection}): the tap gets a copy of each exchange with its secrets blanked, not
+ * the bytes sent.
  */
-final class Https {
+public final class Https {
   /** Google's servers: their names' addresses in the system's DNS (not --network-host's), the JDK's trust store. */
-  static final Https GOOGLE = new Https(null, Net::ownAddress);
+  public static final Https GOOGLE = new Https(null, Net::ownAddress);
 
   private static final int PORT = 443;
   private static final int TIMEOUT_MILLIS = 30_000;
@@ -66,7 +68,9 @@ final class Https {
     SSLContext context;
     try {
       TrustManagerFactory managers = TrustManagerFactory.getInstance("PKIX", "SunJSSE");
-      managers.init(trust);
+      // The JDK's own store by its file: init(null) would follow javax.net.ssl.trustStore, which the app can set.
+      managers.init(trust != null ? trust
+          : KeyStore.getInstance(new File(System.getProperty("java.home"), "lib/security/cacerts"), (char[]) null));
       context = SSLContext.getInstance("TLS", "SunJSSE");
       context.init(null, managers.getTrustManagers(), null);
     } catch (GeneralSecurityException e) {
@@ -128,6 +132,42 @@ final class Https {
         if (seen != null) seen.end(false, e.toString());
         throw e;
       }
+    }
+  }
+
+  /**
+   * The body of one GET of a public document, as HTTP/1.0; any status but 200 is an error. The network tap gets the
+   * exchange as it is.
+   */
+  public byte[] get(String host, String path) throws IOException {
+    try (Socket tcp = socket()) {
+      long t0 = System.nanoTime();
+      Net.connectOwn(tcp, address(host, PORT), host, TIMEOUT_MILLIS);
+      long connectMs = (System.nanoTime() - t0) / 1_000_000;
+      SSLSocket ssl = wrap(tcp, host, PORT);
+      ssl.setSoTimeout(TIMEOUT_MILLIS);
+      ssl.startHandshake();
+      OwnConnection seen = OwnConnection.observe(tcp, ssl, host, PORT, connectMs);
+      Response response;
+      try {
+        byte[] request = ("GET " + path + " HTTP/1.0\r\nHost: " + host + "\r\n\r\n").getBytes(StandardCharsets.UTF_8);
+        if (seen != null) seen.shown(true, request);
+        ssl.getOutputStream().write(request);
+        ssl.getOutputStream().flush();
+        StringBuilder answer = seen == null ? null : new StringBuilder();
+        response = read(new BufferedInputStream(ssl.getInputStream()), answer);
+        if (seen != null) {
+          answer.append("Content-Length: ").append(response.body().length).append("\r\n\r\n");
+          seen.shown(false, answer.toString().getBytes(StandardCharsets.UTF_8));
+          seen.shown(false, response.body());
+          seen.end(true, null);
+        }
+      } catch (IOException e) {
+        if (seen != null) seen.end(false, e.toString());
+        throw e;
+      }
+      if (response.status() != 200) throw new IOException(host + " answered " + response.status());
+      return response.body();
     }
   }
 

@@ -188,8 +188,11 @@ There is no server auth code, access token, `hd` claim (a real sign-in's token h
 
 With `--google-account oauth`, a sign-in opens your Mac's browser at Google. You choose your account and sign in there,
 and the app gets **the ID token Google issued for the server client ID it asked for** (`aud`), with the app's nonce. The
-email and name come from the token. A server that verifies it as usual, Firebase Auth included, accepts it. apksim
-never sees your password.
+email and name come from the token. apksim never sees your password.
+
+**Not yet tried against Google itself:** apksim's checks use a stand-in for Google's servers. Whether your server, or
+Firebase Auth, accepts the token is for you to see, and a token's nonce can differ from a device's
+([below](#differences-of-a-real-sign-in)).
 
 **Set up once**, in the [Google Cloud Console](https://console.cloud.google.com/auth/clients), for the **web** client
 whose ID the app passes as `serverClientId` (`setServerClientId`, `requestIdToken`):
@@ -203,7 +206,9 @@ apksim --play-services sim --google-account oauth app.apk
 ```
 
 When the app asks to sign in, the browser opens and the app waits, as for a device's chooser. apksim also prints the
-address (`sign in with Google in your browser: …`): on Linux, open it yourself in a browser on the same computer.
+address (`sign in with Google in your browser: …`): on Linux, open it yourself in a browser on the computer apksim runs
+on. In a container, apksim listens on the container's own loopback, which the host's browser does not reach through
+`-p`; only a container that shares the host's network (`--network host` on a Linux host) can get the answer (not tried).
 
 | You | The app gets |
 |---|---|
@@ -216,7 +221,7 @@ A client ID or redirect URI that Google does not accept stays on Google's error 
 5 minutes. A token that does not verify, a port another program holds or a second apksim waiting on the same port is an
 error (`GetCredentialUnknownException`, or status 8); `network offline` is status 7. `gms signin` says which.
 
-**Different from a device and from the made-up account:**
+<a id="differences-of-a-real-sign-in"></a>**Different from a device and from the made-up account:**
 
 - The old `GoogleSignIn` API signs in only with `requestIdToken`: without a server client ID there is nothing to ask
   Google for, and the request is canceled.
@@ -224,11 +229,19 @@ error (`GetCredentialUnknownException`, or status 8); `network offline` is statu
   token, whatever scopes the app asks for.
 - With `filterByAuthorizedAccounts=true` no browser opens until an account has signed in to the app; after that the
   browser opens, and another account than those is no credential.
-- A request without a nonce gets a token with one of apksim's.
+- A request without a nonce gets a token with one of apksim's, which the app does not know (the flow that needs no client
+  secret requires one). `GoogleSignIn` takes no nonce, so it is always so there. **A server that compares the token's
+  nonce with one the app sends can reject such a sign-in** (Supabase Auth refuses a token that has a nonce when the
+  request has none), though the same app signs in on a device.
 - `gms signin next cancel|error CODE` still answers one request without the browser. `gms signin account EMAIL` replaces
   the real sign-in with that made-up account until apksim quits.
-- The token and your email are real and **stay where the app puts them**: its data folder, the network tap and flight
-  recordings. A token lasts an hour.
+- The token and your email are real. **Do not share a data slot, a recording or a test bundle made after a real
+  sign-in:**
+  - The app keeps what it gets: the old `GoogleSignIn` library saves the account and its token in the app's data, which a
+    recording copies, and the app may send the token on, which the network tap shows. A token lasts an hour.
+  - apksim prints your email in `gms signin` and in its log (each sign-in's `ok EMAIL` line; the sign-in address, when
+    the app names your account).
+  - apksim keeps which accounts have signed in to the app in the slot's `gms/private` folder, which recordings leave out.
 - It cannot be combined with `--instrument`, `--network replay` or `--no-network`, and `apksim serve` and `beam` refuse
   it, since the browser would open on the server.
 
@@ -505,5 +518,5 @@ version and certificate in `appIntegrity`. A standard token provider never expir
 ## When to use a device
 
 Keep a real device, or an emulator with Google Play, for anything whose answer has to come from Google: a purchase,
-Play Integrity, or a map (or run the map with `--engine droidsim`). For a sign-in your production server verifies,
-there is [`--google-account oauth`](#a-real-google-sign-in).
+Play Integrity, or a map (or run the map with `--engine droidsim`). For a sign-in your production server verifies, you
+can try [`--google-account oauth`](#a-real-google-sign-in).
