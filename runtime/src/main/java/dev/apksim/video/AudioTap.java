@@ -149,6 +149,11 @@ public final class AudioTap {
     }
   }
 
+  /** Around a tapped write of a track, from before its time is taken until its chunk is offered ([under] true, then false). */
+  static void writing(int track, boolean under) {
+    OpusTap.writing(track, under);
+  }
+
   /** The track was released, its writes all returned: its Opus stream (if it has one) ends and its encoder is closed. */
   static void released(int track) {
     OpusTap.release(track);

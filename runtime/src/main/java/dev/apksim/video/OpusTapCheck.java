@@ -305,6 +305,28 @@ public final class OpusTapCheck {
     waitFor(() -> t23.closed, 5000);
     check(t23.closed, "a release behind " + OpusTap.MAX_QUEUED + " queued chunks still closes its track's encoder");
 
+    // A writer held up between taking its write's time and handing the chunk over (a busy machine) is not a track that
+    // went quiet, however long it takes: the chunk that follows on goes into the same stream, with no padding before it.
+    short[] loud = new short[960];
+    java.util.Arrays.fill(loud, (short) 1000);
+    int before3 = opened.size();
+    long start = System.currentTimeMillis() * 1000L;
+    OpusTap.writing(26, true);
+    OpusTap.offer(26, 48000, 1, java.util.Arrays.copyOf(loud, 960), 960, start);
+    OpusTap.offer(26, 48000, 1, java.util.Arrays.copyOf(loud, 100), 100, start + 20_000);
+    waitFor(() -> count(out, 26) >= 2, 200);  // past the 62 ms at which a quiet track's stream ends
+    check(count(out, 26) == 1, "a stream is not ended while its track's write is under way (" + count(out, 26) + " packet(s), 1 wanted)");
+    OpusTap.offer(26, 48000, 1, java.util.Arrays.copyOf(loud, 500), 500, start + 1060 * 1_000_000L / 48000);
+    OpusTap.writing(26, false);
+    waitFor(() -> count(out, 26) >= 2, 2000);
+    Keeper t26 = opened.get(before3);
+    List<Long> times;
+    synchronized (out) {
+      times = out.stream().filter(l -> l.split(" ")[2].equals("26")).map(OpusTapCheck::time).toList();
+    }
+    check(times.size() == 2 && times.get(1) - times.get(0) == 20_000 && t26.frames.get(1)[99] == 1000 && t26.frames.get(1)[100] == 1000,
+        "then its samples go on in the same stream, which ends once the write is done (" + times.size() + " packets)");
+
     // OpusEncoder itself, where it loads (the Mac's AudioToolbox, the image's libopus): mono and stereo, closed twice,
     // used after closing.
     if (OpusEncoder.works()) {
