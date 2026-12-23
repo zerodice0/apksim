@@ -133,10 +133,12 @@ action, serviceId or new row edits `GmsTable`.
 | service | iid | gms | `com.google.android.c2dm.intent.REGISTER` | direct | `fcm.IidService` |
 | service | signin | gms | `com.google.android.gms.auth.api.signin.service.START` | 91 | `signin.SignInService` |
 | service | billing | vending | `com.android.vending.billing.InAppBillingService.BIND` | direct | `billing.BillingService` |
+| service | integrity | vending | `com.google.android.play.core.integrityservice.BIND_INTEGRITY_SERVICE` | direct | `integrity.IntegrityService` |
+| service | integrity-standard | vending | `com.google.android.play.core.expressintegrityservice.BIND_EXPRESS_INTEGRITY_SERVICE` | direct | `integrity.IntegrityService$Standard` |
 | screen | signin | gms | `com.google.android.gms.auth.GOOGLE_SIGN_IN` | | `signin.SignInActivity` |
 | screen | billing | vending | `dev.apksim.gms.billing.BUY` (the action of apksim's buy PendingIntent) | | `billing.BuyActivity` |
 | system service | | | `credential` | | `signin.CredentialService` |
-| command | | | `gms fcm` / `signin` / `billing` | | `fcm.FcmCommand`, `signin.SignInCommand`, `billing.BillingCommand` |
+| command | | | `gms fcm` / `signin` / `billing` / `integrity` | | `fcm.FcmCommand`, `signin.SignInCommand`, `billing.BillingCommand`, `integrity.IntegrityCommand` |
 
 Every class needs a public no-argument constructor. One instance per `Gms` is kept.
 
@@ -974,3 +976,45 @@ so in a comment. **The path can still be written**: a test run's `failure.txt` w
 exception's message), a native crash report of a cold launch (the JVM's command line), `scripts/pr-evidence.py`'s log and
 JSON (the options it passed on), and `ps`. The app runs in the same process: it can read the property and the file, so
 the key is one for testing.
+
+## Play Integrity
+
+`dev.apksim.gms.integrity`. The library (integrity 1.7.0) binds two services of the Play Store by action, one per API,
+so they are two rows of `GmsTable`; `IntegrityService$Standard` is a class of its own because a row's class is all that
+tells `connect` which it serves. The wire format was read from 1.7.0 with `javap`. Its own checks of the Play Store pass
+with `GmsPackages` as it is: the certificate's SHA-256, and a version of 82380000 or more (83420000 standard, 83830000
+with a WebView request mode). The package was already there for Billing: the two services are all this adds to it.
+
+Every call is one-way, `writeInt(1)`, a Bundle and a callback binder; every callback is one-way with a Bundle.
+
+| descriptor (`com.google.android.play.core.integrity.protocol.`) | code | call | callback (descriptor, code) |
+|---|---|---|---|
+| `IIntegrityService` | 2 | classic token: `package.name`, `nonce` (the decoded bytes), `cloud.prj` (optional) | `IIntegrityServiceCallback` 2: `token`, `request.token.sid` |
+| `IIntegrityService` | 3 | remediation dialog: `dialog.intent.type` | `IRequestDialogCallback` 2 |
+| `IExpressIntegrityService` | 2 | prepare: `package.name`, `cloud.prj` | `IExpressIntegrityServiceCallback` 2: `warm.up.sid` |
+| `IExpressIntegrityService` | 3 | standard token: `nonce` (the request hash, a String, or null), `warm.up.sid` | `IExpressIntegrityServiceCallback` 3: `token`, `request.token.sid` |
+| `IExpressIntegrityService` | 6 | remediation dialog | `IRequestDialogCallback` 2 |
+
+A failure is the same callback with `error` (an `IntegrityErrorCode` or `StandardIntegrityErrorCode`) and
+`is.error.remediable` false. A dialog is answered without `dialog.intent`, which the library turns into
+`DIALOG_UNAVAILABLE`; leaving the code unanswered would leave the app's Task open for ever.
+
+The nonce's and request hash's lengths are checked here (16 to 499 bytes decoded, -10 and -11; under 500 bytes, -17), as
+the library leaves them to the Play Store; the limits are the ones its own error messages state. Google's documentation
+states them differently: a classic nonce of 16 to 500 characters (read as of its base64 form), and a request hash of at
+most 500 bytes. So a 12-byte nonce (16 characters) and a request hash of exactly 500 bytes fail here though the
+documentation allows them, and a 400-byte nonce (536 characters) passes though it does not. The library's wording was
+followed; neither has been compared with a device.
+
+The token is `apksim-test.` and base64url JSON, unsigned, in the shape of `decodeIntegrityToken`'s payload so that a
+test server can read it. It deliberately does not imitate a Google token: a server can only take it as a verdict if it
+was written to read it.
+
+**State** (`IntegrityService.State`): the verdict, `next` and the last request, in memory, gone with the Application.
+`warm.up.sid` is only a counter and no standard request checks it: the app's provider outlives a test's Application, as
+its process does on a device.
+
+**Not done:** `-19` (provider invalid) or `-5` (app not installed) on their own (only by `next error`), verdict opt-outs,
+optional verdicts, dialogs.
+
+**Checked** by `scripts/gms_checks/integrity.py`.

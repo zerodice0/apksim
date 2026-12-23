@@ -38,8 +38,9 @@ over the [control channel](https://apksim.dev/latest/automation/) (`--control PO
 | Google sign-in (Credential Manager and `GoogleSignIn`) | Your test account, a cancel or an error | `--google-account`, `gms signin` |
 | Passwords and passkeys (Credential Manager) | Saved in the data slot and given back; passkeys sign real WebAuthn answers | `gms signin password`, `gms signin passkey` |
 | Play Billing | Your products, and the outcome of each purchase | `--billing`, `--billing-key`, `gms billing` |
+| Play Integrity (classic and standard requests) | A test token with the verdict you choose, or an error. Google rejects it | `gms integrity` |
 | Google Maps | No map: run the app with [`--engine droidsim`](droidsim-engine.md) | |
-| Play Integrity, SafetyNet, Wearable, ads ID, analytics and other modules | Refused, as on a device whose Play services lacks them | |
+| SafetyNet, Wearable, ads ID, analytics and other modules | Refused, as on a device whose Play services lacks them | |
 
 ## Location
 
@@ -317,6 +318,51 @@ availability, `FEATURE_NOT_SUPPORTED` for the other calls, which were not compar
 messages. `isFeatureSupported` still says OK for them, as it does on any device with a current Play Store: the library
 answers it from the store's API version alone, without asking whether your app may use the feature. Check the result of
 the call itself (`isAlternativeBillingOnlyAvailableAsync`, `isExternalOfferAvailableAsync`).
+
+## Play Integrity
+
+`IntegrityManager.requestIntegrityToken` (classic) and `StandardIntegrityManager` (`prepareIntegrityToken`, then
+`request`) answer, with no setup: no cloud project is contacted, and any cloud project number is taken.
+
+**No real verdict can be passed or tested.** The token is `apksim-test.` followed by base64url JSON in the clear: nothing
+is signed or encrypted, and your server's call to Google's `decodeIntegrityToken` always fails on it. To test what your
+server does with a verdict, have its test build read this JSON instead. Never accept such a token in production: anyone
+can write one. The app gets the token as it would a real one and may send it on to its real server or to an SDK such as
+Firebase App Check, where it is rejected.
+
+The JSON has the shape of the payload Google decodes a token to, with these fields only:
+
+```json
+{"requestDetails": {"requestPackageName": "com.example.app", "nonce": "…", "timestampMillis": "1767225600000"},
+ "appIntegrity": {"appRecognitionVerdict": "PLAY_RECOGNIZED", "packageName": "com.example.app"},
+ "deviceIntegrity": {"deviceRecognitionVerdict": ["MEETS_DEVICE_INTEGRITY"]},
+ "accountDetails": {"appLicensingVerdict": "LICENSED"}}
+```
+
+A classic request's token has `nonce`, in base64url with padding. A standard request's has `requestHash` instead, left out
+when the app set none. `appIntegrity` has no `packageName` with `UNEVALUATED`, and `deviceIntegrity` is `{}`, with no
+`deviceRecognitionVerdict`, with `device=none`.
+
+| Command | Does |
+|---|---|
+| `gms integrity` | Shows the verdict, the next answer and the last request |
+| `gms integrity verdict device=… app=… licensing=…` | Sets the verdict; a value left out keeps what it was |
+| `gms integrity next error CODE` | Fails the next request with this `IntegrityErrorCode` or `StandardIntegrityErrorCode` (`-3`, `-8`, `-100`…) |
+| `gms integrity next ok` | Takes that back |
+
+| Verdict | Values | Default |
+|---|---|---|
+| `device` | `MEETS_DEVICE_INTEGRITY`, `MEETS_BASIC_INTEGRITY`, `none` | `MEETS_DEVICE_INTEGRITY` |
+| `app` | `PLAY_RECOGNIZED`, `UNRECOGNIZED_VERSION`, `UNEVALUATED` | `PLAY_RECOGNIZED` |
+| `licensing` | `LICENSED`, `UNLICENSED`, `UNEVALUATED` | `LICENSED` |
+
+`next error` answers one request: a classic one, a prepare or a standard one, whichever comes first. So to fail a standard
+`request`, give it after the prepare. A nonce under 16 or of 500 bytes and more, and a request hash of 500 bytes and
+more, fail with the code Google documents for them. The verdict lasts until the app quits.
+
+**Not simulated:** remediation dialogs (`showDialog` answers `DIALOG_UNAVAILABLE`), the optional verdicts (device labels
+besides the one you set, app access risk, Play Protect, recent device activity), opting out of verdicts, and the app's
+version and certificate in `appIntegrity`. A standard token provider never expires.
 
 ## Tests, browser sessions and recordings
 

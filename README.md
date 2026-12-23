@@ -102,7 +102,7 @@ Save the moments before a bug in an <code>.apkrec</code> file. Inspect taps, log
 - [Record HTTP traffic](https://apksim.dev/latest/network/) to HAR, replay it offline or simulate latency and packet loss.
 - [Crawl an APK](https://apksim.dev/latest/crawl/) to map screens, compare builds and find regressions.
 - Script [BLE peripherals, Health Connect data and multi-device scenes](https://apksim.dev/latest/agents-ble-scenes/) or embed [shared display surfaces](https://apksim.dev/latest/shared-surfaces/) in a Mac app.
-- Try fused location, FCM, Google sign-in and Play Billing against [simulated Google Play services](docs/play-services.md) with `--play-services sim` (off by default).
+- Try fused location, FCM, Google sign-in, Play Billing and Play Integrity against [simulated Google Play services](docs/play-services.md) with `--play-services sim` (off by default).
 
 See the [full feature list](https://apksim.dev/latest/features/) and [configuration reference](https://apksim.dev/latest/configuration-reference/).
 

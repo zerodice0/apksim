@@ -26,6 +26,7 @@ final class GmsPackages {
 
   /** Play services 25.47.30: above what the client libraries require, and new enough that FCM's later requests come. */
   static final long GMS_VERSION = 254730035L;
+  /** Above what Play Integrity's library asks of the Play Store (82380000; 83830000 for a WebView standard request). */
   static final long VENDING_VERSION = 84731030L;
 
   static void add(Gms gms) {

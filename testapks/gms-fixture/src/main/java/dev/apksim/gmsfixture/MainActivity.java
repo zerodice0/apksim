@@ -67,6 +67,7 @@ public class MainActivity extends Activity {
         case "fcm": screen = new FcmScreen(this); break;
         case "signin": screen = new SignInScreen(this); break;
         case "billing": screen = new BillingScreen(this); break;
+        case "integrity": screen = new IntegrityScreen(this); break;
         default: Report.line("screen", "unknown " + name);
       }
     }
@@ -74,7 +75,7 @@ public class MainActivity extends Activity {
       screen.open();
       return;
     }
-    for (String each : new String[] {"availability", "location", "fcm", "signin", "billing"}) {
+    for (String each : new String[] {"availability", "location", "fcm", "signin", "billing", "integrity"}) {
       button(each, () -> open(new Intent(Intent.ACTION_VIEW, Uri.parse("gmsfixture://" + each))));
     }
   }

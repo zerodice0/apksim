@@ -45,7 +45,7 @@ If a second integration needs it too, we can design that narrow interface togeth
 ### The Google Play services simulation
 
 [`--play-services sim`](docs/play-services.md) began as a fused location pilot and now answers location,
-FCM, Google sign-in and Play Billing. To add an API or fix one, bring one pinned client, one method, a
+FCM, Google sign-in, Play Billing and Play Integrity. To add an API or fix one, bring one pinned client, one method, a
 success case and an error case, and check with `gms` what the app asked for and was refused.
 [The contracts](docs/internals/play-services.md) say where a module goes. Simulated results cannot
 establish real sign-in, payment, purchase or integrity outcomes.

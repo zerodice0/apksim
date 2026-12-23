@@ -25,7 +25,8 @@ ROOT = Path(__file__).resolve().parents[1]
 APK = ROOT / "testapks/gms-fixture/build/outputs/apk/debug/gms-fixture-debug.apk"
 CLIENT = ROOT / "work/runtime/apksim-client"
 OUT = ROOT / "work/gms-check"
-MODULES = ["availability", "location", "fcm", "signin", "billing", "replay", "instrument"]  # a missing file is skipped
+# A missing file is skipped.
+MODULES = ["availability", "location", "fcm", "signin", "billing", "integrity", "replay", "instrument"]
 LINE = re.compile(r"gms-fixture: (.*)$")
 
 
