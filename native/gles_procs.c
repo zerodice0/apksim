@@ -5096,10 +5096,7 @@ static void w_glLinkProgram(GLuint a0) {
   static void *volatile fn;
   void (*f)(GLuint) = (void (*)(GLuint))fn;
   if (!f) fn = (void *)(f = (void (*)(GLuint))egl_angle_real("glLinkProgram"));
-  if (!f) return;
-  egl_angle_lock();
-  f(a0);
-  egl_angle_unlock();
+  if (f) egl_angle_link_program(f, a0);
 }
 
 static void w_glMakeImageHandleNonResidentNV(GLuint64 a0) {

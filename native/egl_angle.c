@@ -6,6 +6,7 @@
 // - The display is ANGLE's Metal one on the Mac (the default one is desktop OpenGL, rendering.md "GLES (offscreen)"), and
 //   the same one for Java and for native code.
 // - On the Mac ANGLE keeps the programs it links on disk (shadercache.c): a launch loads them instead of compiling.
+// - On the Mac a link does not wait for Metal to compile its shaders (metaldefer.c): the first draw with them does.
 // - A window surface is a pbuffer of the window's size: ANGLE and Mesa's surfaceless platform have no windows. The pbuffer's
 //   own handle is the EGLSurface, so eglMakeCurrent and the queries are the library's. eglSwapBuffers copies what the
 //   pbuffer holds into the window's next buffer (the window contract below) and queues it: on the Mac a flipped blit into
@@ -360,6 +361,8 @@ EGL_PASS(EGLBoolean, eglWaitSyncKHR, (EGLDisplay d, EGLSync s, EGLint f), (d, s,
 
 // ---------------------------------------------------------------- initialize
 #ifdef __APPLE__
+static void *metal_device(EGLDisplay d);
+
 // What Android's EGL does for every app: ANGLE's program binaries go to disk and come back (shadercache.c). Once, for the
 // first display initialized (the library refuses a second set). Under the lock.
 static void install_shader_cache(EGLDisplay d) {
@@ -388,10 +391,25 @@ static EGLBoolean w_eglInitialize(EGLDisplay d, EGLint *major, EGLint *minor) {
   egl_angle_lock();
   EGLBoolean r = f(d, major, minor);
 #ifdef __APPLE__
-  if (r) install_shader_cache(d);
+  if (r) {
+    install_shader_cache(d);
+    apksim_metal_defer_install(metal_device(d));
+  }
 #endif
   egl_angle_unlock();
   return r;
+}
+
+void egl_angle_link_program(void (*link)(unsigned), unsigned program) {
+  egl_angle_lock();
+#ifdef __APPLE__
+  apksim_metal_defer(1);
+#endif
+  link(program);
+#ifdef __APPLE__
+  apksim_metal_defer(0);
+#endif
+  egl_angle_unlock();
 }
 
 // ---------------------------------------------------------------- waits: the flush under the lock, the wait without it

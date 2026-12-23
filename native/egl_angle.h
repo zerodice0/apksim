@@ -22,6 +22,13 @@ const void *egl_angle_proc(const char *n);
 // A pthread mutex on the Mac, where ANGLE's Metal display is not thread safe; nothing on Linux.
 void egl_angle_lock(void);
 void egl_angle_unlock(void);
+// glLinkProgram (link: the library's) under the lock; on the Mac its shaders' Metal compiles run aside (metaldefer.c).
+void egl_angle_link_program(void (*link)(unsigned), unsigned program);
+#ifdef __APPLE__
+// metaldefer.c: hooks ANGLE's Metal device (once), and while on for a thread, a library compiled there is compiled aside.
+void apksim_metal_defer_install(void *device);
+void apksim_metal_defer(int on);
+#endif
 // glFlush under the lock, for the calls that then wait for the GPU without it.
 void gles_flush_locked(void);
 // jnigraphics.c: glGetString's answer when the library has none (Java's EGL is Robolectric's): GL_VERSION only.
