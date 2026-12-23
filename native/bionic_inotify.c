@@ -13,13 +13,15 @@
 // files, which a folder's knote does not report): a change to the folder's entries rescans it and compares the
 // entries by name and inode, which gives IN_CREATE, IN_DELETE, and IN_MOVED_FROM/IN_MOVED_TO pairs with one cookie
 // for a rename inside the folder; renames go out before what is new, so a rotated log reads as on Linux, and a new
-// file already written since the last read of the folder is IN_CREATE then IN_MODIFY. A watched file reports IN_MODIFY, IN_ATTRIB (a link count too),
-// IN_MOVE_SELF and IN_DELETE_SELF (only once no link is left; a watched folder's removal always is one, as macOS
-// leaves a deleted folder with a link count of 2). Files held open are a quarter of the process's
-// descriptors at most, 4096. Not done: IN_ACCESS, IN_OPEN and IN_CLOSE_* (kqueue has no such notes), a rename between
-// two folders (IN_DELETE in one, IN_CREATE in the other), IN_MODIFY of files past the descriptors' share, recv, readv
-// or pread of an instance (they get the socket's bytes), and an instance dup'ed. The check is testapks/loader-fixture's
-// `inotify`.
+// file already written since the last read of the folder is IN_CREATE then IN_MODIFY. macOS tags a file with an
+// extended attribute of its own (com.apple.provenance) when a process makes it, or first writes one that lacks it, and
+// notes that as an attribute change: not reported as IN_ATTRIB, as Linux has no such change. A watched file reports
+// IN_MODIFY, IN_ATTRIB (a link count too), IN_MOVE_SELF and IN_DELETE_SELF (only once no link is left; a watched
+// folder's removal always is one, as macOS leaves a deleted folder with a link count of 2). Files held open are a
+// quarter of the process's descriptors at most, 4096. Not done: IN_ACCESS, IN_OPEN and IN_CLOSE_* (kqueue has no such
+// notes), a rename between two folders (IN_DELETE in one, IN_CREATE in the other), IN_MODIFY of files past the
+// descriptors' share, recv, readv or pread of an instance (they get the socket's bytes), and an instance dup'ed. The
+// check is testapks/loader-fixture's `inotify`.
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -33,6 +35,7 @@
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/xattr.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -67,12 +70,29 @@ typedef struct { int32_t wd; uint32_t mask, cookie, len; } AEvent;  // then len 
 #define MAX_QUEUED 16384  // Linux's default max_queued_events
 #define INO_FDS 65536
 
-typedef struct { char *name; ino_t ino; int isdir, fd; } Ent;  // fd: O_EVTONLY on a regular file, else -1
+// What a file held open for its notes was when its note was set, to tell macOS's own tag from the app's change.
+typedef struct {
+  mode_t mode;
+  uid_t uid;
+  gid_t gid;
+  struct timespec ctime;
+  ssize_t list;  // the size of its list of attributes once macOS tags it; 0 when no tag's note is to be looked for
+  int tagged;  // it was tagged already
+  struct timespec wrote;  // the modification time and size at the last write reported
+  off_t size;
+} Seen;
+typedef struct {
+  char *name;
+  ino_t ino;
+  int isdir, fd;  // fd: O_EVTONLY on a regular file, else -1
+  Seen seen;
+} Ent;
 typedef struct Watch {
   int wd, fd, isdir;
   uint32_t mask;
   dev_t dev;
   ino_t ino;
+  Seen seen;
   struct timespec scanned;  // when the folder's entries were last read
   Ent *ents;  // a folder's entries, by name
   int nents;
@@ -197,9 +217,49 @@ static int ino_cmp(const void *a, const void *b) {
 
 static int ent_cmp(const void *a, const void *b) { return strcmp(((const Ent *)a)->name, ((const Ent *)b)->name); }
 
+#define PROVENANCE "com.apple.provenance"
+
+static Seen look(int fd) {
+  Seen s = {0};
+  struct stat st;
+  char list[1024];
+  ssize_t n = flistxattr(fd, list, sizeof list, 0);
+  if (n < 0 || fstat(fd, &st)) return s;
+  s.mode = st.st_mode, s.uid = st.st_uid, s.gid = st.st_gid, s.ctime = st.st_ctimespec;
+  for (ssize_t i = 0; i < n && !s.tagged; i += (ssize_t)strlen(list + i) + 1) s.tagged = !strcmp(list + i, PROVENANCE);
+  s.list = s.tagged ? n : n + (ssize_t)sizeof PROVENANCE;
+  return s;
+}
+
+static int same_time(struct timespec a, struct timespec b) { return a.tv_sec == b.tv_sec && a.tv_nsec == b.tv_nsec; }
+
+// Whether a NOTE_ATTRIB of fd tells only of macOS tagging it: at most once a file. macOS may note the tag after it can
+// be read, so a file tagged when looked at counts too, while nothing but a write has touched it since.
+static int tag_note(int fd, Seen *s) {
+  if (!s->list) return 0;
+  ssize_t n = flistxattr(fd, NULL, 0, 0), list = s->list;
+  if (n < list) return 0;  // not tagged yet: another change
+  s->list = 0;
+  struct stat st;
+  if (n != list || fstat(fd, &st) || st.st_mode != s->mode || st.st_uid != s->uid || st.st_gid != s->gid) return 0;
+  // A write sets the change and modification times alike and leaves the access time; touch sets all three.
+  return !s->tagged || same_time(st.st_ctimespec, s->ctime)
+         || (same_time(st.st_ctimespec, st.st_mtimespec) && !same_time(st.st_atimespec, st.st_mtimespec));
+}
+
+// Whether fd is as it was at the last write reported (a new file's write can be reported by the folder's rescan and by
+// its own note). Call before the event goes out, so a write it swallows is one the reader has yet to look at.
+static int told(int fd, Seen *s) {
+  struct stat st;
+  if (fstat(fd, &st)) return 0;
+  int same = st.st_size == s->size && same_time(st.st_mtimespec, s->wrote);
+  s->wrote = st.st_mtimespec, s->size = st.st_size;
+  return same;
+}
+
 // Opens a file of a watched folder for its own notes; its size, or -1 when it is not watched (not a regular file, the
 // descriptors' share used up, or IN_MODIFY and IN_ATTRIB not asked for). The note is set before the size is read, so
-// a write in between is reported, at worst twice. A link count is not noted: Linux reports the removal of a file in
+// a write in between is not missed. A link count is not noted: Linux reports the removal of a file in
 // a folder as IN_DELETE alone.
 static off_t child_open(Inotify *in, Watch *w, Ent *e, struct timespec *mtime) {
   e->fd = -1;
@@ -215,6 +275,7 @@ static off_t child_open(Inotify *in, Watch *w, Ent *e, struct timespec *mtime) {
   }
   struct stat st;
   struct kevent k;
+  e->seen = look(fd);
   EV_SET(&k, fd, EVFILT_VNODE, EV_ADD | EV_CLEAR, NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB, 0, (void *)(intptr_t)w->wd);
   if (kevent(in->kq, &k, 1, NULL, 0, NULL) || fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_ino != e->ino) {
     close(fd);  // takes the note with it
@@ -245,7 +306,7 @@ static int scan(Watch *w, Ent **out) {
       if (!g) break;
       e = g;
     }
-    e[n++] = (Ent){strdup(de->d_name), de->d_ino, de->d_type == DT_DIR, -1};
+    e[n++] = (Ent){.name = strdup(de->d_name), .ino = de->d_ino, .isdir = de->d_type == DT_DIR, .fd = -1};
   }
   closedir(d);
   if (!e) return -1;
@@ -274,7 +335,9 @@ static void rescan(Inotify *in, Watch *w) {
   for (int i = 0, j = 0; i < m || j < n;) {
     int c = i == m ? 1 : j == n ? -1 : strcmp(was[i].name, now[j].name);
     if (c == 0 && was[i].ino == now[j].ino) {
-      now[j].fd = was[i].fd;
+      char *name = now[j].name;
+      now[j] = was[i];  // the open file and what is known of it
+      now[j].name = name;
       was[i].fd = -1;
       i++, j++;
     } else if (c == 0) {
@@ -312,6 +375,7 @@ static void rescan(Inotify *in, Watch *w) {
     if (pair[k] < 0) continue;
     Ent *e = &now[came[k]], *from = &was[pair[k]];
     e->fd = from->fd;
+    e->seen = from->seen;
     from->fd = -1;
     uint32_t cookie = ++in->cookie ? in->cookie : ++in->cookie;
     uint32_t dir = e->isdir ? IN_ISDIR : 0;
@@ -341,7 +405,10 @@ static void rescan(Inotify *in, Watch *w) {
     // a link to a file the folder had, nor a file written before the last read of the folder (moved in from another).
     int linked = had && bsearch(&e->ino, had, m, sizeof *had, ino_cmp);
     int written = mtime.tv_sec > before.tv_sec || (mtime.tv_sec == before.tv_sec && mtime.tv_nsec >= before.tv_nsec);
-    if (alive && size > 0 && !linked && written) alive = emit(in, w, IN_MODIFY, 0, e->name);
+    if (alive && size > 0 && !linked && written) {
+      told(e->fd, &e->seen);  // the file's own note may tell of this write too
+      alive = emit(in, w, IN_MODIFY, 0, e->name);
+    }
   }
   free(had);
   free(gone), free(came), free(pair);
@@ -361,19 +428,25 @@ static Watch *watch_by_wd(Inotify *in, int wd) {
 }
 
 static void on_note(Inotify *in, Watch *w, int fd, uint32_t notes) {
+  // NOTE_EXTEND alone is from inside a write that grows the file, whose NOTE_WRITE follows: one write, one event.
+  // (ftruncate, which has no NOTE_WRITE, comes with NOTE_ATTRIB.)
+  if ((notes & (NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB)) == NOTE_EXTEND) notes &= ~NOTE_EXTEND;
   if (fd != w->fd) {  // a file in a watched folder; its removal and renames come from the folder's rescan
-    const char *name = NULL;
-    for (int i = 0; i < w->nents && !name; i++)
-      if (w->ents[i].fd == fd) name = w->ents[i].name;
-    if (!name) return;
-    if ((notes & (NOTE_WRITE | NOTE_EXTEND)) && !emit(in, w, IN_MODIFY, 0, name)) return;
-    if (notes & NOTE_ATTRIB) emit(in, w, IN_ATTRIB, 0, name);
+    Ent *e = NULL;
+    for (int i = 0; i < w->nents && !e; i++)
+      if (w->ents[i].fd == fd) e = &w->ents[i];
+    if (!e) return;
+    if ((notes & NOTE_ATTRIB) && tag_note(fd, &e->seen)) notes &= ~NOTE_ATTRIB;
+    if ((notes & (NOTE_WRITE | NOTE_EXTEND)) && !told(fd, &e->seen) && !emit(in, w, IN_MODIFY, 0, e->name)) return;
+    if (notes & NOTE_ATTRIB) emit(in, w, IN_ATTRIB, 0, e->name);
     return;
   }
+  if ((notes & NOTE_ATTRIB) && tag_note(fd, &w->seen)) notes &= ~NOTE_ATTRIB;
   int wd = w->wd;
   if (w->isdir && (notes & (NOTE_WRITE | NOTE_LINK))) rescan(in, w);
   if (!(w = watch_by_wd(in, wd))) return;
-  if (!w->isdir && (notes & (NOTE_WRITE | NOTE_EXTEND)) && !emit(in, w, IN_MODIFY, 0, NULL)) return;
+  int written = !w->isdir && (notes & (NOTE_WRITE | NOTE_EXTEND)) && !told(w->fd, &w->seen);
+  if (written && !emit(in, w, IN_MODIFY, 0, NULL)) return;
   // macOS notes a deleted name even when the file keeps another link: Linux then reports only the link count. A
   // removed folder is always gone: macOS answers a link count of 2 for one that something still holds open.
   struct stat st;
@@ -557,6 +630,7 @@ static int s_inotify_add_watch(int fd, const char *path, uint32_t mask) {
   w->dev = st.st_dev;
   w->ino = st.st_ino;
   k.udata = (void *)(intptr_t)w->wd;
+  w->seen = look(wfd);
   if (w->isdir) {
     clock_gettime(CLOCK_REALTIME, &w->scanned);
     int n = scan(w, &w->ents);

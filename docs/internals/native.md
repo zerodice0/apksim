@@ -241,7 +241,14 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   then renames, then what is new, so a log rotated between two rescans (`app.log` renamed to `app.log.1` and made
   again) reads as Linux's order; a new file the rescan finds already written since the folder's last read is IN_CREATE then IN_MODIFY (not a
   second name linked to a file the folder had; its own note
-  is set only then; the note is set before the file's size is read, so a write in between is not missed). A file's
+  is set only then; the note is set before the file's size is read, so a write in between is not missed). One write
+  is one IN_MODIFY: macOS notes a write that grows a file twice (NOTE_EXTEND from inside it, NOTE_WRITE after it), so
+  NOTE_EXTEND alone is passed over, and the rescan may have reported a write already, so a note that finds the
+  modification time and size of the last write reported is dropped. macOS adds `com.apple.provenance` to a file a
+  tracked process makes, or first opens for writing without one, and notes it as NOTE_ATTRIB, at times after the
+  attribute can already be read; that note is dropped, once a file (the tag is in the attribute list, mode and owner are
+  unchanged, and the file was untagged when its note was set, or nothing but a write has touched it since), as Linux has
+  no such change: a new file read IN_ATTRIB after IN_CREATE. A file's
   own writes are IN_MODIFY and its attributes IN_ATTRIB (a file in a watched folder has no link-count note, so its
   removal is IN_DELETE alone, as on Linux); the watched path itself reports IN_ATTRIB for a link count, IN_MOVE_SELF,
   IN_DELETE_SELF then IN_IGNORED, but a watched file only once no name is left (macOS notes a deletion for each name
