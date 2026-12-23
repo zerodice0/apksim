@@ -28,18 +28,9 @@ def logged(app, text, since=0, timeout=30):
     return True
 
 
-def fix_is_there(ctx, app, lat, lng):
-    """--location's first fix comes a second after the start, on the app's clock: waits for it."""
-    end = time.time() + 30
-    while app.command("location") != f"{lat:.6f}, {lng:.6f}" and time.time() < end:
-        time.sleep(0.1)
-    ctx.expect(app.command("location") == f"{lat:.6f}, {lng:.6f}", "`location` has --location's fix")
-
-
 def known_fix(ctx):
     app = ctx.launch([*OPTIONS, "--location", "51.5007,-0.1246"])
-    fix_is_there(ctx, app, 51.5007, -0.1246)
-    app.open("gmsfixture://location")
+    app.open("gmsfixture://location")  # at once: --location's fix is there from the start
     here = fix(51.5007, -0.1246)
     for want in ("location.permission granted", "location.last " + here, "location.current " + here,
                  "location.updates requested", "location.update 1 " + here, "location.update 2 " + here):
