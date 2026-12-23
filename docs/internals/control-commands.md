@@ -132,10 +132,11 @@ only to a registered binder). Checked with the owner's app: its messaging servic
 `gms [fcm|signin|billing|integrity|activity ...]` and `--play-services off|sim` (`dev.apksim.gms`, play-services.md): the stand-in for
 Google Play services and the Play Store, off unless asked. `gms` alone reports the FCM mode, binds per service, the
 binds it refused and the transaction codes it does not know; off, every `gms` command says so.
-`gms integrity` shows Play Integrity's verdict, next answer and last request; `gms integrity verdict
-device=MEETS_DEVICE_INTEGRITY|MEETS_BASIC_INTEGRITY|none app=PLAY_RECOGNIZED|UNRECOGNIZED_VERSION|UNEVALUATED
-licensing=LICENSED|UNLICENSED|UNEVALUATED` (any of the three) sets what the test tokens say, and `gms integrity next
-error CODE` (or `ok`) what the next request gets.
+`gms integrity` shows Play Integrity's verdicts, next answers and last request; `gms integrity verdict
+device=LABEL[,LABEL…]|none app=… licensing=… sdk=… recent=… recall=… access=… protect=…` (any of them) sets what the test
+tokens say, `gms integrity optin NAME=on|off` which optional verdicts they carry, `gms integrity next error
+CODE|dialog RESULT` (or `ok`) what the next request or dialog gets, and `gms integrity expire` ends the standard token
+providers (values: docs/play-services.md "Play Integrity").
 `ble [add FILE|PRESET[:ADDR]|remove ADDR|all|rssi ADDR N|notify|set ADDR CHAR HEX|disconnect ADDR]` and `--ble FILE|PRESET`
 (`dev.apksim.ble`, docs/ble.md): scripted BLE peripherals that the framework's own BluetoothLeScanner and BluetoothGatt
 find and talk to (apksim answers their IBluetoothScan/IBluetoothGatt binders), in running instances and test runs

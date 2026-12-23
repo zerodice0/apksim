@@ -40,7 +40,7 @@ send it over the [control channel](https://apksim.dev/latest/automation/) (`--co
 | Google sign-in (Credential Manager and `GoogleSignIn`) | Your test account, a cancel or an error; or a real sign-in with Google's ID token | `--google-account`, `gms signin` |
 | Passwords and passkeys (Credential Manager) | Saved in the data slot and given back; passkeys sign real WebAuthn answers | `gms signin password`, `gms signin passkey` |
 | Play Billing | Your products, and the outcome of each purchase | `--billing`, `--billing-key`, `gms billing` |
-| Play Integrity (classic and standard requests) | A test token with the verdict you choose, or an error. Google rejects it | `gms integrity` |
+| Play Integrity (classic and standard requests, remediation dialogs) | A test token with the verdicts you choose, or an error, and a stand-in dialog. Google rejects the token | `gms integrity` |
 | Google Maps | No map: run the app with [`--engine droidsim`](droidsim-engine.md) | |
 | SafetyNet, Wearable, ads ID, analytics and other modules | Refused, as on a device whose Play services lacks them | |
 
@@ -433,39 +433,82 @@ server does with a verdict, have its test build read this JSON instead. Never ac
 can write one. The app gets the token as it would a real one and may send it on to its real server or to an SDK such as
 Firebase App Check, where it is rejected.
 
-The JSON has the shape of the payload Google decodes a token to, with these fields only:
+The JSON has the shape of the payload Google decodes a token to. With nothing set it is:
 
 ```json
 {"requestDetails": {"requestPackageName": "com.example.app", "nonce": "…", "timestampMillis": "1767225600000"},
- "appIntegrity": {"appRecognitionVerdict": "PLAY_RECOGNIZED", "packageName": "com.example.app"},
+ "appIntegrity": {"appRecognitionVerdict": "PLAY_RECOGNIZED", "packageName": "com.example.app",
+                  "versionCode": "42", "certificateSha256Digest": ["…"]},
  "deviceIntegrity": {"deviceRecognitionVerdict": ["MEETS_DEVICE_INTEGRITY"]},
  "accountDetails": {"appLicensingVerdict": "LICENSED"}}
 ```
 
 A classic request's token has `nonce`, in base64url with padding. A standard request's has `requestHash` instead, left out
-when the app set none. `appIntegrity` has no `packageName` with `UNEVALUATED`, and `deviceIntegrity` is `{}`, with no
-`deviceRecognitionVerdict`, with `device=none`.
+when the app set none. `appIntegrity`'s package, version code and certificate digest (SHA-256, base64url without padding)
+are those of the APK you run; as Google documents, all three are left out only with `UNEVALUATED`.
 
 | Command | Does |
 |---|---|
-| `gms integrity` | Shows the verdict, the next answer and the last request |
-| `gms integrity verdict device=… app=… licensing=…` | Sets the verdict; a value left out keeps what it was |
+| `gms integrity` | Shows the verdicts, what is opted in, the next answers and the last request |
+| `gms integrity verdict NAME=VALUE …` | Sets verdicts; one left out keeps what it was |
+| `gms integrity optin NAME=on\|off …` | Puts an optional verdict in the tokens, or takes it out (`all` for every one) |
 | `gms integrity next error CODE` | Fails the next request with this `IntegrityErrorCode` or `StandardIntegrityErrorCode` (`-3`, `-8`, `-100`…) |
-| `gms integrity next ok` | Takes that back |
+| `gms integrity next dialog RESULT` | Ends the next dialog without showing it: `successful`, `cancelled`, `failed` or `unavailable` |
+| `gms integrity next ok` | Takes both `next` answers back |
+| `gms integrity expire` | Expires the standard token providers prepared so far |
 
 | Verdict | Values | Default |
 |---|---|---|
-| `device` | `MEETS_DEVICE_INTEGRITY`, `MEETS_BASIC_INTEGRITY`, `none` | `MEETS_DEVICE_INTEGRITY` |
+| `device` | `none`, or labels with commas: `MEETS_BASIC_INTEGRITY`, `MEETS_DEVICE_INTEGRITY`, `MEETS_STRONG_INTEGRITY`, `MEETS_VIRTUAL_INTEGRITY` | `MEETS_DEVICE_INTEGRITY` |
 | `app` | `PLAY_RECOGNIZED`, `UNRECOGNIZED_VERSION`, `UNEVALUATED` | `PLAY_RECOGNIZED` |
 | `licensing` | `LICENSED`, `UNLICENSED`, `UNEVALUATED` | `LICENSED` |
+| `sdk` (`deviceAttributes.sdkVersion`) | a number, `current` (the running app's `SDK_INT`), `none` (not evaluated: `{}`) | `current` |
+| `recent` (`recentDeviceActivity`) | `LEVEL_1` to `LEVEL_4`, `UNEVALUATED` | `LEVEL_1` |
+| `recall` (`deviceRecall`) | the three bits, as `101`; `none` (not available) | `000` |
+| `access` (`appAccessRiskVerdict`) | `none` (not evaluated: `{}`), or `appsDetected` values with commas: `KNOWN_INSTALLED`, `UNKNOWN_CAPTURING`, … | `KNOWN_INSTALLED` |
+| `protect` (`playProtectVerdict`) | `NO_ISSUES`, `NO_DATA`, `POSSIBLE_RISK`, `MEDIUM_RISK`, `HIGH_RISK`, `UNEVALUATED` | `NO_ISSUES` |
+
+A recall bit's write date is the month (UTC, on the app's clock) in which `recall` last set it.
+
+**Optional verdicts** are off at first, as in Play Console, and a token has none of them until opted in:
+
+| `optin` name | Adds |
+|---|---|
+| `labels` | `MEETS_BASIC_INTEGRITY` and `MEETS_STRONG_INTEGRITY` to the device's labels |
+| `attributes` | `deviceIntegrity.deviceAttributes` |
+| `recent` | `deviceIntegrity.recentDeviceActivity` |
+| `recall` | `deviceIntegrity.deviceRecall` |
+| `access` | `environmentDetails.appAccessRiskVerdict` |
+| `protect` | `environmentDetails.playProtectVerdict` |
+
+A standard request with `setVerdictOptOut` for app access risk gets `appAccessRiskVerdict: {}`. The verdicts are the ones
+you set: apksim does not apply Google's rules between them (an unlicensed app on Android 13 getting no `BASIC` or
+`STRONG` label, an untrusted device getting `UNEVALUATED` for the rest).
+
+**Remediation dialogs** (`showDialog`, on a token or on a remediable exception) show a stand-in dialog on your screen,
+with the dialog's name and three buttons: **Get license**, **Close all** or **Fix** (`DIALOG_SUCCESSFUL`), **Cancel**
+(`DIALOG_CANCELLED`, as is the back key) and **Fail** (`DIALOG_FAILED`). `tap-text` presses them. `next dialog` picks the
+result beforehand. A successful dialog changes the verdicts, as Google's remediation guide describes:
+
+| Dialog | After success |
+|---|---|
+| `GET_LICENSED` | `licensing=LICENSED app=PLAY_RECOGNIZED` |
+| `CLOSE_UNKNOWN_ACCESS_RISK` | no `UNKNOWN_CAPTURING` or `UNKNOWN_CONTROLLING` in `access` (`UNKNOWN_INSTALLED` stays) |
+| `CLOSE_ALL_ACCESS_RISK` | the same for `KNOWN_` and `UNKNOWN_` |
+| `GET_INTEGRITY` | as `GET_LICENSED`, and the device meets `BASIC` and `DEVICE` |
+| `GET_STRONG_INTEGRITY` | as `GET_INTEGRITY`, the device also meets `STRONG`, and `protect=NO_ISSUES` |
+
+The next token has the new verdicts, from a standard provider prepared earlier too; on a device, Google's advice is to
+prepare a new one. As in the library, a token or exception shows one dialog, and only `-3`, `-6` and `-15` (`next error`)
+are remediable, for the two `GET_…INTEGRITY` dialogs.
 
 `next error` answers one request: a classic one, a prepare or a standard one, whichever comes first. So to fail a standard
 `request`, give it after the prepare. A nonce under 16 or of 500 bytes and more, and a request hash of 500 bytes and
-more, fail with the code Google documents for them. The verdict lasts until the app quits.
+more, fail with the code Google documents for them.
 
-**Not simulated:** remediation dialogs (`showDialog` answers `DIALOG_UNAVAILABLE`), the optional verdicts (device labels
-besides the one you set, app access risk, Play Protect, recent device activity), opting out of verdicts, and the app's
-version and certificate in `appIntegrity`. A standard token provider never expires.
+A standard token provider expires 24 hours after its prepare, on the app's clock (`clock`, `--clock`), or with `expire`:
+its requests then fail with `INTEGRITY_TOKEN_PROVIDER_INVALID` (`-19`). Google publishes no lifetime, so the 24 hours are
+apksim's. Everything `gms integrity` sets lasts until the app quits.
 
 ## Tests, browser sessions and recordings
 

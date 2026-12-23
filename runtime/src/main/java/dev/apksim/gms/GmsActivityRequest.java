@@ -3,6 +3,9 @@ package dev.apksim.gms;
 public interface GmsActivityRequest {
   Gms gms();
 
+  /** The activity that started the screen. */
+  android.app.Activity requester();
+
   /** The intent the app started. */
   android.content.Intent intent();
 

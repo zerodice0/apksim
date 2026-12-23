@@ -1,17 +1,26 @@
 package dev.apksim.gmsfixture;
 
 import android.util.Base64;
+import com.google.android.play.core.integrity.IntegrityDialogRequest;
+import com.google.android.play.core.integrity.IntegrityDialogRequest.IntegrityResponse;
 import com.google.android.play.core.integrity.IntegrityManager;
 import com.google.android.play.core.integrity.IntegrityManagerFactory;
+import com.google.android.play.core.integrity.IntegrityServiceException;
 import com.google.android.play.core.integrity.IntegrityTokenRequest;
 import com.google.android.play.core.integrity.IntegrityTokenResponse;
+import com.google.android.play.core.integrity.StandardIntegrityException;
 import com.google.android.play.core.integrity.StandardIntegrityManager;
+import com.google.android.play.core.integrity.StandardIntegrityManager.StandardIntegrityDialogRequest;
+import com.google.android.play.core.integrity.StandardIntegrityManager.StandardIntegrityDialogRequest.StandardIntegrityResponse;
 import com.google.android.play.core.integrity.model.IntegrityDialogTypeCode;
+import com.google.android.play.core.integrity.model.StandardIntegrityVerdictOptOut;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
 
 /**
- * Play Integrity: a classic token request with a good and a short nonce, the standard API's prepare and request, and a
- * remediation dialog on the last classic token. The cloud project number is fake.
+ * Play Integrity: a classic token request with a good and a short nonce, the standard API's prepare and requests (one
+ * opting out of app access risk), the remediation dialog of each type on the last classic token, one on the last
+ * standard token, and one on the last failed request of each API. The cloud project number is fake.
  */
 final class IntegrityScreen extends Screen {
   private static final long PROJECT = 123456789012L;
@@ -21,7 +30,10 @@ final class IntegrityScreen extends Screen {
   private final IntegrityManager classic;
   private final StandardIntegrityManager standard;
   private IntegrityTokenResponse response;
+  private IntegrityServiceException failure;
   private StandardIntegrityManager.StandardIntegrityTokenProvider provider;
+  private StandardIntegrityManager.StandardIntegrityToken standardToken;
+  private StandardIntegrityException standardFailure;
 
   IntegrityScreen(MainActivity activity) {
     super(activity);
@@ -35,13 +47,23 @@ final class IntegrityScreen extends Screen {
 
   @Override
   void open() {
+    activity.columns = 2;
     activity.button("Classic token", () -> request("integrity.classic", NONCE));
     activity.button("Short nonce", () -> request("integrity.short", encode("too short")));
     activity.button("Prepare", this::prepare);
-    activity.button("Standard token", () -> standardRequest("integrity.request", REQUEST_HASH));
+    activity.button("Standard token", () -> standardRequest("integrity.request", REQUEST_HASH, false));
     // 500 bytes: one over the longest request hash.
-    activity.button("Long hash", () -> standardRequest("integrity.long", new String(new char[500]).replace('\0', 'x')));
-    activity.button("Dialog", this::dialog);
+    activity.button("Long hash",
+        () -> standardRequest("integrity.long", new String(new char[500]).replace('\0', 'x'), false));
+    activity.button("Opt-out token", () -> standardRequest("integrity.optout", REQUEST_HASH, true));
+    activity.button("Licensed dialog", () -> dialog(IntegrityDialogTypeCode.GET_LICENSED));
+    activity.button("Unknown access dialog", () -> dialog(IntegrityDialogTypeCode.CLOSE_UNKNOWN_ACCESS_RISK));
+    activity.button("All access dialog", () -> dialog(IntegrityDialogTypeCode.CLOSE_ALL_ACCESS_RISK));
+    activity.button("Integrity dialog", () -> dialog(IntegrityDialogTypeCode.GET_INTEGRITY));
+    activity.button("Strong dialog", () -> dialog(IntegrityDialogTypeCode.GET_STRONG_INTEGRITY));
+    activity.button("Standard dialog", this::standardDialog);
+    activity.button("Error dialog", this::errorDialog);
+    activity.button("Standard error dialog", this::standardErrorDialog);
   }
 
   /** Logs item "ok token=TOKEN". */
@@ -53,7 +75,7 @@ final class IntegrityScreen extends Screen {
             response = result;
             Report.line(item, "ok token=" + result.token());
           })
-          .addOnFailureListener(e -> Report.failure(item, e));
+          .addOnFailureListener(e -> failed(item, e));
     } catch (RuntimeException e) {
       Report.failure(item, e);
     }
@@ -67,32 +89,89 @@ final class IntegrityScreen extends Screen {
             provider = result;
             Report.line("integrity.prepare", "ok");
           })
-          .addOnFailureListener(e -> Report.failure("integrity.prepare", e));
+          .addOnFailureListener(e -> failed("integrity.prepare", e));
     } catch (RuntimeException e) {
       Report.failure("integrity.prepare", e);
     }
   }
 
-  private void standardRequest(String item, String hash) {
+  private void standardRequest(String item, String hash, boolean optOut) {
     if (provider == null) {
       Report.line(item, "failure not prepared");
       return;
     }
+    StandardIntegrityManager.StandardIntegrityTokenRequest.Builder request =
+        StandardIntegrityManager.StandardIntegrityTokenRequest.builder().setRequestHash(hash);
+    if (optOut) request.setVerdictOptOut(Collections.singleton(StandardIntegrityVerdictOptOut.APP_ACCESS_RISK));
     try {
-      provider.request(StandardIntegrityManager.StandardIntegrityTokenRequest.builder().setRequestHash(hash).build())
-          .addOnSuccessListener(token -> Report.line(item, "ok token=" + token.token()))
-          .addOnFailureListener(e -> Report.failure(item, e));
+      provider.request(request.build())
+          .addOnSuccessListener(token -> {
+            standardToken = token;
+            Report.line(item, "ok token=" + token.token());
+          })
+          .addOnFailureListener(e -> failed(item, e));
     } catch (RuntimeException e) {
       Report.failure(item, e);
     }
   }
 
-  private void dialog() {
+  /** Logs item "failure ... remediable=true|false" and keeps the exception for an error dialog. */
+  private void failed(String item, Exception e) {
+    String remediable = "";
+    if (e instanceof IntegrityServiceException) {
+      failure = (IntegrityServiceException) e;
+      remediable = " remediable=" + failure.isRemediable();
+    } else if (e instanceof StandardIntegrityException) {
+      standardFailure = (StandardIntegrityException) e;
+      remediable = " remediable=" + standardFailure.isRemediable();
+    }
+    Report.line(item, "failure " + Report.describe(e) + remediable);
+  }
+
+  private void dialog(int type) {
     if (response == null) {
       Report.line("integrity.dialog", "failure no token");
       return;
     }
-    response.showDialog(activity, IntegrityDialogTypeCode.GET_LICENSED)
+    response.showDialog(activity, type)
+        .addOnSuccessListener(code -> Report.line("integrity.dialog", "ok code=" + code))
+        .addOnFailureListener(e -> Report.failure("integrity.dialog", e));
+  }
+
+  private void standardDialog() {
+    if (standardToken == null) {
+      Report.line("integrity.dialog", "failure no token");
+      return;
+    }
+    standardToken.showDialog(activity, IntegrityDialogTypeCode.GET_LICENSED)
+        .addOnSuccessListener(code -> Report.line("integrity.dialog", "ok code=" + code))
+        .addOnFailureListener(e -> Report.failure("integrity.dialog", e));
+  }
+
+  private void errorDialog() {
+    if (failure == null) {
+      Report.line("integrity.dialog", "failure no error");
+      return;
+    }
+    classic.showDialog(IntegrityDialogRequest.builder()
+            .setActivity(activity)
+            .setTypeCode(IntegrityDialogTypeCode.GET_INTEGRITY)
+            .setIntegrityResponse(new IntegrityResponse.ExceptionDetails(failure))
+            .build())
+        .addOnSuccessListener(code -> Report.line("integrity.dialog", "ok code=" + code))
+        .addOnFailureListener(e -> Report.failure("integrity.dialog", e));
+  }
+
+  private void standardErrorDialog() {
+    if (standardFailure == null) {
+      Report.line("integrity.dialog", "failure no error");
+      return;
+    }
+    standard.showDialog(StandardIntegrityDialogRequest.builder()
+            .setActivity(activity)
+            .setTypeCode(IntegrityDialogTypeCode.GET_INTEGRITY)
+            .setStandardIntegrityResponse(new StandardIntegrityResponse.ExceptionDetails(standardFailure))
+            .build())
         .addOnSuccessListener(code -> Report.line("integrity.dialog", "ok code=" + code))
         .addOnFailureListener(e -> Report.failure("integrity.dialog", e));
   }
