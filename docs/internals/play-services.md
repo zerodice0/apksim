@@ -61,7 +61,8 @@ loads and no thread starts.
 |---|---|
 | Each launch and test, after the WebView stand-in and before the providers | `InstallState` → `Gms.install(app, SlotDevice.currentDir())` |
 | `bindService`, `unbindService` (running instances and test runs) | `TestActivities.ShadowSimInstrumentation` → `GmsBinds`, after the app's own services |
-| For-result starts that leave the app | `ActivityResults.outside` → `GmsActivities.start` |
+| For-result starts that leave the app | `ActivityResults.outside` → `GmsActivities.start`; in test runs `TestActivities.playServicesStart` |
+| `startIntentSenderForResult`, in test runs | `TestActivities.ShadowSimActivity` names the activity the result is for |
 | `ServiceManager` lookup of `credential` | `LazyBinderServices.onMiss` → `Gms.systemService` |
 | `gms` control command | `DeviceControls` → `GmsCommands.run` |
 | Settings flush (periodic and at exit) | `SlotDevice.flush` → `Gms.flush` |
@@ -76,10 +77,30 @@ intent: a mutable PendingIntent's extras added by it are missing.
 The Maps SDK's lookup of the two packages is still reported as a gap (`KnownGaps.playServicesLookup`): no map is drawn
 either way.
 
-`--instrument` test runs install the packages and serve binds, but start no screens: `GmsActivities` is reached from a
-running instance's activity stack (`Host.updateActivityStack`) only. `gms` works there as a test's shell command
+A test run has no activity stack of apksim's (`Host`): a start is only recorded. With the simulation on,
+`TestActivities.playServicesStart` carries out the ones a screen needs, at the main queue's next turn:
+
+- A start of `SignInHubActivity` (the old `GoogleSignIn`) or `ProxyBillingActivity` (`GmsActivities.libraryActivity`)
+  launches it as `--start-activities` would, with or without that option. When it finishes, the result of a for-result
+  start goes back through `ActivityResults`, before the requester resumes. Without this neither screen is ever asked
+  for: it is the library's activity that starts it. Its result is waited for from before its lifecycle runs, and the
+  screens it asks for meanwhile are answered only once it is up: Robolectric's `setup()` runs the main queue between
+  the lifecycle calls, where an answer reached the hub early and its finish came before anyone waited.
+- A for-result start goes to `GmsActivities.start`, which answers those the table has. The PendingIntent of an
+  IntentSender names no activity, so `ShadowSimActivity.startIntentSenderForResult` keeps the one that called it.
+
+A library activity still waiting in the queue when a test has ended is not started (`finishLeftOpen` would miss it and
+nothing would destroy it). This goes by the test's end, not the requester's: an app that starts a purchase and finishes
+its own activity buys, as on a device.
+
+Every other start stays recorded only, as suites written for Robolectric expect. Espresso Intents' stubs come first
+for `startActivityForResult`, so both of `GoogleSignIn`'s starts can be stubbed (the start never reaches apksim). Not
+the purchase screen: an IntentSender's start does not go through the stubs, so to replace a purchase a test stubs the
+start of `ProxyBillingActivity`. A test that fakes the `GoogleSignIn` result itself now gets the stand-in's as well:
+accepted, since with `sim` a test asks for the stand-in. Not done: `GoogleApiActivity` and
+`ProxyBillingActivityV2`, whose flows have no screen here. `gms` works as a test's shell command
 (`UiAutomation.executeShellCommand("apksim gms …")`, `AdbShell.testRunControl`), run on the main thread; each test
-starts with an empty simulation.
+starts with an empty simulation, and `TestActivities.beforeReset` drops the results still owed.
 
 ## The packages (`GmsPackages`)
 
@@ -308,6 +329,10 @@ already in the driver's `MODULES`):
   `bundle=` runs `apksim replay` of that recording with these options alone);
 - `App.open(url)`, `App.command(line) -> str`, `App.wait_line(prefix, timeout=30) -> str | None`, `App.lines()` (the
   fixture's lines since the last `open`), `App.mark()`, `App.output`, `App.threads()`, `App.quit()`.
+
+`instrument.py` runs the fixture's `PlayScreensTest` with `--instrument`: the old `GoogleSignIn` and a purchase, each
+succeeding and cancelled, through both of the screens above, and a test that ends with a sign-in under way, after which
+the next finds no activity left.
 
 `availability.py` checks the base: with the switch off every screen's lines equal `baseline-off.txt` (recorded on the
 runtime without the simulation, `--record-baseline`), no `dev.apksim.gms` class loads, no `apksim-gms-` thread, and a
@@ -603,7 +628,7 @@ it is what backing out of a screen with no matching account gives.
 
 Which accounts have signed in is kept in `<slot>.device/gms/signin.properties` (`--fresh` empties it; in memory in a
 test run). A recording copies that file and `signin-account.properties`, emails included: use a made-up address.
-`--instrument` runs answer Credential Manager, but start no GoogleSignIn screen.
+`--instrument` runs answer both ways (the old one's screen as described under "Where it hooks").
 
 **The ID token is fake** (`IdToken`, `TestKeys`). It is a JWT of the account's claims (`iss`
 `https://accounts.google.com`, `aud` the server client ID, `sub`, `email`, `name`, `nonce`, `iat`, `exp` an hour on the
@@ -845,8 +870,7 @@ not read gives no purchases, and the next change keeps it as `billing.json.bad-T
 | `gms billing refund TOKEN` | removes a purchase (the app is not told, as on a device; it sees it at its next query) |
 | `gms billing clear` | removes all purchases and resets `next` |
 
-As said under "Where it hooks", `--instrument` runs start no screens: a test can query products and purchases, but a
-purchase flow there gets no result.
+In a test run the purchases listener is told once the test lets the main thread run ("Where it hooks").
 
 ### Signatures
 

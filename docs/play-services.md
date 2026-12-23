@@ -300,8 +300,12 @@ the call itself (`isAlternativeBillingOnlyAvailableAsync`, `isExternalOfferAvail
   gives another. Passkeys are new keys each time one is registered. Times follow the app's clock, which is the computer's
   unless `--clock` sets it.
 - **Instrumented tests** (`--instrument`) take the same options, and a test can run `gms` commands through
-  `UiAutomation.executeShellCommand("apksim gms …")`. Every test starts with an empty stand-in. Credential Manager is
-  answered and products can be queried, but the `GoogleSignIn` screen and purchase flows are not started in a test run.
+  `UiAutomation.executeShellCommand("apksim gms …")`. Every test starts with an empty stand-in. Sign-in and purchases
+  give their results as in a running instance: the app's `onActivityResult`, `ActivityResultLauncher` or purchases
+  listener gets them once the test lets the main thread run (Espresso, `ActivityScenario`, a sleep or a latch). A
+  result the test hands the app itself for the `GoogleSignIn` screen would come on top of the stand-in's; Espresso
+  Intents' stubbing replaces the screen. Stubs do not catch the purchase screen: to replace a purchase, stub the start
+  of the Billing Library's `ProxyBillingActivity`.
 - **`apksim serve` and `apksim beam`** accept `--play-services`, `--google-account`, `--fcm` and `--billing` as an app's
   launch options (a catalog line, a URL add or a beam start), not `--billing-key`, with two differences from the command
   line:
