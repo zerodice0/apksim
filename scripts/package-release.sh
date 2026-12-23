@@ -66,7 +66,8 @@ rm -rf "$D"/work/runtime/cacerts.new.* "$D"/work/runtime/cacerts.old.*
 # What a Mac never reads, taken out of the staged copy only (the checkout keeps everything):
 # - android-all's natives (Windows, Linux, both Macs) and ICU data: FastNativeLoader loads them from work/runtime,
 #   unpacked by prepare-runtime.sh. The Linux image drops them the same way (docker/Dockerfile).
-# - Conscrypt's natives for other systems: it loads its own from the jar by OS and CPU, osx-aarch_64 here.
+# - Conscrypt's natives for other systems. apksim loads the copy build.sh unpacked into work/runtime
+#   (NativeCryptoJni); the jar's osx-aarch_64 one is what Conscrypt's own loader falls back to.
 # Neither jar is signed, so taking entries out breaks nothing.
 ALL_JAR="$(ls "$D"/work/runtime/lib/android-all-instrumented-*.jar | sort -V | tail -1)"
 zip -q -d "$ALL_JAR" 'native/*' 'icu/*'

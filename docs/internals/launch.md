@@ -131,14 +131,21 @@ framework classes are done, plus the codec list, networks, XML parser, runtime h
 (`TestActivities.ShadowSimInstrumentation.initJniConstants before providers and Application.onCreate`, issue 945) and
 the one-time work a launch otherwise did on its main thread (`StandbyWarmup.services` and `tls`): the Binder proxies of
 the connectivity, wifi, job, alarm and notification services (androidx.work's content provider starts them all),
-`NetworkInterface`'s static state, `android.R.styleable`, and the JDK's trust store and TLS context (an app's first
-OkHttp client). Warm first frame, interleaved, 12 launches each, headless, a 10-core Mac at load ~24 (2026-12-23):
-test app 428 -> 418 ms (`framework-ready` 212 -> 167), a large R8 app 668 -> 522, a Hilt app 564 -> 514, for 49 -> 54 MB
-in a waiting standby and ~3 MB in an instance. A TLS engine as well took another 4 MB of standby memory; a set of
-common views inflated and drawn, or parsing classes and the PermissionManager, gained nothing. Robolectric then resets as
-between tests. No app code runs before the launch. It then waits for the JIT queue to drain, replaces class-path
+`NetworkInterface`'s static state (its default interface is then the one of the standby's boot: a multicast socket
+with no interface chosen uses it however the Mac's network changed while the standby waited, up to an hour; the list of
+interfaces is read each time), `android.R.styleable`, and the JDK's trust store and TLS context (an app's first
+OkHttp client). Warm first frame against the build before it and "Conscrypt's library", interleaved, 12 launches each,
+headless, a 10-core Mac at load 20-39 (2026-12-23): test app 410 -> 408 ms (no change to see; `framework-ready`
+192 -> 172), a large R8 app 636 -> 504, a Hilt app 542 -> 508, for 49 -> 54 MB in a waiting standby and 1-3 MB in an
+instance. A TLS engine as well took another 4 MB of standby memory; a set of common
+views inflated and drawn, or parsing classes and the PermissionManager, gained nothing. Robolectric then resets as
+between tests, except for classes and the registered service fetchers: so what an app's lookup sets up (the host's
+networks, alarms that fire, which services `Host`'s loop polls) hangs on every lookup, not on the one that made the
+fetcher (`LazySystemServices.onLookup`; hung on the fetcher's making, a warm launch had Robolectric's stand-in network
+and no alarm fired; `scripts/warm-state-check.py`, CI). No app code runs before the launch. It then
+waits for the JIT queue to drain, replaces class-path
 `JarLoader`s with `MappedClassPath` (below), drains finalizers, collects, and gives the heap's unused pages back
-(`HeapTrim`): ~1.5 s from start to ready, ~44 MB while it waits on macOS (PR 830, 0.92.0; ~100 MB in 0.91.0 after Track
+(`HeapTrim`): ~1.5 s from start to ready, ~54 MB while it waits on macOS (2026-12-23; ~44 MB in 0.92.0, PR 830; ~100 MB in 0.91.0 after Track
 A4, 2026-12-13, ~147 MB on `v0.88.0`, ~350 MB before 2026-11-14).
 - `-Dapksim.prewarmShaders=record|true` passes through the launcher to a standby. Host reads it after
   hand-off, with the APK known, before starting the first activity (rendering.md). A waiting standby
@@ -160,7 +167,7 @@ A4, 2026-12-13, ~147 MB on `v0.88.0`, ~350 MB before 2026-11-14).
   on fails in microseconds), and one that loses a race for a standby (two launches connected to slot 0; the standby
   takes one and closes its socket, so the other is never answered) goes on to the next slot instead of launching
   cold. `-Dapksim.standbys` is on the warm list and always passed, since a standby keeps the value it booted with.
-  Not with a crawl worker's own slot (`wN`) or beamed instances. Each standby is ~44 MB while it waits since 0.92.0 (PR 830; ~155 MB when docs/multi-app.md measured pools), so the
+  Not with a crawl worker's own slot (`wN`) or beamed instances. Each standby is ~54 MB while it waits (2026-12-23; ~155 MB when docs/multi-app.md measured pools), so the
   default stays 1. `scripts/standby-pool-check.sh` (CI, device leg) starts 3 launches together after a pool of 3
   filled and fails if any went cold.
 - A beamed launch that goes cold prints `[apksim] cold launch: WHY (standby name "..")` (any launch with `APKSIM_COLD_WHY_LOG=1`;
@@ -175,8 +182,8 @@ A4, 2026-12-13, ~147 MB on `v0.88.0`, ~350 MB before 2026-11-14).
   left, the inactive file cache counted free), and the next launch is cold. Before that, one unused for 10 minutes
   quits while less than 25% of memory is left (`Footprint.availablePercent`: macOS's `kern.memorystatus_level`, on
   Linux the same rule's free share; `Standby.tightRule`, `APKSIM_STANDBY_TIGHT=PERCENT,SECONDS` for checks, `0,0`
-  off): one app and its standby are ~113 MB since 0.92.0 (the test app; ~350 MB on 2026-12-12, before PRs 793 and 830), and
-  a standby nobody used for that long is rarely worth its ~44 MB to a Mac running short. The 25% is a choice, not measured against when macOS's pressure
+  off): one app and its standby are ~145 MB (the test app, 2026-12-23; ~350 MB on 2026-12-12, before PRs 793 and 830), and
+  a standby nobody used for that long is rarely worth its ~54 MB to a Mac running short. The 25% is a choice, not measured against when macOS's pressure
   warning comes. Trimming an idle standby harder was measured and not kept (2026-12-12, before PRs 793 and 830): a ready standby settles at ~153 MB within
   30 s and creeps to ~162 MB over 20 minutes (2026-12-12), but a full collection then gives back 3 MB: the growth is
   outside the Java heap (`VM_ALLOCATE` 76 → 82 MB: JIT code and metaspace as the compiler finishes). What it holds
@@ -437,13 +444,6 @@ before the hand-off and after the first frame (`jcmd` cannot attach inside the s
   Conscrypt's native library (OkHttp's start asks for it) loads on a thread of its own as the first test environment
   is set up (`SimRunner.conscryptAhead`; not earlier: it reads android.os.Build, which must initialize inside the
   sandbox). docs/perf-plan.md is the plan for memory, launch and run time, with what was done and measured.
-- **Conscrypt's library** (macOS): Conscrypt's own loader unpacks its dylib from the jar into the temp folder under a
-  new name in every JVM, and macOS checks the code signature of a file it has not loaded before: ~100 ms in every cold
-  launch and standby boot, holding dyld's lock, so the framework's native runtime waited behind it. `scripts/build.sh`
-  unpacks it once into `work/runtime` (renamed over, never rewritten in place, and left alone when unchanged), and
-  apksim's copy of `org.conscrypt.NativeCryptoJni`, ahead of the jar on the class path, loads that file (else it loads
-  as Conscrypt does). Cold first frame (12 interleaved launches each, 2026-12-23): test app 1036 -> 952 ms, a large R8
-  app 1246 -> 1146 ms, a Hilt app 1082 -> 970 ms. Re-copy the class at a Conscrypt upgrade.
   Host's runner is built ahead on `apksim-init-runner`, and Robolectric reads the app's manifest while it builds it
   (`getChildren`): one that got there before `AppInfo.load` named the APK kept the standby warm-up's empty manifest,
   and the app ran with Robolectric's default Application, theme and data folder and none of its own resources ("No
@@ -451,6 +451,15 @@ before the hand-off and after the first frame (`jcmd` cannot attach inside the s
   notes such an answer (`manifestWithoutApk`) and Main builds the runner again once the APK is known (one stderr line);
   an overlapped URL launch keeps its runner, its manifest coming later on purpose. `scripts/late-manifest-check.sh`
   (CI, `ci-smoke.sh` app part; on the Mac with a new state folder) holds the APK cache's lock to make it happen.
+- **Conscrypt's library** (macOS): Conscrypt's own loader unpacks its dylib from the jar into the temp folder under a
+  new name in every JVM, and macOS checks the code signature of a file it has not loaded before: ~100 ms in every cold
+  launch and standby boot, holding dyld's lock, so the framework's native runtime waited behind it. `scripts/build.sh`
+  unpacks it once into `work/runtime` (renamed over, never rewritten in place, and left alone when unchanged), and
+  apksim's copy of `org.conscrypt.NativeCryptoJni`, ahead of the jar on the class path, loads that file (else it loads
+  as Conscrypt does, also when that file does not load). `scripts/warm-state-check.py` (CI, `mac-native`) sees that the
+  instance maps that file and no temp copy. Cold first frame (12 interleaved launches each, load 20-39, 2026-12-23):
+  test app 953 -> 908 ms, a large R8 app 1150 -> 1112 ms, a Hilt app 1005 -> 949 ms. Re-copy the class at a Conscrypt
+  upgrade.
 - `FrameworkFlattener` (B2, `scripts/build.sh` -> `work/runtime/android-all-flat.jar`): offline ASM rewriter that
   flattens unshadowed non-native `invokedynamic` trampolines (97%), reflective `<clinit>` trampolines, and unshadowed-
   hierarchy `$$robo$init()` sites (using `InvokeDynamicSupport.NO_SHADOW`), stamp-cached and toggleable with

@@ -60,7 +60,8 @@ public class StandbyWarmup {
 
   /**
    * Conscrypt's native library (Robolectric's conscrypt-openjdk), loaded once per process: OkHttp's Android platform
-   * asks Conscrypt.isAvailable() when it starts, which extracts the library from its jar and loads it (~125 ms). Since
+   * asks Conscrypt.isAvailable() when it starts, which loads it (NativeCryptoJni: from work/runtime on the Mac, else
+   * unpacked from its jar, ~125 ms). Since
    * running instances create the app's content providers before Application.onCreate, as a device does, that is AndroidX
    * Startup's OkHttp initializer in a launch's first 0.3 s. Only checked: no security provider is installed.
    */
@@ -76,7 +77,8 @@ public class StandbyWarmup {
    * The first lookup of these costs a launch's main thread: each makes its Binder proxy classes, and the first network
    * callback reads NetworkInterface's static state (androidx.work starts all of it from a content provider, before
    * Application.onCreate). android.R.styleable is the large table AppCompat's and Material's views are read with. The
-   * service objects are the warm-up's and go with Robolectric's reset; the classes stay.
+   * service objects are the warm-up's and go with Robolectric's reset; the classes and the registered fetchers stay, so
+   * what a lookup sets up must not depend on being the process's first (LazySystemServices.onLookup).
    */
   private static void services(android.app.Application app) throws java.net.SocketException, ClassNotFoundException {
     for (String name : new String[] {android.content.Context.CONNECTIVITY_SERVICE, android.content.Context.WIFI_SERVICE,
@@ -88,7 +90,7 @@ public class StandbyWarmup {
     Class.forName("android.R$styleable", true, StandbyWarmup.class.getClassLoader());
   }
 
-  /** Held: the JDK keeps its default trust managers only softly, and the standby's collections clear soft references. */
+  /** Held: the JDK keeps its default trust managers only weakly, and the standby's collections clear weak references. */
   private static javax.net.ssl.TrustManager[] trust;
 
   /**

@@ -467,6 +467,7 @@ public class SimRunner extends RobolectricTestRunner {
       ClassLoader loader = ClassLoader.getSystemClassLoader();
       // Only reset apksim subsystems whose classes were actually loaded (avoids pulling Thermal, Sensors,
       // FoldExtensions, FakeCamera, Health, etc. into a waiting standby during StandbyWarmup teardown).
+      LazySystemServices.forgetLookups();
       if (isLoaded(loader, "dev.apksim.MediaStoreProvider")) MediaStoreProvider.reset();
       if (isLoaded(loader, "dev.apksim.SlotDevice")) SlotDevice.close();
       if (isLoaded(loader, "dev.apksim.RealTimeClock")) RealTimeClock.endTest();

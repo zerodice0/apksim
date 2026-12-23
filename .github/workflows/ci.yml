@@ -48,7 +48,8 @@ jobs:
   #   action, the smoke script, the native fixtures, the Flutter fixture and its check); on main, every code change
   #   runs arm64.
   # - loader: on pull requests, what the Mac's ELF loader and bionic shim are made of and tested with (native/, the
-  #   Java beside them, the fixture libraries and their tests); on main, every code change runs `mac-native`.
+  #   Java beside them, the fixture libraries and their tests), and the standby's warm-up and service lookups with
+  #   their check; on main, every code change runs `mac-native`.
   # A job skipped this way counts as passed for the required checks (a path filter on the workflow would leave them
   # pending for ever). If the diff step itself fails, its outputs are empty and everything runs.
   # The privacy check runs here too, so it reports in seconds rather than after the build.
@@ -80,7 +81,7 @@ jobs:
           docs='(\.md|\.txt)$|^docs/|^\.claude/|^website/|^scripts/docs-site\.py$|^\.github/workflows/docs\.yml$|^(LICENSE|NOTICE)(\.md|\.txt)?$'
           linux_only='^(testapks/|docker/|native/linux/|packaging/|\.github/actions/|\.github/workflows/(release|corpus|retry-hosted-runner|throughput)\.yml$|scripts/hooks/|scripts/jdi/)|^scripts/[^/]+\.(py|java|json)$|^scripts/(ci-smoke|docker-build|check-[a-z0-9-]+|[a-z0-9-]+-check)\.sh$'
           arm='^(native/|docker/|build\.gradle\.kts$|settings\.gradle|gradle/|\.github/actions/linux-build/|testapks/[a-z0-9-]+-fixture/|testapks/flutterapp/|scripts/(ci-smoke|docker-build)\.sh$|scripts/flutter-fixture-check\.py$)'
-          loader_re='^(apksim$|native/[^/]+$|\.github/actions/self-hosted-mac/|scripts/((build-native|prepare-runtime|setup|native-loader-check|native-overflow-check|fetch-jdk|runner-cleanup)\.sh|(instrument|canvas-check|ctl|native-census|native-stubs-check|so-imports)\.py|gen-cacerts\.java)$|runtime/src/main/java/dev/apksim/(AppLoader|DexLoading|ElfLoader|FastNativeLoader|Native[A-Za-z]*|ReplacedClasses|SystemLoader|DevicePaths|Crashes|SimWindow|Restarts|Main)\.java$|testapks/(loader|bitmap)-fixture/|testapks/composeapp/plugin/src/main/jniLibs/|testapks/composeapp/app/src/main/(jniLibs/|assets/loader-fixture/|kotlin/.*/(Loader|OnLoad|Page|Bitmap)Fixtures?\.kt$)|testapks/composeapp/app/src/androidTest/kotlin/.*/(Native[A-Za-z]*|DexLoading)Test\.kt$|\.github/workflows/ci\.yml$)'
+          loader_re='^(apksim$|native/[^/]+$|\.github/actions/self-hosted-mac/|scripts/((build-native|prepare-runtime|setup|native-loader-check|native-overflow-check|fetch-jdk|runner-cleanup)\.sh|(instrument|canvas-check|warm-state-check|ctl|native-census|native-stubs-check|so-imports)\.py|gen-cacerts\.java)$|runtime/src/main/java/dev/apksim/(AppLoader|DexLoading|ElfLoader|FastNativeLoader|Native[A-Za-z]*|ReplacedClasses|SystemLoader|DevicePaths|Crashes|SimWindow|Restarts|Main|LazySystemServices|StandbyWarmup)\.java$|runtime/src/main/java/org/conscrypt/|testapks/(loader|bitmap)-fixture/|testapks/composeapp/plugin/src/main/jniLibs/|testapks/composeapp/app/src/main/(jniLibs/|assets/loader-fixture/|kotlin/.*/(Loader|OnLoad|Page|Bitmap)Fixtures?\.kt$)|testapks/composeapp/app/src/androidTest/kotlin/.*/(Native[A-Za-z]*|DexLoading)Test\.kt$|\.github/workflows/ci\.yml$)'
           if [ -n "$files" ]; then
             printf '%s\n' "$files" | grep -qvE "$docs" || code=false
             mac=$(printf '%s\n' "$files" | grep -vE "$docs" | grep -vE "$linux_only" || true)
@@ -942,7 +943,7 @@ jobs:
 
   # The Mac's ELF loader and bionic shim (native/) on the fixture libraries of the test app: NativeLoaderTest and
   # NativeBitmapTest, which the `tests` leg runs on Linux's shim only, and a native stack overflow's report
-  # (scripts/native-loader-check.sh). Not a step of startup-gate, whose timings it would disturb (a self-hosted runner
+  # (scripts/native-loader-check.sh), and what a launch from a standby has (scripts/warm-state-check.py). Not a step of startup-gate, whose timings it would disturb (a self-hosted runner
   # takes one job at a time). Built as release.yml's `package` job does: no Android SDK in sight, so setup.sh builds no
   # test app; the APKs are `build`'s. Not a required check.
   mac-native:
@@ -983,6 +984,8 @@ jobs:
         run: python3 scripts/canvas-check.py testapks/composeapp/app/build/outputs/apk/debug/app-debug.apk
       - name: Native loader check
         run: scripts/native-loader-check.sh
+      - name: A warm launch's networks, alarms and Conscrypt library
+        run: python3 scripts/warm-state-check.py work/warm-state testapks/composeapp/app/build/outputs/apk/debug/app-debug.apk ./apksim
       - uses: actions/upload-artifact@v4
         if: always()
         with:
