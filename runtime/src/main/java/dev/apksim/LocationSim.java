@@ -3,9 +3,13 @@ package dev.apksim;
 import static org.robolectric.Shadows.shadowOf;
 
 import android.app.Application;
+import android.database.ContentObserver;
 import android.location.Location;
 import android.location.LocationManager;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
+import android.provider.Settings;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -18,7 +22,8 @@ import org.robolectric.shadows.ShadowLocationManager;
 /**
  * The device's location, as the iOS Simulator's Features > Location sets it: a fixed point, a moving route (run,
  * bicycle ride, freeway drive, or a GPX track), or none. Fixes go to the GPS, network and fused providers once a
- * second while moving. Play services' FusedLocationProviderClient reads the fused provider's with
+ * second while moving. `location off` turns the device's location setting off (as `settings put secure location_mode 0`
+ * does): the providers are disabled and no fix is sent until it is on again. Play services' FusedLocationProviderClient reads the fused provider's with
  * --play-services sim (dev.apksim.gms.location), and nothing of it without.
  */
 final class LocationSim {
@@ -39,10 +44,32 @@ final class LocationSim {
    * in the first second of uptime too: a launch with --location has a last known location before the first activity.
    */
   private long lastFix;
+  /** After `location none`: the providers stay disabled when the location setting is turned back on. */
+  private boolean none;
+  /** The location setting as the providers last followed it. */
+  private boolean enabled;
 
   LocationSim(Application app) {
     manager = app.getSystemService(LocationManager.class);
     shadow = shadowOf(manager);
+    enabled = manager.isLocationEnabled();
+    // Whoever changes the setting (`location off`, adb's `settings put`, the Play services settings dialog).
+    app.getContentResolver().registerContentObserver(Settings.Secure.getUriFor(Settings.Secure.LOCATION_MODE), false,
+        new ContentObserver(new Handler(Looper.getMainLooper())) {
+          @Override
+          public void onChange(boolean selfChange) {
+            switched();
+          }
+
+          // Robolectric's instrumented ContentObserver has this, which javac does not see.
+          public Object $$robo$getData() {
+            try {
+              return ContentObserver.class.getField("__robo_data__").get(this);
+            } catch (ReflectiveOperationException e) {
+              throw new IllegalStateException(e);
+            }
+          }
+        });
     String start = System.getProperty("apksim.location");  // --location LAT,LNG
     if (start != null) run(("location " + start).split(" "));
   }
@@ -72,17 +99,40 @@ final class LocationSim {
     }
   }
 
-  /** location LAT LNG | location run|bike|drive | location gpx FILE | location none | location (current). */
+  /** The providers follow the location setting: disabled while it is off, the position back at once when it is on. */
+  private void switched() {
+    boolean on = manager.isLocationEnabled();
+    if (on == enabled) return;
+    enabled = on;
+    if (on && none) return;
+    for (String p : PROVIDERS) shadow.setProviderEnabled(p, on);
+    if (on) {
+      lastFix = -PERIOD_MS;
+      tick();
+    }
+  }
+
+  /**
+   * location LAT LNG | location run|bike|drive | location gpx FILE | location none | location off|on |
+   * location (current).
+   */
   String run(String[] a) {
     String op = a.length > 1 ? a[1] : "";
     switch (op) {
       case "" -> {
+        if (!manager.isLocationEnabled()) return "off";
         Location l = manager.getLastKnownLocation(LocationManager.GPS_PROVIDER);
         return l == null ? "none" : String.format(Locale.ROOT, "%.6f, %.6f%s", l.getLatitude(), l.getLongitude(), route == null ? "" : " (moving)");
+      }
+      case "off", "on" -> {
+        shadow.setLocationEnabled(op.equals("on"));
+        switched();  // now, not at the observer's turn: the next command sees it
+        return "ok";
       }
       case "none" -> {
         route = null;
         fixed = null;
+        none = true;
         for (String p : PROVIDERS) shadow.setProviderEnabled(p, false);
         return "ok";
       }
@@ -115,11 +165,12 @@ final class LocationSim {
           double[] point = {Double.parseDouble(parts[0]), Double.parseDouble(parts[1])};
           route = null;
           fixed = point;
+          none = false;
           lastFix = -PERIOD_MS;
           tick();
           return "ok";
         } catch (RuntimeException e) {
-          return "usage: location LAT LNG | run | bike | drive | gpx FILE | none";
+          return "usage: location LAT LNG | run | bike | drive | gpx FILE | none | off | on";
         }
       }
     }
@@ -127,6 +178,7 @@ final class LocationSim {
 
   private String start(List<double[]> points) {
     if (points.size() < 2) return "a route needs at least two points";
+    none = false;
     route = points;
     fixed = null;
     routeSeconds = Math.max(1, points.get(points.size() - 1)[2]);
@@ -137,8 +189,7 @@ final class LocationSim {
   }
 
   private void send(Location l) {
-    // Only when it is off: Robolectric broadcasts MODE_CHANGED at every set, changed or not, and fixes come each second.
-    if (!manager.isLocationEnabled()) shadow.setLocationEnabled(true);
+    if (!manager.isLocationEnabled()) return;  // the position is kept for when the setting is on again
     for (String p : PROVIDERS) {
       shadow.setProviderEnabled(p, true);
       Location copy = new Location(l);

@@ -177,6 +177,13 @@ public final class SafeParcel {
     p.writeDouble(v);
   }
 
+  public static void writeFloats(Parcel p, int id, float[] v) {
+    if (v == null) return;
+    int start = begin(p, id);
+    p.writeFloatArray(v);
+    endWrite(p, start);
+  }
+
   public static void writeString(Parcel p, int id, String v) {
     if (v == null) return;
     int start = begin(p, id);

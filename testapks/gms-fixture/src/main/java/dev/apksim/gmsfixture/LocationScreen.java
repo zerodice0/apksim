@@ -6,11 +6,14 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.IntentSender;
 import android.content.pm.PackageManager;
 import android.location.Location;
 import android.location.LocationManager;
 import android.os.Looper;
 import android.os.SystemClock;
+import com.google.android.gms.common.api.ApiException;
+import com.google.android.gms.common.api.ResolvableApiException;
 import com.google.android.gms.location.ActivityRecognition;
 import com.google.android.gms.location.ActivityRecognitionClient;
 import com.google.android.gms.location.ActivityRecognitionResult;
@@ -20,12 +23,17 @@ import com.google.android.gms.location.ActivityTransitionRequest;
 import com.google.android.gms.location.ActivityTransitionResult;
 import com.google.android.gms.location.CurrentLocationRequest;
 import com.google.android.gms.location.DetectedActivity;
+import com.google.android.gms.location.DeviceOrientation;
+import com.google.android.gms.location.DeviceOrientationListener;
+import com.google.android.gms.location.DeviceOrientationRequest;
+import com.google.android.gms.location.FusedOrientationProviderClient;
 import com.google.android.gms.location.FusedLocationProviderClient;
 import com.google.android.gms.location.Geofence;
 import com.google.android.gms.location.GeofencingClient;
 import com.google.android.gms.location.GeofencingEvent;
 import com.google.android.gms.location.GeofencingRequest;
 import com.google.android.gms.location.Granularity;
+import com.google.android.gms.location.LocationAvailability;
 import com.google.android.gms.location.LocationCallback;
 import com.google.android.gms.location.LocationListener;
 import com.google.android.gms.location.LocationRequest;
@@ -34,22 +42,28 @@ import com.google.android.gms.location.LocationServices;
 import com.google.android.gms.location.LocationSettingsRequest;
 import com.google.android.gms.location.LocationSettingsStates;
 import com.google.android.gms.location.Priority;
+import com.google.android.gms.location.SleepClassifyEvent;
+import com.google.android.gms.location.SleepSegmentEvent;
+import com.google.android.gms.location.SleepSegmentRequest;
 import com.google.android.gms.tasks.CancellationTokenSource;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
 /**
- * Asks for the permission if it is missing, then calls the three reads whatever the answer. The settings check, the
- * other forms of the API, geofences, activity recognition and mock mode are buttons of their own.
+ * Asks for the permission if it is missing, then calls the three reads whatever the answer. The settings check and its
+ * dialog, the other forms of the API, geofences, activity recognition, sleep, device orientation and mock mode are
+ * buttons of their own.
  */
 final class LocationScreen extends Screen {
   private static final int PERMISSION = 1;
   private static final int UPDATES = 2;
+  private static final int SETTINGS = 3;
   private static final String PENDING = "dev.apksim.gmsfixture.LOCATION";
   private static final String FENCE = "dev.apksim.gmsfixture.GEOFENCE";
   private static final String ACTIVITY = "dev.apksim.gmsfixture.ACTIVITY";
   private static final String TRANSITION = "dev.apksim.gmsfixture.TRANSITION";
+  private static final String SLEEP = "dev.apksim.gmsfixture.SLEEP";
 
   private final FusedLocationProviderClient client;
   private final GeofencingClient geofencing;
@@ -63,17 +77,21 @@ final class LocationScreen extends Screen {
   };
   private final List<LocationListener> subscribed = new ArrayList<>();
   private BroadcastReceiver receiver;
+  private final FusedOrientationProviderClient orientation;
+  private DeviceOrientationListener orientationListener;
+  private boolean sleepReceiver;
 
   LocationScreen(MainActivity activity) {
     super(activity);
     client = LocationServices.getFusedLocationProviderClient(activity);
     geofencing = LocationServices.getGeofencingClient(activity);
     recognition = ActivityRecognition.getClient(activity);
+    orientation = LocationServices.getFusedOrientationProviderClient(activity);
   }
 
   @Override
   void open() {
-    activity.columns = 2;
+    activity.columns = 3;
     activity.button("run location", this::run);
     activity.button("request permission", this::request);
     activity.button("check settings", this::checkSettings);
@@ -95,6 +113,14 @@ final class LocationScreen extends Screen {
     activity.button("mock off", this::mockOff);
     activity.button("granularity", this::granularity);
     activity.button("lasting geofence", this::addLastingGeofence);
+    activity.button("location state", this::locationState);
+    activity.button("resolve settings", this::resolveSettings);
+    activity.button("sleep on", () -> sleep(SleepSegmentRequest.getDefaultSleepSegmentRequest()));
+    activity.button("classify only", () -> sleep(new SleepSegmentRequest(SleepSegmentRequest.CLASSIFY_EVENTS_ONLY)));
+    activity.button("sleep off", () -> report("sleep.removed ok",
+        recognition.removeSleepSegmentUpdates(broadcast(SLEEP, 7))));
+    activity.button("orientation on", this::startOrientation);
+    activity.button("orientation off", this::stopOrientation);
     if (granted()) run();
     else request();
   }
@@ -136,10 +162,115 @@ final class LocationScreen extends Screen {
     updates();
   }
 
-  private void checkSettings() {
-    LocationSettingsRequest request = new LocationSettingsRequest.Builder()
+  private static LocationSettingsRequest settingsRequest() {
+    return new LocationSettingsRequest.Builder()
         .addLocationRequest(new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1000).build())
         .build();
+  }
+
+  /** The settings check, and with what it offers when it fails, the dialog. */
+  private void resolveSettings() {
+    LocationServices.getSettingsClient(activity).checkLocationSettings(settingsRequest())
+        .addOnSuccessListener(response -> Report.line("location.resolve", "not needed"))
+        .addOnFailureListener(e -> {
+          if (!(e instanceof ResolvableApiException)) {
+            Report.failure("location.resolve", e);
+            return;
+          }
+          Report.line("location.resolve", "required code=" + ((ApiException) e).getStatusCode());
+          try {
+            ((ResolvableApiException) e).startResolutionForResult(activity, SETTINGS);
+          } catch (IntentSender.SendIntentException failed) {
+            Report.failure("location.resolve", failed);
+          }
+        });
+  }
+
+  @Override
+  void onResult(int requestCode, int resultCode, Intent data) {
+    if (requestCode != SETTINGS) return;
+    LocationSettingsStates states = data == null ? null : LocationSettingsStates.fromIntent(data);
+    Report.line("location.resolved", (resultCode == android.app.Activity.RESULT_OK ? "ok" : "canceled")
+        + (states == null ? "" : " location=" + states.isLocationUsable() + " gps=" + states.isGpsUsable()
+            + " present=" + states.isLocationPresent()));
+  }
+
+  /** What the framework's LocationManager says of the switch, and what Play services says of accuracy. */
+  private void locationState() {
+    LocationManager manager = activity.getSystemService(LocationManager.class);
+    Location last = null;
+    try {
+      last = manager.getLastKnownLocation(LocationManager.GPS_PROVIDER);
+    } catch (RuntimeException e) {
+      Report.failure("location.framework", e);
+    }
+    Report.line("location.state", "enabled=" + manager.isLocationEnabled()
+        + " gps=" + manager.isProviderEnabled(LocationManager.GPS_PROVIDER)
+        + " network=" + manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+        + " fused=" + manager.isProviderEnabled(LocationManager.FUSED_PROVIDER)
+        + " last=" + (last == null ? "null" : "set"));
+    LocationServices.getSettingsClient(activity).isGoogleLocationAccuracyEnabled()
+        .addOnSuccessListener(v -> Report.line("location.accuracy", String.valueOf(v)))
+        .addOnFailureListener(e -> Report.failure("location.accuracy", e));
+  }
+
+  private void sleep(SleepSegmentRequest request) {
+    if (!sleepReceiver) {
+      sleepReceiver = true;
+      on(SLEEP, intent -> {
+        for (SleepSegmentEvent each : SleepSegmentEvent.extractEvents(intent)) {
+          Report.line("sleep.segment", "minutes=" + each.getSegmentDurationMillis() / 60_000 + " status="
+              + each.getStatus() + " recent=" + recent(each.getEndTimeMillis()));
+        }
+        for (SleepClassifyEvent each : SleepClassifyEvent.extractEvents(intent)) {
+          Report.line("sleep.classify", "confidence=" + each.getConfidence() + " motion=" + each.getMotion()
+              + " light=" + each.getLight() + " recent=" + recent(each.getTimestampMillis()));
+        }
+      });
+    }
+    try {
+      report("sleep.updates requested", recognition.requestSleepSegmentUpdates(broadcast(SLEEP, 7), request));
+    } catch (RuntimeException e) {
+      Report.failure("sleep.updates", e);
+    }
+  }
+
+  private static boolean recent(long millis) {
+    return Math.abs(System.currentTimeMillis() - millis) < 60_000;
+  }
+
+  /** A line for each new pose, and one once five orientations came. */
+  private void startOrientation() {
+    stopOrientation();
+    orientationListener = new DeviceOrientationListener() {
+      private String last;
+      private int count;
+      private long lastNanos;
+
+      @Override
+      public void onDeviceOrientationChanged(DeviceOrientation o) {
+        float[] q = o.getAttitude();
+        String pose = String.format(Locale.US, "heading=%.0f attitude=%.2f,%.2f,%.2f,%.2f error=%.0f",
+            o.getHeadingDegrees(), q[0], q[1], q[2], q[3], o.getHeadingErrorDegrees());
+        if (!pose.equals(last)) Report.line("orientation.value", pose);
+        last = pose;
+        if (o.getElapsedRealtimeNs() > lastNanos && ++count == 5) Report.line("orientation.stream", "5");
+        lastNanos = o.getElapsedRealtimeNs();
+      }
+    };
+    report("orientation.updates requested", orientation.requestOrientationUpdates(
+        new DeviceOrientationRequest.Builder(DeviceOrientationRequest.OUTPUT_PERIOD_DEFAULT).build(),
+        activity.getMainExecutor(), orientationListener));
+  }
+
+  private void stopOrientation() {
+    if (orientationListener == null) return;
+    report("orientation.removed ok", orientation.removeOrientationUpdates(orientationListener));
+    orientationListener = null;
+  }
+
+  private void checkSettings() {
+    LocationSettingsRequest request = settingsRequest();
     try {
       LocationServices.getSettingsClient(activity).checkLocationSettings(request)
           .addOnSuccessListener(response -> {
@@ -147,7 +278,13 @@ final class LocationScreen extends Screen {
             Report.line("location.settings", "ok location=" + states.isLocationUsable()
                 + " network=" + states.isNetworkLocationUsable());
           })
-          .addOnFailureListener(e -> Report.failure("location.settings", e));
+          .addOnFailureListener(e -> {
+            if (e instanceof ResolvableApiException) {  // R8 renames the class: said by the fixture
+              Report.line("location.settings", "resolvable code=" + ((ApiException) e).getStatusCode());
+            } else {
+              Report.failure("location.settings", e);
+            }
+          });
     } catch (RuntimeException e) {
       Report.failure("location.settings", e);
     }
@@ -156,6 +293,11 @@ final class LocationScreen extends Screen {
   private void updates() {
     LocationCallback first = new LocationCallback() {
       private int count;
+
+      @Override
+      public void onLocationAvailability(LocationAvailability availability) {
+        Report.line("location.callbackAvailability", String.valueOf(availability.isLocationAvailable()));
+      }
 
       @Override
       public void onLocationResult(LocationResult result) {
@@ -445,6 +587,11 @@ final class LocationScreen extends Screen {
         @Override
         public void onReceive(Context context, Intent intent) {
           LocationResult result = LocationResult.extractResult(intent);
+          LocationAvailability availability = LocationAvailability.extractLocationAvailability(intent);
+          if (availability != null) {
+            Report.line("location.intentAvailability", String.valueOf(availability.isLocationAvailable()));
+          }
+          if (result == null && availability != null) return;  // the availability alone
           Report.line("location.intent", ++count + " " + (result == null ? "no result" : at(result.getLastLocation())));
         }
       };
@@ -486,7 +633,9 @@ final class LocationScreen extends Screen {
     if (fenceReceiver) geofencing.removeGeofences(broadcast(FENCE, 3));
     if (activityReceiver) recognition.removeActivityUpdates(broadcast(ACTIVITY, 4));
     if (transitionReceiver) recognition.removeActivityTransitionUpdates(broadcast(TRANSITION, 5));
-    fenceReceiver = activityReceiver = transitionReceiver = false;
+    if (sleepReceiver) recognition.removeSleepSegmentUpdates(broadcast(SLEEP, 7));
+    stopOrientation();
+    fenceReceiver = activityReceiver = transitionReceiver = sleepReceiver = false;
     for (BroadcastReceiver each : events) activity.unregisterReceiver(each);
     events.clear();
   }

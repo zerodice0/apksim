@@ -3,10 +3,13 @@ package dev.apksim.gms.location;
 import android.Manifest;
 import android.app.Application;
 import android.app.PendingIntent;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.location.Location;
+import android.location.LocationManager;
 import android.os.IBinder;
 import android.os.Parcel;
+import dev.apksim.GmsGate;
 import dev.apksim.gms.Feature;
 import dev.apksim.gms.Gms;
 import dev.apksim.gms.GmsBinder;
@@ -17,10 +20,11 @@ import java.util.List;
 import java.util.function.IntConsumer;
 
 /**
- * IGoogleLocationManagerService, what FusedLocationProviderClient, GeofencingClient and ActivityRecognitionClient talk
- * to (docs/internals/play-services.md "Location"). The fixes are the framework's {@code fused} provider's, so
- * `location`, `--location` and routes apply, unless the app turned mock mode on. The settings check is always
- * satisfied. Clients before 21.1 send their own codes for some or all of these: which, depends on the version.
+ * IGoogleLocationManagerService, what FusedLocationProviderClient, FusedOrientationProviderClient, SettingsClient,
+ * GeofencingClient and ActivityRecognitionClient talk to (docs/internals/play-services.md "Location"). The fixes are
+ * the framework's {@code fused} provider's, so `location`, `--location` and routes apply, unless the app turned mock
+ * mode on. With the device's location setting off there are none, and the settings check offers the dialog that turns
+ * it on. Clients before 21.1 send their own codes for some or all of these: which, depends on the version.
  */
 public final class LocationService implements GmsService {
   private static final String DESCRIPTOR = "com.google.android.gms.location.internal.IGoogleLocationManagerService";
@@ -33,6 +37,8 @@ public final class LocationService implements GmsService {
     new Feature("geofences_with_callback", 1),
     new Feature("set_mock_mode_with_callback", 1),
     new Feature("set_mock_location_with_callback", 1),
+    new Feature("name_sleep_segment_request", 1),
+    new Feature("google_location_accuracy_enabled", 1),
   };
   // Clients before 21.1. 5 is also the deprecated ActivityRecognitionApi's requestActivityUpdates in 21.
   private static final int OLD_REMOVE_GEOFENCES_BY_INTENT = 2;
@@ -67,6 +73,12 @@ public final class LocationService implements GmsService {
   private static final int SET_MOCK_LOCATION = 85;
   private static final int ADD_GEOFENCES = 97;
   private static final int REMOVE_GEOFENCES = 98;
+  private static final int REMOVE_SLEEP_UPDATES = 69;
+  private static final int ORIENTATION = 75;
+  private static final int SLEEP_UPDATES = 79;
+  private static final int ACCURACY_ENABLED = 95;
+  /** LocationSettingsStatusCodes.RESOLUTION_REQUIRED. */
+  private static final int RESOLUTION_REQUIRED = 6;
   private static final int CANCEL = 2;
   /** GeofenceStatusCodes. */
   private static final int GEOFENCE_INSUFFICIENT_LOCATION_PERMISSION = 1004;
@@ -90,7 +102,10 @@ public final class LocationService implements GmsService {
   @Override
   public synchronized void disconnected(GmsCall call) {
     Fixes held = fixes;
-    call.gms().onMain(() -> held.drop(call));
+    call.gms().onMain(() -> {
+      held.drop(call);
+      Orientation.of(call.gms()).drop(call);
+    });
   }
 
   /** As the device's service: a call without either location permission fails with this. */
@@ -188,15 +203,52 @@ public final class LocationService implements GmsService {
           reply.writeNoException();
         }
         case CHECK_SETTINGS -> {
-          // Whatever the request asks for, the settings have it: no permission needed, no dialog.
+          // What the request asks for does not matter: with location on the settings have it, with it off they do not.
+          // No permission needed.
           Parcels.argument(data, Parcels::skipObject);
           IBinder callback = data.readStrongBinder();
-          gms.onMain(() -> gms.reply(() -> {
-            Parcel out = Wire.call("com.google.android.gms.location.internal.ISettingsCallbacks");
-            out.writeInt(1);
-            Parcels.writeSettingsSatisfied(out);
-            Wire.send(callback, 1, out);
-          }));
+          gms.onMain(() -> checkSettings(callback));
+          reply.writeNoException();
+        }
+        case ACCURACY_ENABLED -> {
+          IBinder callback = data.readStrongBinder();
+          gms.onMain(() -> {
+            boolean enabled = locationEnabled();
+            gms.reply(() -> {
+              Parcel out = Wire.call("com.google.android.gms.location.internal.IBooleanStatusCallback");
+              out.writeInt(1);
+              Wire.writeStatus(out, Wire.Status.SUCCESS);
+              out.writeInt(enabled ? 1 : 0);
+              Wire.send(callback, 1, out);
+            });
+          });
+          reply.writeNoException();
+        }
+        case ORIENTATION -> {
+          // No permission: the orientation says nothing about where the device is.
+          Parcels.OrientationUpdate update = Parcels.argument(data, Parcels::orientationUpdate);
+          gms.onMain(() -> {
+            if (update.operation() == 1) {
+              Orientation.of(gms).register(owner, update.listener(), update.periodUs());
+            } else {
+              Orientation.of(gms).remove(update.listener());
+            }
+            fusedSuccess(update.done()).run();
+          });
+          reply.writeNoException();
+        }
+        case SLEEP_UPDATES -> {
+          PendingIntent intent = Parcels.argument(data, PendingIntent.CREATOR::createFromParcel);
+          Integer wanted = Parcels.argument(data, Parcels::sleepData);
+          IBinder status = data.readStrongBinder();
+          requireActivityRecognition(gms.app());
+          gms.onMain(() -> Sleep.of(gms).request(intent, wanted, status));
+          reply.writeNoException();
+        }
+        case REMOVE_SLEEP_UPDATES -> {
+          PendingIntent intent = Parcels.argument(data, PendingIntent.CREATOR::createFromParcel);
+          IBinder status = data.readStrongBinder();
+          gms.onMain(() -> Sleep.of(gms).remove(intent, status));
           reply.writeNoException();
         }
         case FLUSH -> {
@@ -336,6 +388,25 @@ public final class LocationService implements GmsService {
         }
       }
       return true;
+    }
+
+    private boolean locationEnabled() {
+      return gms.app().getSystemService(LocationManager.class).isLocationEnabled();
+    }
+
+    /** Main looper. With location off, a Status whose resolution is the dialog that turns it on (SettingsDialog). */
+    private void checkSettings(IBinder callback) {
+      boolean on = locationEnabled();
+      Wire.Status status = on ? Wire.Status.SUCCESS : new Wire.Status(RESOLUTION_REQUIRED, null,
+          PendingIntent.getActivity(gms.app(), 0,
+              new Intent("dev.apksim.gms.location.SETTINGS").setPackage(GmsGate.GMS),
+              PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
+      gms.reply(() -> {
+        Parcel out = Wire.call("com.google.android.gms.location.internal.ISettingsCallbacks");
+        out.writeInt(1);
+        Parcels.writeSettingsResult(out, status, on);
+        Wire.send(callback, 1, out);
+      });
     }
 
     /** The ILocationStatusCallback a read answers: inside a LocationReceiver, or the argument itself. */

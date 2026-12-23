@@ -8,6 +8,7 @@ import android.content.Context;
 import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.location.GnssCapabilities;
+import android.location.Location;
 import android.location.LocationManager;
 import android.media.IMediaCommunicationService;
 import android.media.MediaCommunicationManager;
@@ -67,6 +68,13 @@ public final class ServiceAnswers {
     protected GnssCapabilities getGnssCapabilities() {
       GnssCapabilities set = super.getGnssCapabilities();
       return set != null ? set : new GnssCapabilities.Builder().build();
+    }
+
+    /** As a device with location off; Robolectric gives the provider's last fix whatever the setting. */
+    @Implementation
+    @Override
+    protected Location getLastKnownLocation(String provider) {
+      return isLocationEnabled() ? super.getLastKnownLocation(provider) : null;
     }
   }
 

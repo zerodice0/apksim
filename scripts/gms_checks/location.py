@@ -3,8 +3,9 @@ fix and then fixes set by `location`, the settings check, a denied permission, t
 removeLocationUpdates or a screen that closed, the LocationListener form with a moving route, availability, flush, the
 limits of a request, a PendingIntent's updates in the background after the client unbound, geofences (ENTER, DWELL,
 EXIT, the initial trigger, expiry, removal, the background permission), activity recognition and its transitions, mock
-mode, coarse coordinates, a geofence across process-death, and two instrumentation tests that share the client
-libraries' connection. Then fixtures with location libraries from before 21.1 (build.sh builds them too): their reads,
+mode, coarse coordinates, a geofence across process-death, the Sleep API, the fused orientation from apksim's sensors,
+the location setting off (nulls, availability, the settings dialog, a PendingIntent's availability), and two
+instrumentation tests that share the client libraries' connection. Then fixtures with location libraries from before 21.1 (build.sh builds them too): their reads,
 updates, a geofence and mock mode. With the switch off, availability.py's baseline covers the screen."""
 import re
 import subprocess
@@ -128,7 +129,7 @@ def denied(ctx):
     app.command("wait 2500")
     ctx.expect(not any(each.startswith("location.update ") for each in app.lines()), "denied: no update")
     for button, item in (("geofence", "location.geofence"), ("activity updates", "activity.updates"),
-                         ("activity transitions", "activity.transitions")):
+                         ("activity transitions", "activity.transitions"), ("sleep on", "sleep.updates")):
         app.mark()
         tap(ctx, app, button)
         line(ctx, app, item + " failure java.lang.SecurityException: ")
@@ -191,6 +192,7 @@ def pending_intent_in_background(ctx):
     here = "lat=51.500700 lng=-0.124600"
     ctx.expect(until(lambda: of(app, "location.intent")) and of(app, "location.intent")[0][1] == here,
                "a PendingIntent gets the fix")
+    ctx.expect("location.intentAvailability true" in app.lines(), "and the availability with it")
     since = len(app.output)
     app.command("home")
     # In the background the idle client disconnects after 10 s and unbinds 5 s later.
@@ -377,7 +379,8 @@ def old_library(ctx, apk):
     here = fix(51.5007, -0.1246)
     for want in ("legacy.last " + here, "legacy.current " + here, "legacy.availability true",
                  "legacy.callbackRequested ok", "legacy.callback 2 " + here, "legacy.callbackRemoved ok",
-                 "legacy.intentRequested ok", "legacy.intent " + here, "legacy.api.last " + here,
+                 "legacy.intentRequested ok", "legacy.intent " + here, "legacy.intentAvailability true",
+                 "legacy.api.last " + here,
                  "legacy.api.requested true", "legacy.api.update 2 " + here):
         said(ctx, app, want)
     app.command("location 37.5665 126.9780")
@@ -434,6 +437,152 @@ def lasting_geofence(ctx):
     app.quit()
 
 
+def state(ctx, app, on):
+    """What LocationManager and Play services say of the location setting."""
+    app.mark()
+    tap(ctx, app, "location state")
+    word = "true" if on else "false"
+    said(ctx, app, f"location.state enabled={word} gps={word} network={word} fused={word} last={'set' if on else 'null'}")
+    said(ctx, app, f"location.accuracy {word}")
+    app.mark()
+    tap(ctx, app, "availability")
+    said(ctx, app, f"location.availability {word}")
+
+
+def switched_off(ctx):
+    """The location setting off (`location off`): no location anywhere, and back with `location on`."""
+    app = ctx.launch([*OPTIONS, "--location", "51.5007,-0.1246"])
+    app.open("gmsfixture://location")
+    line(ctx, app, "location.update 2 ")
+    state(ctx, app, True)
+    ctx.expect(app.command("location off") == "ok", "location off")
+    ctx.expect(app.command("location") == "off", "location reports it")
+    ctx.expect(app.command("gms location") == "location off; next settings dialog ok", "gms location reports it")
+    state(ctx, app, False)
+    app.mark()
+    tap(ctx, app, "run location")
+    started = time.time()
+    for want in ("location.last null", "location.current null", "location.updates requested",
+                 "location.callbackAvailability false"):
+        said(ctx, app, want)
+    ctx.expect(time.time() - started < 15, "getCurrentLocation does not wait for a fix with the setting off")
+    app.command("location 37.5665 126.9780")  # where the device is, not the setting
+    app.command("wait 2500")
+    ctx.expect(not any(each.startswith("location.update ") for each in app.lines()), "off: no update")
+    app.mark()
+    tap(ctx, app, "check settings")
+    said(ctx, app, "location.settings resolvable code=6")
+    app.mark()
+    ctx.expect(app.command("location on") == "ok", "location on")
+    said(ctx, app, "location.callbackAvailability true")
+    said(ctx, app, "location.update 1 " + fix(37.5665, 126.9780))
+    state(ctx, app, True)
+
+    app.mark()
+    tap(ctx, app, "pending intent")
+    said(ctx, app, "location.intentAvailability true")
+    ctx.expect(until(lambda: of(app, "location.intent")), "a PendingIntent gets the fix")
+    app.mark()
+    app.command("location off")
+    said(ctx, app, "location.intentAvailability false")
+    app.mark()
+    app.command("wait 2500")
+    ctx.expect(not of(app, "location.intent"), f"off: no location for a PendingIntent: {app.lines()}")
+    app.command("location on")
+    said(ctx, app, "location.intentAvailability true")
+    ctx.expect(until(lambda: of(app, "location.intent")), "and the fixes again with the setting on")
+    app.quit()
+
+
+def settings_dialog(ctx):
+    """The dialog a settings check offers with location off: cancelled once, then turning location on. Launched with the
+    setting off, as `--setting` gives it."""
+    app = ctx.launch([*OPTIONS, "--setting", "secure:location_mode=0", "--location", "51.5007,-0.1246"])
+    app.open("gmsfixture://location")
+    line(ctx, app, "location.last null")
+    state(ctx, app, False)
+    ctx.expect(app.command("gms location next cancel") == "ok", "gms location next cancel")
+    app.mark()
+    tap(ctx, app, "resolve settings")
+    said(ctx, app, "location.resolve required code=6")
+    said(ctx, app, "location.resolved canceled location=false gps=false present=true")
+    state(ctx, app, False)
+    app.mark()
+    tap(ctx, app, "resolve settings")  # the next dialog answers OK again
+    said(ctx, app, "location.resolved ok location=true gps=true present=true")
+    state(ctx, app, True)
+    app.mark()
+    tap(ctx, app, "run location")
+    said(ctx, app, "location.last " + fix(51.5007, -0.1246))
+    app.mark()
+    tap(ctx, app, "resolve settings")
+    said(ctx, app, "location.resolve not needed")
+    app.quit()
+
+
+def sleep_events(ctx):
+    app = ctx.launch(OPTIONS)
+    app.open("gmsfixture://location")
+    line(ctx, app, "location.updates requested")
+    app.mark()
+    tap(ctx, app, "sleep on")
+    said(ctx, app, "sleep.updates requested")
+    ctx.expect(app.command("gms sleep") == "sleep 1 requests", "gms sleep reports the request")
+    ctx.expect(app.command("gms sleep classify 80 2 3") == "ok", "gms sleep classify")
+    said(ctx, app, "sleep.classify confidence=80 motion=2 light=3 recent=true")
+    ctx.expect(app.command("gms sleep segment 420") == "ok", "gms sleep segment")
+    said(ctx, app, "sleep.segment minutes=420 status=0 recent=true")
+    app.mark()
+    app.command("gms sleep segment 30 MISSING_DATA")
+    said(ctx, app, "sleep.segment minutes=30 status=1 recent=true")
+    ctx.expect(app.command("gms sleep classify 101").startswith("error:"), "a confidence over 100 is refused")
+    app.mark()
+    tap(ctx, app, "classify only")  # the same PendingIntent: this request replaces the first
+    said(ctx, app, "sleep.updates requested")
+    app.command("gms sleep segment 60")
+    app.command("gms sleep classify 10")
+    said(ctx, app, "sleep.classify confidence=10 motion=1 light=1 recent=true")
+    ctx.expect(not any(each.startswith("sleep.segment ") for each in app.lines()), "classifications alone")
+    app.mark()
+    tap(ctx, app, "sleep off")
+    said(ctx, app, "sleep.removed ok")
+    app.mark()
+    app.command("gms sleep classify 90")
+    app.command("wait 1500")
+    ctx.expect(not any(each.startswith(("sleep.classify ", "sleep.segment ")) for each in app.lines()),
+               f"nothing after removal: {app.lines()}")
+    app.quit()
+
+
+def orientation(ctx):
+    """The fused orientation is apksim's sensors' pose: upright portrait at rest, then as `sensor` and `rotate` say."""
+    app = ctx.launch(OPTIONS)
+    app.open("gmsfixture://location")
+    line(ctx, app, "location.updates requested")
+    app.mark()
+    tap(ctx, app, "orientation on")
+    said(ctx, app, "orientation.updates requested")
+    said(ctx, app, "orientation.value heading=0 attitude=0.71,0.00,0.00,0.71 error=5")
+    said(ctx, app, "orientation.stream 5")
+    answer = app.command("settle")
+    ctx.expect(answer.startswith("ok") or answer.startswith("settled"), f"the app settles while it listens: {answer}")
+    app.mark()
+    app.command("sensor tilt 0 0")  # flat, its top to the north
+    said(ctx, app, "orientation.value heading=0 attitude=0.00,0.00,0.00,1.00 error=5")
+    app.mark()
+    app.command("sensor accel 9.81 0 0")  # held upright on its side
+    said(ctx, app, "orientation.value heading=0 attitude=0.50,-0.50,0.50,0.50 error=5")
+    app.mark()
+    tap(ctx, app, "orientation off")
+    said(ctx, app, "orientation.removed ok")
+    app.mark()
+    app.command("sensor tilt 0 0")
+    app.command("wait 1500")
+    ctx.expect(not any(each.startswith("orientation.value ") for each in app.lines()), "nothing after removal")
+    ctx.expect("listeners: 0," in app.command("sensor list"), "and no sensor listener left")
+    app.quit()
+
+
 def two_tests(ctx):
     """LocationTwiceTest (the fixture's androidTest, built by its build.sh): the second test's calls are answered by the
     new test's simulation, and nothing of the first test's request stays."""
@@ -469,6 +618,10 @@ def run(ctx):
     mock_mode(ctx)
     coarse(ctx)
     lasting_geofence(ctx)
+    sleep_events(ctx)
+    orientation(ctx)
+    switched_off(ctx)
+    settings_dialog(ctx)
     old_libraries(ctx)
     if ctx.cold:  # a test run boots its own JVM either way
         two_tests(ctx)
