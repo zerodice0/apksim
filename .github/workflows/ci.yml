@@ -305,9 +305,14 @@ jobs:
         if: matrix.leg == 'device-replay' && steps.gms-apks.outputs.cache-hit != 'true'
       - name: Build the Play services fixture
         if: matrix.leg == 'device-replay' && steps.gms-apks.outputs.cache-hit != 'true'
-        env:
-          JAVA_HOME: ${{ env.JAVA_HOME_17_X64 }}
-        run: testapks/gms-fixture/build.sh
+        # JAVA_HOME from the shell: the env context has only what a workflow or an action set, not the runner's variables.
+        # Tried again after a pause, as linux-build's fetch: Google's and Maven's servers answer 429 now and then.
+        run: |
+          for wait in 20 60 0; do
+            JAVA_HOME="$JAVA_HOME_17_X64" testapks/gms-fixture/build.sh && exit 0
+            [ "$wait" = 0 ] && exit 1
+            echo "::warning::the Play services fixture's build failed; trying again in $wait s"; sleep "$wait"
+          done
       - name: Smoke test (${{ matrix.leg }})
         if: matrix.leg == 'app' || matrix.leg == 'serve' || matrix.leg == 'device-replay' || matrix.leg == 'crawl'
         env:
@@ -616,9 +621,8 @@ jobs:
       # tests --affected-by picks include every test the break fails and leave others out; then balanced shards.
       - name: Affected tests and balanced shards
         if: matrix.leg == 'affected'
-        env:
-          JAVA_HOME: ${{ env.JAVA_HOME_17_X64 }}  # Gradle, for the rebuilds
-        run: python3 scripts/affected-check.py --image apksim:ci
+        # JDK 17 for Gradle's rebuilds, from the shell (not the env context, which lacks the runner's variables).
+        run: JAVA_HOME="$JAVA_HOME_17_X64" python3 scripts/affected-check.py --image apksim:ci
       - uses: actions/upload-artifact@v4
         if: always()
         with:

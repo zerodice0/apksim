@@ -11,6 +11,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   test app from a standby of STATE's own and checks what the standby's warm-up must not use up: the host's networks
   (`apksim://system-sources`: INTERNET, VALIDATED, Wi-Fi), an exact alarm and a job (the Settings tab's Background
   button) and, on the Mac, that the one Conscrypt library mapped is `work/runtime`'s.
+- `scripts/launcher-args-check.py` (`quick-checks`; no build, JVM or APK) runs `apksim` under `/bin/bash` with no APK,
+  with options lacking a value and with bare subcommands; bash 3.2's empty-array errors show only on a Mac.
 - `scripts/gms-check.py [off|sim|all]` drives `testapks/gms-fixture` with `--play-services` off and sim, each module
   cold and then warm on a Mac (cold only on Linux), with its checks in `scripts/gms_checks/` (play-services.md
   "Checks"). `ci-smoke.sh`'s device part runs it in the image when the fixture's APK was built
@@ -578,6 +580,9 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   (`actions/cache` sits before `setup-gradle`, and post steps run in reverse). Jobs whose runtime only goes into an
   image pass `flatten: 'false'` (the image build flattens the framework jar itself), and `build` and `build-arm64` have
   `docker-build.sh` write the image to a tar file (`APKSIM_IMAGE_TAR`) instead of loading it and saving it again.
+  The `device-replay` leg caches the Play services fixture's APKs as `gms-apks-`, keyed by `testapks/gms-fixture/**` and
+  the Gradle wrapper alone (no JDK or week: its dependencies are pinned, and a newer runner SDK or JDK does not rebuild
+  them), so an input from anywhere else must be added to that key; a build that misses the cache is tried three times.
   `run_lanes` in `ci-smoke.sh` ends each lane's output with the seconds it took.
   `test-cpu-gate` (with the `build` job's image and the anchor's from GHCR, beside the legs; `linux-smoke` does not wait for
   it) runs `scripts/test-cpu-gate.py --advisory`: a summary and a warning, never a failure, until about 30 jobs have shown
