@@ -5,6 +5,7 @@
 //   that does nothing, as one without a context would: an app that only calls glGetError never maps ANGLE.
 // - The display is ANGLE's Metal one on the Mac (the default one is desktop OpenGL, rendering.md "GLES (offscreen)"), and
 //   the same one for Java and for native code.
+// - On the Mac ANGLE keeps the programs it links on disk (shadercache.c): a launch loads them instead of compiling.
 // - A window surface is a pbuffer of the window's size: ANGLE and Mesa's surfaceless platform have no windows. The pbuffer's
 //   own handle is the EGLSurface, so eglMakeCurrent and the queries are the library's. eglSwapBuffers copies what the
 //   pbuffer holds into the window's next buffer (the window contract below) and queues it: on the Mac a flipped blit into
@@ -30,6 +31,9 @@
 
 #include "egl_angle.h"
 #include "nativewindow.h"
+#ifdef __APPLE__
+#include "shadercache.h"
+#endif
 
 // Until the surfaces' implementation (nativewindow.h's functions) is linked in, these stand in: no pointer is a window.
 __attribute__((weak)) int apksim_window_is(const void *p) { return 0; }
@@ -341,7 +345,6 @@ EGL_QUIET(EGLDisplay, eglGetCurrentDisplay, (void), ())
 EGL_QUIET(EGLSurface, eglGetCurrentSurface, (EGLint rd), (rd))
 EGL_PASS(EGLBoolean, eglGetSyncAttrib, (EGLDisplay d, EGLSync s, EGLint a, EGLAttrib *v), (d, s, a, v))
 EGL_PASS(EGLBoolean, eglGetSyncAttribKHR, (EGLDisplay d, EGLSync s, EGLint a, EGLint *v), (d, s, a, v))
-EGL_PASS(EGLBoolean, eglInitialize, (EGLDisplay d, EGLint *major, EGLint *minor), (d, major, minor))
 EGL_QUIET(EGLenum, eglQueryAPI, (void), ())
 EGL_PASS(EGLBoolean, eglQueryContext, (EGLDisplay d, EGLContext c, EGLint a, EGLint *v), (d, c, a, v))
 EGL_PASS(EGLBoolean, eglReleaseTexImage, (EGLDisplay d, EGLSurface s, EGLint b), (d, s, b))
@@ -354,6 +357,42 @@ EGL_PASS(EGLBoolean, eglWaitGL, (void), ())
 EGL_PASS(EGLBoolean, eglWaitNative, (EGLint e), (e))
 EGL_PASS(EGLBoolean, eglWaitSync, (EGLDisplay d, EGLSync s, EGLint f), (d, s, f))
 EGL_PASS(EGLBoolean, eglWaitSyncKHR, (EGLDisplay d, EGLSync s, EGLint f), (d, s, f))
+
+// ---------------------------------------------------------------- initialize
+#ifdef __APPLE__
+// What Android's EGL does for every app: ANGLE's program binaries go to disk and come back (shadercache.c). Once, for the
+// first display initialized (the library refuses a second set). Under the lock.
+static void install_shader_cache(EGLDisplay d) {
+  static int done;
+  if (done) return;
+  done = 1;
+  void (*set_funcs)(EGLDisplay, void (*)(const void *, long, const void *, long), long (*)(const void *, long, void *, long)) =
+      (void (*)(EGLDisplay, void (*)(const void *, long, const void *, long), long (*)(const void *, long, void *, long)))
+          egl_angle_real("eglSetBlobCacheFuncsANDROID");
+  char library[1200];
+  snprintf(library, sizeof library, "%s/" GLES_FILE, description);
+  if (!set_funcs || !apksim_shader_cache_open(library)) return;
+  set_funcs(d, apksim_shader_cache_set, apksim_shader_cache_get);
+  L.eglGetError();  // the set's error is not the app's eglInitialize's
+}
+#endif
+
+static EGLBoolean w_eglInitialize(EGLDisplay d, EGLint *major, EGLint *minor) {
+  begin_call();
+  static void *volatile fn;
+  EGLBoolean (*f)(EGLDisplay, EGLint *, EGLint *) = (EGLBoolean (*)(EGLDisplay, EGLint *, EGLint *))cached_real(&fn, "eglInitialize");
+  if (!f) {
+    no_library();
+    return EGL_FALSE;
+  }
+  egl_angle_lock();
+  EGLBoolean r = f(d, major, minor);
+#ifdef __APPLE__
+  if (r) install_shader_cache(d);
+#endif
+  egl_angle_unlock();
+  return r;
+}
 
 // ---------------------------------------------------------------- waits: the flush under the lock, the wait without it
 static EGLint client_wait_sync(void *volatile *slot, const char *name, EGLDisplay d, EGLSync s, EGLint flags, EGLTime timeout) {

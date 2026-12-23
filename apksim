@@ -44,6 +44,8 @@ elif [[ -f "$ROOT/work/release" ]]; then
     "$ROOT/scripts/migrate-state.sh" "$HOME/.apksim" "$STATE" >&2 || true
   fi
 else STATE="$ROOT/work"; fi
+# GL shader programs compiled once are loaded from here afterwards (native/shadercache.c), as a device's EGL keeps them.
+export APKSIM_SHADER_CACHE_DIR="$STATE/cache/shaders"
 # Two short commands, handled here so they work whatever version is pinned: `apksim use` (scripts/use.sh) pins this Mac
 # to a release, and `apksim inspect` lets a web app's sessions ask for the network inspector.
 case "${1:-}" in
