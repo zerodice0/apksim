@@ -1,0 +1,106 @@
+package dev.apksim.gmsfixture;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Bundle;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+/** The screen is the gmsfixture:// link's host, or the "screen" string extra; with neither, a menu of them. */
+public class MainActivity extends Activity {
+  private LinearLayout buttons;
+  private LinearLayout lines;
+  private TextView title;
+  private Screen screen;
+
+  @Override
+  protected void onCreate(Bundle state) {
+    super.onCreate(state);
+    LinearLayout root = new LinearLayout(this);
+    root.setOrientation(LinearLayout.VERTICAL);
+    root.setFitsSystemWindows(true);
+    title = new TextView(this);
+    title.setTextSize(20);
+    root.addView(title);
+    buttons = new LinearLayout(this);
+    buttons.setOrientation(LinearLayout.VERTICAL);
+    root.addView(buttons);
+    lines = new LinearLayout(this);
+    lines.setOrientation(LinearLayout.VERTICAL);
+    ScrollView scroll = new ScrollView(this);
+    scroll.addView(lines);
+    root.addView(scroll);
+    setContentView(root);
+    for (String line : Report.LINES) show(line);
+    Report.screen = this::show;
+    open(getIntent());
+  }
+
+  @Override
+  protected void onNewIntent(Intent intent) {
+    super.onNewIntent(intent);
+    setIntent(intent);
+    open(intent);
+  }
+
+  @Override
+  protected void onDestroy() {
+    if (screen != null) screen.close();
+    Report.screen = null;
+    super.onDestroy();
+  }
+
+  private void open(Intent intent) {
+    Uri uri = intent.getData();
+    String name = uri != null ? uri.getHost() : intent.getStringExtra("screen");
+    if (screen != null) screen.close();
+    screen = null;
+    buttons.removeAllViews();
+    title.setText(name == null ? "GMS fixture" : name);
+    if (name != null) {
+      switch (name) {
+        case "availability": screen = new AvailabilityScreen(this); break;
+        case "location": screen = new LocationScreen(this); break;
+        case "fcm": screen = new FcmScreen(this); break;
+        case "signin": screen = new SignInScreen(this); break;
+        case "billing": screen = new BillingScreen(this); break;
+        default: Report.line("screen", "unknown " + name);
+      }
+    }
+    if (screen != null) {
+      screen.open();
+      return;
+    }
+    for (String each : new String[] {"availability", "location", "fcm", "signin", "billing"}) {
+      button(each, () -> open(new Intent(Intent.ACTION_VIEW, Uri.parse("gmsfixture://" + each))));
+    }
+  }
+
+  void button(String text, Runnable pressed) {
+    Button button = new Button(this);
+    button.setText(text);
+    button.setAllCaps(false);
+    button.setOnClickListener(v -> pressed.run());
+    buttons.addView(button);
+  }
+
+  private void show(String line) {
+    TextView view = new TextView(this);
+    view.setText(line);
+    lines.addView(view);
+  }
+
+  @Override
+  public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+    if (screen != null) screen.onPermissions(requestCode, grantResults);
+  }
+
+  @Override
+  protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+    super.onActivityResult(requestCode, resultCode, data);
+    if (screen != null) screen.onResult(requestCode, resultCode, data);
+  }
+}

@@ -1,0 +1,33 @@
+// An app on the real Play services, Firebase and Play Billing client libraries, for apksim's stand-in for Play services.
+// No google-services plugin or google-services.json: FirebaseOptions are built at run time (Config.java).
+plugins {
+  id("com.android.application") version "9.1.1"
+}
+
+android {
+  namespace = "dev.apksim.gmsfixture"
+  compileSdk = 36
+  defaultConfig {
+    applicationId = "dev.apksim.gmsfixture"
+    minSdk = 26
+    targetSdk = 36
+    versionCode = 1
+    versionName = "1.0"
+  }
+  compileOptions {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+  }
+}
+
+dependencies {
+  implementation("com.google.android.gms:play-services-base:18.9.0")
+  implementation("com.google.android.gms:play-services-location:21.2.0")
+  // 21.x, not 22: the old GoogleSignIn API that apps still ship is here.
+  implementation("com.google.android.gms:play-services-auth:21.6.0")
+  implementation("com.google.firebase:firebase-messaging:25.1.3")
+  implementation("androidx.credentials:credentials:1.6.0")
+  implementation("androidx.credentials:credentials-play-services-auth:1.6.0")
+  implementation("com.google.android.libraries.identity.googleid:googleid:1.2.0")
+  implementation("com.android.billingclient:billing:9.2.1")
+}
