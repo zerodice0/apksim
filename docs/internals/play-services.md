@@ -771,11 +771,13 @@ only `https.proxyHost`; it tunnels too, since a network that needs an HTTP proxy
 proxies allow `CONNECT` to 443 alone: the port loop tries 5228, then 443. There is no fallback to a direct connection. A
 proxy on this machine is reached through `Net.connectOwnViaProxy`, so that offline and the shaped profiles still apply.
 
-**Its password** is the default `Authenticator`'s, taken with the properties (the app's own is never asked), for
-`RequestorType.PROXY`, sent as `Proxy-Authorization: Basic` with the `CONNECT` itself rather than after a 407. No JDK
-property installs an authenticator, so it takes a `-javaagent`; the JDK's `jdk.http.auth.tunneling.disabledSchemes`,
-which keeps `HttpsURLConnection` from sending Basic through a tunnel, is not consulted. A SOCKS proxy that asks for a
-password is not supported.
+**Its password** is taken with the properties, so the app's own `Authenticator` and later `System.setProperty` change
+nothing: from the default `Authenticator` (`RequestorType.PROXY` for HTTP; `SERVER` and protocol `SOCKS5` for SOCKS, as
+the JDK's `SocksSocketImpl` asks), else from `https.proxyUser`/`https.proxyPassword` (a name other HTTP clients use; the
+JDK reads none for HTTPS) or `java.net.socks.username`/`java.net.socks.password` (the JDK's). HTTP gets it as
+`Proxy-Authorization: Basic` with the `CONNECT` itself rather than after a 407; the JDK's
+`jdk.http.auth.tunneling.disabledSchemes`, which keeps `HttpsURLConnection` from sending Basic through a tunnel, is not
+consulted. SOCKS offers the username method (RFC 1929) only when there is a password to give.
 
 The app needs a real Firebase project's values, as on a device: a request for a made-up project is refused
 (`FIS_AUTH_ERROR`). At the app's first token request (`apksim-gms-iid`):
@@ -870,8 +872,8 @@ reaches Google; `scripts/check-inspector-rules.sh` checks that a paused capture 
 **Checked** (2026-12-23): checkin, login, heartbeat, reconnect, `network offline`/`online`, `disconnect`/`connect`; an
 app with a real project's values got a token and the next launch of its slot connected with no request.
 
-**Not done:** a password for a SOCKS proxy. Moving a slot to a beam host (`SlotPack`) takes `gms/private` along, as it
-did before.
+**Not done:** proxy authentication other than Basic and RFC 1929. Moving a slot to a beam host (`SlotPack`) takes
+`gms/private` along, as it did before.
 
 ## Google sign-in
 

@@ -21,11 +21,12 @@ import java.util.Locale;
  * listed like a direct one. The TLS to Google's server goes through the tunnel and is checked as always: the proxy sees
  * the server's name and port, and no more.
  *
- * <p>An HTTP proxy's password comes from the JVM's default {@link Authenticator}, taken at the same moment (one a
- * {@code -javaagent} installs), and goes as HTTP Basic with the {@code CONNECT} itself. A SOCKS proxy that asks for one
- * is not supported.
+ * <p>A proxy's password is taken at the same moment: from the JVM's default {@link Authenticator} (one a
+ * {@code -javaagent} installs), else from {@code https.proxyUser} and {@code https.proxyPassword} (an HTTP proxy) or
+ * {@code java.net.socks.username} and {@code java.net.socks.password} (SOCKS, as the JDK's own sockets read them). An
+ * HTTP proxy gets it as Basic with the {@code CONNECT} itself, a SOCKS one when it asks (RFC 1929).
  */
-record JvmProxy(Type type, String host, int port, Authenticator authenticator) {
+record JvmProxy(Type type, String host, int port, PasswordAuthentication login) {
   enum Type { HTTP, SOCKS }
 
   JvmProxy(Type type, String host, int port) {
@@ -66,8 +67,24 @@ record JvmProxy(Type type, String host, int port, Authenticator authenticator) {
         // the JDK takes the default for one it cannot read
       }
     }
-    JvmProxy proxy = new JvmProxy(type, host, p, type == Type.HTTP ? Authenticator.getDefault() : null);
+    JvmProxy proxy = new JvmProxy(type, host, p, login(type, host, p));
     return target -> excluded(target, excluded) ? null : proxy;
+  }
+
+  /** The user and password for the proxy, or null: it is asked without. */
+  private static PasswordAuthentication login(Type type, String host, int port) {
+    boolean http = type == Type.HTTP;
+    Authenticator authenticator = Authenticator.getDefault();
+    if (authenticator != null) {
+      PasswordAuthentication answer = Authenticator.requestPasswordAuthentication(authenticator, host, null, port,
+          http ? "http" : "SOCKS5", null, http ? "basic" : null, null,
+          http ? Authenticator.RequestorType.PROXY : Authenticator.RequestorType.SERVER);  // as the JDK asks for SOCKS
+      if (answer != null) return answer;
+    }
+    String user = System.getProperty(http ? "https.proxyUser" : "java.net.socks.username", "");
+    if (user.isEmpty()) return null;
+    String password = System.getProperty(http ? "https.proxyPassword" : "java.net.socks.password", "");
+    return new PasswordAuthentication(user, password.toCharArray());
   }
 
   /** Whether {@code patterns} ({@code a|*.b|c*}) names the host. */
@@ -113,24 +130,39 @@ record JvmProxy(Type type, String host, int port, Authenticator authenticator) {
     if (!parts[1].startsWith("2")) throw new IOException(this + " refused " + authority + ": " + status);
   }
 
-  /** The {@code Proxy-Authorization} line for the authenticator's password, or "". */
+  /** The {@code Proxy-Authorization} line for the password, or "". */
   private String authorization() {
-    if (authenticator == null) return "";
-    PasswordAuthentication answer = Authenticator.requestPasswordAuthentication(authenticator, host, null, port,
-        "http", null, "basic", null, Authenticator.RequestorType.PROXY);
-    if (answer == null) return "";
-    String pair = answer.getUserName() + ":" + String.valueOf(answer.getPassword());
+    if (login == null) return "";
+    String pair = login.getUserName() + ":" + String.valueOf(login.getPassword());
     return "Proxy-Authorization: Basic "
         + Base64.getEncoder().encodeToString(pair.getBytes(StandardCharsets.UTF_8)) + "\r\n";
   }
 
-  /** RFC 1928 with no authentication, the name left to the proxy to look up. */
+  /** RFC 1929: the user and password, each at most 255 bytes. */
+  private void signIn(InputStream in, OutputStream out) throws IOException {
+    byte[] user = login.getUserName().getBytes(StandardCharsets.UTF_8);
+    byte[] password = String.valueOf(login.getPassword()).getBytes(StandardCharsets.UTF_8);
+    if (user.length > 255 || password.length > 255) throw new IOException(this + ": a user or password over 255 bytes");
+    byte[] request = new byte[3 + user.length + password.length];
+    request[0] = 1;
+    request[1] = (byte) user.length;
+    System.arraycopy(user, 0, request, 2, user.length);
+    request[2 + user.length] = (byte) password.length;
+    System.arraycopy(password, 0, request, 3 + user.length, password.length);
+    out.write(request);
+    out.flush();
+    byte[] answer = in.readNBytes(2);
+    if (answer.length != 2 || answer[1] != 0) throw new IOException(this + " refused the password");
+  }
+
+  /** RFC 1928, the name left to the proxy to look up. */
   private void socks(InputStream in, OutputStream out, String target, int targetPort) throws IOException {
-    out.write(new byte[] {5, 1, 0});
+    out.write(login == null ? new byte[] {5, 1, 0} : new byte[] {5, 2, 0, 2});
     out.flush();
     byte[] method = in.readNBytes(2);
     if (method.length != 2 || method[0] != 5) throw new IOException(this + ": not a SOCKS 5 proxy");
-    if (method[1] != 0) throw new IOException(this + " asks for a password");
+    if (method[1] == 2 && login != null) signIn(in, out);
+    else if (method[1] != 0) throw new IOException(this + " asks for a password");
     byte[] name = target.getBytes(StandardCharsets.US_ASCII);
     byte[] request = new byte[7 + name.length];
     request[0] = 5;

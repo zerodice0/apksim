@@ -170,10 +170,23 @@ Also:
 - It cannot be combined with `--instrument`, `--network replay` or `--no-network`.
 - A proxy set for the JVM carries these connections too: `--jvm -Dhttps.proxyHost=HOST --jvm -Dhttps.proxyPort=PORT` (an
   HTTP proxy, which is asked to `CONNECT`; the push connection tries port 5228, then 443), else `-DsocksProxyHost` and
-  `-DsocksProxyPort` (SOCKS 5), with `http.nonProxyHosts` and `socksNonProxyHosts`. An HTTP proxy's password is taken
-  from the JVM's default `Authenticator` and sent as HTTP Basic; the JDK has no property that sets one, so it takes a
-  `-javaagent` that does (`--jvm -javaagent:FILE.jar`). A SOCKS proxy that asks for a password is not supported. Proxies
-  and authenticators the app sets are not used.
+  `-DsocksProxyPort` (SOCKS 5), with `http.nonProxyHosts` and `socksNonProxyHosts`. Proxies and authenticators the app
+  sets are not used.
+- A proxy's password: `--jvm -Dhttps.proxyUser=NAME --jvm -Dhttps.proxyPassword=PASSWORD` for an HTTP proxy (sent as
+  HTTP Basic), `-Djava.net.socks.username` and `-Djava.net.socks.password` for SOCKS. **A password on the command line is
+  visible to other processes (`ps`)**, and the app, which runs in the same Java process, can read these properties. To
+  keep it off the command line, set the JVM's default `Authenticator` from a Java agent, which apksim asks first:
+  `--jvm -javaagent:/path/proxy-auth.jar`, a JAR whose manifest names a `Premain-Class` with
+
+  ```java
+  public static void premain(String args) {
+    Authenticator.setDefault(new Authenticator() {
+      @Override protected PasswordAuthentication getPasswordAuthentication() {
+        return new PasswordAuthentication("NAME", readPassword());  // from a file, a keychain
+      }
+    });
+  }
+  ```
 - Messages that arrive keep the priority Google's server gives them. Whether Google proxies a message cannot be read from
   it: the client libraries know a key for `proxy: DENY` and none for `ALLOW`. So apksim proxies a real message only when
   its priority was lowered (`DENY` is honoured), and never for `proxy: ALLOW`.
