@@ -224,6 +224,8 @@ refuse_engine() {
   done
   return 0
 }
+# What is missing, then --help's text, on stderr; exit 2.
+usage_exit() { echo "apksim: $1" >&2; usage >&2; exit 2; }
 usage() {
   cat <<'EOF'
 Usage: apksim [options] APP.apk      (or a set of splits: APP.apks, APP.xapk, APP.apkm, or a folder of APKs)
@@ -561,7 +563,7 @@ EXTRA=()
 BILLING=()  # --billing's values, numbered once all options are read: a later `--billing none` drops them
 STANDBY_SOCK=""
 if [[ "${1:-}" == --standby ]]; then
-  (($# >= 2)) || { usage >&2; exit 2; }
+  (($# >= 2)) || usage_exit "--standby takes a socket path"
   STANDBY_SOCK="$2"; shift 2
   set -- "$@" /dev/null  # no APK yet
   # Claim the slot: exec below keeps this PID for the JVM.
@@ -923,7 +925,7 @@ while [[ -z "${SERVE:-}" && $# -gt 1 ]]; do
     --replay-out) mkdir -p "$2" && REPLAY_OUT="$(cd "$2" && pwd -P)"; EXTRA+=("-Dapksim.replay.out=$REPLAY_OUT"); shift 2 ;;
     # Run a test APK (androidTest build) against the app, as `am instrument -w -r [-e KEY VALUE]...` would.
     --instrument) TEST_APK="$(cd -P "$(dirname "$2")" && pwd)/$(basename "$2")"; EXTRA+=("-Dapksim.instrument=$TEST_APK"); TEST_RUN=1; shift 2 ;;
-    -e) (($# >= 3)) || { usage >&2; exit 2; }
+    -e) (($# >= 3)) || usage_exit "-e takes KEY VALUE"
       EXTRA+=("-Dapksim.instrument.$2=$3"); shift 3 ;;
     # A pre-warmed test process (instrument.py --isolate's pool): boots, then reads the test's -e pairs from stdin.
     --pooled) EXTRA+=("-Dapksim.pooled=true"); shift ;;
@@ -962,7 +964,7 @@ while [[ -z "${SERVE:-}" && $# -gt 1 ]]; do
     # Record and replay the app's HTTP(S), and network conditions (docs/network.md).
     --network)
       [[ "$2" == record || "$2" == replay ]] || { echo "--network takes record FILE or replay FILE" >&2; exit 2; }
-      (($# >= 3)) || { usage >&2; exit 2; }
+      (($# >= 3)) || usage_exit "--network $2 takes FILE"
       # The folder is resolved on its own: a missing one must stop here, not become "/" (and a sandbox rule for it).
       NET_DIR="$(cd "$(dirname "$3")" 2>/dev/null && pwd -P)" || { echo "no folder $(dirname "$3") for $3" >&2; exit 2; }
       NET_FILE="$NET_DIR/$(basename "$3")"
@@ -1037,6 +1039,9 @@ if [[ -n "${ENGINE:-}" ]]; then
   [[ -n "${DEFAULT_PROFILE:-}" && -r "$DEFAULT_PROFILE" ]] && echo "[apksim] the default device profile ($DEFAULT_PROFILE) is not supported by the droidsim engine: left out (--device names one of droidsim's)" >&2
   exec python3 -I "$ROOT/scripts/droidsim-engine.py" "$STATE" ${CONF_ARGS[@]+"${CONF_ARGS[@]}"} ${REST[@]+"${REST[@]}"}
 fi
+# No APK: no argument at all, or options that used them all. Before anything below writes or starts something (a key, a
+# headers file, a standby). serve and the other tools take none.
+[[ -n "${SERVE:-}" ]] || (($#)) || usage_exit "no APK given"
 if [[ -n "${PROFILE_STARTUP_FILE:-}${PROFILE_HOT:-}" && -z "${PROFILE_FILE:-}" ]]; then
   echo "--record-startup-profile and --profile-hot go with --record-profile FILE" >&2; exit 2
 fi
@@ -1364,8 +1369,6 @@ fi
 [[ -n "${APKSIM_LOGCAT:-}" ]] && EXTRA+=("-Dapksim.logcat=true")
 # A bare word that is no file (`apksim version`, a mistyped subcommand) is not an APK path: say so before a launch, a
 # standby or the background training starts (a path with a slash or a .apk name still goes on to the JVM's own error).
-# No APK: no argument at all, or options that used them all.
-(($#)) || { usage >&2; exit 2; }
 if [[ -n "${1:-}" && ! -e "$1" && "$1" != */* && "$1" != *.apk ]]; then
   echo "apksim: '$1' is not a command or a file (apksim --help; --version prints the version)" >&2; exit 2
 fi
