@@ -90,6 +90,12 @@ final class Recording {
     int firstSeq;
     java.util.Set<String> how;
 
+    /**
+     * An attempt at a server that apksim answered instead (Net.standIn): refused or not reached, so the app never got
+     * it. Shown and kept, never replayed.
+     */
+    boolean superseded;
+
     /** A connect that failed (no request was ever sent): `CONNECT host:port` with the failure as its error. */
     boolean connectFailed() {
       return "CONNECT".equals(method) && status == 0 && error != null && error.startsWith(CONNECT_FAILED);
@@ -97,7 +103,7 @@ final class Recording {
 
     /** Whether replay can answer with this entry: a whole answer from a server, not an upgrade or a tunnel. */
     boolean replayable() {
-      return error == null && !unfinished && status >= 200 && !"CONNECT".equals(method);
+      return error == null && !unfinished && !superseded && status >= 200 && !"CONNECT".equals(method);
     }
 
     String header(List<String[]> hs, String name) {
@@ -956,6 +962,7 @@ final class Recording {
         e.trailers = e0.trailers;
         e.error = e0.error;
         e.unfinished = e0.unfinished;
+        e.superseded = e0.superseded;
         e.conn = e0.conn;
         e.serverIp = e0.serverIp;
         e.ws = e0.ws;
@@ -1052,6 +1059,7 @@ final class Recording {
     if (e.error != null) m.put("_apksimError", e.error);
     if (e.redactedInput) m.put("_apksimRedactedInput", true);
     if (e.unfinished) m.put("_apksimUnfinished", true);
+    if (e.superseded) m.put("_apksimSuperseded", true);
     if (e.ws != null) {
       List<Object> messages = new ArrayList<>();
       List<WsMessage> copy;
@@ -1127,6 +1135,7 @@ final class Recording {
       e.error = m.get("_apksimError") instanceof String why ? why : null;
       e.redactedInput = Boolean.TRUE.equals(m.get("_apksimRedactedInput"));
       e.unfinished = Boolean.TRUE.equals(m.get("_apksimUnfinished"));
+      e.superseded = Boolean.TRUE.equals(m.get("_apksimSuperseded"));
       e.status = (int) num(resp.get("status"));
       e.statusText = String.valueOf(resp.getOrDefault("statusText", ""));
       e.respHeaders = readHeaders(resp.get("headers"));

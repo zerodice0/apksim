@@ -20,7 +20,10 @@ import java.util.Properties;
  */
 final class Config {
   static final String[] KEYS = {"projectId", "appId", "apiKey", "senderId"};
-  /** Well formed (FirebaseInstallations checks the shape of the key and app ID) and fake: a token request fails. */
+  /**
+   * Well formed (FirebaseInstallations checks the shape of the key and app ID) and fake: Google refuses them, so a token
+   * comes only from apksim's --fcm local.
+   */
   private static final String[] FAKE = {
     "gms-fixture-fake", "1:000000000000:android:0000000000000000", "AFAKE-gms-fixture-key-not-a-real-000000",
     "000000000000"

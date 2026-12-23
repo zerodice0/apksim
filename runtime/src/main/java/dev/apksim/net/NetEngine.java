@@ -622,6 +622,9 @@ final class NetEngine {
      * a connect the recording has as failed (and no answer from that host and port) fails again, as it did.
      */
     String connectUpstream() {
+      // No connection yet, offline too: serverOrStandIn makes one for each request. apksim's own connections are no
+      // app's request, and nothing answers for their server.
+      if (!own && Net.standIn(host)) return null;
       if (Net.conditions.offline()) return "ERR ConnectException connect failed: ENETUNREACH (Network is unreachable)\r\n";
       if (Net.mode == Net.Mode.REPLAY) {
         Recording.Entry failed = Net.recording.connectFailure(host, port);
@@ -711,8 +714,10 @@ final class NetEngine {
     String handshake() {
       Conditions c = Net.conditions;
       Conditions.sleep(c.rtt());
-      if (Net.mode == Net.Mode.REPLAY || deferred != null) {
-        // No server: what one would have negotiated within what the app enabled, or the refusal it would have met.
+      boolean standIn = Net.standIn(host);
+      if (Net.mode == Net.Mode.REPLAY || deferred != null || standIn) {
+        // No server (or, for a host apksim stands in for, none asked yet: each of its requests makes its own connection):
+        // what one would have negotiated within what the app enabled, or the refusal it would have met.
         // TLS 1.3 and 1.2 only, as the JDK enables by default (servers refuse older ones too).
         String protocol = first(appProtocols, "TLSv1.3", "TLSv1.2");
         if (protocol == null) return "ERR SSLHandshakeException No appropriate protocol (the app enabled " + String.join(",", appProtocols) + ")\r\n";
@@ -727,7 +732,7 @@ final class NetEngine {
         }
         if (suite == null) return "ERR SSLHandshakeException No appropriate cipher suite for " + protocol + "\r\n";
         List<String> chain = Net.recording == null ? null : Net.recording.certificates(tlsHost);
-        if (appAlpn != null && Net.mode != Net.Mode.REPLAY) alpn = "h2";
+        if (appAlpn != null && Net.mode != Net.Mode.REPLAY && !standIn) alpn = "h2";
         return "OK p=" + protocol + " c=" + suite + (alpn.isEmpty() ? "" : " a=" + alpn) + " " + (chain == null ? "" : String.join(",", chain)) + "\r\n";
       }
       try {
@@ -876,7 +881,7 @@ final class NetEngine {
         req.toProxy = absolute && !proxied;
         if (proxied) req.target = URI.create(req.target).getRawPath() + (URI.create(req.target).getRawQuery() == null ? "" : "?" + URI.create(req.target).getRawQuery());
         Conditions c = Net.conditions;
-        if (c.offline()) return;
+        if (c.offline() && !Net.standIn(host)) return;
         if (c.reset()) {
           Net.log("network: reset " + req.method + " " + req.url + " (" + c.name() + ")");
           return;
@@ -901,9 +906,9 @@ final class NetEngine {
           addedMs = rule.latencyMs;
           Conditions.sleep(rule.latencyMs);
           if (rule.patching) patchRule = rule;
-          keep = rule.forward != null ? answerForward(req, rule) : rule.status > 0 ? answerRule(req, rule) : Net.mode == Net.Mode.REPLAY ? replay(req) : record(req);
+          keep = rule.forward != null ? answerForward(req, rule) : rule.status > 0 ? answerRule(req, rule) : origin(req);
         } else {
-          keep = Net.mode == Net.Mode.REPLAY ? replay(req) : record(req);
+          keep = origin(req);
         }
         exchanges++;
         if (!keep || "close".equalsIgnoreCase(req.header("Connection"))) return;
@@ -1343,35 +1348,119 @@ final class NetEngine {
       }
     }
 
+    /**
+     * The request's own answer, no rule giving one: the recording's while replaying, else the server's; for a host
+     * apksim stands in for, its own answer where those have none.
+     */
+    private boolean origin(Request req) throws IOException {
+      if (Net.mode == Net.Mode.REPLAY) return replay(req);
+      return Net.standIn(host) ? serverOrStandIn(req) : record(req);
+    }
+
+    /**
+     * A host apksim stands in for (Net.standIn), live: the server's answer, unless the server cannot be reached or
+     * refuses the request (400, 401, 403, 404: a made-up project's values, or a token apksim made), then apksim's. The
+     * request is read whole first (these are small) and sent on a connection of its own, as a fetch is. An attempt
+     * apksim answered instead is shown and kept beside that answer, and no replay answers with it.
+     */
+    private boolean serverOrStandIn(Request req) throws IOException {
+      long t0 = System.nanoTime();
+      long startWall = System.currentTimeMillis();
+      readWholeRequest(req);
+      Recording rec = Net.recording;
+      boolean keepAtStart = rec == null || rec.keep;
+      // The app gives up after 10 s: a server that is not there must leave time for the answer made instead.
+      timeout = Math.min(timeout, 5_000);
+      Recording.Entry e;
+      try {
+        e = fetchFromServer(req, startWall);
+      } catch (IOException | RuntimeException x) {
+        e = new Recording.Entry();
+        e.wallMs = startWall;
+        e.started = java.time.Instant.ofEpochMilli(startWall).toString();
+        e.method = req.method;
+        e.url = req.url;
+        e.httpVersion = req.version;
+        e.reqHeaders = redacted(req.headers);
+        e.reqBody = !req.hasBody ? null : req.bodyTruncated ? new byte[0] : req.body;
+        e.reqSha = req.bodySha;
+        e.reqTruncated = req.bodyTruncated;
+        e.error = x.toString();
+        e.timeMs = (System.nanoTime() - t0) / 1_000_000;
+      }
+      e.keepAtStart = keepAtStart;
+      e.superseded = e.error != null || e.status == 400 || e.status == 401 || e.status == 403 || e.status == 404;
+      // The app may have the answer before it is recorded: saving on the way out waits for it, as for record().
+      inFlight.incrementAndGet();
+      try {
+        if (!e.superseded) {
+          Conditions.sleep(Net.conditions.rtt());
+          writeRecorded(req, e, null);
+        }
+        e.respHeaders = redacted(e.respHeaders);
+        add(e);
+      } finally {
+        if (inFlight.decrementAndGet() == 0) synchronized (inFlight) { inFlight.notifyAll(); }
+      }
+      return e.superseded ? answerStandIn(req, t0, startWall) : !"close".equalsIgnoreCase(req.header("Connection"));
+    }
+
     /** An inspector rule's answer: the request is read and dropped, the rule's status and body go back; nothing reaches the server. */
     boolean answerRule(Request req, Inspector.Rule rule) throws IOException {
       long t0 = System.nanoTime();
       long startWall = System.currentTimeMillis();
+      readWholeRequest(req);
+      List<String[]> headers = new ArrayList<>(rule.headers);
+      headers.add(new String[] {"X-Apksim-Rule", String.valueOf(rule.id)});
+      return answerHere(req, rule.status, rule.type, headers, rule.body, t0, startWall);
+    }
+
+    /** apksim's own answer for a host it stands in for, to a request already read; X-Apksim-Stand-In marks it. */
+    private boolean answerStandIn(Request req, long t0, long startWall) throws IOException {
+      byte[] body = dev.apksim.gms.fcm.Installations.answer(req.method, URI.create(req.url).getPath(),
+          req.header("Content-Encoding"), req.body);
+      int status = body == null ? 404 : 200;
+      if (body == null) body = "{}".getBytes(StandardCharsets.UTF_8);
+      if (patchRule != null) patchNote = "apksim answered this itself; a patch rule does not change that answer";
+      return answerHere(req, status, "application/json",
+          List.of(new String[][] {{"X-Apksim-Stand-In", "firebase-installations"}}), body, t0, startWall);
+    }
+
+    private void readWholeRequest(Request req) throws IOException {
       if ("100-continue".equalsIgnoreCase(req.header("Expect"))) {
         cout.write("HTTP/1.1 100 Continue\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1));
         cout.flush();
       }
       streamRequestBody(req, OutputStream.nullOutputStream());
-      boolean none = rule.status == 204 || rule.status == 304;
-      StringBuilder h = new StringBuilder("HTTP/1.1 ").append(rule.status).append(' ').append(Net.statusText(rule.status)).append("\r\n");
-      if (!none) h.append("Content-Type: ").append(rule.type).append("\r\nContent-Length: ").append(rule.body.length).append("\r\n");
-      for (String[] x : rule.headers) h.append(x[0]).append(": ").append(x[1]).append("\r\n");
-      h.append("X-Apksim-Rule: ").append(rule.id).append("\r\n\r\n");
+    }
+
+    /** An answer made here, no server: sent to the app, then shown and recorded like any exchange. */
+    private boolean answerHere(Request req, int status, String type, List<String[]> headers, byte[] body, long t0,
+        long startWall) throws IOException {
+      boolean none = status == 204 || status == 304;
+      StringBuilder h = new StringBuilder("HTTP/1.1 ").append(status).append(' ').append(Net.statusText(status)).append("\r\n");
+      if (!none) h.append("Content-Type: ").append(type).append("\r\nContent-Length: ").append(body.length).append("\r\n");
+      for (String[] x : headers) h.append(x[0]).append(": ").append(x[1]).append("\r\n");
+      h.append("\r\n");
       // The app may have the answer before it is recorded: saving on the way out (a crash, an exit) waits for it, as for record().
       inFlight.incrementAndGet();
       try {
-        return sendRule(req, rule, h.toString(), none, t0, startWall);
+        return sendHere(req, h.toString(), status, type, headers, body, none, t0, startWall);
       } finally {
         if (inFlight.decrementAndGet() == 0) synchronized (inFlight) { inFlight.notifyAll(); }
       }
     }
 
-    private boolean sendRule(Request req, Inspector.Rule rule, String head, boolean none, long t0, long startWall) throws IOException {
+    private boolean sendHere(Request req, String head, int status, String type, List<String[]> headers, byte[] body,
+        boolean none, long t0, long startWall) throws IOException {
+      Recording rec = Net.recording;
+      boolean keepAtStart = rec == null || rec.keep;
       Conditions.sleep(Net.conditions.rtt());
       cout.write(head.getBytes(StandardCharsets.ISO_8859_1));
-      if (!none && !req.method.equals("HEAD")) (paced ? new Paced(cout, true) : cout).write(rule.body, 0, rule.body.length);
+      if (!none && !req.method.equals("HEAD")) (paced ? new Paced(cout, true) : cout).write(body, 0, body.length);
       cout.flush();
       Recording.Entry e = new Recording.Entry();
+      e.keepAtStart = keepAtStart;
       e.wallMs = startWall;
       e.started = java.time.Instant.ofEpochMilli(startWall).toString();
       e.method = req.method;
@@ -1381,13 +1470,12 @@ final class NetEngine {
       e.reqBody = !req.hasBody ? null : req.bodyTruncated ? new byte[0] : req.body;
       e.reqSha = req.bodySha;
       e.reqTruncated = req.bodyTruncated;
-      e.status = rule.status;
-      e.statusText = Net.statusText(rule.status);
+      e.status = status;
+      e.statusText = Net.statusText(status);
       e.respHeaders = new ArrayList<>();
-      e.respHeaders.add(new String[] {"Content-Type", rule.type});
-      e.respHeaders.addAll(redacted(rule.headers));  // a Set-Cookie a rule sets is kept out of recordings as a server's is
-      e.respHeaders.add(new String[] {"X-Apksim-Rule", String.valueOf(rule.id)});
-      e.respBody = rule.body;
+      e.respHeaders.add(new String[] {"Content-Type", type});
+      e.respHeaders.addAll(redacted(headers));  // a Set-Cookie a rule sets is kept out of recordings as a server's is
+      e.respBody = body;
       e.timeMs = (System.nanoTime() - t0) / 1_000_000;
       add(e);
       return !"close".equalsIgnoreCase(req.header("Connection"));
@@ -1445,6 +1533,8 @@ final class NetEngine {
       req = req.blanked();
       Recording.Entry e = Net.recording.find(req.method, req.url, req.headers, req.bodySha);
       if (e == null && Net.fetched != null) return fetch(req, startWall);
+      // The recording is asked first, as the server is when live.
+      if (e == null && Net.standIn(host)) return answerStandIn(req, System.nanoTime(), startWall);
       Conditions.sleep(Net.conditions.rtt() + (e != null && Net.recordedTiming ? e.wait : 0));
       if (e == null || e.truncated) {
         String msg;
@@ -1719,7 +1809,8 @@ final class NetEngine {
           Net.log("network fetch: " + h + " refused by the app's TLS (" + refused.getMessage() + "), accepted for --network-trust");
         }
         adopt(s);
-        Net.fetched.certificates(tlsHost != null ? tlsHost : h, chain(s));
+        Recording keeps = Net.mode == Net.Mode.REPLAY ? Net.fetched : Net.recording;
+        if (keeps != null) keeps.certificates(tlsHost != null ? tlsHost : h, chain(s));
         return s;
       } catch (IOException x) {
         throw x;
@@ -1752,7 +1843,10 @@ final class NetEngine {
       writeRecorded(req, e, "recorded");
     }
 
-    /** `mark`: what X-Apksim-Replay says (recorded, or fetched for an answer --network-unmatched fetch: got from the server). */
+    /**
+     * `mark`: what X-Apksim-Replay says (recorded, or fetched for an answer --network-unmatched fetch: got from the
+     * server); null for no header (a live answer read whole, serverOrStandIn).
+     */
     void writeRecorded(Request req, Recording.Entry e, String mark) throws IOException {
       if (Boolean.getBoolean("apksim.networkTrace")) Net.log("network replay: " + e.status + " " + e.method + " " + e.url);
       byte[] body = e.respBody;
@@ -1782,8 +1876,8 @@ final class NetEngine {
       // is left out, and a fetch the server then refuses is not kept (lostCredential).
       if (redactedOne && e.secretResp != null) {
         for (String[] x : e.secretResp) h.append(x[0]).append(": ").append(x[1]).append("\r\n");
-        if (Net.fetched != null && mark.equals("recorded")) credentialReplayed.add(hostOf(e.url));
-      } else if (redactedOne && Net.fetched != null && mark.equals("recorded")) {
+        if (Net.fetched != null && "recorded".equals(mark)) credentialReplayed.add(hostOf(e.url));
+      } else if (redactedOne && Net.fetched != null && "recorded".equals(mark)) {
         credentialDropped.add(hostOf(e.url));
       }
       if (gzip) h.append("Content-Encoding: gzip\r\n");
@@ -1791,7 +1885,7 @@ final class NetEngine {
       // A HEAD answer keeps the length the server gave (its body was never there to measure).
       String recordedLength = e.header(e.respHeaders, "Content-Length");
       if (!none) h.append("Content-Length: ").append(req.method.equals("HEAD") && recordedLength != null ? recordedLength : String.valueOf(body.length)).append("\r\n");
-      h.append(Net.replayMark ? "X-Apksim-Replay: " + mark + "\r\n\r\n" : "\r\n");
+      h.append(Net.replayMark && mark != null ? "X-Apksim-Replay: " + mark + "\r\n\r\n" : "\r\n");
       cout.write(h.toString().getBytes(StandardCharsets.ISO_8859_1));
       if (!none && !req.method.equals("HEAD")) new Paced(cout, true).write(body, 0, body.length);
       cout.flush();

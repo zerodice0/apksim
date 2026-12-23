@@ -821,13 +821,26 @@ public final class Net {
     connect(s, a, 0);
   }
 
+  private static final String FIREBASE_INSTALLATIONS = "firebaseinstallations.googleapis.com";
+
   /**
-   * How a connection to `host` is made right now: answered by the engine while replaying, for a host an inspector rule
-   * concerns, and for a mapped host while its exchanges are recorded (the engine does the TLS to the fixture);
-   * relayed by it for a mapped host otherwise, and for every host under network conditions; else directly.
+   * Whether apksim stands in for `host` where its server cannot: Firebase Installations under --fcm local
+   * (dev.apksim.gms.fcm.Installations). The server (or what --network-host maps it to) is still asked first; apksim
+   * answers when it cannot be reached or refuses (NetEngine). Not in the beam sandbox, whose HttpURLConnections cannot
+   * reach the engine. Read at every connect: `gms fcm mode` changes it.
+   */
+  static boolean standIn(String host) {
+    return host.equalsIgnoreCase(FIREBASE_INSTALLATIONS) && "local".equals(dev.apksim.GmsGate.fcm()) && !inMemory;
+  }
+
+  /**
+   * How a connection to `host` is made right now: answered by the engine while replaying, for a host apksim may stand in
+   * for, for a host an inspector rule concerns, and for a mapped host while its exchanges are recorded (the engine does
+   * the TLS to the fixture); relayed by it for a mapped host otherwise, and for every host under network conditions;
+   * else directly.
    */
   static Route route(String host) {
-    if (mode == Mode.REPLAY) return Route.MITM;
+    if (mode == Mode.REPLAY || standIn(host)) return Route.MITM;
     String h = host.toLowerCase(Locale.ROOT);
     if (Inspector.on && Inspector.concerns(h)) return Route.MITM;
     boolean mapped = !hostMap.isEmpty() && hostMap.containsKey(h);
@@ -1208,8 +1221,8 @@ public final class Net {
       return p == null ? u.openConnection() : u.openConnection(p);
     }
     // Offline, a connection that fails when used, without the JDK: its cached keep-alive sockets and a numeric address
-    // (no lookup to fail) would otherwise still reach the server.
-    if (conditions.offline()) return OfflineConnection.of(u, p);
+    // (no lookup to fail) would otherwise still reach the server. One apksim can stand in for goes to the engine.
+    if (conditions.offline() && !standIn(host)) return OfflineConnection.of(u, p);
     Route route = route(host);
     boolean ownProxy = p != null && p.type() != Proxy.Type.DIRECT;
     // Plain http through the JDK's client has no socket the tap could read: while exchanges are kept it goes through
@@ -1224,7 +1237,7 @@ public final class Net {
       }
       return trackedTls(u.openConnection());
     }
-    if (ownProxy && mode != Mode.REPLAY) {
+    if (ownProxy && mode != Mode.REPLAY && !standIn(host)) {
       // The app's own proxy is its route out: kept, so the request goes through it as it would have (no rule or
       // condition reaches it). Replaying, nothing goes out, so the engine answers as for any other request.
       log("network: " + u.getHost() + " through the app's proxy " + p + ": no rule or condition reaches it");

@@ -30,6 +30,7 @@ network engine, an in-process proxy, and only the connections an intervention co
 | `--network replay FILE` | all | answered by the engine from the file |
 | conditions (`3g`, `lossy`, `latency`, `bandwidth`) | all | relayed by the engine, shaped; TLS is still the app's, end to end, and the tap still reads it |
 | `--network-host H=ADDR` | to `H` | relayed to `ADDR`; while exchanges are recorded, answered by the engine, which does the TLS to the fixture (`--network-trust`) |
+| `--play-services sim --fcm local` | to `firebaseinstallations.googleapis.com` | answered by the engine: the server is asked first, and apksim answers when it cannot be reached or refuses ([Push messages](play-services.md#push-messages-fcm)) |
 | an inspector rule | to the host its pattern names (every host, if it names none) | answered by the engine, which reads each request: as HTTP/1.1, or as HTTP/2 from a client that speaks nothing else |
 
 An answered connection is the one case where the app does not get the server's own protocol: the engine reads
@@ -229,6 +230,8 @@ listed again as headers), and header names in lower case as they were sent. Each
   Replay answers a request with that method and URL from it even when the body differs.
 - `_apksimUnfinished` on an entry: still going on when the recording was written (a gRPC or event stream that stays
   open): what there was of it by then.
+- `_apksimSuperseded` on an entry: a server's refusal, or the failure to reach it, of a request apksim then answered
+  itself (play-services.md "Push messages"). The app never got it, and replay never answers with it.
 - `response._apksimTrailers`: trailers after the body (gRPC's `grpc-status` and `grpc-message`).
 - `_webSocketMessages` on the entry of a `101` upgrade, as Chrome writes them: `{type: send|receive, time, opcode,
   data}` per message, the app's unmasked, permessage-deflate inflated; text as text, anything else base64. The newest
@@ -318,8 +321,8 @@ unless it ran `apksim network unmatched clear` (a test that checks the unmatched
     (`Net.TrackingFactory`): the TLS socket the JDK gets passes every call on to the real one and copies what its
     streams carry (`TapSslSocket`; only the JDK ever holds one). Plain `http://` has no such seam, so while exchanges
     are kept it goes through the engine as an HTTP proxy, which reads HTTP/1.1 as it stands (what the JDK's client
-    speaks anyway). Where the engine answers (replay, a rule, a mapped host being recorded) the connection gets the
-    engine as its proxy and `FakeTlsSocket` as its factory.
+    speaks anyway). Where the engine answers (replay, a rule, a mapped host being recorded, a host apksim stands in for)
+    the connection gets the engine as its proxy and `FakeTlsSocket` as its factory.
   - `HttpsURLConnection.setSSLSocketFactory(f)`: keeps the wrapper (or the fake transport) and hands `f` on, so the
     app's own factory does the real handshake instead of replacing it.
 - The tap's decoders (`TapHttp1`, `TapHttp2` with `Hpack`, `TapWebSocket`) read each direction of a connection on
@@ -374,7 +377,7 @@ unless it ran `apksim network unmatched clear` (a test that checks the unmatched
   session reports what a server would have negotiated within the app's protocols and suites (TLS 1.3 or 1.2), or
   refuses as one would. Direct and relayed connections need none of this: the handshake is the app's.
 - `URL.openConnection(proxy)` with the app's own HTTP or SOCKS proxy keeps that route (no rule or condition reaches
-  it; its HTTPS is still read by the tap); replaying, the engine answers it.
+  it; its HTTPS is still read by the tap); replaying, and for a host apksim stands in for, the engine answers it.
 - Every HttpsURLConnection's socket factory is wrapped (one wrapper per factory, so the JDK still reuses its
   kept-alive connections), so the socket under its TLS is remembered, or the socket itself when the JDK makes it
   unconnected and connects it, and `network offline` closes it, a download in progress included.
