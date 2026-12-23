@@ -687,7 +687,8 @@ def signin_check(s):
 
 
 def play_services_check(url, token, apk, a):
-    """An app added with the Play services stand-in on: its tab's `gms` commands show the FCM mode and the products."""
+    """An app added with the Play services stand-in on: its tab's `gms` commands show the FCM mode and the products, its
+    `i` message says the page may show its panel, and what they set is still there after the app restarts itself."""
     status, body = http(url, "/api/upload", token, data=apk, headers={"X-Filename": "sim.apk"})
     check(status == 200, f"the Play services app's upload is stored ({status} {body[:80]!r})")
     if status != 200:
@@ -696,13 +697,16 @@ def play_services_check(url, token, apk, a):
     billing = json.dumps([{"id": "coins", "price": "0.99", "currency": "USD"}])
     status, body = http(url, "/api/apps", token, data=json.dumps({
         "url": "https://example.invalid/sim.apk", "sha256": json.loads(body).get("sha256"),
-        "options": ["--play-services", "sim", "--fcm", "local", "--billing", billing]}).encode())
+        "options": ["--play-services", "sim", "--fcm", "local", "--billing", billing,
+                    "--google-account", "launch@example.com"]}).encode())
     check(status == 200 and json.loads(body).get("state") == "ready", f"an app with the stand-in on is added ({status} {body[:80]!r})")
     if status != 200:
         return
     s = Session(url, token, json.loads(body)["id"], a.device)
     got = s.pump(a.first_frame_timeout, until=lambda: len(s.frames) > 0)
     check(got, "the Play services app's first frame")
+    info = next((json.loads(t[2:]) for t in s.texts if t.startswith("i ")), {})
+    check(info.get("playServices") is True, "the session says it has the Play services stand-in (the page's panel)")
     if got:
         for command, said in [("gms", "play services sim, fcm local"), ("gms billing", "coins inapp 0.99 USD")]:
             n = len(s.texts)
@@ -739,6 +743,31 @@ def play_services_check(url, token, apk, a):
             reply = next((t for t in s.texts[n:] if t.startswith(("r push: ", "r refused"))), "")
             check(reply.startswith("r push: ") and ("pushed through" in reply or "no FCM receiver" in reply),
                   f"a tab's `push` reaches the instance ({reply!r})")
+        # What the tab set is kept by the next process, over the launch options (docs/restart.md).
+        for command in ["gms signin account tab@example.com Tab Person", "gms signin next cancel", "gms billing next pending",
+                        "gms billing product add gems inapp 2.00 USD Gems", "gms billing product remove coins",
+                        "gms integrity verdict device=MEETS_BASIC_INTEGRITY licensing=UNLICENSED",
+                        "gms integrity next error -3", "gms activity RUNNING 80", "gms fcm mode off"]:
+            answer(command)
+        n = len(s.texts)
+        s.ws.send("open apksim://exit?kind=restart")
+        restarted = s.pump(30, until=lambda: any(t.startswith('d {"restart"') for t in s.texts[n:]))
+        check(restarted, "the Play services app restarts its own process")
+        if restarted:
+            def says(command, *parts, without=()):
+                end = time.time() + 60  # asked while the new process starts: answered once it is up
+                n = len(s.texts)
+                s.ws.send(command)
+                s.pump(max(1, end - time.time()), until=lambda: any(t.startswith("r gms: ") for t in s.texts[n:]))
+                reply = next((t for t in s.texts[n:] if t.startswith("r gms: ")), "")
+                check(all(p in reply for p in parts) and not any(p in reply for p in without),
+                      f"after the restart `{command}` still says {parts} ({reply[:200]!r})")
+
+            says("gms signin", "tab@example.com (Tab Person), next cancel")
+            says("gms billing", "gems inapp 2.00 USD", "next purchase: pending", without=["coins"])
+            says("gms integrity", "device=MEETS_BASIC_INTEGRITY app=PLAY_RECOGNIZED licensing=UNLICENSED", "next: error -3")
+            says("gms activity", "activity RUNNING 80")
+            says("gms", "fcm off")
     s.ws.s.close()
 
 

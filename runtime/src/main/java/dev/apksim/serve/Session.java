@@ -302,6 +302,13 @@ final class Session {
     }
   }
 
+  /** Whether the app runs with the Play services stand-in (its launch options): the page then shows its controls. */
+  boolean playServices() {
+    List<String> l = app.launch();
+    int i = l.lastIndexOf("--play-services");  // the last, as the launcher takes it
+    return deviceSerial() == null && i >= 0 && i + 1 < l.size() && l.get(i + 1).equals("sim");
+  }
+
   /** The app's own `--skin` (catalog line or URL add, checked by Catalog.launchOptions), if this server has it. */
   static String appSkin(Catalog.App app) {
     List<String> l = app.launch();

@@ -12,6 +12,7 @@ import dev.apksim.gms.Gms;
 import dev.apksim.gms.GmsBinder;
 import dev.apksim.gms.GmsCall;
 import dev.apksim.gms.GmsService;
+import dev.apksim.gms.RestartState;
 import dev.apksim.gms.Wire;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
@@ -19,6 +20,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -199,7 +201,7 @@ public final class IntegrityService implements GmsService {
   }
 
   /** The verdict `gms integrity` sets, the next answers, the providers and the last request, for this Application. */
-  static final class State {
+  static final class State implements RestartState.Holder {
     /**
      * Numbers the process's providers, tokens and dialogs. Unlike the rest of the state it is not one test's: the app's
      * statics keep a provider across tests, and its number must be one `expire` has passed and no later provider gets.
@@ -207,6 +209,7 @@ public final class IntegrityService implements GmsService {
     private static final AtomicLong SESSIONS = new AtomicLong();
 
     private final Verdict verdict = new Verdict();
+
     /** The error the next request gets, or 0. */
     private int next;
     /** How the next dialog ends (`next dialog`), or null to show it. */
@@ -289,6 +292,12 @@ public final class IntegrityService implements GmsService {
 
     synchronized void expire() {
       expiredThrough = SESSIONS.get();
+    }
+
+    @Override
+    public synchronized List<String> restartCommands() {
+      String verdicts = "gms integrity verdict " + verdict.describe();
+      return next == 0 ? List.of(verdicts) : List.of(verdicts, "gms integrity next error " + next);
     }
 
     private synchronized int takeError() {

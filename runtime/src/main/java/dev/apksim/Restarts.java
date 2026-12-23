@@ -129,6 +129,14 @@ final class Restarts {
       System.err.println(line + "; not launched again (" + why + ")");
       return;
     }
+    // What `gms` commands set, for the next process (before a session hears of the restart).
+    if (GmsGate.on()) {
+      try {
+        dev.apksim.gms.RestartState.save();
+      } catch (Throwable t) {
+        System.err.println("[apksim] restart: the Play services simulation's state is not kept: " + t);
+      }
+    }
     if (mode == SESSION) {
       System.err.println(line + SESSION_MARK);
       return;

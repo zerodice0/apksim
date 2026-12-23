@@ -29,6 +29,10 @@ The last four need `--play-services sim`. `none` drops an account, products or k
 send it over the [control channel](https://apksim.dev/latest/automation/) (`--control PORT`) or as
 `adb shell apksim gms` (`--adb PORT`). `gms` alone reports what the app has connected to and what was refused.
 
+What `gms` set stays when the app restarts its own process ([App restarts](restart.md)), as Play services on a device is
+another process and is not restarted with the app: the account, the products added or removed, a next answer not used
+yet, the verdict, the activity and `gms fcm mode`.
+
 ## What works
 
 | The app uses | With `--play-services sim` | Controlled by |
@@ -421,7 +425,7 @@ adds one while the app runs. With no products, every query answers "not found". 
 the data slot until `--fresh`, so a later launch has them without the command.
 
 Where `--billing` and an added product have the same ID, a launch sells `--billing`'s; an `add` made while the app runs
-replaces it until the app quits. `gms billing product remove` and `clear` take products of both kinds off sale and forget
+replaces it until the app quits (a restart the app makes itself keeps it). `gms billing product remove` and `clear` take products of both kinds off sale and forget
 the added ones; `--billing` brings its own back at the next launch.
 
 | Command | Does |
@@ -597,7 +601,7 @@ A classic nonce is 16 to 500 bytes, counted after base64 decoding (`-10` below, 
 
 A standard token provider expires 24 hours after its prepare, on the app's clock (`clock`, `--clock`), or with `expire`:
 its requests then fail with `INTEGRITY_TOKEN_PROVIDER_INVALID` (`-19`). Google publishes no lifetime, so the 24 hours are
-apksim's. Everything `gms integrity` sets lasts until the app quits.
+apksim's. Everything `gms integrity` sets lasts until the app quits (not only restarts itself).
 
 A request the app makes as it starts, before your command arrives, gets the defaults: no launch option or saved option
 sets a verdict. Set it, then `restart`, which starts the activities again and keeps what you set (`Application.onCreate`
@@ -675,8 +679,13 @@ To move off SafetyNet, see [Play Integrity](#play-integrity).
 
   A tab can also send `push …` (answered `r push: …`), with or without the stand-in, so `--fcm local` can be tried there
   in full. A view-only link sends nothing, and a session on a real device refuses it.
-- **MCP** sessions accept `--play-services` and `--google-account`, and run `gms` commands with the `device` tool
-  (`gms fcm mode local`, `gms billing product add …`).
+
+  The page of a session with the stand-in on has a **Play services** panel for these commands: the account and the next
+  sign-in, the products, the next purchase and refunds, the token, push messages, the Integrity verdict and the activity
+  (docs/serve.md "Play services panel").
+- **MCP** sessions accept `--play-services`, `--google-account`, `--fcm` and `--billing`, the last two narrowed as for
+  serve (`off` or `local`; the products as JSON, never a file), not `--billing-key`, and run `gms` commands with the
+  `device` tool (`gms fcm mode local`, `gms billing product add …`).
 - **Replays** restore the options: a recording made with `--play-services sim` keeps it, the `--fcm` mode,
   `--google-account` and the products of `--billing` (their content, not the file's path), and `apksim replay` launches
   with them. `--google-account oauth` is not restored: a replay asks Google for nothing. An option you give to `replay`

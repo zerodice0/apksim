@@ -149,7 +149,8 @@ whose selector matches several nodes taps none: the error lists each match, so a
 
 - The sandbox stays on: instances are ordinary launches. `launch` options come from an allow-list (the options of
   `serve`'s catalogue less some it lacks, plus `--appearance`, `--locale`, `--font-scale`, `--permissions`; the
-  per-option list is `scripts/launch-options.tsv`); `--jvm`,
+  per-option list is `scripts/launch-options.tsv`; `--fcm` takes `off` or `local` only, and `--billing` the products as
+  one line of JSON, never a file: docs/play-services.md); `--jvm`,
   `--adb`, `--control-bind`, file options and the rest are refused. No raw control commands pass through (`shot FILE`,
   `record`, `rec save FILE` write paths); every tool builds its own command from validated values.
 - Files: the APK is read from `--apps`, the server writes under `--out` only, with names checked against

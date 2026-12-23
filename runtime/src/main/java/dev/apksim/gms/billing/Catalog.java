@@ -4,6 +4,7 @@ import android.icu.text.NumberFormat;
 import android.icu.util.Currency;
 import dev.apksim.BillingSpec;
 import dev.apksim.gms.Gms;
+import dev.apksim.gms.RestartState;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -12,9 +13,11 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -24,7 +27,7 @@ import org.json.JSONObject;
  * add`. The added ones are kept in {@code <slot>.device/gms/billing-products.json}, so a later launch sells them too and
  * --fresh has none; where both name an ID, a launch sells --billing's.
  */
-public final class Catalog {
+public final class Catalog implements RestartState.Holder {
   /** One product; {@code period} is a subscription's ISO 8601 billing period, null for a one-time product. */
   record Product(String id, String type, BigDecimal price, String currency, String title, String description,
       String period) {
@@ -60,6 +63,8 @@ public final class Catalog {
   private final Map<String, Product> products = new LinkedHashMap<>();
   /** The products of `gms billing product add`: what {@link #file} holds. */
   private final Map<String, Product> added = new LinkedHashMap<>();
+  /** The IDs `gms billing product` commands added or removed at this launch: what differs from --billing's. */
+  private final Set<String> commanded = new LinkedHashSet<>();
   /** The saved file did not read: the next save keeps it under another name rather than writing over it. */
   private boolean unread;
   /** --billing's JSON as this launch read it, in order. */
@@ -150,12 +155,14 @@ public final class Catalog {
   synchronized void add(Product product) {
     products.put(product.id(), product);
     added.put(product.id(), product);
+    commanded.add(product.id());
     save();
   }
 
   /** False if no product has the ID. One of --billing's is back at the next launch. */
   synchronized boolean remove(String id) {
     if (products.remove(id) == null) return false;
+    commanded.add(id);
     if (added.remove(id) != null) save();
     return true;
   }
@@ -163,10 +170,23 @@ public final class Catalog {
   /** Removes every product, as {@link #remove} does one, and says how many there were. */
   synchronized int clear() {
     int n = products.size();
+    commanded.addAll(products.keySet());
     products.clear();
     added.clear();
     save();
     return n;
+  }
+
+  /** A restart reads --billing again, which would undo a removal or a replacement of one of its products. */
+  @Override
+  public synchronized List<String> restartCommands() {
+    List<String> commands = new ArrayList<>();
+    for (String id : commanded) {
+      Product p = products.get(id);
+      commands.add(p == null ? "gms billing product remove " + id : "gms billing product add " + id + " " + p.type() + " "
+          + p.price().toPlainString() + " " + p.currency() + " " + p.title());
+    }
+    return commands;
   }
 
   /** The product of this ID and type, or null. */

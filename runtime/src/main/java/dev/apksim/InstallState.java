@@ -36,6 +36,7 @@ final class InstallState {
     if (GmsGate.on()) {
       dev.apksim.gms.Gms.install(app, SlotDevice.currentDir());
       if (System.getProperty("apksim.billing.0") != null || System.getProperty("apksim.billingKey") != null) billingOption();
+      if (Restarts.restarted()) dev.apksim.gms.RestartState.restore();  // after the options, which it goes over
     }
     MediaStoreProvider.install(app);  // a system provider: there before the app's own start
     installProviders(app);

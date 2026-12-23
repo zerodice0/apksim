@@ -50,17 +50,36 @@ listed (only real FCM has a connection). A password of `gms signin password add`
 control` line, so in the session's log too. The queries (`gms`, `gms fcm|signin|billing|integrity|activity|adsid|safetynet`, `gms
 billing purchases`, `gms signin jwks`, `gms signin password|passkey list`) are not input for `--idle`. The same check
 admits them all in a recording's "Go live from here" journal. A session on a real device refuses `gms`
-(`Session.SIMULATOR_ONLY`), and viewers send no commands. Not done: a control for them in the page (serve.html), and
-keeping what a tab set through an app's restart, which starts from the launch options again.
+(`Session.SIMULATOR_ONLY`), and viewers send no commands.
 
-mcp takes `--play-services` and `--google-account` (`oauth` too: the browser is the user's own, and nothing signs in
-without them), not `--fcm`, `--billing` or `--billing-key` (launch-options.tsv): an mcp session and the control port use
-`gms fcm mode local` and `gms billing product add` instead.
+The page's panel (serve.html `#gmsCard`, docs/serve.md "Play services panel") is shown when the `i` message says
+`"playServices": true` (`Session.playServices`: the app's last `--play-services` is `sim`, and no real device). It adds
+no protocol: it sends `gms ...` and `push ...` one at a time and reads `r gms: ...`, parsing the commands' own answers
+(`gms billing`, `gms billing purchases`, `gms integrity`, `gms activity`, `gms signin`): **a change to the shape of one
+of those answers breaks the panel's lists and menus** (serve-check.py does not run the page).
+
+mcp takes `--play-services`, `--google-account` (`oauth` too: the browser is the user's own, and nothing signs
+in without them), `--fcm` (`off` or `local`) and `--billing` (inline JSON, at most 16 KB
+a value; the instance checks the products and a launch with a bad one fails with its reason), not `--billing-key`.
 
 `dev.apksim.GmsGate` (JDK types only) is the one symbol code that runs for every app may touch:
 `GmsGate.on()`, `GmsGate.fcm()` (`"off"`, `"local"`, `"real"`; off unless on), `GmsGate.GMS`, `GmsGate.VENDING`. Call
 everything else as `if (GmsGate.on()) dev.apksim.gms.X.y(...)`, so that with the switch off no `dev.apksim.gms` class
 loads and no thread starts.
+
+## What an app's restart keeps (`RestartState`)
+
+An app that restarts its own process gets a new instance (host.md "An app's restart"), from its launch options again. A
+device's Play services is another process and keeps what it held, so the exiting instance (`Restarts.exiting`, the
+`self` and `session` modes) writes the `gms` commands that set the memory-only state again to
+`<slot>.device/gms/restart-state`, and the restarted launch runs them (`InstallState`, after `--billing` is read, before
+the providers) and deletes the file. The instance does it, not the serve session: only it knows whether a `next` answer
+was used, and the app's startup code already sees the state. A module's state says what it holds by implementing
+`RestartState.Holder`: **a new `gms` setting that is only in memory must be added to its state's `restartCommands`**.
+Today: `signin account` (it holds over `--google-account`) and `next`, `billing next` and the products added or removed
+at this launch (they hold over `--billing`), `integrity verdict` and `next`, `activity`, `fcm mode`. Purchases,
+passwords, passkeys, added products and the local token are in the data slot already. Registrations the app made
+(geofences, activity updates, mock mode) are not kept: the new process registers its own.
 
 ## Where it hooks
 

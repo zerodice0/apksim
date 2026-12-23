@@ -32,7 +32,7 @@ SERVER_INFO = {"name": "apksim", "title": "apksim", "version": "1"}
 LAUNCH_OPTIONS = {"--activity", "--build", "--setting", "--feature", "--timezone", "--clock", "--anim-scale", "--serial",
                   "--bluetooth", "--status-bar", "--nav-bar", "--max-fps", "--video", "--audio", "--biometrics", "--camera",
                   "--network-profile", "--wifi", "--cellular", "--wifi-signal", "--device", "--sdcard-file", "--data-file", "--appearance", "--locale", "--font-scale",
-                  "--permissions", "--ui-inspect", "--play-services", "--google-account"}
+                  "--permissions", "--ui-inspect", "--play-services", "--google-account", "--fcm", "--billing"}
 LAUNCH_FLAGS = {"--soft-keyboard", "--no-relaunch-on-exit"}
 # Device controls: setting -> allowed first words/values. Values are checked against SAFE (no spaces, no paths).
 DEVICE = {"appearance": r"dark|light|toggle", "locale": r"[A-Za-z]{2,3}([-_][A-Za-z0-9]{2,8})*",
@@ -619,6 +619,12 @@ class Server:
                 v = opts[k + 1]
                 if o == "--camera" and v not in ("off", "fake"):
                     raise Fail("--camera: off or fake")
+                # The Play services stand-in's, narrowed as for serve (Catalog.launchOptions): no connection to Google's
+                # push servers, and the products themselves, never a host file.
+                if o == "--fcm" and v not in ("off", "local"):
+                    raise Fail("--fcm: off or local (real would register a device with Google)")
+                if o == "--billing" and not (v.startswith(("[", "{")) and len(v) <= 16384):
+                    raise Fail("--billing takes the products as one line of JSON, at most 16384 characters, not a file")
                 if any(ord(c) < 32 for c in v) or (o == "--sdcard-file" and not re.match(r"^/sdcard/[^=]*=(text:|[A-Za-z0-9+/=]+$)", v)) or (
                         o == "--data-file" and not re.match(r"^(files|cache|shared_prefs|databases)/[^=]+=(text:|[A-Za-z0-9+/=]+$)", v)):
                     raise Fail("bad value for " + o)

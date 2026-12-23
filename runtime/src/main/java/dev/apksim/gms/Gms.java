@@ -164,6 +164,11 @@ public final class Gms {
     if (!Boolean.getBoolean("apksim.quiet")) System.err.println("[apksim] gms: " + module + ": " + line);
   }
 
+  /** The modules' states made so far (RestartState). */
+  Iterable<Object> states() {
+    return states.values();
+  }
+
   /** Writes what modules keep lazily. Called by SlotDevice.flush. */
   public static void flush() {
     Gms gms = current;
