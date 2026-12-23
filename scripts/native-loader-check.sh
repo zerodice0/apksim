@@ -4,7 +4,8 @@
 # with --move-shared-data, --skip-library and -Dapksim.nativeFallthrough=true, which they need for the rest, two of them
 # in French, and native code that overflows its stack (native-overflow-check.sh); first the stubs (native-stubs-check.py). Between the runs every test must have
 # run: one that is skipped in all of them fails the check. The Linux image runs the same classes in ci.yml's `tests`
-# leg, on Linux's shim; this is ci.yml's `mac-native` job.
+# leg, on Linux's shim; this is ci.yml's `mac-native` job. Before them, the GL shader cache, which only the Mac has
+# (shadercache-check.sh).
 #   scripts/native-loader-check.sh [APP.apk TEST.apk]   (default: the test app's debug build and its androidTest APK)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -21,6 +22,8 @@ run() {  # NAME CLASSES [instrument.py options] -- [apksim options]
   echo "== $name"
   python3 "$ROOT/scripts/instrument.py" "$APP" "$TEST" --xml "$OUT/$name.xml" -e class "$classes" "$@" || fail=1
 }
+echo "== shader cache"
+"$ROOT/scripts/shadercache-check.sh" || fail=1
 echo "== stubs and the census"
 python3 "$ROOT/scripts/native-stubs-check.py" > "$OUT/stubs.txt" || { grep -v '^ok: ' "$OUT/stubs.txt" || true; fail=1; }
 run default "$LOADER,dev.apksim.composeapp.NativeBitmapTest,dev.apksim.composeapp.DexLoadingTest"

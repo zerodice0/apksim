@@ -189,14 +189,17 @@ and loads it instead of compiling the next time, for native code and the Java bi
 on a device: ANGLE's Metal translator writes a program's structs in another order in every process (134 of an app's 134
 Metal sources differed between two runs, the same lines), so Metal's own system cache never hit, and every launch compiled
 everything again. A binary carries the source it was first translated to, which Metal's cache then knows.
-- `$APKSIM_SHADER_CACHE_DIR`, which the launcher sets to `STATE/cache/shaders`: one folder per GLES library file, macOS
-  build and Mac model (others unopened for 30 days are removed), one file per program with its sizes and a checksum. Every
-  app of this apksim shares it, so an app never run here starts with the programs of an app built with the same engine.
+- `$APKSIM_SHADER_CACHE_DIR`, which the launcher sets to `STATE/cache/shaders`: one folder per GLES library build (its
+  `LC_UUID`, not where or when it was installed), macOS build and Mac model (others unopened for 30 days are removed),
+  one file per program with its sizes and a checksum. Every app of this apksim shares it, so an app never run here starts with the programs of an app built with the same engine.
   Like `cache/classes`, any app's code can write it (the launch sandbox allows all of `STATE`); a beamed instance can
-  neither read nor write it.
+  neither read nor write it, and gets no callbacks.
 - A short or altered file is removed and its program compiled and stored again (checked with 40 of 67 files cut, flipped,
   overwritten or emptied). A folder of more than 4096 files is emptied. Deleting the folder is always safe; `--fresh`
   keeps it (it is the device's cache, not the app's data).
+- `scripts/shadercache-check.sh` (in `native-loader-check.sh`, so ci.yml's `mac-native`) calls the two callbacks
+  directly: store and load, the size alone for a small buffer, another key, a damaged file, a library copied elsewhere or
+  rebuilt, a folder that cannot be opened. Not checked there: that ANGLE is given them.
 - Not done: a program not in the cache is compiled as before (an app's first launch: about 4 s of `glLinkProgram` for the
   fixture's 67 programs; ANGLE's Metal backend links one at a time); Linux (Mesa has a shader cache of its own, not
   checked); compiled shaders (`glCompileShader`'s translation, 50-100 ms of the fixture's launch, still runs).

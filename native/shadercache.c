@@ -12,10 +12,12 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <mach-o/loader.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <sys/time.h>
@@ -79,16 +81,43 @@ static void drop_unused(const char *base, const char *own) {
   closedir(d);
 }
 
-// A binary is only good for the library that made it, and ANGLE's own check covers its commit alone: the folder's name also
-// covers the library file, the macOS build (its Metal compiler and driver) and the Mac model (its GPU).
+// The linker's LC_UUID of a thin 64-bit Mach-O file, NULL when it has none.
+static const uint8_t *macho_uuid(const unsigned char *p, size_t n) {
+  const struct mach_header_64 *header = (const void *)p;
+  if (n < sizeof *header || header->magic != MH_MAGIC_64 || header->sizeofcmds > n - sizeof *header) return NULL;
+  size_t at = sizeof *header, end = at + header->sizeofcmds;
+  for (uint32_t i = 0; i < header->ncmds && end - at >= sizeof(struct load_command); i++) {
+    const struct load_command *c = (const void *)(p + at);
+    if (c->cmdsize < sizeof *c || c->cmdsize > end - at) return NULL;
+    if (c->cmd == LC_UUID && c->cmdsize >= sizeof(struct uuid_command)) return ((const struct uuid_command *)c)->uuid;
+    at += c->cmdsize;
+  }
+  return NULL;
+}
+
+// Which build of the library this is, the same wherever and whenever it was installed (a new machine's copy finds a cache
+// brought from another): its LC_UUID, or, without one (a universal file too), a hash of all its bytes.
+static int add_library(uint64_t *h, const char *library) {
+  int fd = open(library, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return 0;
+  struct stat st;
+  void *map = MAP_FAILED;
+  if (!fstat(fd, &st) && st.st_size > 0) map = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+  close(fd);
+  if (map == MAP_FAILED) return 0;
+  const uint8_t *uuid = macho_uuid(map, (size_t)st.st_size);
+  *h = uuid ? fnv(*h, uuid, 16) : fnv(*h, map, (size_t)st.st_size);
+  munmap(map, (size_t)st.st_size);
+  return 1;
+}
+
+// A binary is only good for the library that made it, and ANGLE's own check covers its commit alone: the folder's name
+// covers the library's build, the macOS build (its Metal compiler and driver) and the Mac model (its GPU).
 int apksim_shader_cache_open(const char *library) {
   folder[0] = 0;
   const char *base = getenv("APKSIM_SHADER_CACHE_DIR");
-  struct stat st;
-  if (!base || !*base || stat(library, &st)) return 0;
-  uint64_t h = fnv(FNV_START, library, strlen(library));
-  h = fnv(h, &st.st_size, sizeof st.st_size);
-  h = fnv(h, &st.st_mtimespec, sizeof st.st_mtimespec);
+  uint64_t h = FNV_START;
+  if (!base || !*base || !add_library(&h, library)) return 0;
   const char *facts[] = {"kern.osversion", "hw.model"};
   for (int i = 0; i < 2; i++) {
     char value[128] = "";
@@ -112,6 +141,11 @@ int apksim_shader_cache_open(const char *library) {
   }
   int made = !mkdir(path, 0700);
   if (!made && errno != EEXIST) return 0;
+  // A sandbox that refuses the folder (a beamed instance's) still answers EEXIST above: with callbacks that always fail,
+  // ANGLE would give up its in-memory cache too.
+  int readable = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (readable < 0) return 0;
+  close(readable);
   utimes(path, NULL);
   if (made) drop_unused(base, name);
   memcpy(folder, path, strlen(path) + 1);
