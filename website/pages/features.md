@@ -34,7 +34,7 @@ An emulator boots a full virtual device. apksim runs your app and the Android fr
 **Keep the emulator, or a device, when:**
 
 - **You need another Android version.** apksim runs Android 17 (API 37) only. An emulator runs any system image and API level.
-- **The app depends on Google Play Services or real hardware.** apksim has no Play Services, and its camera, sensors, BLE and Health Connect are simulated.
+- **The app depends on real Google Play Services or real hardware.** apksim has no real Play Services (an opt-in [simulation](play-services.md) covers location, push tokens, sign-in and purchases with test results), and its camera, sensors, BLE and Health Connect are simulated.
 - **The app is built with Flutter, or its native code does not fit.** Flutter apps do not run yet. Native libraries must be `arm64-v8a` on a Mac, and generally 16 KB-aligned.
 - **You are doing final release checks.** apksim is a UI and logic runtime, not a full Android device.
 
@@ -96,6 +96,7 @@ The <a href="#vs-emulator">comparison table</a> has the two side by side, and [L
 - [Record HTTP traffic](network.md) to HAR, replay it offline or simulate latency, packet loss and changes between Wi-Fi and cellular.
 - [Crawl screens](crawl.md) to find failures after process death, an offline transition or a switch to right-to-left text.
 - Script [BLE peripherals](ble.md), seed [Health Connect](health-connect.md) data and coordinate multiple devices in [scenes](scenes.md).
+- Try fused location, push tokens, Google sign-in and in-app purchases against [simulated Google Play services](play-services.md).
 
 </div>
 
@@ -113,11 +114,11 @@ An emulator boots a full virtual device. apksim runs your app and the Android fr
 | **Frame rate** | Up to 120 fps paced to display vsync | Depends on host GPU emulation |
 | **CI device tests** | 4,107 tests in 4.7 min on Mac, 8.3 min in Linux container (no KVM) | ~19 min on two CI emulators (requires KVM or macOS runners) |
 | **API levels** | Android 17 (API 37) with `targetSdk` compat gates | Any system image and API level |
-| **System services** | Stand-ins (no Play Services; simulated camera, sensors, BLE, Health Connect) | Real system services & Google Play images |
+| **System services** | Stand-ins (no real Play Services, opt-in simulation; simulated camera, sensors, BLE, Health Connect) | Real system services & Google Play images |
 | **Native libraries** | `arm64-v8a` on Mac & arm64 Linux (16 KB-aligned on macOS); `x86_64` on x86_64 Linux | Matches system image ABI (4 KB or 16 KB pages) |
 
 ### Using both
 
-Use apksim for quick UI iterations, test suites, screenshot comparisons and browser previews. Keep a device or emulator for other Android versions, Google Play Services, hardware behavior and final release checks. The <a href="#when-to-use-which">summary at the top</a> gives the reasons, and [Limitations](limitations.md) the details.
+Use apksim for quick UI iterations, test suites, screenshot comparisons and browser previews. Keep a device or emulator for other Android versions, real Google Play Services, hardware behavior and final release checks. The <a href="#when-to-use-which">summary at the top</a> gives the reasons, and [Limitations](limitations.md) the details.
 
 Launch with `--adb` to use existing tools against either target. The repository’s `scripts/both.py` sends identical input to apksim and an emulator so you can compare the results.

@@ -132,6 +132,7 @@ nav:
           - 'MCP Server': mcp.md
           - 'Bluetooth LE': ble.md
           - 'Health Connect': health-connect.md
+          - 'Google Play Services': play-services.md
           - 'Scenes': scenes.md
   - 'Testing & CI':
       - 'CI Quick Start': ci-quickstart.md

@@ -131,7 +131,7 @@ for:
 
 - anything that measures a real device, such as startup time;
 - behaviour of an older Android version: apksim runs one, Android 17 (API 37);
-- code that needs Google Play Services, which is not present;
+- code that needs real Google Play Services: apksim has only an opt-in [simulation](play-services.md) with test results;
 - tests that wait on another process of the app: one app runs in one process here.
 
 [Limitations](limitations.md) lists what is real and what is simulated.

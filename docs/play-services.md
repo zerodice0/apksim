@@ -1,0 +1,146 @@
+# Google Play services (simulated)
+
+apksim has no Google Play services and no Play Store. By default an app sees exactly that: it is told Play services are
+unusable, and fused location, FCM registration, Google sign-in and Play Billing fail. `--play-services sim` turns on a
+stand-in built into apksim. Your unmodified APK and the Google client libraries inside it talk to it, so you can try
+the app's side of those flows with results you choose.
+
+```bash
+apksim --play-services sim app.apk
+apksim --play-services sim --fcm local --google-account test@example.com --billing products.json --control 7400 app.apk
+```
+
+**Nothing it answers is real.** There is no real account, signature, purchase or delivery receipt, and nothing is sent to
+Google. The one exception is `--fcm real`, which you ask for separately ([Real push messages](#real-push-messages)).
+
+| Option | Values | Default | What it does |
+|---|---|---|---|
+| `--play-services` | `off`, `sim` | `off` | The stand-in for Play services and the Play Store |
+| `--fcm` | `off`, `local`, `real` | `off` | How the app gets a push registration token |
+| `--google-account` | `EMAIL[,NAME]` | none | The account Google sign-in answers with |
+| `--billing` | a JSON file or inline JSON, repeatable | none | The products the Play Store sells |
+
+The last three need `--play-services sim`. The `gms` control command shows and changes the stand-in while the app runs:
+send it over the [control channel](https://apksim.dev/latest/automation/) (`--control PORT`) or as
+`adb shell apksim gms` (`--adb PORT`). `gms` alone reports what the app has connected to and what was refused.
+
+## What works
+
+| The app uses | With `--play-services sim` | Controlled by |
+|---|---|---|
+| `GoogleApiAvailability` | Play services are available | |
+| Fused location | Fixes from the simulated location | `--location`, `location` |
+| Firebase Cloud Messaging | A registration token (`--fcm`), messages you send | `gms fcm`, `push` |
+| Google sign-in (Credential Manager and `GoogleSignIn`) | Your test account, a cancel or an error | `--google-account`, `gms signin` |
+| Play Billing | Your products, and the outcome of each purchase | `--billing`, `gms billing` |
+| Google Maps | No map: run the app with [`--engine droidsim`](droidsim-engine.md) | |
+| Play Integrity, SafetyNet, Wearable, ads ID, analytics and other modules | Refused, as on a device whose Play services lacks them | |
+
+## Location
+
+`FusedLocationProviderClient` gets the same location as the framework's `LocationManager`: `--location LAT,LNG` at
+launch, then `location LAT LNG`, the run, bike, drive and GPX routes, and `location none` for a device with no position.
+Last location, current location, updates to a listener, callback or `PendingIntent`, and availability work, and the
+app needs the location permission as on a device (`--permissions grant` starts with it).
+
+`SettingsClient.checkLocationSettings` always succeeds, with no dialog. Geofences, activity recognition, mock locations
+and location clients older than version 20 are not simulated.
+
+## Push messages (FCM)
+
+`push` delivers a message to the app's `FirebaseMessagingService` whether or not the stand-in is on
+(`push orderId=42`, or `push {"data":{…},"notification":{…}}`). What the stand-in adds is the registration token that an
+app asks for before it can be messaged:
+
+| `--fcm` | The app's token request | Messages |
+|---|---|---|
+| `off` | Fails, as without the stand-in | `push` |
+| `local` | A token made by apksim: the same for the same install, a new one after `deleteToken` or `--fresh` | `push` |
+| `real` | Google's token | Google's push servers, and `push` |
+
+`gms fcm` shows the mode, the connection and the start of the token. `gms fcm mode local` (or `off`) switches a running
+instance that was started without `--fcm`. Use `local` and `push` in tests.
+
+### Real push messages
+
+`--fcm real` is for trying an app by hand and for demos. **Before using it, know what it does:** apksim registers an
+anonymous Android device with Google's servers (one for each data slot, no account), keeps its credentials and your
+app's token in the slot's `gms/private` folder, and connects to `mtalk.google.com`. Google publishes none of these
+protocols, may change them or refuse the registration, and its terms are yours to judge. `--fresh` erases the
+registration.
+
+- The app needs a real Firebase project's configuration, as on a device. Sending a message needs your own sender:
+  the Firebase console or your server with the project's credentials.
+- Delivery time, order and Google's answers differ from run to run.
+- It cannot be combined with `--instrument`, `--network replay` or `--no-network`.
+- apksim's connections to Google are not part of the app's network tap: `record` does not save them and network
+  conditions do not slow them. `network offline` drops the connection.
+
+`gms fcm disconnect` and `gms fcm connect` close and reopen it.
+
+## Google sign-in
+
+Sign-in is answered without an account chooser, for both Credential Manager (Sign in with Google) and the older
+`GoogleSignIn` API.
+
+| Command | The next sign-in answers |
+|---|---|
+| `gms signin account EMAIL [NAME]` | with this account (`none`: no account) |
+| `gms signin next cancel` | the user cancelled |
+| `gms signin next error CODE` | an error with this status code |
+| `gms signin next ok` | with the account again |
+
+`gms signin` shows the account and the last request. Passwords and passkeys find no credential.
+
+**The ID token is fake.** It carries the account's claims, but anything that checks its signature rejects it: Google's
+token check, Firebase Auth's `signInWithCredential`, your server's Google library. You can test the app's request,
+cancel and error handling and what it shows of the account. To go further, point the app at a test server or the
+Firebase Auth emulator, or answer its server calls with `--network replay`. There is no server auth code, access token,
+photo or One Tap.
+
+## Purchases (Play Billing)
+
+The app's Billing Library connects, lists your products, buys them and restores purchases. No money moves, and no
+purchase screen is shown.
+
+```json
+{"products": [
+  {"id": "coins", "type": "inapp", "price": "0.99", "currency": "USD", "title": "Coins"},
+  {"id": "pro", "type": "subs", "price": "4.50", "currency": "EUR", "period": "P1M"}
+]}
+```
+
+`--billing` takes such a file (or the JSON itself), and `gms billing product add ID inapp|subs PRICE CURRENCY [TITLE]`
+adds one while the app runs. With no products, every query answers "not found". Purchases are kept in the data slot until
+`--fresh`.
+
+| Command | Does |
+|---|---|
+| `gms billing` | Shows the products, the next outcome and how many are owned |
+| `gms billing next ok\|cancel\|pending\|error CODE` | Chooses the next purchase's outcome |
+| `gms billing purchases` | Lists the purchases |
+| `gms billing complete TOKEN` | Pays a pending purchase |
+| `gms billing refund TOKEN`, `gms billing clear` | Removes one purchase, or all |
+
+**The purchase signature is empty.** An app or server that verifies it with your Play Console licence key rejects the
+purchase, and the Google Play Developer API does not know its token. A real payment, purchase or refund cannot be tested
+here.
+
+## Tests, browser sessions and recordings
+
+- **Determinism.** Apart from `--fcm real`, the same steps give the same answers: the account's ID follows from its
+  email, a local token from the install, order IDs and purchase tokens from the order of purchases, and times from the
+  app's clock.
+- **Instrumented tests** (`--instrument`) take the same options, and a test can run `gms` commands through
+  `UiAutomation.executeShellCommand("apksim gms …")`. Every test starts with an empty stand-in. Credential Manager is
+  answered and products can be queried, but the `GoogleSignIn` screen and purchase flows are not started in a test run.
+- **`apksim serve` and `apksim beam`** accept `--play-services` and `--google-account`, not `--fcm` or `--billing`, and
+  their tabs do not take `gms` commands.
+- **MCP** sessions accept `--play-services` and `--google-account`, and run `gms` commands with the `device` tool
+  (`gms fcm mode local`, `gms billing product add …`).
+- **Replays** do not remember the options: pass the same ones to `apksim replay`.
+
+## When to use a device
+
+Keep a real device, or an emulator with Google Play, for anything whose answer has to come from Google: a sign-in your
+server verifies, a purchase, Play Integrity, or a map (or run the map with `--engine droidsim`).

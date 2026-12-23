@@ -61,7 +61,8 @@ How this differs from the profile a device writes:
   `HS`.
 - **Iterations.** `BaselineProfileRule` repeats the journey until the profile is stable, with the app's data kept
   between. A recording is one run.
-- **What apksim does not have** is not in the profile: Google Play services, downloadable fonts (so EmojiCompat's
+- **What apksim does not have** is not in the profile: real Google Play services (the app's client code past the
+  availability check runs only under `--play-services sim`), downloadable fonts (so EmojiCompat's
   processing), and code that stands in for a view's GL surface (WebRTC's `EglRenderer`).
 
 ## Commands

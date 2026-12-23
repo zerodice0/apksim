@@ -257,6 +257,60 @@ already in the driver's `MODULES`):
 runtime without the simulation, `--record-baseline`), no `dev.apksim.gms` class loads, no `apksim-gms-` thread, and a
 standby that served a `sim` launch gives an `off` one nothing of it, and the reverse.
 
+`ci-smoke.sh`'s device part runs `gms-check.py all` in the Linux image (cold launches only there) when the fixture's
+APK was built, and `gms-fcm-loopback-check.py` on the host (scripts-docs-ci.md).
+
+## Cost (measured 2026-12-23)
+
+Three configurations: **none**, the runtime before the simulation (`040bad7a`); **off**, `576610b9` with no option;
+**sim**, `576610b9` with `--play-services sim`. M1 Max (10 cores), 64 GB, macOS 27.2.1, JDK 24, each checkout with its
+own `build.sh` and `train.sh`. Headless, `--no-network`, one instance at a time, the three configurations in a shuffled
+order each round; memory pressure level 1 throughout. *Test app* is `testapks/composeapp`, *fixture* is
+`testapks/gms-fixture`; *used* means its availability, location and billing screens were opened under `sim` (in the
+other two configurations the same screens fail to connect).
+
+Command to first app frame, ms, median of 15 (min–max), load 8–33:
+
+| launch | none | off | sim | off − none |
+|---|---|---|---|---|
+| test app, warm | 375 (351–388) | 360 (344–383) | 365 (328–389) | −15 (p = 0.06) |
+| test app, cold | 804 (756–873) | 803 (767–851) | 796 (765–823) | −1 (p = 0.44) |
+| fixture, warm | 178 (151–224) | 172 (151–205) | 173 (157–199) | −6 (p = 0.62) |
+| fixture, cold | 622 (585–685) | 628 (607–686) | 629 (597–692) | +6 (p = 0.77) |
+
+Memory 8 s after the first frame (past the 3 s idle trim), MB, median of 8 warm launches, load 6–16. Footprint is
+`footprint`'s physical footprint, RSS is `ps`'s; the standby columns are the waiting standby's, before it took the
+launch:
+
+| app | configuration | footprint | RSS | standby footprint | standby RSS |
+|---|---|---|---|---|---|
+| test app | none | 91 | 196 | 54 | 134 |
+| | off | 92 | 196 | 54 | 134 |
+| | sim, unused | 91 | 196 | 54 | 134 |
+| fixture | none | 60 | 149 | 54 | 134 |
+| | off | 60 | 149 | 54 | 134 |
+| | sim, unused | 60 | 149 | 54 | 134 |
+| fixture, screens opened | none | 67 | 163 | 54 | 134 |
+| | off | 67 | 162 | 54 | 134 |
+| | sim, used | 70 | 166 | 54 | 134 |
+
+With the switch off nothing differs from the runtime without the simulation beyond the runs' own spread (times: Mann-
+Whitney p ≥ 0.06; memory: medians within 1 MB). Using two APIs under `sim` costs about 3 MB.
+
+Classes and threads (a cold launch with `-Xlog:class+load`, `jcmd Thread.print`):
+
+| configuration | `dev.apksim.gms` classes loaded | `apksim-gms-` threads |
+|---|---|---|
+| off | 0 (`GmsGate` only, which is outside the package) | 0 |
+| sim, unused | `Gms`, `GmsPackages`, `GmsTable` and their nested classes, and `GmsCommands` once `gms` is asked | 0 |
+| sim, location and billing used | 66 with lambdas and nested classes | `apksim-gms-binder` |
+
+Sizes: `apksim.jar` 16,929,970 → 17,242,110 bytes (+312 KB, 1.8%); the AOT cache `app.aot`, trained on the test app
+with the switch off, 68,976,640 → 69,025,792 bytes (+48 KB); `android-all-flat.jar` is unchanged but for 7 bytes.
+
+Not measured: `--fcm real` (a connection thread and its sockets), Linux, a large app under `sim` that tries more Play
+services modules than it did without them.
+
 ## Location
 
 `location.LocationService` answers `FusedLocationProviderClient` (serviceId 23,

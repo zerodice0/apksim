@@ -1,5 +1,5 @@
 ---
-description: "What apksim simulates and what it lacks: no Google Play Services, one Android version (API 37), one process per app, native library rules and sandbox limits."
+description: "What apksim simulates and lacks: no real Google Play Services, one Android version (API 37), one process per app, native library and sandbox limits."
 title: "Limitations: what is real and what is simulated"
 ---
 
@@ -25,8 +25,8 @@ This page is about apksim, the open-source project at [github.com/aglose/apksim]
 |---|---|
 | **Android framework & UI** | Real AOSP Android 17 (API 37), Skia, HWUI, and SQLite. |
 | **Text selection** | You can select and edit text. The floating magnifying lens stays hidden. |
-| **Google Play Services** | Not present. Apps that require Play Services at launch must guard or mock those calls. |
-| **Google Maps** | A `MapView` or `GoogleMap` draws no map: the Maps SDK loads its renderer from Play Services. apksim says so in `gaps`; run apps that need real maps with `--engine droidsim`. See [Google Maps](#google-maps). |
+| **Google Play Services** | Not present by default: apps that require it at launch must guard or mock those calls. `--play-services sim` turns on a stand-in for fused location, FCM registration, Google sign-in and Play Billing, with test results only: no real account, signature or purchase. See [Google Play services](play-services.md). |
+| **Google Maps** | A `MapView` or `GoogleMap` draws no map, with or without `--play-services sim`: the Maps SDK loads its renderer from real Play Services. apksim says so in `gaps`; run apps that need real maps with `--engine droidsim`. See [Google Maps](#google-maps). |
 | **Other apps & intents** | A launch runs one app, with no other apps installed; on a Mac, `apksim os` runs several together, with activities, bound services, broadcasts and content providers across them ([Several apps at once](multi-app.md)). `http(s)` and `mailto` open on the Mac; sharing uses macOS share sheet; a stand-in browser answers OAuth browser checks, and a stand-in WebView provider (`com.google.android.webview`, package metadata only) answers `WebView.getCurrentWebViewPackage()` and `getPackageInfo`. Opening Android's general Settings (not for a result) shows a notice that points to the `locale` command and `--locale` for the language; Wi-Fi Settings, and general Settings asked for with a package, throw `ActivityNotFoundException` for the app to catch. |
 | **Camera** | Simulated (`--camera fake`): 30 fps test pattern or static image via Camera2/CameraX, not the Mac's webcam. |
 | **Sensors** | Simulated (`sensor` command): accelerometer follows rotation; light, proximity, steps, hinge angle, and shake can be scripted. |
@@ -85,7 +85,7 @@ What is not done:
 
 ## Google Maps
 
-The Google Maps SDK (`com.google.android.gms.maps`, Flutter's `google_maps_flutter` included) loads its map renderer from Google Play services when it starts. apksim has no Play services and does not ship Google's, so the SDK finds neither Play services nor the Play Store, reports the Play services as missing, and the map view stays empty. apksim has no stand-in for the Maps SDK: it does not draw a placeholder or another provider's tiles. An app that needs a real map runs with Google's droidsim instead: `apksim --engine droidsim app.apk` ([Google's droidsim as the engine](droidsim-engine.md)).
+The Google Maps SDK (`com.google.android.gms.maps`, Flutter's `google_maps_flutter` included) loads its map renderer from Google Play services when it starts. apksim has no real Play services and does not ship Google's, so the SDK finds neither Play services nor the Play Store, reports the Play services as missing, and the map view stays empty. With `--play-services sim` the SDK finds the [stand-in](play-services.md), which has no renderer either, so the map is just as empty. apksim has no stand-in for the Maps SDK: it does not draw a placeholder or another provider's tiles. An app that needs a real map runs with Google's droidsim instead: `apksim --engine droidsim app.apk` ([Google's droidsim as the engine](droidsim-engine.md)).
 
 ## What apksim says about it
 

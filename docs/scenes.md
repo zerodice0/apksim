@@ -117,7 +117,8 @@ features), driven in order, sharing a backend, and a step on one can act on the 
 `to watch push ...`). What does not exist is the **Wear OS data layer** between them: Google Play services' Wearable
 API (`MessageClient.sendMessage`, `DataClient.putDataItem`, `CapabilityClient`, `WearableListenerService`). apksim has
 no Play services, so those calls fail as on a device without them, and an app that pairs its watch half through them
-sees no connected node.
+sees no connected node. `--play-services sim` ([Google Play services](play-services.md)) has no Wearable API either:
+it refuses the bind.
 
 Scoped, not built: the simplest useful path is messages only.
 
