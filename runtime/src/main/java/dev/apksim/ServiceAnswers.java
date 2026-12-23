@@ -74,7 +74,19 @@ public final class ServiceAnswers {
     @Implementation
     @Override
     protected Location getLastKnownLocation(String provider) {
-      return isLocationEnabled() ? super.getLastKnownLocation(provider) : null;
+      return isLocationEnabled() && network(provider) ? super.getLastKnownLocation(provider) : null;
+    }
+
+    @Implementation
+    @Override
+    protected boolean isProviderEnabled(String provider) {
+      return network(provider) && super.isProviderEnabled(provider);
+    }
+
+    /** False for the network provider with Google Location Accuracy off, which Play services' is on a device. */
+    private static boolean network(String provider) {
+      return !LocationManager.NETWORK_PROVIDER.equals(provider)
+          || LocationSim.accuracy(RuntimeEnvironment.getApplication().getContentResolver());
     }
   }
 

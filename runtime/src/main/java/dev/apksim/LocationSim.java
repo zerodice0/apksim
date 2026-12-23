@@ -3,6 +3,7 @@ package dev.apksim;
 import static org.robolectric.Shadows.shadowOf;
 
 import android.app.Application;
+import android.content.ContentResolver;
 import android.database.ContentObserver;
 import android.location.Location;
 import android.location.LocationManager;
@@ -23,10 +24,17 @@ import org.robolectric.shadows.ShadowLocationManager;
  * The device's location, as the iOS Simulator's Features > Location sets it: a fixed point, a moving route (run,
  * bicycle ride, freeway drive, or a GPX track), or none. Fixes go to the GPS, network and fused providers once a
  * second while moving. `location off` turns the device's location setting off (as `settings put secure location_mode 0`
- * does): the providers are disabled and no fix is sent until it is on again. Play services' FusedLocationProviderClient reads the fused provider's with
+ * does): the providers are disabled and no fix is sent until it is on again. `location accuracy off` turns Google
+ * Location Accuracy off ({@link #ACCURACY_SETTING}): no network location, so the network provider is disabled. Play services' FusedLocationProviderClient reads the fused provider's with
  * --play-services sim (dev.apksim.gms.location), and nothing of it without.
  */
-final class LocationSim {
+public final class LocationSim {
+  /**
+   * Google Location Accuracy, a switch of its own beside the location setting; on when unset. A device keeps it in Play
+   * services, which no app can read directly: here it is a secure setting of apksim's, so that it is kept, observed and
+   * set (`--setting`, `settings put`) as the location setting is.
+   */
+  public static final String ACCURACY_SETTING = "apksim_location_accuracy";
   /** Apple Park, as the Simulator's default custom location; routes loop around it. */
   private static final double HOME_LAT = 37.3349;
   private static final double HOME_LNG = -122.0090;
@@ -46,30 +54,39 @@ final class LocationSim {
   private long lastFix;
   /** After `location none`: the providers stay disabled when the location setting is turned back on. */
   private boolean none;
-  /** The location setting as the providers last followed it. */
-  private boolean enabled;
+  private final ContentResolver resolver;
+  /** The location setting, and whether there is network location, as the providers last followed them. */
+  private boolean enabled = true;
+  private boolean networkEnabled = true;
+
+  /** Whether Google Location Accuracy is on, whatever the location setting is. */
+  public static boolean accuracy(ContentResolver resolver) {
+    return Settings.Secure.getInt(resolver, ACCURACY_SETTING, 1) != 0;
+  }
 
   LocationSim(Application app) {
     manager = app.getSystemService(LocationManager.class);
     shadow = shadowOf(manager);
-    enabled = manager.isLocationEnabled();
-    // Whoever changes the setting (`location off`, adb's `settings put`, the Play services settings dialog).
-    app.getContentResolver().registerContentObserver(Settings.Secure.getUriFor(Settings.Secure.LOCATION_MODE), false,
-        new ContentObserver(new Handler(Looper.getMainLooper())) {
-          @Override
-          public void onChange(boolean selfChange) {
-            switched();
-          }
+    resolver = app.getContentResolver();
+    // Whoever changes a switch (`location off`, adb's `settings put`, the Play services settings dialog).
+    ContentObserver switches = new ContentObserver(new Handler(Looper.getMainLooper())) {
+      @Override
+      public void onChange(boolean selfChange) {
+        switched();
+      }
 
-          // Robolectric's instrumented ContentObserver has this, which javac does not see.
-          public Object $$robo$getData() {
-            try {
-              return ContentObserver.class.getField("__robo_data__").get(this);
-            } catch (ReflectiveOperationException e) {
-              throw new IllegalStateException(e);
-            }
-          }
-        });
+      // Robolectric's instrumented ContentObserver has this, which javac does not see.
+      public Object $$robo$getData() {
+        try {
+          return ContentObserver.class.getField("__robo_data__").get(this);
+        } catch (ReflectiveOperationException e) {
+          throw new IllegalStateException(e);
+        }
+      }
+    };
+    resolver.registerContentObserver(Settings.Secure.getUriFor(Settings.Secure.LOCATION_MODE), false, switches);
+    resolver.registerContentObserver(Settings.Secure.getUriFor(ACCURACY_SETTING), false, switches);
+    switched();  // as --setting gave them
     String start = System.getProperty("apksim.location");  // --location LAT,LNG
     if (start != null) run(("location " + start).split(" "));
   }
@@ -99,13 +116,18 @@ final class LocationSim {
     }
   }
 
-  /** The providers follow the location setting: disabled while it is off, the position back at once when it is on. */
+  /**
+   * The providers follow the switches: all disabled while the location setting is off, the network provider while
+   * accuracy is too, and the position back at once when one is turned on.
+   */
   private void switched() {
     boolean on = manager.isLocationEnabled();
-    if (on == enabled) return;
+    boolean network = on && accuracy(resolver);
+    if (on == enabled && network == networkEnabled) return;
     enabled = on;
-    if (on && none) return;
-    for (String p : PROVIDERS) shadow.setProviderEnabled(p, on);
+    networkEnabled = network;
+    if (none) return;
+    for (String p : PROVIDERS) shadow.setProviderEnabled(p, p.equals(LocationManager.NETWORK_PROVIDER) ? network : on);
     if (on) {
       lastFix = -PERIOD_MS;
       tick();
@@ -114,7 +136,7 @@ final class LocationSim {
 
   /**
    * location LAT LNG | location run|bike|drive | location gpx FILE | location none | location off|on |
-   * location (current).
+   * location accuracy [on|off] | location (current).
    */
   String run(String[] a) {
     String op = a.length > 1 ? a[1] : "";
@@ -127,6 +149,13 @@ final class LocationSim {
       case "off", "on" -> {
         shadow.setLocationEnabled(op.equals("on"));
         switched();  // now, not at the observer's turn: the next command sees it
+        return "ok";
+      }
+      case "accuracy" -> {
+        if (a.length == 2) return accuracy(resolver) ? "on" : "off";
+        if (a.length != 3 || !a[2].equals("on") && !a[2].equals("off")) return "usage: location accuracy [on|off]";
+        Settings.Secure.putInt(resolver, ACCURACY_SETTING, a[2].equals("on") ? 1 : 0);
+        switched();
         return "ok";
       }
       case "none" -> {
@@ -170,7 +199,7 @@ final class LocationSim {
           tick();
           return "ok";
         } catch (RuntimeException e) {
-          return "usage: location LAT LNG | run | bike | drive | gpx FILE | none | off | on";
+          return "usage: location LAT LNG | run | bike | drive | gpx FILE | none | off | on | accuracy [on|off]";
         }
       }
     }
@@ -191,6 +220,7 @@ final class LocationSim {
   private void send(Location l) {
     if (!manager.isLocationEnabled()) return;  // the position is kept for when the setting is on again
     for (String p : PROVIDERS) {
+      if (!networkEnabled && p.equals(LocationManager.NETWORK_PROVIDER)) continue;
       shadow.setProviderEnabled(p, true);
       Location copy = new Location(l);
       copy.setProvider(p);
