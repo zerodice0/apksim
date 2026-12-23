@@ -129,7 +129,13 @@ class App:
     def threads(self):
         """The instance's thread names: jcmd's dump on a Mac, /proc's on Linux (the image's JRE has no jcmd)."""
         if platform.system() == "Linux":
-            return "".join(f.read_text(errors="replace") for f in Path(f"/proc/{self.pid()}/task").glob("*/comm"))
+            names = []
+            for comm in Path(f"/proc/{self.pid()}/task").glob("*/comm"):
+                try:
+                    names.append(comm.read_text(errors="replace"))
+                except OSError:
+                    pass  # a thread that ended since the listing
+            return "".join(names)
         jdk = (ROOT / "work/jdk.path").read_text().strip() if (ROOT / "work/jdk.path").exists() else ""
         jcmd = (ROOT / jdk / "bin/jcmd") if jdk else Path("jcmd")
         return subprocess.run([str(jcmd), str(self.pid()), "Thread.print"], capture_output=True, text=True,

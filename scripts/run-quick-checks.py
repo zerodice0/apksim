@@ -26,6 +26,7 @@ CHECKS = [
     ("Corpus selftest", ["bash", "-c", f"{sys.executable} scripts/corpus.py --selftest && {sys.executable} scripts/corpus-run.py --selftest"]),
     ("tab relay check", ["scripts/check-tab-relay.sh"]),
     ("network fetch check", ["scripts/check-net-fetch.sh"]),
+    ("real FCM protocol check", [sys.executable, "scripts/gms-fcm-loopback-check.py"]),
     ("Translator check", ["scripts/check-translator.sh"]),
     ("Stub census check", ["scripts/stub-census.sh"]),
     ("Mapped resource tables check", ["scripts/check-mapped-resources.sh", DEBUG_APK]),

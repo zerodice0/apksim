@@ -10,6 +10,7 @@ proxy selector) changes none of it. MCS: login, a message and its ack, no second
 offline in the middle of an attempt, refusals by error code, a server's tiny heartbeat interval, and close(). The
 credential files: a damaged one is set aside. The certificates are made with the JDK's keytool in a temporary folder.
 """
+import os
 import subprocess
 import sys
 import tempfile
@@ -469,9 +470,11 @@ public final class LoopbackCheck {
 
 def main():
     jar = ROOT / "work" / "apksim.jar"
-    recorded = ROOT / "work" / "jdk.path"
-    bin_dir = (ROOT / recorded.read_text().strip() / "bin") if recorded.exists() else None
-    javac, java, keytool = (str(bin_dir / n) if bin_dir else n for n in ("javac", "java", "keytool"))
+    jdk = subprocess.run(["bash", "-c", 'source "$ROOT/scripts/jdk.sh" && printf %s "$JDK"'],
+                         env=dict(os.environ, ROOT=str(ROOT)), capture_output=True, text=True)
+    if jdk.returncode or not jdk.stdout:
+        sys.exit("gms-fcm-loopback-check: no JDK: " + jdk.stderr.strip())
+    javac, java, keytool = (os.path.join(jdk.stdout, "bin", n) for n in ("javac", "java", "keytool"))
     with tempfile.TemporaryDirectory(prefix="apksim-gms-loopback-") as tmp:
         for name, names in (("right", "dns:android.clients.google.com,dns:mtalk.google.com"),
                             ("wrong", "dns:example.invalid")):

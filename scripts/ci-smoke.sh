@@ -954,20 +954,19 @@ run_lanes "slot::device_slot" "net-cache-crossapp::device_net_cache_crossapp" "s
 
 # The Play services simulation (scripts/gms-check.py, docs/internals/play-services.md) on its fixture: with the switch off
 # the app sees what a runtime without it gives, with sim the stand-in answers. After the lanes above: many cold launches
-# beside them would slow their memory checks. Real FCM's protocol code against loopback servers (no Google) needs javac,
-# which the image lacks: it runs on the host where the host has a build.
+# beside them would slow their memory checks.
 GMS_APKS="$ROOT/testapks/gms-fixture/build/outputs/apk"
 if [[ -f "$GMS_APKS/debug/gms-fixture-debug.apk" ]]; then
   # Mounted among the image's own scripts: gms-check.py takes its parent folder's parent for apksim's, and its
-  # modules from scripts/gms_checks there.
-  limit 1800 docker run --rm --platform "$PLATFORM" -v "$ROOT/scripts/gms-check.py:/opt/apksim/scripts/gms-check.py:ro" \
+  # modules from scripts/gms_checks there. --init: python as PID 1 would ignore the SIGTERM that limit sends.
+  GMS_NAME=apksim-gms-smoke-$$
+  if ! limit 900 docker run --rm --init --name "$GMS_NAME" --platform "$PLATFORM" \
+    -v "$ROOT/scripts/gms-check.py:/opt/apksim/scripts/gms-check.py:ro" \
     -v "$ROOT/scripts/gms_checks:/opt/apksim/scripts/gms_checks:ro" -v "$GMS_APKS:/gms-apk:ro" \
     --entrypoint python3 "$IMAGE" /opt/apksim/scripts/gms-check.py all --apk /gms-apk/debug/gms-fixture-debug.apk \
-    | tee "$OUT/gms-check.log"
-  if [[ -f "$ROOT/work/apksim.jar" && -f "$ROOT/work/jdk.path" ]]; then
-    python3 "$ROOT/scripts/gms-fcm-loopback-check.py" | tee "$OUT/gms-fcm-loopback-check.log"
-  else
-    echo "gms fcm loopback: skipped (no host build: scripts/build.sh)"
+    | tee "$OUT/gms-check.log"; then
+    docker rm -f "$GMS_NAME" >/dev/null 2>&1 || true
+    exit 1
   fi
 elif [[ "${SMOKE_GMS:-}" == required ]]; then
   echo "no $GMS_APKS/debug/gms-fixture-debug.apk: testapks/gms-fixture/build.sh builds it" >&2; exit 1

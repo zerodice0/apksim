@@ -24,7 +24,8 @@ The launcher refuses the last three without `--play-services sim`, and `--fcm re
 hand-off** (never in a `static final` or `StandbyWarmup`). serve, beam and mcp take `--play-services` and
 `--google-account`, not `--fcm` or `--billing` (launch-options.tsv). An mcp session and the control port use
 `gms fcm mode local` and `gms billing product add` instead. serve and beam tabs do not support `gms` commands (they are
-not in the tabs' allow list): no FCM and no added Billing products there.
+not in the tabs' allow list): no FCM and no added Billing products there. The exception is beam's full adb shell
+(`apksim beam config allow-adb on` and a session that asked for adb, docs/beam.md), whose `apksim CMD` reaches them.
 
 `dev.apksim.GmsGate` (JDK types only) is the one symbol code that runs for every app may touch:
 `GmsGate.on()`, `GmsGate.fcm()` (`"off"`, `"local"`, `"real"`; off unless on), `GmsGate.GMS`, `GmsGate.VENDING`. Call
@@ -257,8 +258,9 @@ already in the driver's `MODULES`):
 runtime without the simulation, `--record-baseline`), no `dev.apksim.gms` class loads, no `apksim-gms-` thread, and a
 standby that served a `sim` launch gives an `off` one nothing of it, and the reverse.
 
-`ci-smoke.sh`'s device part runs `gms-check.py all` in the Linux image (cold launches only there) when the fixture's
-APK was built, and `gms-fcm-loopback-check.py` on the host (scripts-docs-ci.md).
+In CI only `gms-fcm-loopback-check.py` runs (`quick-checks`): no workflow builds the fixture yet, so `ci-smoke.sh`'s
+leg for `gms-check.py` is skipped there. Run it by hand, or through `ci-smoke.sh` after building the fixture
+(scripts-docs-ci.md).
 
 ## Cost (measured 2026-12-23)
 
@@ -278,9 +280,9 @@ Command to first app frame, ms, median of 15 (min–max), load 8–33:
 | fixture, warm | 178 (151–224) | 172 (151–205) | 173 (157–199) | −6 (p = 0.62) |
 | fixture, cold | 622 (585–685) | 628 (607–686) | 629 (597–692) | +6 (p = 0.77) |
 
-Memory 8 s after the first frame (past the 3 s idle trim), MB, median of 8 warm launches, load 6–16. Footprint is
-`footprint`'s physical footprint, RSS is `ps`'s; the standby columns are the waiting standby's, before it took the
-launch:
+Memory past the 3 s idle trim, MB, median of 8 warm launches, load 6–16: read 8 s after the first frame, and in the
+"screens opened" rows 8 s after the last of the three screens (2 s on each). Footprint is `footprint`'s physical
+footprint, RSS is `ps`'s; the standby columns are the waiting standby's, before it took the launch:
 
 | app | configuration | footprint | RSS | standby footprint | standby RSS |
 |---|---|---|---|---|---|
@@ -294,8 +296,10 @@ launch:
 | | off | 67 | 162 | 54 | 134 |
 | | sim, used | 70 | 166 | 54 | 134 |
 
-With the switch off nothing differs from the runtime without the simulation beyond the runs' own spread (times: Mann-
-Whitney p ≥ 0.06; memory: medians within 1 MB). Using two APIs under `sim` costs about 3 MB.
+With the switch off, no time differs from the runtime without the simulation beyond the runs' own spread (Mann-Whitney
+p ≥ 0.06), and every footprint median is within 1 MB (p ≥ 0.17). Of the 12 memory comparisons two reach p < 0.05: the
+fixture's RSS, +0.4 MB (p = 0.01), and its standby's RSS, +0.1 MB (p = 0.03), sizes that do not matter here. Using two
+APIs under `sim` costs about 3 MB.
 
 Classes and threads (a cold launch with `-Xlog:class+load`, `jcmd Thread.print`):
 
