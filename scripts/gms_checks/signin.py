@@ -1,8 +1,9 @@
 """Google sign-in on the fixture's signin screen: Credential Manager (Google ID, authorized accounts only, nonce, the
 Sign in with Google button, a hosted domain) and the old GoogleSignIn intent and client, signed in, with no account,
-another hosted domain or account name, canceled and failing, revoked, and what stays in the slot; on signin/keys, saved passwords and passkeys, whose WebAuthn
-answers are decoded here and whose signatures `openssl` verifies, and that no password or private key gets into the log,
-a recording or a list; with the simulation off, what baseline-off.txt has.
+another hosted domain or account name, canceled and failing, revoked, what stays in the slot, and the ID token's
+signature against the test key's JWKS (skipped without openssl); on signin/keys, saved passwords and passkeys, whose
+WebAuthn answers are decoded here and whose signatures `openssl` verifies, and that no password or private key gets into
+the log, a recording or a list; with the simulation off, what baseline-off.txt has.
 
 For the R8 build, whose class names differ (testapks/gms-fixture/build.sh --release):
     scripts/gms-check.py all --only signin --apk testapks/gms-fixture/build/outputs/apk/release/gms-fixture-release.apk"""
@@ -10,14 +11,18 @@ import base64
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import time
 import zipfile
 
 from gms_checks.availability import BASELINE
+
+ROOT = Path(__file__).resolve().parents[2]
 
 EMAIL = "tester@example.com"
 CLIENT_ID = "000000000000-gmsfixture-fake.apps.googleusercontent.com"
@@ -70,6 +75,52 @@ def both(ctx, app, case, credential, legacy):
         press(ctx, app, button, item, *wants)
 
 
+def der(tag, body):
+    size = len(body).to_bytes((len(body).bit_length() + 7) // 8 or 1, "big")
+    return bytes([tag]) + (size if len(body) < 128 else bytes([0x80 | len(size)]) + size) + body
+
+
+def public_spki(jwk):
+    """The JWK's RSA key as a SubjectPublicKeyInfo, which `verifies` takes."""
+    def integer(value):
+        raw = unb64(value)
+        return der(2, (b"\0" if raw[0] & 0x80 else b"") + raw)
+
+    rsa_encryption = bytes.fromhex("300d06092a864886f70d0101010500")
+    return der(0x30, rsa_encryption + der(3, b"\0" + der(0x30, integer(jwk["n"]) + integer(jwk["e"]))))
+
+
+def token(ctx, app):
+    """A token's RS256 signature against `gms signin jwks`, which is what `apksim gms-jwks` prints."""
+    app.mark()
+    app.command("tap-text Print ID token")
+    line = app.wait_line("signin.token ") or ""
+    if not ctx.expect(" token=" in line, f"an ID token: {line[:120]}"):
+        return
+    header, claims, signature = line.split(" token=")[1].split(".")
+    signed = (header + "." + claims).encode()
+    header, claims, signature = json.loads(unb64(header)), json.loads(unb64(claims)), unb64(signature)
+    answer = app.command("gms signin jwks")
+    keys = [key for key in json.loads(answer)["keys"] if key["kid"] == header.get("kid")]
+    if not ctx.expect(header.get("alg") == "RS256" and len(keys) == 1, f"the JWKS has the token's kid: {header} {answer}"):
+        return
+    if shutil.which("openssl"):
+        spki = public_spki(keys[0])
+        ctx.expect(verifies(spki, signature, signed), "the token's signature verifies with the JWKS key")
+        ctx.expect(not verifies(spki, signature, signed + b"x"), "a changed token does not verify")
+    else:
+        print("skip signin: no openssl on PATH, so the token's signature is not verified")
+    ctx.expect(claims["iss"] == "https://accounts.google.com" and claims["aud"] == CLIENT_ID
+               and claims["nonce"] == NONCE and claims["exp"] - claims["iat"] == 3600, f"its claims: {claims}")
+    command_line = subprocess.run([str(ROOT / "apksim"), "gms-jwks"], capture_output=True, text=True, timeout=60)
+    ctx.expect(command_line.stdout.strip() == answer,
+               f"`apksim gms-jwks` prints the same: {command_line.stdout}{command_line.stderr}")
+    config = os.environ.get("APKSIM_CONFIG_DIR") or os.path.join(
+        os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "apksim")
+    mode = os.stat(os.path.join(config, "gms-signin-key.pem")).st_mode & 0o777
+    ctx.expect(mode == 0o600, f"the key file is its user's alone: {mode:o}")
+
+
 def run(ctx):
     if ctx.mode == "off":
         off(ctx)
@@ -111,6 +162,7 @@ def sim(ctx):
     press(ctx, app, "Authorized accounts", "signin.authorized", *signed_in)
     press(ctx, app, "Nonce", "signin.nonce", "ok id=" + EMAIL + " nonce=" + NONCE)
     status(ctx, app, "nonce=" + NONCE, "(fake ID token)")
+    token(ctx, app)
 
     # The library's saved account answers silently; signOut forgets it.
     press(ctx, app, "Silent sign-in", "signin.silent", "ok email=" + EMAIL)
@@ -213,7 +265,7 @@ def cbor(data, at=0):
 
 
 def verifies(spki, signature, signed):
-    """Whether openssl verifies signature, ES256's, over signed with the public key."""
+    """Whether openssl verifies signature, ES256's or RS256's, over signed with the public key."""
     with tempfile.TemporaryDirectory() as folder:
         key, sig, data = (Path(folder) / name for name in ("key.pem", "signature", "data"))
         key.write_text("-----BEGIN PUBLIC KEY-----\n" + base64.encodebytes(spki).decode() + "-----END PUBLIC KEY-----\n")

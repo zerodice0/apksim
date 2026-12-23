@@ -44,6 +44,28 @@ elif [[ -f "$ROOT/work/release" ]]; then
     "$ROOT/scripts/migrate-state.sh" "$HOME/.apksim" "$STATE" >&2 || true
   fi
 else STATE="$ROOT/work"; fi
+# The test key that signs the simulated sign-in's ID tokens (dev.apksim.gms.signin.TestKeys): one per computer, in the
+# user's settings folder, outside every state folder, data slot and recording.
+GMS_KEY="${APKSIM_CONFIG_DIR:-${XDG_CONFIG_HOME:-${HOME:-/nonexistent}/.config}/apksim}/gms-signin-key.pem"
+[[ "$GMS_KEY" == /* ]] || GMS_KEY="$PWD/$GMS_KEY"
+# GMS_KEY as its real path: the macOS sandbox matches resolved paths, so its rule and the instance's property need one
+# ("//", "." or a linked settings folder would have the instance refused). Builtins only, as it runs before the warm
+# hand-off, unless the key file is itself a link. The deepest folder that exists is resolved, the rest appended.
+resolve_gms_key() {
+  local link dir rest
+  while [[ -L "$GMS_KEY" && -e "$GMS_KEY" ]]; do
+    link="$(readlink "$GMS_KEY")"
+    if [[ "$link" == /* ]]; then GMS_KEY="$link"; else GMS_KEY="${GMS_KEY%/*}/$link"; fi
+  done
+  dir="${GMS_KEY%/*}" rest="/${GMS_KEY##*/}"
+  while [[ -n "$dir" && ! -d "$dir" ]]; do
+    [[ -z "${dir##*/}" ]] || rest="/${dir##*/}$rest"
+    dir="${dir%/*}"
+  done
+  CDPATH= cd -P -- "${dir:-/}" >/dev/null 2>&1 || return 0
+  GMS_KEY="${PWD%/}$rest"
+  CDPATH= cd -- "$OLDPWD" >/dev/null
+}
 # GL shader programs compiled once are loaded from here afterwards (native/shadercache.c), as a device's EGL keeps them.
 export APKSIM_SHADER_CACHE_DIR="$STATE/cache/shaders"
 # Two short commands, handled here so they work whatever version is pinned: `apksim use` (scripts/use.sh) pins this Mac
@@ -222,6 +244,7 @@ Usage: apksim [options] APP.apk      (or a set of splits: APP.apks, APP.xapk, AP
                                            an AVD Android Studio's Device Manager starts and stops (docs/adb-device.md)
        apksim use [X.Y.Z|latest|default]   switch this Mac to a release, older or newer (a web app's pinned version)
        apksim compat [--json] APP.apk    check compatibility without launching the app
+       apksim gms-jwks                   the public key of the simulated sign-in's ID tokens (docs/play-services.md)
        apksim inspect [optional|on|off]    allow a web app's network inspector, and restart the beam agent
 
 Common options (each is listed with its values in the README, "Devices and launch options"):
@@ -374,6 +397,12 @@ EOF
     exec "$ROOT/work/runtime/apksim-shell" --root "$ROOT" --cache "$STATE/cache/shell" "$@" ;;
   # An MCP server over stdio so AI agents can drive instances (docs/mcp.md): a stdlib Python script.
   mcp) refuse_engine "$@"; shift; exec python3 "$ROOT/scripts/mcp.py" --apksim "$ROOT/apksim" "$@" ;;
+  # The public key a test server verifies the simulated sign-in's ID tokens with (docs/play-services.md).
+  gms-jwks)
+    [[ $# == 1 ]] || { echo "usage: apksim gms-jwks" >&2; exit 2; }
+    find_java
+    exec "$JAVA" -XX:+UseSerialGC -Xmx64m -XX:TieredStopAtLevel=1 -cp "$ROOT/work/apksim.jar" \
+      dev.apksim.gms.signin.TestKeys "$GMS_KEY" ;;
   # Device skins (docs/skins.md): the local store and its commands, on a plain JVM like serve.
   skin) SERVE=1; SKIN=1; shift ;;
   # A browser session's app run on this Mac (docs/beam.md): serve in its loopback-only agent mode, same JVM below.
@@ -1022,7 +1051,14 @@ if [[ "${PLAY_SERVICES:-off}" != sim ]]; then
   [[ -z "${BILLING_N:-}" ]] || { echo "--billing needs --play-services sim" >&2; exit 2; }
   [[ -z "${BILLING_KEY:-}" ]] || { echo "--billing-key needs --play-services sim" >&2; exit 2; }
 else
-  EXTRA+=("-Dapksim.playServices=sim")
+  resolve_gms_key
+  EXTRA+=("-Dapksim.playServices=sim" "-Dapksim.gmsKey=$GMS_KEY")
+  # Made here, ahead of the sandbox: an instance on a Mac may read the key but not write it.
+  if [[ "$OS" == Darwin && ! -e "$GMS_KEY" && -z "${APKSIM_SANDBOXED:-}${APKSIM_BEAM_SANDBOX:-}" ]]; then
+    find_java
+    "$JAVA" -XX:+UseSerialGC -Xmx64m -XX:TieredStopAtLevel=1 -cp "$ROOT/work/apksim.jar" \
+      dev.apksim.gms.signin.TestKeys "$GMS_KEY" >/dev/null || true
+  fi
   [[ "${FCM:-off}" == off ]] || EXTRA+=("-Dapksim.fcm=$FCM")
   [[ -z "${GOOGLE_ACCOUNT:-}" ]] || EXTRA+=("-Dapksim.googleAccount=$GOOGLE_ACCOUNT")
   [[ -z "${BILLING_KEY:-}" ]] || EXTRA+=("-Dapksim.billingKey=$BILLING_KEY")
@@ -1205,7 +1241,7 @@ if [[ -n "$STANDBY_ON" && -x "$CLIENT" && -z "${APKSIM_NOCACHE:-}" && -z "${APKS
     case "$e" in
       -Dapksim.activity=*|-Dapksim.noActivity=*|-Dapksim.peer.*|-Dapksim.screenshot=*|-Dapksim.exitAfterFirstFrame=*|-Dapksim.control=*|-Dapksim.controlBind=*|-Dapksim.controlTokenFile=*|-Dapksim.adb=*|-Dapksim.adbServerPort=*|-Dapksim.consoleTokenFile=*|-Dapksim.avdName=*|-Dapksim.avdPath=*|-Dapksim.avdWipe=*) ;;
       -Dapksim.device=*|-Dapksim.fold=*|-Dapksim.deviceKind=*|-Dapksim.skinShape=*|-Dapksim.skin=*|-Dapksim.skinsDir=*|-Dapksim.skinsShared=*|-Dapksim.appearance=*|-Dapksim.locale=*|-Dapksim.timezone=*|-Dapksim.fontScale=*|-Dapksim.permissions=*|-Dapksim.clock=*) ;;
-      -Dapksim.serial=*|-Dapksim.features=*|-Dapksim.skipLibraries=*|-Dapksim.moveSharedData=*|-Dapksim.nativeFallthrough=*|-Dapksim.build.*|-Dapksim.bluetooth=*|-Dapksim.wifi=*|-Dapksim.cellular=*|-Dapksim.wifiSignal=*|-Dapksim.sensors=*|-Dapksim.location=*|-Dapksim.sysfs.*|-Dapksim.ble.*|-Dapksim.health.*|-Dapksim.playServices=*|-Dapksim.fcm=*|-Dapksim.googleAccount=*|-Dapksim.billing.*|-Dapksim.billingKey=*|-Dapksim.camera=*|-Dapksim.cameraSizes=*|-Dapksim.setting.*) ;;
+      -Dapksim.serial=*|-Dapksim.features=*|-Dapksim.skipLibraries=*|-Dapksim.moveSharedData=*|-Dapksim.nativeFallthrough=*|-Dapksim.build.*|-Dapksim.bluetooth=*|-Dapksim.wifi=*|-Dapksim.cellular=*|-Dapksim.wifiSignal=*|-Dapksim.sensors=*|-Dapksim.location=*|-Dapksim.sysfs.*|-Dapksim.ble.*|-Dapksim.health.*|-Dapksim.playServices=*|-Dapksim.fcm=*|-Dapksim.gmsKey=*|-Dapksim.googleAccount=*|-Dapksim.billing.*|-Dapksim.billingKey=*|-Dapksim.camera=*|-Dapksim.cameraSizes=*|-Dapksim.setting.*) ;;
       # Seeds and broadcasts travel twice in the hand-off's argv (macOS limits it): large ones launch cold.
       -Dapksim.sdcard.*|-Dapksim.dataFile.*|-Dapksim.broadcast.*) SDCARD_BYTES=$((${SDCARD_BYTES:-0} + ${#e})); ((SDCARD_BYTES <= 49152)) || { WARM_OK=""; COLD_OPT="seeds and broadcasts over 48 KB"; } ;;
       -Dapksim.timeout=*|-Dapksim.anrTimeout=*|-Dapksim.maxFps=*|-Dapksim.video=*|-Dapksim.audio=*|-Dapksim.animScale=*|-Dapksim.tabRelay=*|-Dapksim.forwardLink=*) ;;
@@ -1420,6 +1456,13 @@ if [[ "$OS" == Darwin && -z "${NO_SANDBOX:-}" && ( -n "${APKSIM_BEAM_SANDBOX:-}"
   if [[ -n "${CONTROL_TOKEN_FILE:-}" && "$CONTROL_TOKEN_FILE" != *[\"\\]* ]]; then
     PROFILE="$PROFILE
 (allow file-read* (literal \"$CONTROL_TOKEN_FILE\"))"
+  fi
+  # The test key of the simulated sign-in is in ~/.config too: readable, not writable. Allowed at every launch, as a
+  # standby's profile is fixed before its options are known.
+  resolve_gms_key
+  if [[ "$GMS_KEY" != *[\"\\]* ]]; then
+    PROFILE="$PROFILE
+(allow file-read* (literal \"$GMS_KEY\"))"
   fi
   if [[ -n "${NO_NET:-}" ]]; then
     PROFILE="$PROFILE

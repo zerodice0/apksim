@@ -512,8 +512,10 @@ final class FlightRecorder {
         || a[1].equals("failures"))) return;
     if (a[0].equals("sensor") && (a.length == 1 || a[1].equals("list"))) return;  // the status query
     if (a[0].equals("ambient") && a.length == 1) return;  // the status query
-    // The status queries: `gms`, `gms fcm|signin|billing`, `gms billing purchases`, `gms signin password|passkey list`.
-    if (a[0].equals("gms") && (a.length < 3 || a[2].equals("purchases") || a.length == 4 && a[3].equals("list"))) return;
+    // The queries: `gms`, `gms fcm|signin|billing`, `gms billing purchases`, `gms signin jwks`,
+    // `gms signin password|passkey list`.
+    if (a[0].equals("gms") && (a.length < 3 || a[2].equals("purchases") || a[2].equals("jwks")
+        || a.length == 4 && a[3].equals("list"))) return;
     if ((a[0].equals("jobs") || a[0].equals("notifications")) && a.length == 1) return;  // listings
     // The system shell's: hearing of changes and reading them change nothing the app sees.
     if (a[0].equals("notifications") && (a[1].equals("watch") || a[1].equals("shell"))) return;
