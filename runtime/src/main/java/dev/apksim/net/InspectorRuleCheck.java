@@ -188,6 +188,41 @@ public final class InspectorRuleCheck {
     Inspector.rule("network rule clear".split(" "));
   }
 
+  /** `rec off net` keeps no forward rule's answer (the engine answers it, to a target on the loopback). */
+  private static void pausedForwardCheck() throws Exception {
+    com.sun.net.httpserver.HttpServer target = com.sun.net.httpserver.HttpServer.create(
+        new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+    target.createContext("/", x -> {
+      x.sendResponseHeaders(200, 2);
+      x.getResponseBody().write("ok".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+      x.close();
+    });
+    target.start();
+    try {
+      Net.capture(true, true);
+      String url = java.util.Base64.getEncoder().encodeToString(
+          ("http://127.0.0.1:" + target.getAddress().getPort() + "/").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+      Inspector.rule(("network rule add GET *paused.invalid* forward 0 - " + url + " -").split(" "));
+      java.net.URL asked = java.net.URI.create("http://paused.invalid/x").toURL();
+      Net.capture(false);
+      int before = Net.recording.size();
+      try (java.io.InputStream in = Net.openConnection(asked).getInputStream()) {
+        check(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.US_ASCII).equals("ok"), "a forward rule answers");
+      }
+      Thread.sleep(500);
+      check(Net.recording.size() == before, "with the capture paused, its answer is not kept");
+      Net.capture(true);
+      try (java.io.InputStream in = Net.openConnection(asked).getInputStream()) {
+        in.readAllBytes();
+      }
+      for (int i = 0; i < 100 && Net.recording.size() == before; i++) Thread.sleep(20);
+      check(Net.recording.size() == before + 1, "with the capture on, it is");
+    } finally {
+      target.stop(0);
+      Inspector.rule("network rule clear".split(" "));
+    }
+  }
+
   public static void main(String[] args) {
     String u = "https://api.example.com/v1/greeting?name=x";
     check(m("/v1/greeting", u), "no star: matches anywhere in the URL");
@@ -300,6 +335,11 @@ public final class InspectorRuleCheck {
       patchChecks();
     } catch (Exception ex) {
       check(false, "patch checks threw " + ex);
+    }
+    try {
+      pausedForwardCheck();
+    } catch (Exception ex) {
+      check(false, "paused forward check threw " + ex);
     }
     if (failures > 0) {
       System.out.println(failures + " rule check(s) failed");

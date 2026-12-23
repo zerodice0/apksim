@@ -5,11 +5,14 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.StringJoiner;
+import java.util.function.Consumer;
 
 /**
  * {@code /c2dm/register3}: an app's FCM token for a sender, made and deleted as Play services does it, for a device
@@ -100,6 +103,30 @@ public final class Register {
         || !(done.isEmpty() || done.equals(app.packageName()) || done.equals(sender))) {
       throw new IOException("register3 did not confirm the deletion");
     }
+  }
+
+  /**
+   * Asks Google to delete each of the app's `registrations`, as Play services does when an app's data goes: no request of
+   * the client's is at hand, so the app and the sender name them. What it returns is done with: deleted, or refused for
+   * good. The others could not be asked.
+   */
+  static List<Credentials.Registration> deleteAll(Https https, Checkin.Result credentials, Checkin.Device device, App app,
+      List<Credentials.Registration> registrations, Consumer<String> log) {
+    List<Credentials.Registration> done = new ArrayList<>();
+    for (Credentials.Registration r : registrations) {
+      if (!r.packageName().equals(app.packageName())) continue;
+      try {
+        unregister(https, credentials, device, app, r.sender(), Map.of());
+        log.accept("Google deleted an old token of sender " + r.sender());
+        done.add(r);
+      } catch (Rejected e) {
+        log.accept("Google did not delete an old token of sender " + r.sender() + ": " + e.getMessage());
+        done.add(r);
+      } catch (IOException e) {
+        log.accept("cannot delete an old token of sender " + r.sender() + ": " + e);
+      }
+    }
+    return done;
   }
 
   private static Map<String, String> form(Checkin.Result credentials, App app, String sender,

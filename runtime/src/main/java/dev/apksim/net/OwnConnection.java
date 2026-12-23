@@ -27,9 +27,18 @@ public final class OwnConnection {
   public static OwnConnection observe(Socket tcp, SSLSocket tls, String host, int port, long connectMs) {
     if (!Tap.on) return null;
     Tap.Conn c = Tap.open(tls, host, port, connectMs);
+    c.own = true;
     c.relayed = Net.carried(tcp);
     c.established = true;
     return new OwnConnection(c);
+  }
+
+  /**
+   * A connection to HOST that did not open past its TCP connect (a proxy's refusal, the TLS handshake): listed as a
+   * failed connect is, which a failed TCP connect already does ({@link Net#connectOwn}).
+   */
+  public static void failed(String host, int port, String why) {
+    if (Tap.on) Tap.connectFailed(host, port, why);
   }
 
   /** Bytes to record as sent (`out`) or received: the caller's own rendering, never what was on the wire. */

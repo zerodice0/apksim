@@ -288,9 +288,11 @@ public final class Mcs implements Closeable {
     if (device == null) throw new IOException("not checked in");
     Line line = dial();
     OwnConnection seen = null;
+    boolean secured = false;
     try (SSLSocket ssl = line.tls()) {
       ssl.setSoTimeout(ackTimeoutMillis);
       ssl.startHandshake();
+      secured = true;
       if (!online.getAsBoolean()) throw new IOException("offline");
       seen = OwnConnection.observe(line.tcp(), ssl, HOST, line.port(), line.connectMillis());
       out = ssl.getOutputStream();
@@ -362,6 +364,7 @@ public final class Mcs implements Closeable {
         calledOff = closed || retryNow || !online.getAsBoolean();
       }
       if (seen != null) seen.end(false, calledOff ? null : e.toString());
+      else if (!secured && !calledOff) OwnConnection.failed(HOST, line.port(), "TLS handshake: " + e);
       throw e;
     } finally {
       synchronized (lock) {

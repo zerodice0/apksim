@@ -147,7 +147,8 @@ network bandwidth KBPS       down and up
 network unmatched [clear]    unmatched replay requests since the test started (or launch), and forget them
 network failures [clear]     the app's failed requests since launch, with or without a --network option: "N failed: LAST |
                              LAST" (connects refused, unreachable or timed out, lookups that failed, replay misses, and
-                             while the tap reads: exchanges with no answer (not a stream the app reset) or a 5xx; not a lookup the JDK answers from its
+                             while the tap reads: exchanges with no answer (not a stream the app reset) or a 5xx; not the
+                             connections apksim makes itself (real FCM's), not a lookup the JDK answers from its
                              10 s cache of failed ones); crawl.py's unstable screens read it (NetFailures). A request whose
                              connect failed on one address and worked on the host's next one (IPv6 first on a machine
                              without IPv6 routing) is not counted, and one that failed on every address is counted once

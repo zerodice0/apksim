@@ -10,11 +10,13 @@ proxy selector) changes none of it. MCS: login, a message and its ack, no second
 offline in the middle of an attempt, refusals by error code, a server's tiny heartbeat interval, and close(); the
 priority extras a message is delivered with. A proxy set for the JVM: checkin, register3 and MCS through an HTTP
 CONNECT proxy (the MCS port fallback too) and a SOCKS 5 one, the hosts `http.nonProxyHosts` leaves direct, and a proxy
-that asks for a password. The credential files: a damaged one is set aside; what `--fresh` and Wipe Data leave of a slot's (dev.apksim.Storage), so
-that the next token request asks for no new checkin; `gms fcm forget-device`'s deletion. The app's network tap, with a
-recording: the checkin, register3 and MCS connections are in it and none of the credentials or tokens, also with
-`--network-redact -authorization`; the network conditions slow and drop the connections, and `--network-host` moves none
-of them. The certificates are made with the JDK's keytool in a temporary folder.
+that asks for a password, given the default Authenticator's as HTTP Basic. The credential files: a damaged one is set
+aside; what `--fresh` and Wipe Data leave of a slot's (dev.apksim.Storage), so that the next token request asks for no
+new checkin; the deletion at Google of the tokens `--fresh` dropped; `gms fcm forget-device`'s deletion. The app's
+network tap, with a recording: the checkin, register3 and MCS connections are in it and none of the credentials or
+tokens, also with `--network-redact -authorization`, and so is a TLS handshake that fails; an inspector rule leaves the
+connections open, none of their failures are the app's, the network conditions slow and drop them, and `--network-host`
+moves none of them. The certificates are made with the JDK's keytool in a temporary folder.
 """
 import os
 import subprocess
@@ -34,9 +36,11 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.Authenticator;
 import java.net.CookieHandler;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.PasswordAuthentication;
 import java.net.Proxy;
 import java.net.ProxySelector;
 import java.net.ServerSocket;
@@ -433,7 +437,8 @@ public final class LoopbackCheck {
         if (b < 0) return null;
         head.append((char) b);
       }
-      if (wantsPassword) {
+      // "apksim:secret"
+      if (wantsPassword && !head.toString().contains("\r\nProxy-Authorization: Basic YXBrc2ltOnNlY3JldA==\r\n")) {
         out.write("HTTP/1.1 407 Proxy Authentication Required\r\n\r\n".getBytes());
         return null;
       }
@@ -505,7 +510,20 @@ public final class LoopbackCheck {
           await(() -> threads() == 0);
           proxy.wantsPassword = true;
           refused(() -> Register.register(https, device, DEVICE, APP, "1", Map.of()),
-              kind + " proxy: one that asks for a password is not used, nor passed by");
+              kind + " proxy: one that asks for a password is not used without one, nor passed by");
+          if (!socks) {
+            Authenticator.setDefault(new Authenticator() {
+              @Override protected PasswordAuthentication getPasswordAuthentication() {
+                return getRequestorType() == RequestorType.PROXY && getRequestingPort() == proxy.port()
+                    ? new PasswordAuthentication("apksim", "secret".toCharArray()) : null;
+              }
+            });
+            Https signed = new Https(trust, (host, port) -> nothing(), JvmProxy.fromSystem());
+            Authenticator.setDefault(null); // taken with the properties: what the app sets later is not asked
+            answers.add(answer(200, "", "token=with-a-password\n".getBytes()));
+            check(Register.register(signed, device, DEVICE, APP, "1", Map.of()).equals("with-a-password"),
+                "HTTP proxy: the default Authenticator's password goes as Basic with the CONNECT");
+          }
         }
       }
 
@@ -575,11 +593,35 @@ public final class LoopbackCheck {
         "--fresh empties the device folder: no token");
     check(mode(secrets.resolve("device/checkin.properties")).equals("rw-------")
         && mode(secrets.resolve("device")).equals("rwx------"), "the registration stays, for its owner alone");
+    List<Credentials.Registration> dropped = store.pending();
+    check(dropped.size() == 1 && dropped.get(0).token().equals("t")
+        && mode(secrets.resolve("device/fcm-unregister.properties")).equals("rw-------"),
+        "--fresh keeps the token it drops, for Google to delete");
     BlockingQueue<String> requests = new LinkedBlockingQueue<>();
-    try (Server google = new Server(right, answering(requests, new LinkedBlockingQueue<>()))) {
-      check(device.equals(Checkin.ensure(google.https(trust), store, DEVICE)) && requests.isEmpty(),
+    BlockingQueue<byte[]> answers = new LinkedBlockingQueue<>();
+    try (Server google = new Server(right, answering(requests, answers))) {
+      Https https = google.https(trust);
+      check(device.equals(Checkin.ensure(https, store, DEVICE)) && requests.isEmpty(),
           "after --fresh a token request uses the device it had: no new checkin");
+      answers.add(answer(200, "", "deleted=a.b\n".getBytes()));
+      check(Register.deleteAll(https, device, DEVICE, APP, dropped, System.out::println).equals(dropped),
+          "the dropped token is deleted with register3");
+      String sent = requests.poll(5, TimeUnit.SECONDS);
+      check(sent != null && sent.contains("delete=1") && sent.contains("sender=1") && sent.contains("app=a.b"),
+          "the deletion names the app and the sender");
+      answers.add(answer(200, "", "Error=PHONE_REGISTRATION_ERROR\n".getBytes()));
+      check(Register.deleteAll(https, device, DEVICE, APP, dropped, System.out::println).equals(dropped),
+          "a refused deletion is not asked again");
     }
+    check(Register.deleteAll(new Https(trust, (host, port) -> nothing()), device, DEVICE, APP, dropped,
+        System.out::println).isEmpty(), "an unreachable server: the deletion is kept for the next time");
+    store.removePending("a.b", "1");
+
+    store.saveRegistration(new Credentials.Registration("a.b", "2", "u", 2));
+    FreshSlot.launch(slot, true, false);
+    store.saveRegistration(new Credentials.Registration("a.b", "1", "t", 1));
+    FreshSlot.launch(slot, true, false);
+    check(store.pending().size() == 2, "what two --fresh launches dropped is kept together");
 
     store.saveRegistration(new Credentials.Registration("a.b", "1", "t", 1));
     // A damaged file of an earlier build's, and one a killed process half wrote.
@@ -590,7 +632,7 @@ public final class LoopbackCheck {
     String[] signIn = {"passwords.json", "passwords.json.corrupt", "passkeys.json", "passkeys.json1.tmp"};
     for (String name : signIn) Files.writeString(secrets.resolve(name), "[]");
     int before = store.generation();
-    check(store.forgetDevice() && store.device() == null && store.registrations().isEmpty()
+    check(store.forgetDevice() && store.device() == null && store.registrations().isEmpty() && store.pending().isEmpty()
         && store.persistentIds().isEmpty() && !store.forgetDevice(), "forget-device deletes the device and its tokens");
     check(!Files.exists(secrets.resolve("checkin.properties.corrupt"))
         && !Files.exists(secrets.resolve("device/checkin.properties1.tmp")), "and damaged and half-written files");
@@ -631,6 +673,7 @@ public final class LoopbackCheck {
     });
     String there = "=127.0.0.1:" + elsewhere.getLocalPort();
     System.setProperty("apksim.networkHost", "android.clients.google.com" + there + ",own.invalid" + there);
+    System.setProperty("apksim.networkInspect", "true"); // for its rules, which are the app's requests' alone
     Net.configure();
     check(new InetSocketAddress("own.invalid", 443).getAddress().getHostAddress().startsWith("198.18.")
         && Net.ownAddress("own.invalid", 443).isUnresolved(), "a mapped name's placeholder is not given to apksim's own");
@@ -672,6 +715,11 @@ public final class LoopbackCheck {
       try (Mcs mcs = new Mcs(new Https(trust, (host, port) -> mtalk.address()), store, events, () -> true, 60_000, 5_000, 20)) {
         mcs.start();
         check(await(() -> events.logins.get() == 1), "tap on: MCS logs in");
+        check(Net.command(new String[] {"network", "rule", "add", "GET", "*", "200", "0", "text/plain", "aGk="})
+            .startsWith("{"), "tap on: an inspector rule for every host");
+        Thread.sleep(500);
+        check(events.logins.get() == 1 && mcs.connected(), "the rule leaves apksim's own connection open");
+        Net.command(new String[] {"network", "rule", "clear"});
         check(Net.command(new String[] {"network", "3g"}).contains("3g") && await(() -> events.logins.get() == 2),
             "network 3g: the open MCS connection closes and the next one logs in through the shaping");
         long start = System.nanoTime();
@@ -707,8 +755,18 @@ public final class LoopbackCheck {
       check(requests.poll(200, TimeUnit.MILLISECONDS) == null, "network offline: nothing reaches the server");
       Net.command(new String[] {"network", "online"});
 
+      answers.add(answer(500, "", "no".getBytes()));
+      refused(() -> Register.register(https, device, DEVICE, APP, "1", Map.of()), "tap on: a server error");
+      Https untrusting = new Https(null, (host, port) -> google.address());
+      refused(() -> Register.register(untrusting, device, DEVICE, APP, "1", Map.of()),
+          "tap on: a certificate the JDK does not trust: no handshake");
+      Thread.sleep(500);
+      String failures = Net.command(new String[] {"network", "failures"});
+      check(failures.startsWith("0 failed"), "none of apksim's own failures is among the app's: " + failures);
+
       String saved = Net.command(new String[] {"network", "save"});
       String recorded = Files.readString(har);
+      check(recorded.contains("TLS handshake"), "recorded: the handshake that failed");
       check(recorded.contains("https://android.clients.google.com/checkin")
           && recorded.contains("https://android.clients.google.com/c2dm/register3")
           && recorded.contains("REDACTED (checkin protobuf)") && recorded.contains("sender=1"),

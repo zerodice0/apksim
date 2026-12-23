@@ -666,13 +666,15 @@ arrived with), `high` or `normal`; firebase-messaging's `RemoteMessage.getPriori
 The Play services side is not published. apksim proxies a message when all of: a notification message (`gcm.n.e`, or
 the older `gcm.notification.e`), not `gcm.n.noui` or `gcm.n.dnp` (`proxy: DENY`), the app delegates to Play services and
 may post notifications, and either the sender said `proxy: ALLOW` or its priority was lowered (original `high`, delivered
-`normal`: FCM's default `IF_PRIORITY_LOWERED`). `ALLOW` has no known mark in a message, so real FCM's messages are
-proxied only when lowered. It posts as firebase-messaging's `CommonNotificationBuilder` does (title and body or their
-loc keys, channel, icon, color, tag, click action or link, the data as the launch intent's extras) and gives the app
-neither the broadcast nor `onMessageReceived`. Both `push` and real FCM's delivery (`DeviceControls.receivePush`) go
-through it. **Not compared with a device:** that Play services proxies while the app is in front (one public report of
-firebase-messaging's users), which extras a tap on a proxied notification gives the app, its tag and channel, and what
-happens without the notification permission.
+`normal`: FCM's default `IF_PRIORITY_LOWERED`). `ALLOW` has no known mark in a message (the constants of
+firebase-messaging 25.1.3 and cloud-messaging 17.4.0 name `gcm.n.dnp` and no other key for `proxy`, and no published
+description of the MCS data names one), so real FCM's messages are proxied only when lowered. It posts as
+firebase-messaging's `CommonNotificationBuilder` does (title and body or their loc keys, channel, icon, color, tag,
+click action or link, the data as the launch intent's extras) and gives the app neither the broadcast nor
+`onMessageReceived`. Both `push` and real FCM's delivery (`DeviceControls.receivePush`) go through it. **Not compared
+with a device:** that Play services proxies while the app is in front (one public report of firebase-messaging's users),
+which extras a tap on a proxied notification gives the app, its tag and channel, and what happens without the
+notification permission.
 
 `<slot>.device/gms/fcm-proxy.properties` holds the delegate and the retention, `gms/private/fcm-proxied.json` (0600) the
 messages not read yet; recordings leave the latter out. In memory in a test run.
@@ -734,11 +736,20 @@ answer (with `--network-unmatched fetch:` it is fetched as any other request, wi
 a patch rule does not, to the server's answer either. `URL.openConnection(proxy)` with the app's own proxy goes to the
 engine too, not to the proxy.
 
-**Not done:** the beam sandbox (`Net.inMemory`), whose `HttpURLConnection`s cannot reach the engine: the requests go out
-as before there. A client that sends `CONNECT` to a proxy of its own (OkHttp's `.proxy(...)`) is not stood in for, and
-one that looks the host up first still needs DNS (the Firebase library uses `HttpURLConnection` through the engine as its
-proxy, which does not). The certificate the app is shown is the recording's, or a placeholder until a server has been
-reached: the server's own TLS is checked when the request is sent.
+**The beam sandbox** (`Net.inMemory`) denies the loopback the engine listens on, which `HttpURLConnection` would use as
+its proxy. For this host it connects "directly" instead, on a socket `FakeTlsSocket.Factory` makes unconnected (the
+JDK's `HttpsClient` asks the connection's factory for it), whose connect goes through `Net` to the engine in memory, past
+a proxy of the app's too.
+
+**A proxy of the app's own** that a client asks to `CONNECT` itself (OkHttp's `.proxy(...)`) has its tunnel opened as
+before; when the app then layers TLS on it for this host (`SSLSocketFactory.createSocket(Socket, ...)`), `Net` gives it a
+fake TLS socket over a connection to the engine instead (`standInTunnel`), and the tunnel closes with that socket. The
+engine's own handshake with the server is not taken for one (`Net.tunnelling`). Offline, only what the engine answers
+for this host connects.
+
+A client that looks the host up first still needs DNS (the Firebase library uses `HttpURLConnection` through the engine
+as its proxy, which does not). The certificate the app is shown is the recording's, or a placeholder until a server has
+been reached: the server's own TLS is checked when the request is sent.
 
 ### `--fcm real`
 
@@ -752,14 +763,19 @@ own HTTPS (default socket factory or verifier, security providers, cookies, prox
 **A proxy set for the JVM** (`JvmProxy`) carries all three: `https.proxyHost`/`https.proxyPort` (an HTTP proxy, asked to
 `CONNECT`), else `socksProxyHost`/`socksProxyPort` (SOCKS 5), with `http.nonProxyHosts`/`socksNonProxyHosts`, as the
 JDK reads them. The properties are read once, when `RealFcm` is made (`Gms.install`, before the app's code), so that a
-later `System.setProperty` by the app does not move Google's traffic; a `ProxySelector` or `Authenticator` is never
-asked. Both handshakes are written on the socket (no `java.net.Proxy` socket, which would ask the app's default
-`Authenticator` for SOCKS credentials and could not be carried by the engine's relay), then the TLS to Google goes through
-the tunnel and is checked as without a proxy. MCS is a raw TLS connection on 5228 or 443, not HTTPS, which the JDK would
-leave direct with only `https.proxyHost`; it tunnels too, since a network that needs an HTTP proxy usually blocks 5228
-directly, and many proxies allow `CONNECT` to 443 alone: the port loop tries 5228, then 443. A proxy that asks for a
-password is not supported (no standard property carries one), and there is no fallback to a direct connection. A proxy
-on this machine is reached through `Net.connectOwnViaProxy`, so that offline and the shaped profiles still apply.
+later `System.setProperty` by the app does not move Google's traffic; a `ProxySelector` is never asked. Both handshakes
+are written on the socket (no `java.net.Proxy` socket, which would ask the app's default `Authenticator` for SOCKS
+credentials and could not be carried by the engine's relay), then the TLS to Google goes through the tunnel and is
+checked as without a proxy. MCS is a raw TLS connection on 5228 or 443, not HTTPS, which the JDK would leave direct with
+only `https.proxyHost`; it tunnels too, since a network that needs an HTTP proxy usually blocks 5228 directly, and many
+proxies allow `CONNECT` to 443 alone: the port loop tries 5228, then 443. There is no fallback to a direct connection. A
+proxy on this machine is reached through `Net.connectOwnViaProxy`, so that offline and the shaped profiles still apply.
+
+**Its password** is the default `Authenticator`'s, taken with the properties (the app's own is never asked), for
+`RequestorType.PROXY`, sent as `Proxy-Authorization: Basic` with the `CONNECT` itself rather than after a 407. No JDK
+property installs an authenticator, so it takes a `-javaagent`; the JDK's `jdk.http.auth.tunneling.disabledSchemes`,
+which keeps `HttpsURLConnection` from sending Basic through a tunnel, is not consulted. A SOCKS proxy that asks for a
+password is not supported.
 
 The app needs a real Firebase project's values, as on a device: a request for a made-up project is refused
 (`FIS_AUTH_ERROR`). At the app's first token request (`apksim-gms-iid`):
@@ -793,9 +809,19 @@ log, and counts as absent.
 `--fresh` empties the device folder but for `device/` (`Storage.prepareDeviceDir`): an install's tokens go, the slot's
 device stays, so that scripts which always pass `--fresh` do not register a new device with Google on every run. The
 device is the slot's, as a phone's GSF ID outlives an app's data. `device/` is inside `.device`, so whatever erases a
-slot (`ctl.py erase`, serve's and beam's cleanup) takes it; Wipe Data of an AVD (`--avd-wipe`, a factory reset) and
-`gms fcm forget-device` do too. Files an earlier build kept beside the tokens move into `device/` at the slot's next
-launch, before `--fresh` empties anything.
+slot (`ctl.py erase`, serve's and beam's cleanup) takes it; Wipe Data of an AVD (`--avd-wipe`, a factory reset, also
+what `apksim emulator -wipe-data` passes) and `gms fcm forget-device` do too. Files an earlier build kept beside the
+tokens move into `device/` at the slot's next launch, before `--fresh` empties anything.
+
+**Deleting old tokens.** The tokens `--fresh` drops are first added to `device/fcm-unregister.properties`
+(`Storage.prepareDeviceDir`). The next `--fcm real` launch deletes each at Google (`Register.deleteAll`: register3 with
+`delete=1`, the app and the sender, none of the client's extras, which only a running app's library has), on its own
+thread (`apksim-gms-unregister`), and a token request does so before it registers: a deletion names the app and sender,
+not the token, so it must not follow the new registration. One that registers the same sender drops the entry. An answer,
+a refusal too, ends it; anything else is tried again at the next launch or request. `forget-device` under `--fcm real`
+asks for the stored and pending tokens' deletion after it has deleted its files, and waits 10 s at most; in other modes,
+and after `ctl.py erase` or a wipe, Google is not asked. **Not compared with a device:** that Google accepts a deletion
+without the client's extras.
 
 `forget-device` deletes every file of `device/`, and beside it only those whose names start with `fcm-real.properties`,
 `checkin.properties` or `mcs.properties` (damaged, half-written and an earlier build's too): sign-in's `passwords.json`
@@ -813,9 +839,11 @@ did on the network is all in one place. What they carry is this machine's device
 their bytes (`OwnConnection`): for checkin and register3 it gets a rendering of each exchange (`Authorization` blanked,
 whatever `--network-redact` says; both checkin bodies blanked whole; every register3 form field and answer line but a
 few known ones blanked), for MCS only byte counts, which lists it as `opaque (not HTTP)`. With the tap off their bytes
-and timing are what they were. `Net.connectOwn` connects them: not to mapped hosts, inspector rules, replay or the
-JVM's proxy selector. Their names are looked up in the system's DNS (`Net.ownAddress`), past the placeholder a mapped
-host gets, and the engine connects to that address.
+and timing are what they were. `Net.connectOwn` connects them: not to mapped hosts, inspector rules (changing the rules
+closes none of them), replay or the JVM's proxy selector, and a failure of theirs is not among the app's `network
+failures`. A proxy's refusal or a failed TLS handshake is listed as a failed connect (`OwnConnection.failed`). Their
+names are looked up in the system's DNS (`Net.ownAddress`), past the placeholder a mapped host gets, and the engine
+connects to that address.
 
 | | `--fcm real` |
 |---|---|
@@ -832,18 +860,18 @@ host gets, and the engine connects to that address.
 protobuf is `Proto`'s own reader and writer. Google publishes none of these protocols and may change them.
 
 **Checks.** `scripts/gms_checks/fcm.py` (`off` and `local`: tokens, messages, priority, delegation and proxied messages,
-and the `legacyfcm` module's old libraries) and `scripts/gms-fcm-loopback-check.py` (checkin, register3, MCS, a proxy
-set for the JVM, the priority extras, the credential files, `--fresh`, the tap and the conditions against TLS servers on
-the loopback), neither of which reaches Google; by hand,
+the `legacyfcm` module's old libraries, and the Installations stand-in through the app's proxy and tunnel, in memory as
+the beam sandbox, and against inspector rules) and `scripts/gms-fcm-loopback-check.py` (checkin, register3, MCS, a proxy
+set for the JVM and its password, the priority extras, the credential files, `--fresh` and the deletion of what it drops,
+the tap, inspector rules, `network failures` and the conditions against TLS servers on the loopback), neither of which
+reaches Google; `scripts/check-inspector-rules.sh` checks that a paused capture keeps no forward rule's answer; by hand,
 `scripts/gms-fcm-real-check.py`: the protocol classes and then the fixture against Google's servers.
 
 **Checked** (2026-12-23): checkin, login, heartbeat, reconnect, `network offline`/`online`, `disconnect`/`connect`; an
 app with a real project's values got a token and the next launch of its slot connected with no request.
 
-**Not done:** proxy authentication. A TLS handshake with Google that fails leaves no entry in the tap (a failed TCP
-connect does). `--fresh` does not unregister the old token with Google: a message sent to it may still arrive on the device's
-connection once the new install has connected. Moving a slot to a beam host (`SlotPack`) takes `gms/private` along, as
-it did before.
+**Not done:** a password for a SOCKS proxy. Moving a slot to a beam host (`SlotPack`) takes `gms/private` along, as it
+did before.
 
 ## Google sign-in
 

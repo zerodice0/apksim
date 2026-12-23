@@ -32,9 +32,10 @@ public final class FcmCommand implements GmsCommand {
       }
       if (args.length == 2 && args[1].equals("forget-device")) {
         if (gms.dir() == null) return "error: gms fcm forget-device: a test run keeps no device";
-        return RealFcm.of(gms).forgetDevice()
-            ? "fcm device forgotten; the token the app has saved is dead: no push arrives until the app's data is cleared"
-                + " (--fresh) or the app asks for a token again, which registers a new device"
+        String asked = RealFcm.of(gms).forgetDevice(mode.equals("real"));
+        return asked != null
+            ? "fcm device forgotten" + asked + "; the token the app has saved is dead: no push arrives until the app's"
+                + " data is cleared (--fresh) or the app asks for a token again, which registers a new device"
             : "fcm no device to forget";
       }
       if (args.length == 2 && (args[1].equals("disconnect") || args[1].equals("connect"))) {

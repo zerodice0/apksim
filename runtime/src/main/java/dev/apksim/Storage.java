@@ -1,9 +1,12 @@
 package dev.apksim;
 
 import java.io.IOException;
+import java.io.Reader;
 import java.io.UncheckedIOException;
+import java.io.Writer;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
+import java.nio.charset.CharacterCodingException;
 import java.nio.file.Files;
 import java.nio.file.FileVisitResult;
 import java.nio.file.LinkOption;
@@ -15,6 +18,7 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.nio.file.StandardOpenOption;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Properties;
 import java.util.stream.Stream;
 
 /**
@@ -174,8 +178,9 @@ public final class Storage {
   /**
    * Readies a slot's device folder (SlotDevice) for a launch. Real FCM's device registration has a folder of its own
    * there (dev.apksim.gms.fcm.Credentials), and files an earlier build kept beside the tokens move into it. `fresh` then
-   * empties the folder but for that registration: the device Google knows is the slot's, not this install's. `wipe`
-   * (Wipe Data of an AVD, a factory reset) takes it too.
+   * empties the folder but for that registration: the device Google knows is the slot's, not this install's. The tokens
+   * it drops are noted there, for real FCM to delete them at Google. `wipe` (Wipe Data of an AVD, a factory reset) takes
+   * the registration too.
    */
   static void prepareDeviceDir(Path device, boolean fresh, boolean wipe) throws IOException {
     Path secrets = device.resolve("gms/private");
@@ -188,7 +193,35 @@ public final class Storage {
         Files.move(old, registration.resolve(name), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
       }
     }
-    if (fresh && Files.isDirectory(device)) clearDataDir(device, !wipe && Files.isDirectory(registration) ? registration : null);
+    boolean keep = !wipe && Files.isDirectory(registration);
+    Path tokens = secrets.resolve("fcm-real.properties");
+    if (fresh && keep && Files.isRegularFile(tokens, LinkOption.NOFOLLOW_LINKS)) {
+      noteDropped(tokens, registration.resolve("fcm-unregister.properties"));
+    }
+    if (fresh && Files.isDirectory(device)) clearDataDir(device, keep ? registration : null);
+  }
+
+  /** Adds the registrations of `tokens` to `dropped` (dev.apksim.gms.fcm.Credentials), a file only its owner reads. */
+  private static void noteDropped(Path tokens, Path dropped) throws IOException {
+    Properties all = new Properties();
+    for (Path file : new Path[] {dropped, tokens}) {
+      if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) continue;
+      try (Reader in = Files.newBufferedReader(file)) {
+        all.load(in);
+      } catch (IllegalArgumentException | CharacterCodingException e) {
+        // damaged: its tokens cannot be told, and the launch goes on
+      }
+    }
+    Path temp = Files.createTempFile(dropped.getParent(), "fcm-unregister", ".tmp",
+        PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+    try {
+      try (Writer out = Files.newBufferedWriter(temp)) {
+        all.store(out, null);
+      }
+      Files.move(temp, dropped, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+    } finally {
+      Files.deleteIfExists(temp);
+    }
   }
 
   private static Path appSlot;

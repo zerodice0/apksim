@@ -196,8 +196,10 @@ restarted later keeps recorded networking only for `replayNetwork=recorded`.
   sockets are then `RelaySocket`s and `connectEngine` joins them to the engine by pipes (`PipeSocket` is the engine's
   end; `TabRelay.Pipe` has a blocking mode). `HttpURLConnection` there goes out directly (its engine proxy would be on
   loopback), as does a socket the app made itself (`new Socket()`): the tap still reads them, but no rule or condition
-  reaches them, one log line each (issue 317). Observing alone needs none of this there: the tap has no socket of its
-  own. `network-check.sh` has an in-memory pass.
+  reaches them, one log line each (issue 317). The exception is an HTTPS connection to a host apksim stands in for
+  (`Net.standIn`): its `HttpURLConnection` gets sockets of `FakeTlsSocket.Factory`, whose connect goes through `Net` to
+  the engine in memory, and `engineWanted` holds then, so plain-factory sockets are `RelaySocket`s. Observing alone
+  needs none of this there: the tap has no socket of its own. `network-check.sh` has an in-memory pass.
 - `loopback.c`: under `--no-network` only (`DYLD_INSERT_LIBRARIES`, set through `/usr/bin/env` after
   `sandbox-exec`, since dyld drops DYLD_* variables for system binaries). The sandbox can allow only
   `localhost` (127.0.0.1 over IPv4, ::1 over IPv6), and the JDK reaches 127.0.0.1 on a dual-stack socket as

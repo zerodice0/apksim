@@ -41,6 +41,8 @@ public final class Credentials {
   private static final String DEVICE = "checkin.properties";
   private static final String TOKENS = "fcm-real.properties";
   private static final String MCS = "mcs.properties";
+  /** Registrations --fresh dropped that Google still has (dev.apksim.Storage moves {@link #TOKENS}'s here). */
+  private static final String PENDING = "fcm-unregister.properties";
 
   private final Path dir;
   private final Consumer<String> log;
@@ -129,7 +131,16 @@ public final class Credentials {
   }
 
   public synchronized List<Registration> registrations() throws IOException {
-    Properties p = load(TOKENS);
+    return read(TOKENS);
+  }
+
+  /** What an earlier install registered, still to be deleted at Google. */
+  synchronized List<Registration> pending() throws IOException {
+    return read(PENDING);
+  }
+
+  private List<Registration> read(String name) throws IOException {
+    Properties p = load(name);
     List<Registration> list = new ArrayList<>();
     for (String key : p.stringPropertyNames()) {
       int bar = key.indexOf('|');
@@ -142,7 +153,7 @@ public final class Credentials {
       } catch (NumberFormatException e) {
         // set aside below; the message would quote the line
       }
-      setAside(TOKENS);
+      setAside(name);
       return new ArrayList<>();
     }
     return list;
@@ -157,8 +168,17 @@ public final class Credentials {
   }
 
   public synchronized void removeRegistration(String packageName, String sender) throws IOException {
-    Properties p = load(TOKENS);
-    if (p.remove(packageName + "|" + sender) != null) store(TOKENS, p);
+    remove(TOKENS, packageName, sender);
+  }
+
+  /** The deletion is done with, or a new registration for the sender has taken the old one's place at Google. */
+  synchronized void removePending(String packageName, String sender) throws IOException {
+    remove(PENDING, packageName, sender);
+  }
+
+  private void remove(String name, String packageName, String sender) throws IOException {
+    Properties p = load(name);
+    if (p.remove(packageName + "|" + sender) != null) store(name, p);
   }
 
   /** The received message IDs to repeat in the next MCS login. */

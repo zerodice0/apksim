@@ -96,6 +96,8 @@ final class Tap {
     final long openedWall = System.currentTimeMillis();
     /** Through the engine's relay: the socket's own address is the engine's, not the server's. */
     boolean relayed;
+    /** One of apksim's own connections (OwnConnection): its failures are not the app's. */
+    boolean own;
     /** Not HTTP: its bytes are only counted from here on, not copied (set by the tap's thread, read by the app's). */
     volatile boolean countOnly;
     final AtomicLong uncopiedIn = new AtomicLong(), uncopiedOut = new AtomicLong();
@@ -212,9 +214,13 @@ final class Tap {
 
   /** A connect that failed: a row for the inspector and a line in the recording's connections. */
   static void connectFailed(String host, int port, IOException e) {
+    connectFailed(host, port, e.toString());
+  }
+
+  static void connectFailed(String host, int port, String why) {
     if (!on) return;
     Conn c = new Conn(null, host, port, false, -1);
-    put(new Chunk(c, END, System.nanoTime(), null, "connect failed: " + e));
+    put(new Chunk(c, END, System.nanoTime(), null, "connect failed: " + why));
   }
 
   static InputStream in(Socket s, InputStream in) {
@@ -888,7 +894,7 @@ final class Tap {
   static void emit(Conn c, Recording.Entry e) {
     stamp(c, e);
     if (c.exchanges++ == 0) e.connect = c.connectMs;
-    Net.tapped(e);
+    Net.tapped(e, c.own);
   }
 
   static List<String[]> redacted(List<String[]> hs) {

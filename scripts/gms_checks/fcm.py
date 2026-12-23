@@ -3,9 +3,11 @@
 messaging service in the foreground and the background, with the priority it is given. A notification message is proxied
 as Play services would (setNotificationDelegationEnabled, `push --proxy`), and the client libraries from before the
 REGISTER binding (the fixture's legacyfcm module) get tokens and messages too. With --fcm local apksim also answers the
-app's Firebase Installations requests where their server cannot be reached or refuses them, and never otherwise. Nothing
-here reaches Google (--no-network, and the server's answers come from one on the loopback); real FCM is
+app's Firebase Installations requests where their server cannot be reached or refuses them, through a tunnel of the
+app's own and in the beam sandbox too, unless an inspector rule answers them, and never otherwise. Nothing here reaches
+Google (--no-network, and the server's answers come from one on the loopback); real FCM is
 scripts/gms-fcm-real-check.py's."""
+import base64
 import contextlib
 import gzip
 import http.server
@@ -146,6 +148,8 @@ def left_alone(ctx, what, options=()):
         ctx.expect(auth.startswith("fcm.fis failure "), f"{what}: the server's refusal reaches the app: {auth}")
         proxy = pressed(app, "fis through a proxy", "fcm.fis-proxy")
         ctx.expect(proxy.startswith("fcm.fis-proxy failure "), f"{what}: the app's own proxy is kept: {proxy}")
+        tunnel = pressed(app, "fis through a tunnel", "fcm.fis-tunnel")
+        ctx.expect(tunnel.startswith("fcm.fis-tunnel failure "), f"{what}: and so is its own tunnel: {tunnel}")
         ours, theirs = exchanges(app)
         ctx.expect(not ours and theirs and server.requests > 0,
                    f"{what}: nothing is answered by apksim ({len(ours)} of {len(ours) + len(theirs)})")
@@ -190,6 +194,47 @@ def answered(ctx):
     token_line(app)
     refreshed = pressed(app, "refresh auth", "fcm.fis-refresh")
     ctx.expect(refreshed.startswith("fcm.fis-refresh ok prefix=fake-server-"), "the recorded answer wins: " + refreshed)
+    app.quit()
+
+
+def rules(ctx):
+    """An inspector rule that answers goes before apksim's stand-in, a patch rule does not change its answer, and
+    `gms fcm mode off` ends it."""
+    app = ctx.launch([*OPTIONS, "--fcm", "local", "--network-inspect"])
+    if token(ctx, app, "with the network inspector") is None:
+        return
+    _, auth = installation(ctx, app, "with the network inspector")
+
+    def rule(status, type_, body):
+        app.command("network rule clear")
+        added = app.command(f"network rule add POST *authTokens:generate {status} 0 {type_} "
+                            + base64.b64encode(json.dumps(body).encode()).decode())
+        ctx.expect(added.startswith("{"), f"a rule is added: {added}")
+        return pressed(app, "refresh auth", "fcm.fis-refresh")
+
+    patched = rule("patch", "-", {"token": "patched"})
+    ctx.expect(auth is not None and patched.endswith(" hash=" + auth), "a patch rule leaves apksim's answer: " + patched)
+    answered_by_rule = rule("200", "application/json", {"token": "rule-answer", "expiresIn": "3660s"})
+    ctx.expect(answered_by_rule.startswith("fcm.fis-refresh ok prefix=rule-answer "),
+               "an answering rule goes first: " + answered_by_rule)
+    app.command("network rule clear")
+    app.command("gms fcm mode off")
+    gone = pressed(app, "refresh auth", "fcm.fis-refresh")
+    ctx.expect(gone.startswith("fcm.fis-refresh failure "), "`gms fcm mode off`: no stand-in: " + gone)
+    app.quit()
+
+
+def in_memory(ctx):
+    """As in the beam sandbox, which denies the loopback the engine listens on (-Dapksim.netInMemory)."""
+    app = ctx.launch([*OPTIONS, "--fcm", "local", "--jvm", "-Dapksim.netInMemory=true"])
+    if token(ctx, app, "with the engine reached in memory") is None:
+        return
+    _, auth = installation(ctx, app, "with the engine reached in memory")
+    refreshed = pressed(app, "refresh auth", "fcm.fis-refresh")
+    ctx.expect(auth is not None and refreshed.endswith(" hash=" + auth), "in memory: a refreshed auth token: " + refreshed)
+    for button, item in (("fis through a proxy", "fcm.fis-proxy"), ("fis through a tunnel", "fcm.fis-tunnel")):
+        answer = pressed(app, button, item)
+        ctx.expect(answer == item + " ok status=200 standIn=true", "in memory: " + answer)
     app.quit()
 
 
@@ -330,6 +375,9 @@ def run(ctx):
     local(ctx)
     delegation(ctx)
     old_libraries(ctx)
+    rules(ctx)
+    if ctx.cold:
+        in_memory(ctx)  # a --jvm option launches cold
     if served:
         left_alone(ctx, "--fcm off")
         refused(ctx)
@@ -365,6 +413,8 @@ def local(ctx):
     ctx.expect(auth is not None and refreshed.endswith(" hash=" + auth), "a refreshed auth token: " + refreshed)
     proxy = pressed(app, "fis through a proxy", "fcm.fis-proxy")
     ctx.expect(proxy == "fcm.fis-proxy ok status=200 standIn=true", "through the app's own proxy too: " + proxy)
+    tunnel = pressed(app, "fis through a tunnel", "fcm.fis-tunnel")
+    ctx.expect(tunnel == "fcm.fis-tunnel ok status=200 standIn=true", "and through a CONNECT tunnel of its own: " + tunnel)
     app.command("network offline")
     offline = pressed(app, "refresh auth", "fcm.fis-refresh")
     ctx.expect(auth is not None and offline.endswith(" hash=" + auth), "apksim answers under `network offline`: " + offline)
