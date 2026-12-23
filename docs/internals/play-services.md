@@ -10,8 +10,9 @@ from the app, `SignInAccount` and, for old location libraries, `LocationResult`,
 
 No result is Google's: there is no real account, Google signature or purchase (a purchase is signed only with the
 developer's own `--billing-key`, and a passkey's signature is real, made by apksim's own key). Nothing reaches Google
-either, except with
-`--fcm real` (see "FCM"), which registers with Google's push servers and receives from them.
+either. The two opt-ins are `--fcm real` (see "FCM"), which registers with Google's push servers and receives from them,
+and `--google-account oauth` (see "A real sign-in"), where the person signs in with Google in the browser and the app
+gets Google's ID token.
 
 ## Switches
 
@@ -19,17 +20,19 @@ either, except with
 |---|---|---|---|
 | `--play-services` | `off`, `sim` | `-Dapksim.playServices=sim` | off |
 | `--fcm` | `off`, `local`, `real` | `-Dapksim.fcm=local\|real` | off |
-| `--google-account` | `EMAIL[,NAME]\|none` | `-Dapksim.googleAccount=` | none |
+| `--google-account` | `EMAIL[,NAME]\|oauth[:PORT]\|none` | `-Dapksim.googleAccount=` | none |
 | `--billing` | `FILE\|JSON`, repeatable, or `none` | `-Dapksim.billing.N=` (files as absolute paths) | none |
 | `--billing-key` | `FILE` (RSA private key), or `none` | `-Dapksim.billingKey=` (absolute path) | none |
 
-The launcher refuses the last four without `--play-services sim`, and `--fcm real` with `--instrument`,
-`--network replay` or `--no-network`. All five `-D` names are in the launcher's warm list; **read them only after the
-hand-off** (never in a `static final` or `StandbyWarmup`).
+The launcher refuses the last four without `--play-services sim`, and `--fcm real` and `--google-account oauth` with
+`--instrument`, `--network replay` or `--no-network`. All five `-D` names, and the two `apksim.googleOAuth*` ones of "A
+real sign-in", are in the launcher's warm list; **read them only after the hand-off** (never in a `static final` or
+`StandbyWarmup`).
 
 serve and beam take `--play-services`, `--google-account`, `--fcm` and `--billing` as an app's launch options
-(`Catalog.launchOptions`), not `--billing-key` (it reads a private key file of the host), the last two narrowed:
+(`Catalog.launchOptions`), not `--billing-key` (it reads a private key file of the host), the last three narrowed:
 
+- `--google-account` takes an email or `none`, not `oauth`, which opens a browser on the server.
 - `--fcm off|local` only. `real` on a shared server would register a new device with Google for every session (each has
   its own data slot) and hold a connection to `mtalk.google.com` for it.
 - `--billing` as inline JSON only, never a file (a path would name one of the server's): an array or
@@ -49,8 +52,9 @@ admits them all in a recording's "Go live from here" journal. A session on a rea
 (`Session.SIMULATOR_ONLY`), and viewers send no commands. Not done: a control for them in the page (serve.html), and
 keeping what a tab set through an app's restart, which starts from the launch options again.
 
-mcp takes `--play-services` and `--google-account`, not `--fcm`, `--billing` or `--billing-key` (launch-options.tsv): an
-mcp session and the control port use `gms fcm mode local` and `gms billing product add` instead.
+mcp takes `--play-services` and `--google-account` (`oauth` too: the browser is the user's own, and nothing signs in
+without them), not `--fcm`, `--billing` or `--billing-key` (launch-options.tsv): an mcp session and the control port use
+`gms fcm mode local` and `gms billing product add` instead.
 
 `dev.apksim.GmsGate` (JDK types only) is the one symbol code that runs for every app may touch:
 `GmsGate.on()`, `GmsGate.fcm()` (`"off"`, `"local"`, `"real"`; off unless on), `GmsGate.GMS`, `GmsGate.VENDING`. Call
@@ -786,7 +790,8 @@ Both of an app's ways to sign in, answered without a screen or an account choose
   unexpired account, `revokeAccess` forgets which accounts have signed in to the app (all of them: the call does not
   name one) and succeeds, or answers `SIGN_IN_REQUIRED` when none had.
 
-The account is `--google-account EMAIL[,NAME]`, or else the one `gms signin account EMAIL [NAME...]|none` last chose,
+The account is the browser's with `--google-account oauth` ("A real sign-in"), else `--google-account EMAIL[,NAME]`, or
+else the one `gms signin account EMAIL [NAME...]|none` last chose,
 kept in `<slot>.device/gms/signin-account.properties`. The option wins at each launch, so that a script's launch line
 says who signs in; the command wins from then to the app's end. Its ID is 21 digits from the email's SHA-256, the same
 in every run; without a name it has the email's local part. `gms signin next ok|cancel|error CODE` sets what one
@@ -813,7 +818,8 @@ account name (`setAccountName`) other than the email, or with no account at all,
 different on purpose:
 
 - `GetGoogleIdOption` with a web client ID that Google does not know is `NoCredentialException` on a phone with accounts
-  (the unregistered ID is the likely cause). apksim cannot check a client ID, so it signs in.
+  (the unregistered ID is the likely cause). apksim cannot check a client ID, so it signs in (in a real sign-in Google
+  shows its error page and the request is canceled at the timeout).
 - With no account, or none in the hosted domain asked for, "Sign in with Google" (`GetSignInWithGoogleOption`) on a
   phone opens the screen that chooses or adds one, also on phones with accounts, and backing out of it is
   `GetCredentialCancellationException`. apksim has no screen and answers `NoCredentialException`.
@@ -825,7 +831,7 @@ Which accounts have signed in is kept in `<slot>.device/gms/signin.properties` (
 test run). A recording copies that file and `signin-account.properties`, emails included: use a made-up address.
 `--instrument` runs answer both ways (the old one's screen as described under "Where it hooks").
 
-**The ID token is fake** (`IdToken`, `TestKeys`). It is a JWT of the account's claims (`iss`
+**A simulated account's ID token is fake** (`IdToken`, `TestKeys`). It is a JWT of the account's claims (`iss`
 `https://accounts.google.com`, `aud` the server client ID, `sub`, `email`, `name`, `nonce`, `iat`, `exp` an hour on the
 app's clock) signed RS256 with a test key of apksim's, so that a developer's test server can run its whole verification
 with only the key source changed. **Whatever verifies it against Google's keys rejects it** (Google's tokeninfo,
@@ -851,10 +857,64 @@ a sign-in that gave one out, say it is fake. `serverAuthCode`, access tokens, ph
 - **Replay.** On another computer the signature differs, so a recorded request that carries a token does not match
   byte for byte there.
 
+### A real sign-in (`--google-account oauth`)
+
+`GoogleOAuth`. **One path gives every account and token:** `Accounts.take()` (which `gms signin next` answers) and then
+`Accounts.google(outcome, Ask(clientId, nonce, hostedDomain, loginHint), then)`, which calls `then` at once for a
+simulated account, and in this mode later, on the main thread, with an `Accounts.Account` that holds Google's token and
+its `given_name`, `family_name` and `hd` (`Accounts.Google`). `IdToken.make` returns that token as it is. A new API that
+needs an account or an ID token goes through the two.
+
+**The flow** is OpenID Connect's implicit one: `https://accounts.google.com/o/oauth2/v2/auth` with
+`response_type=id_token`, `scope=openid email profile`, the server client ID, the app's nonce (else 24 random bytes: the
+flow requires one), a random `state`, `prompt=select_account` (without it a browser that is signed in and has consented
+redirects back with no one asked), `hd` and `login_hint` when the app named a hosted domain or account, and
+`redirect_uri=http://localhost:PORT/apksim-oauth` (8642 unless `oauth:PORT` says). Google redirects there with
+`id_token` or `error`, and `state`, in the URL's fragment, which no server receives: the page apksim serves posts it
+back. Chosen over:
+
+- **Code with PKCE.** A web client's code is exchanged only with its client secret (Google's discovery document lists
+  `client_secret_post` and `client_secret_basic` alone for the token endpoint), which the user would have to give apksim
+  in a file. An installed-app client needs none, but its ID token's `aud` is that client, not the app's server client ID.
+- **`response_mode=form_post`.** It saves the page's script, but posts from an https page to http, which a browser may
+  warn about. The loopback handler takes the same form either way.
+
+**Constraints:** the client is a web client with exactly that redirect URI (the port cannot be any); Google's guidance
+prefers the code flow to the implicit one, and could restrict it; the token passes through the browser (its fragment is
+wiped from the history entry); no `serverAuthCode` (a code would be tied to this redirect URI, which the app's server
+does not exchange with) and no access token.
+
+**The loopback** listens on `127.0.0.1` and `::1` only while a sign-in waits, on `apksim-gms-oauth` threads. An answer
+with another `state` is rejected (400) and the sign-in goes on waiting. One waits at a time: a new one cancels the last.
+The token is checked before the app gets it: RS256 against the keys at `https://www.googleapis.com/oauth2/v3/certs`
+(fetched at each sign-in, with the JDK's trust store and no proxy of the app's), `iss`, `aud`, `nonce`, `exp` on the
+computer's clock, `email` and `sub`. apksim logs the authorization URL and never the token.
+
+| Case | `CommonStatusCodes` (`GoogleSignIn`) | Credential Manager |
+|---|---|---|
+| `access_denied`, no answer in 300 s, a newer sign-in | 12501 | `TYPE_USER_CANCELED` |
+| no client ID | 10 | `TYPE_UNKNOWN` |
+| `network offline`, Google's keys not read | 7 | `TYPE_UNKNOWN` |
+| a token that does not verify, another `error`, the port not free | 8 | `TYPE_UNKNOWN` |
+| `requestIdToken` absent (`GoogleSignIn` only) | 12501 | |
+
+The codes are apksim's choice from the libraries' constants, not compared with a device. The hosted domain is checked
+against `hd`, not the email's domain. `filterByAuthorizedAccounts` with no account that has signed in to the app answers
+`NoCredentialException` without the browser. A replay does not restore `oauth`.
+
+**Not done:** canceling the browser sign-in when the app cancels its request, a photo URL, keeping a token for a later
+request (`silentSignIn` still answers from the library's saved account).
+
+**Checks.** `scripts/gms_checks/oauth.py` runs both APIs against a fake Google in the script:
+`APKSIM_GOOGLE_OAUTH_TEST=http://127.0.0.1:PORT` (`-Dapksim.googleOAuthTest`) replaces the authorization endpoint with
+`PORT/auth` and the keys with `PORT/certs` and opens no browser, so the script requests the logged URL itself.
+`APKSIM_GOOGLE_OAUTH_TIMEOUT` (`-Dapksim.googleOAuthTimeout`) shortens the 300 s. **Not checked against Google itself**
+(docs/play-services.md "A real Google sign-in" has the steps).
+
 ### Passwords and passkeys
 
-Unlike the ID token, these can be real: nothing of Google's has to sign them, so a relying party's test server can check
-a passkey of apksim's as any other. The framework's requests carry androidx.credentials' Bundles (keys
+Unlike the simulated ID token, these can be real: nothing of Google's has to sign them, so a relying party's test server
+can check a passkey of apksim's as any other. The framework's requests carry androidx.credentials' Bundles (keys
 `androidx.credentials.BUNDLE_KEY_…`, as 1.6.0 writes and reads them):
 
 | Request (`type`) | Read | Answered |

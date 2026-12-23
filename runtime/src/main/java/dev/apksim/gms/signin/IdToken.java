@@ -8,16 +8,19 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
- * An ID token as Google's, but signed with this computer's test key ({@link TestKeys}), not Google's. Whatever checks
- * it against Google's keys (Google's tokeninfo, Firebase Auth, an app server's Google library) rejects it; a test server
- * given the test key's JWKS accepts it, as does one that only decodes it. The issuer is Google's, so that such a server
- * changes nothing but where it takes the keys from.
+ * A sign-in's ID token. A real sign-in's (--google-account oauth) is the one Google issued. A simulated account's is as
+ * Google's, but signed with this computer's test key ({@link TestKeys}), not Google's: whatever checks it against
+ * Google's keys (Google's tokeninfo, Firebase Auth, an app server's Google library) rejects it; a test server given the
+ * test key's JWKS accepts it, as does one that only decodes it. The issuer is Google's, so that such a server changes
+ * nothing but where it takes the keys from.
  */
 final class IdToken {
   static final String WARNING = "ID tokens are fake: signed with apksim's test key, not Google's, so Google and Firebase "
       + "reject them; a server that trusts `gms signin jwks` accepts them";
   /** Said of each sign-in that gave one out. */
-  static final String MARK = " (fake ID token)";
+  static String mark(Accounts.Account account) {
+    return account.google() == null ? " (fake ID token)" : " (Google's ID token)";
+  }
   /** Seconds a token lasts, as Google's do. */
   static final long LIFETIME = 3600;
 
@@ -33,8 +36,12 @@ final class IdToken {
         () -> new TestKeys(System.getProperty("apksim.gmsKey"), line -> gms.log("signin", line)));
   }
 
-  /** {@code audience}: the server client ID asked for. {@code nonce}: null when the request had none. */
+  /**
+   * {@code audience}: the server client ID asked for. {@code nonce}: null when the request had none. A real account's
+   * token was issued for these when it signed in (Accounts.google), so it is given as it is.
+   */
   static String make(Accounts.Account account, String audience, String nonce, long issuedAt) {
+    if (account.google() != null) return account.google().idToken();
     TestKeys keys = keys(Gms.current());
     try {
       JSONObject header = new JSONObject().put("alg", "RS256").put("kid", keys.kid()).put("typ", "JWT");

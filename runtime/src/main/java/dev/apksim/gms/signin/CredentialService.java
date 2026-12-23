@@ -29,9 +29,9 @@ import java.util.StringJoiner;
 /**
  * The framework's "credential" service (android.credentials.ICredentialManager), which androidx.credentials asks first
  * on API 34+ and whose provider is Play services on a device. It answers Sign in with Google requests
- * (GetGoogleIdOption, GetSignInWithGoogleOption) from the simulated account, and saves and gives back passwords and
- * passkeys; every other option finds no credential, and nothing else can be created. There is no chooser: the first of
- * the request's options that has a credential answers.
+ * (GetGoogleIdOption, GetSignInWithGoogleOption) from the simulated account or a sign-in in the browser
+ * (--google-account oauth), and saves and gives back passwords and passkeys; every other option finds no credential, and
+ * nothing else can be created. There is no chooser: the first of the request's options that has a credential answers.
  */
 public final class CredentialService implements GmsSystemService {
   private static final String DESCRIPTOR = "android.credentials.ICredentialManager";
@@ -159,25 +159,29 @@ public final class CredentialService implements GmsSystemService {
       return;
     }
 
-    String why = "";
-    for (CredentialOption option : request.getCredentialOptions()) {
+    offer(gms, request.getCredentialOptions(), 0, outcome, asked, "", callback);
+  }
+
+  /** The first of options from {@code from} on that has a credential. why: what an earlier Google option lacked. */
+  private void offer(Gms gms, List<CredentialOption> options, int from, Accounts.Outcome outcome, String asked,
+      String why, IGetCredentialCallback callback) {
+    Accounts accounts = Accounts.of(gms);
+    for (int i = from; i < options.size(); i++) {
+      CredentialOption option = options.get(i);
       Bundle data = option.getCredentialRetrievalData();
       switch (option.getType()) {
         case TYPE_ID_TOKEN, TYPE_SIWG -> {
-          Accounts.Account account = outcome.account();
-          if (account == null) continue;
           GoogleRequest google = GoogleRequest.of(data);
-          String refusal = Accounts.domainRefusal(account, google.hostedDomain());
-          if (refusal == null && google.onlyAuthorized() && !accounts.isAuthorized(account)) {
-            refusal = account.email() + " has not signed in to this app";
-          }
-          if (refusal != null) {
-            why = " (" + refusal + ")";
+          // Not worth a browser: whoever signs in there is not an authorized account.
+          if (accounts.oauth() && google.onlyAuthorized() && !accounts.anyAuthorized()) {
+            why = " (no account has signed in to this app)";
             continue;
           }
-          accounts.authorize(account);
-          accounts.answered(asked, "ok " + account.email() + IdToken.MARK);
-          respond(gms, callback, TYPE_ID_TOKEN, googleData(account, google));
+          int rest = i + 1;
+          String before = why;
+          accounts.google(outcome,
+              new GoogleOAuth.Ask(google.audience(), google.nonce(), google.hostedDomain(), null),
+              signedIn -> give(gms, options, rest, outcome, signedIn, google, asked, before, callback));
           return;
         }
         case TYPE_PASSWORD -> {
@@ -215,6 +219,38 @@ public final class CredentialService implements GmsSystemService {
     }
     accounts.answered(asked, "no credential" + why);
     answer(gms, () -> callback.onError(GetCredentialException.TYPE_NO_CREDENTIAL, "No credentials available"));
+  }
+
+  /** What the Google sign-in of a request's option came to. outcome: the request's own, for the options after it. */
+  private void give(Gms gms, List<CredentialOption> options, int rest, Accounts.Outcome outcome,
+      Accounts.Outcome signedIn, GoogleRequest google, String asked, String why, IGetCredentialCallback callback) {
+    Accounts accounts = Accounts.of(gms);
+    if (signedIn.kind() == Accounts.Kind.CANCEL) {
+      accounts.answered(asked, "canceled (" + signedIn.why() + ")");
+      answer(gms, () -> callback.onError(GetCredentialException.TYPE_USER_CANCELED, "The user canceled the sign-in"));
+      return;
+    }
+    if (signedIn.kind() == Accounts.Kind.ERROR) {
+      String message = "error " + signedIn.code() + ": " + signedIn.why();
+      accounts.answered(asked, message);
+      answer(gms, () -> callback.onError(GetCredentialException.TYPE_UNKNOWN, message));
+      return;
+    }
+    Accounts.Account account = signedIn.account();
+    if (account != null) {
+      String refusal = Accounts.domainRefusal(account, google.hostedDomain());
+      if (refusal == null && google.onlyAuthorized() && !accounts.isAuthorized(account)) {
+        refusal = account.email() + " has not signed in to this app";
+      }
+      if (refusal == null) {
+        accounts.authorize(account);
+        accounts.answered(asked, "ok " + account.email() + IdToken.mark(account));
+        respond(gms, callback, TYPE_ID_TOKEN, googleData(account, google));
+        return;
+      }
+      why = " (" + refusal + ")";
+    }
+    offer(gms, options, rest, outcome, asked, why, callback);
   }
 
   private static void respond(Gms gms, IGetCredentialCallback callback, String type, Bundle data) {

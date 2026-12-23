@@ -352,7 +352,13 @@ public final class ReplayPlan {
     if (!on) return o;
     if (given == null) o.addAll(List.of("--play-services", "sim"));
     if (!pass.contains("--google-account") && recorded.get("googleAccount") instanceof String account) {
-      o.addAll(List.of("--google-account", account));
+      // A real sign-in opens a browser and asks Google: never because a recording did.
+      if (account.equals("oauth") || account.startsWith("oauth:")) {
+        System.err.println("apksim replay: the recording used --google-account " + account
+            + ", which is not restored: pass it with --live-network to sign in with Google again");
+      } else {
+        o.addAll(List.of("--google-account", account));
+      }
     }
     if (!pass.contains("--billing") && recorded.get("billing") instanceof List<?> catalogs) {
       for (int i = 0; i < catalogs.size(); i++) {

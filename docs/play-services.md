@@ -12,14 +12,15 @@ apksim --play-services sim --fcm local --google-account test@example.com --billi
 ```
 
 **Nothing the stand-in answers comes from Google.** There is no real account, Google signature, purchase or delivery
-receipt, and the stand-in sends Google nothing; your app's own network requests go out as they do without it. The one
-exception is `--fcm real`, which you ask for separately ([Real push messages](#real-push-messages)).
+receipt, and the stand-in sends Google nothing; your app's own network requests go out as they do without it. The two
+exceptions are ones you ask for separately: `--fcm real` ([Real push messages](#real-push-messages)) and
+`--google-account oauth` ([A real Google sign-in](#a-real-google-sign-in)).
 
 | Option | Values | Default | What it does |
 |---|---|---|---|
 | `--play-services` | `off`, `sim` | `off` | The stand-in for Play services and the Play Store |
 | `--fcm` | `off`, `local`, `real` | `off` | How the app gets a push registration token |
-| `--google-account` | `EMAIL[,NAME]` or `none` | none | The account Google sign-in answers with |
+| `--google-account` | `EMAIL[,NAME]`, `oauth[:PORT]` or `none` | none | The account Google sign-in answers with: a made-up one, or with `oauth` [your own, signed in in the browser](#a-real-google-sign-in) |
 | `--billing` | a JSON file or inline JSON, repeatable, or `none` | none | The products the Play Store sells |
 | `--billing-key` | an RSA private key file (PEM or PKCS#8 DER), or `none` | none | [Signs the purchases](#signed-purchases) |
 
@@ -36,7 +37,7 @@ send it over the [control channel](https://apksim.dev/latest/automation/) (`--co
 | Fused location, geofences, mock mode | Fixes from the simulated location | `--location`, `location` |
 | Activity recognition | The activity you name | `gms activity` |
 | Firebase Cloud Messaging | A registration token (`--fcm`), messages you send | `gms fcm`, `push` |
-| Google sign-in (Credential Manager and `GoogleSignIn`) | Your test account, a cancel or an error | `--google-account`, `gms signin` |
+| Google sign-in (Credential Manager and `GoogleSignIn`) | Your test account, a cancel or an error; or a real sign-in with Google's ID token | `--google-account`, `gms signin` |
 | Passwords and passkeys (Credential Manager) | Saved in the data slot and given back; passkeys sign real WebAuthn answers | `gms signin password`, `gms signin passkey` |
 | Play Billing | Your products, and the outcome of each purchase | `--billing`, `--billing-key`, `gms billing` |
 | Play Integrity (classic and standard requests) | A test token with the verdict you choose, or an error. Google rejects it | `gms integrity` |
@@ -146,7 +147,7 @@ arrives until you clear the app's data (`--fresh`) or the app asks for a token a
 ## Google sign-in
 
 Sign-in is answered without an account chooser, for both Credential Manager (Sign in with Google) and the older
-`GoogleSignIn` API.
+`GoogleSignIn` API, unless you ask for [a real sign-in](#a-real-google-sign-in).
 
 | Command | The next sign-in answers |
 |---|---|
@@ -174,13 +175,77 @@ Sign-in is answered without an account chooser, for both Credential Manager (Sig
 **Different from a device:**
 
 - apksim cannot check your server client ID, so any one gets a sign-in. A device with a client ID that Google does not
-  know answers `GetGoogleIdOption` with `NoCredentialException`.
+  know answers `GetGoogleIdOption` with `NoCredentialException`. In [a real sign-in](#a-real-google-sign-in) Google
+  checks it.
 - With no account, or none in the hosted domain the app asks for, a device's "Sign in with Google" button
   (`GetSignInWithGoogleOption`) opens a screen to choose or add one, and backing out of it is
   `GetCredentialCancellationException`. A device with accounts does this too. apksim answers `NoCredentialException` at
   once.
 
-There is no server auth code, access token, `hd` claim, photo or One Tap.
+There is no server auth code, access token, `hd` claim (a real sign-in's token has Google's), photo or One Tap.
+
+### A real Google sign-in
+
+With `--google-account oauth`, a sign-in opens your Mac's browser at Google. You choose your account and sign in there,
+and the app gets **the ID token Google issued for the server client ID it asked for** (`aud`), with the app's nonce. The
+email and name come from the token. A server that verifies it as usual, Firebase Auth included, accepts it. apksim
+never sees your password.
+
+**Set up once**, in the [Google Cloud Console](https://console.cloud.google.com/auth/clients), for the **web** client
+whose ID the app passes as `serverClientId` (`setServerClientId`, `requestIdToken`):
+
+1. Add `http://localhost:8642/apksim-oauth` to its **Authorized redirect URIs**, exactly so. For another port, launch
+   with `--google-account oauth:PORT` and register that one.
+2. While the project's consent screen is in testing, add your account to its test users.
+
+```bash
+apksim --play-services sim --google-account oauth app.apk
+```
+
+When the app asks to sign in, the browser opens and the app waits, as for a device's chooser. apksim also prints the
+address (`sign in with Google in your browser: …`): on Linux, open it yourself in a browser on the same computer.
+
+| You | The app gets |
+|---|---|
+| sign in | the account and its ID token |
+| deny access in the browser | a cancel (`GetCredentialCancellationException`, or 12501) |
+| close the tab, or do nothing for 5 minutes | a cancel, after those 5 minutes |
+| ask to sign in again while one waits | a cancel for the first; the browser opens for the new one |
+
+A client ID or redirect URI that Google does not accept stays on Google's error page, so the app gets the cancel after
+5 minutes. A token that does not verify, a port another program holds or a second apksim waiting on the same port is an
+error (`GetCredentialUnknownException`, or status 8); `network offline` is status 7. `gms signin` says which.
+
+**Different from a device and from the made-up account:**
+
+- The old `GoogleSignIn` API signs in only with `requestIdToken`: without a server client ID there is nothing to ask
+  Google for, and the request is canceled.
+- The token's `azp` is your web client, where a device's has the Android client. There is no server auth code or access
+  token, whatever scopes the app asks for.
+- With `filterByAuthorizedAccounts=true` no browser opens until an account has signed in to the app; after that the
+  browser opens, and another account than those is no credential.
+- A request without a nonce gets a token with one of apksim's.
+- `gms signin next cancel|error CODE` still answers one request without the browser. `gms signin account EMAIL` replaces
+  the real sign-in with that made-up account until apksim quits.
+- The token and your email are real and **stay where the app puts them**: its data folder, the network tap and flight
+  recordings. A token lasts an hour.
+- It cannot be combined with `--instrument`, `--network replay` or `--no-network`, and `apksim serve` and `beam` refuse
+  it, since the browser would open on the server.
+
+**Try it with the test fixture** (`testapks/gms-fixture`), with your web client's ID:
+
+```bash
+testapks/gms-fixture/build.sh
+APKSIM_LOGCAT=1 ./apksim --play-services sim --google-account oauth --control 7400 \
+  testapks/gms-fixture/build/outputs/apk/debug/gms-fixture-debug.apk
+# in another terminal
+python3 scripts/drive.py 7400 'open gmsfixture://signin?serverClientId=YOUR_ID.apps.googleusercontent.com' \
+  'wait 1000' 'tap-text Print ID token'
+```
+
+The log prints `signin.token ok id=… token=…`. Check the token at
+`https://oauth2.googleapis.com/tokeninfo?id_token=TOKEN`: `aud` is your client ID and `nonce` is `gms-fixture-nonce`.
+`tap-text GoogleSignIn` tries the older API.
 
 ### Passwords and passkeys
 
@@ -210,10 +275,11 @@ can use passkeys here and cannot on a device. There is no security key or anothe
 
 ### Verifying the ID token
 
-**The ID token is fake.** It carries the account's claims (`aud` is your web client ID, `iat` and `exp` follow the
-app's clock) and an RS256 signature made with apksim's test key, not Google's. **Google's token check, Firebase Auth's
-`signInWithCredential` and a server that trusts Google's keys still reject it.** A test server that you configure to
-trust the test key accepts it, and so does one that only decodes it, or the Firebase Auth emulator.
+**The ID token of a made-up account is fake** (a [real sign-in](#a-real-google-sign-in)'s is Google's). It carries the
+account's claims (`aud` is your web client ID, `iat` and `exp` follow the app's clock) and an RS256 signature made with
+apksim's test key, not Google's. **Google's token check, Firebase Auth's `signInWithCredential` and a server that trusts
+Google's keys still reject it.** A test server that you configure to trust the test key accepts it, and so does one that
+only decodes it, or the Firebase Auth emulator.
 
 The key is made once for each computer and kept in `~/.config/apksim/gms-signin-key.pem` (`$APKSIM_CONFIG_DIR` or
 `$XDG_CONFIG_HOME/apksim` when set), a PKCS#8 PEM file with mode 0600. It stays the same across data slots and
@@ -390,10 +456,10 @@ version and certificate in `appIntegrity`. A standard token provider never expir
 
 ## Tests, browser sessions and recordings
 
-- **Determinism.** Apart from `--fcm real`, the account's ID follows from its email, and order IDs and purchase tokens
-  from the order of purchases. A local token stays the same only while the install does: `--fresh` or a new data slot
-  gives another. Passkeys are new keys each time one is registered. Times follow the app's clock, which is the computer's
-  unless `--clock` sets it.
+- **Determinism.** Apart from `--fcm real` and `--google-account oauth`, the account's ID follows from its email, and
+  order IDs and purchase tokens from the order of purchases. A local token stays the same only while the install does:
+  `--fresh` or a new data slot gives another. Passkeys are new keys each time one is registered. Times follow the app's
+  clock, which is the computer's unless `--clock` sets it.
 - **Instrumented tests** (`--instrument`) take the same options, and a test can run `gms` commands through
   `UiAutomation.executeShellCommand("apksim gms …")`. Every test starts with an empty stand-in. Sign-in and purchases
   give their results as in a running instance: the app's `onActivityResult`, `ActivityResultLauncher` or purchases
@@ -402,8 +468,9 @@ version and certificate in `appIntegrity`. A standard token provider never expir
   Intents' stubbing replaces the screen. Stubs do not catch the purchase screen: to replace a purchase, stub the start
   of the Billing Library's `ProxyBillingActivity`.
 - **`apksim serve` and `apksim beam`** accept `--play-services`, `--google-account`, `--fcm` and `--billing` as an app's
-  launch options (a catalog line, a URL add or a beam start), not `--billing-key`, with two differences from the command
-  line:
+  launch options (a catalog line, a URL add or a beam start), not `--billing-key`, with three differences from the
+  command line:
+  - `--google-account` takes an email or `none`, not `oauth`: the browser would open on the server's computer.
   - `--fcm` takes `off` or `local`. `real` is refused: every session has its own data slot, so each one would register
     another device with Google and keep a connection to its push servers.
   - `--billing` takes the JSON itself, never a file, since a path would name a file on the server. It is one line of at
@@ -422,8 +489,9 @@ version and certificate in `appIntegrity`. A standard token provider never expir
   (`gms fcm mode local`, `gms billing product add …`).
 - **Replays** restore the options: a recording made with `--play-services sim` keeps it, the `--fcm` mode,
   `--google-account` and the products of `--billing` (their content, not the file's path), and `apksim replay` launches
-  with them. An option you give to `replay` wins over the recorded one; [saved options](saved-options.md) do not change
-  these. The account's email is in the recording, so use a made-up one. `--fcm real` is replayed as `--fcm local`, with
+  with them. `--google-account oauth` is not restored: a replay asks Google for nothing. An option you give to `replay`
+  wins over the recorded one; [saved options](saved-options.md) do not change these. The account's email is in the
+  recording, so use a made-up one. `--fcm real` is replayed as `--fcm local`, with
   a line saying so; with `--live-network` it is not restored, so add `--fcm real` if you mean to register with Google
   again (the recording does not carry the registration). `--billing-key` is not recorded: give it to `replay` again if
   the app checks signatures. Purchases, products added with `gms billing product add` and the account chosen with
@@ -436,5 +504,6 @@ version and certificate in `appIntegrity`. A standard token provider never expir
 
 ## When to use a device
 
-Keep a real device, or an emulator with Google Play, for anything whose answer has to come from Google: a sign-in your
-production server verifies, a purchase, Play Integrity, or a map (or run the map with `--engine droidsim`).
+Keep a real device, or an emulator with Google Play, for anything whose answer has to come from Google: a purchase,
+Play Integrity, or a map (or run the map with `--engine droidsim`). For a sign-in your production server verifies,
+there is [`--google-account oauth`](#a-real-google-sign-in).

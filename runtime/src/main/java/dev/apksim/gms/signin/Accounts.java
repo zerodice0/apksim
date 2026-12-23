@@ -12,51 +12,64 @@ import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Properties;
+import java.util.function.Consumer;
 
 /**
- * The one simulated Google account of an Application's sign-ins, what the next one answers, and which accounts have
- * signed in to this app before (kept in the slot, as Google keeps the app's authorization). The account `gms signin
- * account` chooses is kept in the slot too; --google-account's wins over it.
+ * The Google account of an Application's sign-ins (the simulated one, or with --google-account oauth the one the person
+ * signs in with), what the next one answers, and which accounts have signed in to this app before (kept in the slot, as
+ * Google keeps the app's authorization). The account `gms signin account` chooses is kept in the slot too;
+ * --google-account's wins over it.
  */
 final class Accounts {
-  /** name is never null: the email's local part when none was given. sub: the account's stable 21-digit ID. */
-  record Account(String email, String name, String sub) {
+  /**
+   * name is never null: the email's local part when none was given. sub: the account's stable ID, 21 digits. google: what
+   * Google's ID token of a real sign-in says beyond these; null for a simulated account.
+   */
+  record Account(String email, String name, String sub, Google google) {
     static Account of(String email, String name) {
       String shown = name == null || name.isBlank() ? email.substring(0, email.indexOf('@')) : name.trim();
       try {
         byte[] hash = MessageDigest.getInstance("SHA-256").digest(email.getBytes(StandardCharsets.UTF_8));
         String digits = new BigInteger(1, hash).mod(BigInteger.TEN.pow(20)).toString();
-        return new Account(email, shown, "1" + "0".repeat(20 - digits.length()) + digits);
+        return new Account(email, shown, "1" + "0".repeat(20 - digits.length()) + digits, null);
       } catch (NoSuchAlgorithmException e) {
         throw new AssertionError(e);
       }
     }
 
+    /** A real account's is null where its token has none. */
     String givenName() {
+      if (google != null) return google.givenName();
       int space = name.indexOf(' ');
       return space < 0 ? name : name.substring(0, space);
     }
 
     /** null for a one-word name. */
     String familyName() {
+      if (google != null) return google.familyName();
       int space = name.indexOf(' ');
       return space < 0 ? null : name.substring(space + 1).trim();
     }
   }
 
+  /** A real sign-in's ID token, Google's, and its claims. All but the token: null when it has none. */
+  record Google(String idToken, String givenName, String familyName, String hostedDomain) {}
+
   enum Kind { OK, NO_ACCOUNT, CANCEL, ERROR }
 
-  /** What a sign-in answers: account with OK only, code with ERROR only. */
-  record Outcome(Kind kind, Account account, int code) {}
+  /** What a sign-in answers: account with OK only, code with ERROR only; why: what a real sign-in failed on. */
+  record Outcome(Kind kind, Account account, int code, String why) {}
 
   /** Why the account is no credential in the hosted domain the app asked for (null: in any), or null. */
   static String domainRefusal(Account account, String hostedDomain) {
     if (hostedDomain == null || hostedDomain.isEmpty()) return null;
     String domain = account.email().substring(account.email().indexOf('@') + 1);
+    // A real account's token says its hosted domain (hd), which may not be its email's.
+    if (account.google() != null) domain = account.google().hostedDomain();
     // "*" asks for any hosted (Google Workspace) domain, which a consumer address has not.
     boolean matches = hostedDomain.equals("*")
-        ? !domain.equalsIgnoreCase("gmail.com") && !domain.equalsIgnoreCase("googlemail.com")
-        : domain.equalsIgnoreCase(hostedDomain);
+        ? domain != null && !domain.equalsIgnoreCase("gmail.com") && !domain.equalsIgnoreCase("googlemail.com")
+        : hostedDomain.equalsIgnoreCase(domain);
     return matches ? null : account.email() + " is not in the hosted domain " + hostedDomain;
   }
 
@@ -70,6 +83,8 @@ final class Accounts {
   private Account account;
   /** Whether {@link #account} holds the choice: else the slot's is still to be read. */
   private boolean chosen;
+  /** --google-account oauth: the loopback port the browser's sign-in comes back to; 0: simulated accounts. */
+  private int oauthPort;
   /** `gms signin next`: CANCEL or ERROR for one request, else null. */
   private Kind next;
   private int nextCode;
@@ -81,9 +96,14 @@ final class Accounts {
     // Read at the first use, which is after a standby's hand-off.
     String option = System.getProperty("apksim.googleAccount");
     if (option != null) {
-      int comma = option.indexOf(',');
-      account = comma < 0 ? Account.of(option, null) : Account.of(option.substring(0, comma), option.substring(comma + 1));
       chosen = true;
+      if (option.equals("oauth") || option.startsWith("oauth:")) {
+        oauthPort = option.length() == 5 ? GoogleOAuth.DEFAULT_PORT : Integer.parseInt(option.substring(6));
+      } else {
+        int comma = option.indexOf(',');
+        account = comma < 0 ? Account.of(option, null)
+            : Account.of(option.substring(0, comma), option.substring(comma + 1));
+      }
     }
   }
 
@@ -95,6 +115,7 @@ final class Accounts {
   synchronized void set(Account account) {
     this.account = account;
     chosen = true;
+    oauthPort = 0;
     Properties saved = null;
     if (account != null) {
       saved = new Properties();
@@ -121,13 +142,35 @@ final class Accounts {
     nextCode = code;
   }
 
-  /** The answer to one sign-in request, which uses up `gms signin next`. */
+  /** The answer to one sign-in request, which uses up `gms signin next`. A Google account then comes from google(). */
   synchronized Outcome take() {
     Kind kind = next;
     next = null;
-    if (kind != null) return new Outcome(kind, null, nextCode);
+    if (kind != null) return new Outcome(kind, null, nextCode, null);
     Account account = account();
-    return account == null ? new Outcome(Kind.NO_ACCOUNT, null, 0) : new Outcome(Kind.OK, account, 0);
+    return account == null ? new Outcome(Kind.NO_ACCOUNT, null, 0, null) : new Outcome(Kind.OK, account, 0, null);
+  }
+
+  synchronized boolean oauth() {
+    return oauthPort != 0;
+  }
+
+  /**
+   * Where every request for a Google account and its ID token (IdToken.make) goes, once take() said OK or NO_ACCOUNT:
+   * a simulated sign-in answers {@code taken} at once; with --google-account oauth the person signs in in the browser,
+   * and the answer comes later, on the main thread.
+   */
+  void google(Outcome taken, GoogleOAuth.Ask ask, Consumer<Outcome> then) {
+    int port;
+    synchronized (this) {
+      port = oauthPort;
+    }
+    if (port == 0) then.accept(taken);
+    else GoogleOAuth.of(gms).signIn(port, ask, then);
+  }
+
+  synchronized boolean anyAuthorized() {
+    return !authorized().isEmpty();
   }
 
   /** Records a request and what it got, for `gms signin`. */
@@ -138,9 +181,11 @@ final class Accounts {
 
   synchronized String status() {
     Account account = account();
-    String who = account == null ? "none" : account.email() + " (" + account.name() + ")";
+    String who = oauthPort != 0 ? "oauth (browser sign-in, " + GoogleOAuth.redirectUri(oauthPort) + ")"
+        : account == null ? "none" : account.email() + " (" + account.name() + ")";
     String then = next == null ? "ok" : next == Kind.ERROR ? "error " + nextCode : "cancel";
-    return "google account " + who + ", next " + then + ", last: " + last + "; " + IdToken.WARNING;
+    return "google account " + who + ", next " + then + ", last: " + last + "; "
+        + (oauthPort != 0 ? "ID tokens are Google's" : IdToken.WARNING);
   }
 
   synchronized boolean isAuthorized(Account account) {

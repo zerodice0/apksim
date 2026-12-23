@@ -323,6 +323,9 @@ final class Catalog {
         throw new IOException("--fcm takes off or local here: real would register a device with Google for every session"
             + " and keep a connection to its push servers");
       }
+      if (o.equals("--google-account") && (v.equals("oauth") || v.startsWith("oauth:"))) {
+        throw new IOException("--google-account takes an email or none here: oauth opens a browser on this computer");
+      }
       if (o.equals("--broadcast")) {
         try {
           dev.apksim.BroadcastSpec.parse(v);
