@@ -225,7 +225,10 @@ def flows(ctx, google):
     result(ctx, app, "Nonce", "signin.nonce", "ok id=" + EMAIL + " nonce=" + NONCE)
     status(ctx, app, f"ok {EMAIL} (a test server's ID token, not Google's)")
 
-    # The activity that asked is relaunched while the browser is open: the new instance gets the result.
+    # The activity that asked is relaunched while the browser is open: the new instance gets the result. It is started
+    # with the screen's link first: a relaunch keeps the intent the activity was started with, not one it got later.
+    app.command("restart gmsfixture://signin")
+    app.command("wait 1000")
     for change in ("recreate", "appearance dark"):
         tap(ctx, app, "GoogleSignIn")
         url = asked_url(app)
