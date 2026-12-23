@@ -1,7 +1,7 @@
 # Builds the self-contained release for Apple Silicon Macs (scripts/package-release.sh) and the Linux image
 # (docker/Dockerfile) for linux/amd64 and linux/arm64, and makes a draft GitHub release of them.
 # - Each push to main that changes more than the docs builds a release candidate, version 0.0.0-ci.SHA7: `apks` builds
-#   the test app once (Android's build tools are x86_64-only), `image` builds each image on its own architecture and
+#   the test app once (Android's build tools are x86_64-only; its APKs are cached until the app changes), `image` builds each image on its own architecture and
 #   pushes it as ghcr.io/aglose/apksim-candidate:ARCH (a package of their own: the image's page on GitHub offers its
 #   newest push to pull, which must be a release), and `package` builds the Mac tarball and checks it starts as an
 #   installed copy would: from a read-only folder, training its startup cache, then launching the test app headless.
@@ -379,7 +379,7 @@ jobs:
         run: scripts/runner-cleanup.sh
 
   # The test app's APKs, once, for the Mac package and both images (each trains its startup cache on the app), and the
-  # checks (after a promotion, from the candidate's run).
+  # checks (after a promotion, from the candidate's run). Built only when linux-build's cache of them does not hold them.
   apks:
     needs: [changes, promote]
     if: ${{ !cancelled() && github.event_name != 'release' && needs.promote.result != 'failure' && needs.promote.outputs.promoted != 'true' && (needs.changes.outputs.image != 'false' || needs.changes.outputs.package != 'false') }}
@@ -429,6 +429,7 @@ jobs:
         uses: ./.github/actions/linux-build
         with:
           test-app: 'false'
+          flatten: 'false'  # the runtime only goes into the image
       - name: Wait for the test app
         env:
           GH_TOKEN: ${{ github.token }}
