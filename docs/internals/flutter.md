@@ -471,13 +471,15 @@ flowchart LR
   `webview_flutter` view is a platform view around it, so E needs F1, and F1 needs B. Not part of this plan's
   estimate. Both landed: how `webview_flutter` shows is webview.md "Flutter's webview_flutter".
 - **Google Maps:** the Maps SDK (`com.google.android.gms.maps`) loads its renderer from Google Play services at run
-  time (a dynamite module in the services APK); apksim has no Play services, and shipping Google's binaries is not
+  time (a dynamite module in the services APK); apksim has no real Play services, and shipping Google's binaries is not
   allowed (gaps plan G0's reading applies). Decided 2026-12-21: apps that need real maps run with the droidsim engine
   (`--engine droidsim`); apksim gets no Maps SDK stand-in (no placeholder view, no OpenStreetMap tiles), only the
   announcement. What apksim does now: the first time the Maps SDK looks for Google Play services, `KnownGaps` says so
   once (`google-maps`: "the app called the Maps SDK's Google Play services check. Google Maps draws no map: there is
-  no Google Play services to load its renderer from, and apps that need real maps run with --engine droidsim", with a
-  link to limitations.md#google-maps), in `gaps` and after the exit line. It is detected where the SDK fails, in
+  no real Google Play services to load its renderer from (--play-services sim draws none either), and apps that need
+  real maps run with --engine droidsim", with a link to limitations.md#google-maps), in `gaps` and after the exit line.
+  Under `--play-services sim` (play-services.md) both lookups succeed, the stand-in has no renderer module, and the
+  line and the empty map are the same (`known-gaps-check.py`'s `maps-sim` case). It is detected where the SDK fails, in
   `ShadowSimPackageManager.getPackageInfo` (both overloads): the SDK's `GooglePlayServicesUtil.isGooglePlayServicesAvailable`
   asks the package manager for `com.android.vending`, then `com.google.android.gms`, and takes the
   `NameNotFoundException` for "missing" (result code 9 or 1, and `zzcc` throws `GooglePlayServicesNotAvailableException`);

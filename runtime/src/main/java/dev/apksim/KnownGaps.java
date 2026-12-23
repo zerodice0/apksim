@@ -36,8 +36,8 @@ public final class KnownGaps {
       "webview", "WebView pages do not load: the view stays blank and WebViewClient hears nothing",
       "telephony-sms", "SMS are not sent: there is no radio, and no sent or delivered intent follows",
       "microphone", "MediaRecorder records silence: there is no microphone",
-      "google-maps", "Google Maps draws no map: there is no Google Play services to load its renderer from, and apps "
-          + "that need real maps run with --engine droidsim");
+      "google-maps", "Google Maps draws no map: there is no real Google Play services to load its renderer from "
+          + "(--play-services sim draws none either), and apps that need real maps run with --engine droidsim");
 
   /** The Play services and Play Store packages the Maps SDK looks for before it loads its renderer. */
   private static final String PLAY_SERVICES = "com.google.android.gms";

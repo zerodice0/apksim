@@ -128,7 +128,8 @@ so a failure on a newer runtime is either the platform's change (look it up in t
   line `gms-fixture: ITEM RESULT`, also on the screen. The Firebase project is fake, so a token request fails, unless
   `projectId`, `appId`, `apiKey` and `senderId` come as string extras, as the link's query or in `gms-fixture.properties`
   (`Config.java`); the whole token goes to `files/fcm-token.txt`, its first 12 characters to the log. Built by its
-  `build.sh` (Gradle, the test app's wrapper), the APK not committed.
+  `build.sh` (Gradle, the test app's wrapper), the APK not committed. `scripts/gms-check.py` drives it, as
+  `ci-smoke.sh`'s device part does in the Linux image when the APK was built.
 - `testapks/flutterapp`: a Flutter app (a list, a text field, an animation, a timed animation, two platform views, one route each,
   `flutterfixture://open/ROUTE`), built by its `build.sh` with a Flutter SDK; the APKs are not committed. Its profile
   build asks for Skia's software rasterizer, a diagnostic only (flutter.md).

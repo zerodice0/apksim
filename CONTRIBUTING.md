@@ -42,22 +42,20 @@ public plugin loader yet.** Before porting a library, bring one unmodified clien
 case, an error case and a trace of where the call goes. Identify which shared capability is missing.
 If a second integration needs it too, we can design that narrow interface together.
 
-### Suggested Google Play services pilot
+### The Google Play services simulation
 
-Try fused location. The [location simulator](runtime/src/main/java/dev/apksim/LocationSim.java) already
-feeds Android's framework providers. An opt-in adapter could consume that same test location. Prove
-one pinned client's last-location call with a known fix, no fix, and permission denied. Check that
-the same client still observes missing services with the adapter off. Report any workarounds and the
-client versions tested. Simulated results cannot establish real sign-in, payment, purchase or integrity
-outcomes.
+[`--play-services sim`](docs/play-services.md) began as a fused location pilot and now answers location,
+FCM, Google sign-in and Play Billing. To add an API or fix one, bring one pinned client, one method, a
+success case and an error case, and check with `gms` what the app asked for and was refused.
+[The contracts](docs/internals/play-services.md) say where a module goes. Simulated results cannot
+establish real sign-in, payment, purchase or integrity outcomes.
 
-Start with a cold, explicit experiment. Keep SDK dependencies, implementation classes, discovery,
-threads and polling out of ordinary launches and standbys. Measure startup and idle footprint with the
-experiment absent, present but disabled, and enabled. Include any companion process. Check isolation
-between tests and between successive launches. [Binder across apps](docs/multi-app.md#services-across-apps)
-is an option for a client that reaches a service bind. An SDK entry point bundled in the APK may need
-a different adapter. The [framework loader](runtime/src/main/java/dev/apksim/SimRunner.java) uses
-pre-instrumented framework classes, so registering a shadow alone does not establish SDK support.
+Keep it opt-in. With the simulation off the client must still observe missing services
+(`scripts/gms-check.py off`), and no class, thread or SDK dependency of it may reach ordinary launches
+and standbys. Check isolation between tests and between successive launches, and report the client
+versions tested. A change to what every launch runs needs startup and idle footprint measured with the
+simulation absent, off and on. The [framework loader](runtime/src/main/java/dev/apksim/SimRunner.java)
+uses pre-instrumented framework classes, so registering a shadow alone does not establish SDK support.
 
 ## Show one journey
 

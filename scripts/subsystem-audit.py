@@ -27,9 +27,12 @@ STATUS = {
     'sensors': ('simulated', 'sensor, --sensor', 'an emulator\'s sensor list, events at the requested rate '
                 '(docs/internals/control-commands.md, `sensor`)'),
     'health-connect': ('simulated', '--health, health', 'scripted records answer HealthConnectClient (docs/health-connect.md)'),
-    'play-location': ('missing', '', 'FusedLocationProviderClient needs Play Services; the plain LocationManager is simulated'),
-    'play-services': ('missing', '', 'no Play Services: a bind to a missing service returns false (FCM pushes alone work, see firebase)'),
-    'firebase': ('partial', 'push', 'FCM messages are delivered by `push`; other Firebase services reach the network only'),
+    'play-location': ('simulated', '--play-services sim', 'with the opt-in stand-in FusedLocationProviderClient gets the simulated '
+                      'location; without it the client fails as with no Play Services (docs/play-services.md)'),
+    'play-services': ('partial', '--play-services sim', 'no real Play Services: an opt-in stand-in answers location, FCM tokens, '
+                      'Google sign-in and Play Billing with test results and refuses other modules (docs/play-services.md)'),
+    'firebase': ('partial', 'push, --fcm', 'FCM messages are delivered by `push`, and --play-services sim --fcm local|real gives '
+                 'the app a registration token; other Firebase services reach the network only'),
     'ble': ('simulated', '--ble FILE|PRESET, ble', 'scripted peripherals through the framework scanner and GATT'),
     'bluetooth-classic': ('missing', '', 'adapter state only (`bluetooth on|off`); no sockets, A2DP or headset profiles'),
     'network-stats': ('partial', '', 'NetworkStatsManager returns empty usage records, TrafficStats thread tags work'),

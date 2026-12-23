@@ -12,6 +12,7 @@ multi-app.md	Run several Android apps at once on a Mac	apksim os runs several An
 skins.md	Device skin format and commands	The skin format (skin.json, frame and mask images), the apksim skin commands, built-in skins for folding devices and Samsung phones, and how a skin is drawn.
 ble.md	Simulate Bluetooth LE peripherals for Android apps	Test an Android app's Bluetooth LE code without hardware: apksim plays scripted peripherals the app can scan, connect to, read, write and subscribe to.
 health-connect.md	Simulate Health Connect data for Android apps	Give an Android app Health Connect data without a device: apksim stands in for the platform service with steps, heart rate, sleep and workout records.
+play-services.md	Simulate Google Play services for Android apps	Try location, FCM, Google sign-in and Play Billing without a device: an opt-in stand-in answers the app's own libraries with test results.
 scenes.md	Scenes: multi-device scripts for Android apps	A scene runs several linked Android app instances from one ordered script, such as two users of one backend or a phone and its watch, against a shared server.
 linux-docker.md	Build and configure the apksim Linux Docker image	Reference for the apksim Linux image: build it yourself, run it on a Mac, the cache volume, video and audio decoders, warm launches, memory and measurements.
 ci-quickstart.md	Set up fast Android tests in CI	Give a coding agent the apksim CI skill or copy a GitHub Actions recipe. Benchmark Android test workers and check JUnit results on Mac or Linux.

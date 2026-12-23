@@ -6,6 +6,8 @@
 # (scripts/slot-check.sh), an APK pair's caches filled ahead (scripts/class-cache-fill-check.sh), the per-APK cache folder staying bounded (scripts/apk-cache-check.sh), screenshot tests on a small matrix
 # (scripts/snapshot.py): goldens recorded, matched on a rerun, and a changed screen caught, and `apksim serve` in the
 # image, driven as a browser tab would (scripts/serve-check.py). The crawler (scripts/crawl-check.py) explores the test app's screens. Screens, logs and snapshot reports go to OUT.
+# With the gms fixture built (testapks/gms-fixture/build.sh needs an Android SDK), also the Play services simulation
+# (scripts/gms-check.py); SMOKE_GMS=required makes a missing fixture fail.
 #   scripts/ci-smoke.sh IMAGE APK OUT [UISERVER_APK]
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -949,6 +951,29 @@ device_standby_and_pressure() {
     /checks/check-memory-pressure.sh app.apk apksim
 }
 run_lanes "slot::device_slot" "net-cache-crossapp::device_net_cache_crossapp" "standby-pressure::device_standby_and_pressure"
+
+# The Play services simulation (scripts/gms-check.py, docs/internals/play-services.md) on its fixture: with the switch off
+# the app sees what a runtime without it gives, with sim the stand-in answers. After the lanes above: many cold launches
+# beside them would slow their memory checks. Real FCM's protocol code against loopback servers (no Google) needs javac,
+# which the image lacks: it runs on the host where the host has a build.
+GMS_APKS="$ROOT/testapks/gms-fixture/build/outputs/apk"
+if [[ -f "$GMS_APKS/debug/gms-fixture-debug.apk" ]]; then
+  # Mounted among the image's own scripts: gms-check.py takes its parent folder's parent for apksim's, and its
+  # modules from scripts/gms_checks there.
+  limit 1800 docker run --rm --platform "$PLATFORM" -v "$ROOT/scripts/gms-check.py:/opt/apksim/scripts/gms-check.py:ro" \
+    -v "$ROOT/scripts/gms_checks:/opt/apksim/scripts/gms_checks:ro" -v "$GMS_APKS:/gms-apk:ro" \
+    --entrypoint python3 "$IMAGE" /opt/apksim/scripts/gms-check.py all --apk /gms-apk/debug/gms-fixture-debug.apk \
+    | tee "$OUT/gms-check.log"
+  if [[ -f "$ROOT/work/apksim.jar" && -f "$ROOT/work/jdk.path" ]]; then
+    python3 "$ROOT/scripts/gms-fcm-loopback-check.py" | tee "$OUT/gms-fcm-loopback-check.log"
+  else
+    echo "gms fcm loopback: skipped (no host build: scripts/build.sh)"
+  fi
+elif [[ "${SMOKE_GMS:-}" == required ]]; then
+  echo "no $GMS_APKS/debug/gms-fixture-debug.apk: testapks/gms-fixture/build.sh builds it" >&2; exit 1
+else
+  echo "gms fixture: skipped (no APK: testapks/gms-fixture/build.sh builds it with an Android SDK)"
+fi
 fi  # device
 
 if part replay; then

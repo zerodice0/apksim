@@ -124,11 +124,12 @@ class App:
 
     def pid(self):
         """The instance's JVM (a warm launch's is the standby's, not this process)."""
-        found = subprocess.run(["lsof", "-nP", "-t", f"-iTCP:{self.port}", "-sTCP:LISTEN"],
-                               capture_output=True, text=True).stdout.split()
-        return int(found[0])
+        return int(re.search(r"\bpid=(\d+)", self.command("stats")).group(1))
 
     def threads(self):
+        """The instance's thread names: jcmd's dump on a Mac, /proc's on Linux (the image's JRE has no jcmd)."""
+        if platform.system() == "Linux":
+            return "".join(f.read_text(errors="replace") for f in Path(f"/proc/{self.pid()}/task").glob("*/comm"))
         jdk = (ROOT / "work/jdk.path").read_text().strip() if (ROOT / "work/jdk.path").exists() else ""
         jcmd = (ROOT / jdk / "bin/jcmd") if jdk else Path("jcmd")
         return subprocess.run([str(jcmd), str(self.pid()), "Thread.print"], capture_output=True, text=True,
@@ -212,6 +213,8 @@ def main():
                 app.quit()
         return
     names = [args.only] if args.only else [n for n in MODULES if (ROOT / f"scripts/gms_checks/{n}.py").is_file()]
+    if not names:  # "all passed" with nothing run would hide a copy of this script without its modules beside it
+        sys.exit(f"gms-check: no check modules in {ROOT / 'scripts/gms_checks'}")
     modes = ["off", "sim"] if args.mode == "all" else [args.mode]
     colds = [True] if args.cold else [False] if args.warm else [True] if platform.system() != "Darwin" else [True, False]
     failures = 0

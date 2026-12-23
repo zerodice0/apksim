@@ -81,7 +81,7 @@ Most rows below depend on four pieces. Building them once makes the rest mostly 
 
 | Feature | iOS Simulator | apksim today | Plan | Size |
 |---|---|---|---|---|
-| Location | Custom, City Run, Freeway Drive, GPX | None | `ShadowLocationManager.simulateLocation`; Fused Location (Play Services) is absent, so also shadow `FusedLocationProviderClient` when the APK has it. Menu: custom lat/long, and GPX/route playback on the simulated clock | M |
+| Location | Custom, City Run, Freeway Drive, GPX | None | `ShadowLocationManager.simulateLocation`; Fused Location (Play Services) is answered with `--play-services sim`. Menu: custom lat/long, and GPX/route playback on the simulated clock | M |
 | Motion and environment sensors | Shake only | Done (`Sensors`): the sensors of an emulator of the device kind (accelerometer, gyroscope, magnetometer, light, proximity, pressure, humidity, temperature, gravity, linear acceleration, rotation vectors, orientation, plus step counter and detector, and heart rate on a watch; none on a TV), delivered to each listener on its handler at the rate it asked for, on-change ones at registration and on each change; at rest gravity follows `rotate`; `sensor accel\|gyro\|tilt\|light\|proximity\|steps\|heart-rate\|NAME off`, `--sensor NAME=VALUE`, in test runs too (docs: AGENTS.md "Sensors") | A tilt panel in the Mac window; serve tabs sending `sensor`; trigger sensors, direct channels | - |
 | Memory warning | Debug → Simulate Memory Warning | None | `memory` command: call `onTrimMemory(TRIM_MEMORY_RUNNING_CRITICAL)` and `onLowMemory()` on the Application and activities | S |
 | Locale, region, 24-hour time | Settings, scheme options | Host defaults | `locale` qualifier + `Locale.setDefault` + config change; `--locale fr-FR`; RTL pseudo-locale (`ar-XB`) for layout testing | S |
@@ -142,8 +142,9 @@ Most rows below depend on four pieces. Building them once makes the rest mostly 
 
 ## Out of scope (or a separate project)
 
-- Other system apps (Settings, Photos, Maps, Messages), iCloud/Google account sync, Play Services in general
-  beyond the specific shadows above, CarPlay / Android Auto, paired watch.
+- Other system apps (Settings, Photos, Maps, Messages), iCloud/Google account sync, real Play Services (the opt-in
+  `--play-services sim` covers fused location, FCM, Google sign-in and Play Billing), CarPlay / Android Auto, paired
+  watch.
 
 ## Rough order
 
