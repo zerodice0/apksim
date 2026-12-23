@@ -1,7 +1,8 @@
 """Play Billing on the simulated Play Store: connect, products, a purchase and each of its outcomes (the store's error
 screen for a product it does not sell among them), what a later launch and --fresh own, a subscription and a pending
-change of it, its declined payment and the in-app message about it, alternative billing, user choice billing, external
-offers and external links before and after `gms billing enroll`, the billing config and the features, the added products
+change of it, its declined payment and the in-app message about it, several products in one purchase, the subscription
+center an app links to, alternative billing, user choice billing, external offers and links, external payments and
+billing choice before and after `gms billing enroll`, the billing config and the features, the added products
 a later launch sells, signatures made with --billing-key (keys from openssl) and that neither a recording nor a test
 bundle's repro.sh names the key, Play Billing 4.1.0 and 5.2.1 and the old AIDL's calls
 (testapks/gms-fixture/billing-legacy), and a --billing or --billing-key that does not load. With the switch off the
@@ -22,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PRODUCT = "gms_fixture_fake_product"
 BASIC = "gms_fixture_fake_sub_basic"
 PRO = "gms_fixture_fake_sub_pro"
+EXTRA = "gms_fixture_fake_extra"
 CATALOG = json.dumps({"products": [{"id": PRODUCT, "type": "inapp", "price": "0.99", "currency": "USD",
                                     "title": "Fake product"}]})
 SUBSCRIPTIONS = json.dumps([{"id": BASIC, "type": "subs", "price": "1.99", "currency": "USD"},
@@ -84,6 +86,9 @@ def run(ctx):
     payment_problems(ctx)
     programs(ctx)
     user_choice(ctx)
+    developer_billing(ctx)
+    several_products(ctx)
+    subscription_center(ctx)
     old_libraries(ctx)
     config_and_features(ctx)
     saved_products(ctx)
@@ -367,6 +372,135 @@ def user_choice(ctx):
     app.command("back")
     line = app.wait_line("programs.updated ")
     ctx.expect(line == "programs.updated code=1", f"backed out of the choice: {line}")
+
+
+def choose(ctx, app, button):
+    """Buys on the programs screen, presses `button` on the choice screen."""
+    app.mark()
+    app.command("tap-text buyWithChoice")
+    on_screen(ctx, app, "Choose how to pay", button)
+
+
+def developer_billing(ctx):
+    """External payments and billing choice: developerBillingOptionParams on a purchase, and billing choice's own calls."""
+    app = ctx.launch([*OPTIONS, "--billing", CATALOG])
+    app.open("gmsfixture://programs?program=4")
+    line = app.wait_line("programs.connect ")
+    ctx.expect(line == "programs.connect code=0", f"connected: {line}")
+    for button, want in (("payAvailable", "programs.payAvailable code=3 program=4"),
+                         ("payDetails", "programs.payDetails code=3"),
+                         ("choiceAvailable", "programs.choiceAvailable code=3 program=5 screen=0 link=false"),
+                         ("choiceDetails", "programs.choiceDetails code=3"),
+                         ("choiceInfo", "programs.choiceInfo code=3"),
+                         ("choiceLink", "programs.choiceLink code=3"),
+                         # The library itself refuses it below API version 29: apksim answers 27.
+                         ("programInfo", "programs.programInfo code=-2")):
+        says(ctx, app, button, want, "not enrolled")
+    line = press(app, "buyWithChoice", "programs.updated ")
+    ctx.expect(line == "programs.updated code=0 purchases=1", f"not enrolled: bought with no choice: {line}")
+    app.command("gms billing clear")
+
+    enroll(ctx, app, "external-payments")
+    says(ctx, app, "payAvailable", "programs.payAvailable code=0 program=4", "enrolled")
+    reported(ctx, app, "payDetails", "programs.payDetails", "enrolled")
+    choose(ctx, app, "Alternative billing")
+    line = app.wait_line("programs.developer ")
+    ok = line is not None and line.startswith("programs.developer apksim-external.")
+    ctx.expect(ok and line.endswith(f" {PRODUCT}:inapp https://example.com/pay"), f"the developer's billing: {line}")
+    ctx.expect(any("a device would now open https://example.com/pay" in each for each in app.output),
+               "the link a device would open is logged")
+    answer = app.command("gms billing purchases")
+    ctx.expect(answer == "no purchases", f"nothing bought: {answer}")
+    choose(ctx, app, "Google Play")
+    line = app.wait_line("programs.updated ")
+    ctx.expect(line == "programs.updated code=0 purchases=1", f"the Google Play choice: {line}")
+    app.command("gms billing clear")
+
+    enroll(ctx, app, "billing-choice")
+    app.open("gmsfixture://programs?program=5")
+    app.wait_line("programs.connect ")
+    says(ctx, app, "choiceAvailable", "programs.choiceAvailable code=0 program=5 screen=2 link=true", "enrolled")
+    reported(ctx, app, "choiceDetails", "programs.choiceDetails", "enrolled")
+    says(ctx, app, "choiceInfo", "programs.choiceInfo code=0 https://apksim.invalid/play-billing-choice.png",
+         "enrolled")
+    choose(ctx, app, "Alternative billing")
+    line = app.wait_line("programs.developer ")
+    ctx.expect(line == f"programs.developer token-from-the-app {PRODUCT}:inapp https://example.com/pay",
+               f"billing choice's developer billing, with the app's token: {line}")
+    app.mark()
+    app.command("tap-text choiceLink")
+    on_screen(ctx, app, "https://example.com/offer", "Continue")
+    line = app.wait_line("programs.choiceLink ")
+    ctx.expect(line == "programs.choiceLink code=0", f"billing choice's external link: {line}")
+
+    enroll(ctx, app, "billing-choice-developer-screen")
+    says(ctx, app, "choiceAvailable", "programs.choiceAvailable code=0 program=5 screen=1 link=true",
+         "the app draws the choice screen")
+    line = press(app, "buyWithChoice", "programs.updated ")
+    ctx.expect(line == "programs.updated code=0 purchases=1", f"no choice screen of the store's: {line}")
+    answer = app.command("gms")
+    ctx.expect(answer.endswith("unknown codes: none"), f"no transaction went unanswered: {answer}")
+
+
+def several_products(ctx):
+    """Several one-time products, and a subscription with an add-on, in one purchase."""
+    app = ctx.launch([*OPTIONS, "--billing", CATALOG, "--billing", SUBSCRIPTIONS])
+    app.command(f"gms billing product add {EXTRA} inapp 2.00 USD")
+    open_screen(ctx, app)
+    both = f"purchases=[{PRODUCT}+{EXTRA}:state=1]"
+    updated = press(app, "buyTwo", "billing.updated ")
+    expect_line(ctx, updated, "billing.updated code=0 ", both, "two products bought")
+    line = press(app, "queryPurchases", "billing.purchases ")
+    expect_line(ctx, line, "billing.purchases code=0 ", both, "one purchase of both")
+    answer = app.command("gms billing purchases")
+    ctx.expect(answer.endswith(f" {PRODUCT}+{EXTRA} inapp unacknowledged"), f"`gms billing purchases`: {answer}")
+    for button in ("buyTwo", "launchBillingFlow"):
+        line = press(app, button, "billing.flow ")
+        ctx.expect(line is not None and line.startswith("billing.flow code=7 "), f"{button}, owned: {line}")
+    line = press(app, "consumeAsync", "billing.consume ")
+    expect_line(ctx, line, "billing.consume code=0 ", '""', "consumed")
+    owned(ctx, app, "[]", "consuming the purchase frees both")
+
+    updated = press(app, "subscribeAddOn", "billing.updated ")
+    expect_line(ctx, updated, "billing.updated code=0 ", f"purchases=[{BASIC}+{PRO}:state=1]", "with an add-on")
+    updated = press(app, "dropAddOn", "billing.updated ")
+    expect_line(ctx, updated, "billing.updated code=0 ", f"purchases=[{BASIC}:state=1]", "the add-on dropped")
+    line = press(app, "querySubscriptions", "billing.subscriptions ")
+    expect_line(ctx, line, "billing.subscriptions code=0 ", f"purchases=[{BASIC}:state=1]", "in place of the old one")
+    line = press(app, "buyMixed", "billing.flow ")
+    ctx.expect(line is not None and line.startswith("billing.flow code=5 "), f"one-time and subscription: {line}")
+
+
+def subscription_center(ctx):
+    """The Play Store link to the subscriptions, general and of one subscription: cancel and resubscribe."""
+    options = [*OPTIONS, "--billing", SUBSCRIPTIONS]
+    app = ctx.launch(options)
+    open_screen(ctx, app)
+    updated = press(app, "subscribeBasic", "billing.updated ")
+    expect_line(ctx, updated, "billing.updated code=0 ", f"purchases=[{BASIC}:state=1]", "subscribed")
+    app.mark()
+    app.command("tap-text subscriptionCenter")
+    line = app.wait_line("billing.store ")
+    ctx.expect(line == "billing.store resolves=true", f"the link resolves: {line}")
+    on_screen(ctx, app, f"{BASIC} (active)", f"{BASIC} (active)")
+    on_screen(ctx, app, "It renews automatically.", "Cancel subscription")
+    line = app.wait_line("billing.resumed ")
+    expect_line(ctx, line, "billing.resumed code=0 ", f"purchases=[{BASIC}:state=1 cancelled]", "cancelled")
+    answer = app.command("gms billing purchases")
+    ctx.expect(answer.endswith(" canceled"), f"`gms billing purchases`: {answer}")
+    app.quit()
+
+    app = ctx.launch(options, fresh=False)
+    open_screen(ctx, app)
+    app.command("tap-text manageSubscription")
+    on_screen(ctx, app, "Cancelled: it does not renew.", "Resubscribe")
+    line = app.wait_line("billing.resumed ")
+    expect_line(ctx, line, "billing.resumed code=0 ", f"purchases=[{BASIC}:state=1]", "resubscribed")
+    app.mark()
+    app.command("tap-text manageSubscription")
+    on_screen(ctx, app, "It renews automatically.", "Close")
+    line = app.wait_line("billing.resumed ")
+    expect_line(ctx, line, "billing.resumed code=0 ", f"purchases=[{BASIC}:state=1]", "closed: unchanged")
 
 
 def old_library(ctx, apk, version):

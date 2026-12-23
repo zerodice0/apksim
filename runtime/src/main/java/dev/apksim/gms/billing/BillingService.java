@@ -44,12 +44,15 @@ public final class BillingService implements GmsService {
   static final String BUY = "dev.apksim.gms.billing.BUY";
 
   /**
-   * The API version the initialize call is answered with. The library turns features on by it: 26 is what
-   * QueryPurchasesParams' suspended subscriptions need, and 27 what the billing programs' calls (external offers and
-   * content links) need. isFeatureSupported answers from this number alone, as on a device with a Play Store this new,
-   * whether or not the app is in the program. (28 and 29 add features that are not simulated.)
+   * The API version the initialize call is answered with, the one place it is set. The library turns features on by it:
+   * 26 is what QueryPurchasesParams' suspended subscriptions need, and 27 what the billing programs' calls need.
+   * isFeatureSupported answers from this number alone, as on a device with a Play Store this new, whether or not the app
+   * is in a program. Below 29 the library itself refuses showBillingProgramInformationDialog, which is answered here all
+   * the same: the number stays 27 until a device's Play Store is seen to answer a higher one.
    */
   private static final int API_VERSION = 27;
+
+  private static final String CHOICE_IMAGE = "https://apksim.invalid/play-billing-choice.png";
 
   /** InAppMessageParams' TRANSACTIONAL category: the only one, for payment problems. */
   private static final int TRANSACTIONAL = 2;
@@ -110,7 +113,7 @@ public final class BillingService implements GmsService {
         String productId = data.readString();
         Bundle extras = new Bundle();
         for (Purchases.Purchase purchase : Purchases.of(gms).all()) {
-          if (replaced != null && replaced.contains(purchase.productId())) {
+          if (replaced != null && purchase.products().stream().anyMatch(replaced::contains)) {
             extras.putString("oldSkuPurchaseToken", purchase.token());
           }
         }
@@ -226,8 +229,11 @@ public final class BillingService implements GmsService {
    */
   private Bundle program(Gms gms, int code, Bundle extras) {
     Purchases owned = Purchases.of(gms);
-    // launchExternalLink: the external offer dialog's call with the link.
-    if (code == 1901 && extras != null && extras.containsKey("REQUEST_PARAMS")) return link(gms, extras);
+    // launchExternalLink and showBillingProgramInformationDialog: the two dialogs' calls with parameters.
+    if (extras != null && extras.containsKey("REQUEST_PARAMS")) {
+      if (code == 1901) return link(gms, extras);
+      if (code == 1601) return information(gms, extras);
+    }
     boolean alternative = code < 1700;
     if (!owned.enrolled(alternative ? Purchases.ALTERNATIVE_ONLY : Purchases.EXTERNAL_OFFER)) {
       return result(code == 1401 ? BILLING_UNAVAILABLE : FEATURE_NOT_SUPPORTED);
@@ -238,7 +244,7 @@ public final class BillingService implements GmsService {
       case 1801 -> out.putString("CREATE_EXTERNAL_PAYMENT_REPORTING_DETAILS", reportingDetails(owned));
       // Shown until accepted once, then answered OK without it, as the library expects of a Play Store.
       case 1601 -> {
-        if (!owned.informed()) {
+        if (!owned.informed(Purchases.ALTERNATIVE_ONLY)) {
           out.putParcelable("ALTERNATIVE_BILLING_ONLY_DIALOG_INTENT",
               screen(gms, StoreScreens.intent("alternative-billing")));
         }
@@ -258,17 +264,35 @@ public final class BillingService implements GmsService {
     }
   }
 
-  /** The name `gms billing enroll` gives a BillingProgram's number, or null for one that is not simulated. */
-  private static String programName(String number) {
-    if ("1".equals(number)) return Purchases.CONTENT_LINK;
-    if ("3".equals(number)) return Purchases.EXTERNAL_OFFER;
-    return null;
+  /** showBillingProgramInformationDialog, which only billing choice has: shown until accepted once. */
+  private Bundle information(Gms gms, Bundle extras) {
+    Purchases owned = Purchases.of(gms);
+    if (!"5".equals(struct(extras.getByteArray("REQUEST_PARAMS")).get("developerBillingProgram"))
+        || !owned.billingChoice()) {
+      return result(BILLING_UNAVAILABLE);
+    }
+    Bundle out = result(OK);
+    if (!owned.informed(Purchases.BILLING_CHOICE)) {
+      out.putParcelable("ALTERNATIVE_BILLING_ONLY_DIALOG_INTENT",
+          screen(gms, StoreScreens.intent("program-information")));
+    }
+    return out;
+  }
+
+  /** Whether the app is in the BillingProgram of this number (`gms billing enroll`). */
+  private static boolean in(Purchases owned, String number) {
+    return switch (String.valueOf(number)) {
+      case "1" -> owned.enrolled(Purchases.CONTENT_LINK);
+      case "3" -> owned.enrolled(Purchases.EXTERNAL_OFFER);
+      case "4" -> owned.enrolled(Purchases.EXTERNAL_PAYMENTS);
+      case "5" -> owned.billingChoice();
+      default -> false;
+    };
   }
 
   private Bundle link(Gms gms, Bundle extras) {
     Map<String, String> params = struct(extras.getByteArray("REQUEST_PARAMS"));
-    String program = programName(params.get("externalOfferBillingProgram"));
-    if (program == null || !Purchases.of(gms).enrolled(program)) return result(BILLING_UNAVAILABLE);
+    if (!in(Purchases.of(gms), params.get("externalOfferBillingProgram"))) return result(BILLING_UNAVAILABLE);
     Bundle out = result(OK);
     // LaunchMode 1: the Play Store opens the link; apksim says so and opens nothing.
     out.putParcelable("EXTERNAL_PAYMENT_DIALOG_INTENT", screen(gms, StoreScreens.intent("external-link")
@@ -297,16 +321,37 @@ public final class BillingService implements GmsService {
       params = struct(extras.getByteArray("REQUEST_PARAMS"));
     }
     Purchases owned = Purchases.of(gms);
-    String program = programName(params.get("BILLING_PROGRAM"));
-    boolean enrolled = program != null && owned.enrolled(program);
+    String program = params.get("BILLING_PROGRAM");
     int code = BILLING_UNAVAILABLE;
     Proto.Writer response = new Proto.Writer();
-    if (enrolled && method.equals("isIndirectBillingProgramAvailable")) {
-      code = OK;  // Its response is read only for billing choice.
-    } else if (enrolled && method.equals("createIndirectBillingReportingDetails")) {
-      code = OK;
-      // The reporting details' oneof 2 is the proto form, whose field 2 is the token.
-      response.message(2, new Proto.Writer().string(2, owned.externalToken()));
+    // The library reads a billing choice availability's details whatever the code, and reports an error of its own
+    // without them.
+    if (method.equals("isIndirectBillingProgramAvailable") && "5".equals(program) && !in(owned, program)) {
+      response.message(2, new Proto.Writer());
+    }
+    if (in(owned, program)) {
+      switch (method) {
+        case "isIndirectBillingProgramAvailable" -> {
+          code = OK;
+          // Read for billing choice only: field 2, the choice screen's type (1 the app draws it, 2 Google Play does)
+          // and whether an external link may be offered.
+          if (program.equals("5")) {
+            response.message(2, new Proto.Writer()
+                .varint(1, owned.enrolled(Purchases.CHOICE_DEVELOPER_SCREEN) ? 1 : 2).varint(2, 1));
+          }
+        }
+        case "createIndirectBillingReportingDetails" -> {
+          code = OK;
+          // The reporting details' oneof 2 is the proto form, whose field 2 is the token.
+          response.message(2, new Proto.Writer().string(2, owned.externalToken()));
+        }
+        case "getBillingChoiceInfo" -> {
+          code = OK;
+          // The image of Google Play's choice (an address that never resolves) and no loyalty text.
+          response.string(1, CHOICE_IMAGE);
+        }
+        default -> code = FEATURE_NOT_SUPPORTED;
+      }
     }
     Bundle out = new Bundle();
     out.putByteArray("BILLING_RESULT", new Proto.Writer().varint(1, code)
@@ -380,29 +425,59 @@ public final class BillingService implements GmsService {
 
   /**
    * The intent that starts the purchase screen (BuyActivity). A product the store does not have gets one too: the screen
-   * says so and the purchases listener is told ERROR, as measured on a device.
+   * says so and the purchases listener is told ERROR, as measured on a device. Several products (one-time ones, or a
+   * subscription and its add-ons) come with additionalSkus, and make one purchase.
    */
   private Bundle buy(Gms gms, String productId, String type, Bundle extras) {
-    // Several products in one purchase are not simulated: said, rather than selling the first alone.
-    if (extras != null && extras.containsKey("additionalSkus")) return result(FEATURE_NOT_SUPPORTED);
+    ArrayList<String> products = new ArrayList<>(List.of(productId));
+    ArrayList<String> more = extras == null ? null : extras.getStringArrayList("additionalSkus");
+    if (more != null) {
+      ArrayList<String> types = extras.getStringArrayList("additionalSkuTypes");
+      // One-time products and subscriptions are not sold in one purchase.
+      if (types != null && types.stream().anyMatch(each -> !each.equals(type))) return result(DEVELOPER_ERROR);
+      products.addAll(more);
+    }
     Purchases owned = Purchases.of(gms);
-    if (Catalog.of(gms).get(productId, type) != null && owned.owns(productId)) return result(ITEM_ALREADY_OWNED);
-    Intent intent = new Intent(BUY).setPackage(GmsGate.VENDING).putExtra("productId", productId).putExtra("type", type);
+    Catalog catalog = Catalog.of(gms);
+    String replaced = extras == null ? null : extras.getString("oldSkuPurchaseToken");
+    for (String each : products) {
+      // (A change of a subscription may keep a product of the one it replaces.)
+      if (catalog.get(each, type) != null && owned.owns(each, replaced)) return result(ITEM_ALREADY_OWNED);
+    }
+    Intent intent = new Intent(BUY).setPackage(GmsGate.VENDING).putStringArrayListExtra("products", products)
+        .putExtra("type", type);
     if (extras != null) {
-      List<String> offers = extras.getStringArrayList("SKU_OFFER_ID_TOKEN_LIST");
       intent.putExtra("accountId", extras.getString("accountId"))
           .putExtra("profileId", extras.getString("obfuscatedProfileId"))
-          .putExtra("replaced", extras.getString("oldSkuPurchaseToken"))
-          .putExtra("offerToken", offers == null || offers.isEmpty() ? null : offers.get(0))
-          .putExtra("originalExternalTransactionId", extras.getString("originalExternalTransactionId"))
-          // The choice of payment a user choice billing app's users get (the library says it has a listener), once the
-          // app is enrolled. The external payments program's form of it (developerBillingProgram) is not simulated.
-          .putExtra("choice", extras.getBoolean("enableAlternativeBilling")
-              && !extras.containsKey("developerBillingProgram") && owned.enrolled(Purchases.USER_CHOICE));
+          .putExtra("replaced", replaced)
+          .putStringArrayListExtra("offerTokens", extras.getStringArrayList("SKU_OFFER_ID_TOKEN_LIST"))
+          .putExtra("originalExternalTransactionId", extras.getString("originalExternalTransactionId"));
+      choice(owned, extras, intent);
     }
     Bundle out = result(OK);
     out.putParcelable("BUY_INTENT", screen(gms, intent));
     return out;
+  }
+
+  /**
+   * Whether the purchase screen offers the app's own billing beside Google Play: developerBillingOptionParams of the
+   * external payments or billing choice program (the app draws the latter's choice screen itself in one form), else a
+   * user choice billing app's listener. Both once the app is enrolled.
+   */
+  private static void choice(Purchases owned, Bundle extras, Intent intent) {
+    if (extras.containsKey("developerBillingProgram")) {
+      int program = extras.getInt("developerBillingProgram");
+      if (program == 4 ? owned.enrolled(Purchases.EXTERNAL_PAYMENTS)
+          : program == 5 && owned.enrolled(Purchases.BILLING_CHOICE)
+              && !owned.enrolled(Purchases.CHOICE_DEVELOPER_SCREEN)) {
+        intent.putExtra("choice", "developer")
+            .putExtra("linkUri", extras.getString("developerBillingLinkUri"))
+            .putExtra("open", extras.getInt("developerBillingLaunchMode") == 1)
+            .putExtra("externalTransactionToken", extras.getString("externalTransactionToken"));
+      }
+    } else if (extras.getBoolean("enableAlternativeBilling") && owned.enrolled(Purchases.USER_CHOICE)) {
+      intent.putExtra("choice", "user");
+    }
   }
 
   private static Bundle purchases(Gms gms, String type, boolean suspended) {

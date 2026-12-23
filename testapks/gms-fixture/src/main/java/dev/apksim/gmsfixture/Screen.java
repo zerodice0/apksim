@@ -15,6 +15,8 @@ abstract class Screen {
 
   void onPermissions(int requestCode, int[] grantResults) {}
 
+  void resumed() {}
+
   void onResult(int requestCode, int resultCode, Intent data) {}
 
   void close() {}

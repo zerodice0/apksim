@@ -45,7 +45,8 @@ import org.junit.runners.MethodSorters;
  * The flows that go through a Play services screen, in an instrumented test: the old GoogleSignIn (its result in
  * onActivityResult) and a purchase (its result in the PurchasesUpdatedListener), each succeeding and cancelled, the
  * account screen of "Sign in with Google" and the consent screen of the authorization API, which show over the app, and
- * a Play Store dialog (the alternative billing information dialog, whose button the test presses). For
+ * the Play Store's dialogs, whose buttons the test presses: the alternative billing information dialog, and the
+ * subscription center the app links to (a start not for a result). For
  * apksim with --play-services sim: the outcomes are set with `apksim gms` shell commands. Every test expects the empty
  * stand-in a new process has. One test leaves a sign-in under way, and the next one, by name, looks at what became of
  * its activities.
@@ -283,6 +284,21 @@ public class PlayScreensTest {
     }
   }
 
+  @Test
+  public void subscriptionCancelledInTheStore() throws Exception {
+    String subscription = "gms_fixture_fake_sub_basic";
+    gms("billing product add " + PRODUCT + " inapp 0.99 USD");
+    gms("billing product add " + subscription + " subs 1.99 USD");
+    try (ActivityScenario<MainActivity> screen = openBilling()) {
+      press(screen, "subscribeBasic");
+      await(screen, "billing.updated ");
+      press(screen, "manageSubscription");
+      pressDialog("Cancel subscription");
+      Assert.assertEquals("billing.resumed code=0 message=\"\" purchases=[" + subscription + ":state=1 cancelled]",
+          await(screen, "billing.resumed "));
+    }
+  }
+
   /** Presses a button of a dialog over the screen, once it is up. */
   private static void pressDialog(String text) throws InterruptedException {
     AtomicReference<Button> found = new AtomicReference<>();
@@ -301,6 +317,7 @@ public class PlayScreensTest {
     }
     Assert.assertNotNull("no dialog button " + text, found.get());
   }
+
   /** The billing screen, connected, with its product known and nothing owned: what an empty stand-in answers. */
   private static ActivityScenario<MainActivity> openBilling() throws Exception {
     ActivityScenario<MainActivity> screen = open("billing");

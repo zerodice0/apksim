@@ -42,9 +42,9 @@ public final class BillingCommand implements GmsCommand {
       case "purchases" -> {
         List<Purchases.Purchase> all = owned.all();
         return all.isEmpty() ? "no purchases" : all.stream()
-            .map(p -> p.token() + " " + p.productId() + " " + p.type() + " "
+            .map(p -> p.token() + " " + String.join("+", p.products()) + " " + p.type() + " "
                 + (p.pending() ? "pending" : p.acknowledged() ? "acknowledged" : "unacknowledged")
-                + (p.payment() == null ? "" : " payment-" + p.payment()))
+                + (p.payment() == null ? "" : " payment-" + p.payment()) + (p.canceled() ? " canceled" : ""))
             .collect(Collectors.joining("; "));
       }
       case "complete" -> {

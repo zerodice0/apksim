@@ -1836,6 +1836,17 @@ public final class TestActivities {
       });
       return true;
     }
+    // The Play Store's subscription center, opened for its own sake, maybe from the Application's context.
+    if (requestCode < 0 && dev.apksim.gms.GmsActivities.storeLink(intent)) {
+      post(() -> {
+        List<Activity> running = withWindows();
+        Activity under = requester != null ? requester : running.isEmpty() ? null : running.get(running.size() - 1);
+        if (under != null && !under.isDestroyed()) {
+          dev.apksim.gms.GmsActivities.start(under, intent, (code, data) -> {});
+        }
+      });
+      return true;
+    }
     if (forResult) {
       Runnable answer = () -> dev.apksim.gms.GmsActivities.start(requester, intent, (code, data) -> {
         Activity now = ActivityResults.current(requester);

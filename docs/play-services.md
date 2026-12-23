@@ -44,7 +44,7 @@ yet, the verdict, the activity and `gms fcm mode`.
 | Google sign-in (Credential Manager, One Tap and `GoogleSignIn`) | Your test account, a cancel or an error; or a real sign-in with Google's ID token | `--google-account`, `gms signin` |
 | Google API access (`AuthorizationClient`, `GoogleAuthUtil`, server auth codes) | A consent screen, then fake access tokens and codes | `gms signin consent` |
 | Passwords and passkeys (Credential Manager, One Tap) | Saved in the data slot and given back; passkeys sign real WebAuthn answers, for sites that list the app | `gms signin password`, `gms signin passkey` |
-| Play Billing | Your products, the outcome of each purchase, declined subscription payments, alternative billing and external offers | `--billing`, `--billing-key`, `gms billing` |
+| Play Billing | Your products, the outcome of each purchase, declined and cancelled subscriptions, alternative billing and offer programs | `--billing`, `--billing-key`, `gms billing` |
 | Play Integrity (classic and standard requests, remediation dialogs) | A test token with the verdicts you choose, or an error, and a stand-in dialog. Google rejects the token | `gms integrity` |
 | Advertising ID (`AdvertisingIdClient`) | An ID of the data slot's own, or zeros ([Advertising ID](#advertising-id)) | `gms adsid` |
 | SafetyNet | Attestation and reCAPTCHA fail as on a device now, Verify Apps works, Safe Browsing lookups fail ([SafetyNet](#safetynet)) | `gms safetynet` |
@@ -580,11 +580,24 @@ with a Play account's country.
 A product the store does not sell (an app holding the `ProductDetails` of one you removed) starts the flow as usual,
 then the store's error dialog comes up; once closed, the purchases listener gets `ERROR` (6), as measured on a device.
 
+**Several products at once** (one-time products, or a subscription with add-ons) make one purchase that lists them all;
+a subscription change replaces the whole purchase. One-time products and subscriptions in one flow are refused
+(`DEVELOPER_ERROR`, not compared with a device).
+
 **Older libraries.** Play Billing Library 4 and 5 work too, with what later ones dropped: `querySkuDetailsAsync`,
 `queryPurchaseHistoryAsync` (the last purchase of each product, consumed and refunded ones too) and a
 `launchBillingFlow` from `SkuDetails`. So do the calls of the old `IInAppBillingService` AIDL that code bound to the
 store itself makes (`getSkuDetails`, `getBuyIntent`, `getBuyIntentToReplaceSkus`, `getPurchases`, `consumePurchase`,
 `getPurchaseHistory`).
+
+### The subscription center
+
+A link to `https://play.google.com/store/account/subscriptions`, opened with `ACTION_VIEW` (with the Play Store's
+package or none), shows apksim's subscription screen instead of a browser: the app's subscriptions, or with
+`?sku=…&package=…` that one. You can cancel one, or resubscribe. A cancelled subscription is still owned, with
+`isAutoRenewing()` false, until `gms billing refund` removes it (apksim does not expire it at the end of its period).
+The app is paused while the screen is up and resumed after, so one that queries its purchases in `onResume` sees the
+change.
 
 ### Declined subscription payments
 
@@ -607,10 +620,14 @@ alone. The dialogs and the choice below wait for someone to press a button, as o
 | `user-choice-billing` | A client built with `enableUserChoiceBilling` asks "Google Play" or "Alternative billing" at each purchase; the second calls your `UserChoiceBillingListener` |
 | `external-offer` | `isExternalOfferAvailableAsync`, the reporting details and information dialog, and the `EXTERNAL_OFFER` billing program |
 | `external-content-link` | The `EXTERNAL_CONTENT_LINK` billing program |
+| `external-payments` | The `EXTERNAL_PAYMENTS` billing program: a purchase with `developerBillingOptionParams` asks "Google Play" or "Alternative billing"; the second calls your `DeveloperProvidedBillingListener` |
+| `billing-choice` | The `BILLING_CHOICE` program with Google Play's choice screen: as above, and `getBillingChoiceInfoAsync` |
+| `billing-choice-developer-screen` | The same program where your app draws the choice screen: a purchase shows no choice of its own |
 
-For the two billing programs that is `isBillingProgramAvailableAsync`, `createBillingProgramReportingDetailsAsync` and
-`launchExternalLink`, whose dialog apksim shows. It opens no browser: a link a device would open is logged. The
-enrollment is kept in the data slot until `--fresh`. An external transaction token is `apksim-external.` and a number,
+For the billing programs that is `isBillingProgramAvailableAsync`, `createBillingProgramReportingDetailsAsync` and
+`launchExternalLink`, whose dialog apksim shows. It opens no browser: a link a device would open is logged.
+`showBillingProgramInformationDialog` reports `FEATURE_NOT_SUPPORTED`: the library refuses it below billing API version
+29, and apksim answers 27. The enrollment is kept in the data slot until `--fresh`. An external transaction token is `apksim-external.` and a number,
 which Google's Play Developer API does not know.
 
 ### Signed purchases
@@ -658,12 +675,12 @@ purchase or refund cannot be tested here.
 **Values compared with devices** (with an unpublished test app, enrolled in nothing): `acknowledgePurchase` and
 `consumeAsync` of a token no purchase has answer `DEVELOPER_ERROR`, `isAlternativeBillingOnlyAvailableAsync` answers
 `BILLING_UNAVAILABLE`, and a product the store does not have ends with `ERROR`. **Not compared with a device:** every
-response code of the alternative billing and external offer calls (the one above aside), their dialogs, declined
-payments and their message, and what the old libraries' calls answer.
+response code of the alternative billing, offer and billing program calls (the one above aside), their dialogs, declined
+payments and their message, the subscription center, purchases of several products, and what the old libraries' calls
+answer.
 
-**Not simulated:** the external payments and billing choice programs (their availability answers `BILLING_UNAVAILABLE`,
-and `developerBillingOptionParams` on a purchase is ignored), `showBillingProgramInformationDialog` (the library reports
-`FEATURE_NOT_SUPPORTED`), several products in one purchase and subscription management screens.
+**Not simulated:** `launchSubscriptionManagementActionFlow` (the library reports `FEATURE_NOT_SUPPORTED`; link to the
+subscription center instead), pausing a subscription, and expiry: a subscription is owned until you remove it.
 
 ## Play Integrity
 
