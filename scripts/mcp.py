@@ -51,7 +51,8 @@ DEVICE = {"appearance": r"dark|light|toggle", "locale": r"[A-Za-z]{2,3}([-_][A-Z
                  r"| (refund|complete) [A-Za-z0-9_.-]{1,200}| clear)?"
                  r"|integrity( verdict( device=(MEETS_DEVICE_INTEGRITY|MEETS_BASIC_INTEGRITY|none)"
                  r"| app=(PLAY_RECOGNIZED|UNRECOGNIZED_VERSION|UNEVALUATED)| licensing=(LICENSED|UNLICENSED|UNEVALUATED))+"
-                 r"| next (ok|error -[0-9]{1,3}))?"}
+                 r"| next (ok|error -[0-9]{1,3}))?"
+                 r"|activity( (STILL|WALKING|RUNNING|ON_BICYCLE|IN_VEHICLE|ON_FOOT|TILTING|UNKNOWN)( (100|[0-9]{1,2}))?)?"}
 KEYS = re.compile(r"^[A-Za-z0-9_]{1,24}$")
 ANSWER_LINES = 30  # most changed nodes an action's answer lists before pointing at `nodes`
 
@@ -1107,7 +1108,8 @@ TOOLS = [
               "fcm mode local, signin account EMAIL [NAME]|none, signin next ok|cancel|error CODE, signin password add "
               "ID PASSWORD|remove ID|clear|list, signin passkey list|clear, signin jwks, billing product "
               "add ID inapp|subs PRICE CURRENCY [TITLE]|remove ID|clear, billing next ok|cancel|pending|error CODE, "
-              "billing purchases, integrity verdict device=.. app=.. licensing=.., integrity next error CODE).", S(
+              "billing purchases, integrity verdict device=.. app=.. licensing=.., integrity next error CODE, "
+              "activity STILL|WALKING|RUNNING|ON_BICYCLE|IN_VEHICLE|ON_FOOT|TILTING|UNKNOWN [CONFIDENCE]).", S(
         {"setting": {"type": "string", "enum": sorted(DEVICE)}, "value": STR}, ["setting"])),
     ("nodes", "The screen as compact lines: ref \"label\" click|field. text filters by substring; selector lists its "
               "matches with #tag, role and actions.", S({"text": STR, "selector": SEL, "bounds": {"type": "boolean"}})),

@@ -1,7 +1,9 @@
 package dev.apksim.gms.location;
 
+import android.Manifest;
 import android.app.PendingIntent;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
@@ -9,19 +11,24 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.Parcel;
+import android.os.Parcelable;
 import android.os.SystemClock;
+import android.provider.Settings;
 import dev.apksim.SimClock;
 import dev.apksim.gms.Gms;
 import dev.apksim.gms.GmsCall;
 import dev.apksim.gms.Wire;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.IntConsumer;
 
 /**
  * What the fused location clients are waiting for, fed by the framework's {@code fused} provider: one framework
  * listener while anything waits, none otherwise. Each request's interval, distance, count and duration are applied
- * here. Everything runs on the main looper; durations are the app's clock. Client callbacks go through
- * {@link Gms#reply}.
+ * here, and the registered geofences are checked against each fix. In mock mode the fixes are the app's mock locations
+ * instead. A client without the fine location, or asking for coarse fixes, gets them coarsened ({@link Fudger}).
+ * Everything runs on the main looper, but for mock mode and the reads a client may block for ({@link #last},
+ * {@link #lastSeen}, {@link #available}); durations are the app's clock. Client callbacks go through {@link Gms#reply}.
  */
 final class Fixes implements LocationListener {
   private static final String PROVIDER = LocationManager.FUSED_PROVIDER;
@@ -31,6 +38,12 @@ final class Fixes implements LocationListener {
   private static final String RESULT_CALLBACK = "com.google.android.gms.location.ILocationCallback";
   private static final String LISTENER = "com.google.android.gms.location.ILocationListener";
   private static final String RESULT_EXTRA = "com.google.android.gms.location.EXTRA_LOCATION_RESULT_BYTES";
+  /** What a client up to 20 reads a PendingIntent's updates from: its own LocationResult object. */
+  private static final String OLD_RESULT_EXTRA = "com.google.android.gms.location.EXTRA_LOCATION_RESULT";
+  private static final String RESULT_CLASS = "com.google.android.gms.location.LocationResult";
+  /** Granularity's values besides 0, what the permission allows. */
+  static final int GRANULARITY_COARSE = 1;
+  static final int GRANULARITY_FINE = 2;
   /** How long a getCurrentLocation without a duration of its own waits for a fix. */
   private static final long CURRENT_TIMEOUT_MS = 30_000;
 
@@ -38,14 +51,14 @@ final class Fixes implements LocationListener {
   static final class Pending {
     private final GmsCall owner;
     private final Parcels.Single request;
-    private final Parcels.Receiver receiver;
+    private final IBinder callback;
     private Runnable timeout;
     private boolean done;
 
-    Pending(GmsCall owner, Parcels.Single request, Parcels.Receiver receiver) {
+    Pending(GmsCall owner, Parcels.Single request, IBinder callback) {
       this.owner = owner;
       this.request = request;
-      this.receiver = receiver;
+      this.callback = callback;
     }
   }
 
@@ -75,15 +88,32 @@ final class Fixes implements LocationListener {
   private final Handler main = new Handler(Looper.getMainLooper());
   private final List<Subscription> subscriptions = new ArrayList<>();
   private final List<Pending> pending = new ArrayList<>();
+  private final Geofences geofences;
   private boolean listening;
+  private volatile boolean mocking;
+  /** The last mock location, in mock mode. */
+  private volatile Location mock;
+  private volatile Fudger fudger;
 
   Fixes(Gms gms) {
     this.gms = gms;
     manager = gms.app().getSystemService(LocationManager.class);
+    geofences = new Geofences(gms, main, this::stopIfIdle);
   }
 
-  void last(Parcels.Single request, Parcels.Receiver receiver) {
-    answer(receiver.binder(), cached(request.maxAgeMs()));
+  /** On the caller's thread, as {@link #mockLocation}: a read right after one sees it. */
+  void last(Parcels.Single request, IBinder callback) {
+    answer(callback, seen(cached(request.maxAgeMs()), request.granularity()));
+  }
+
+  /** The last fix as the app may see it, for a call that waits for the answer: on any thread. */
+  Location lastSeen() {
+    return seen(cached(Long.MAX_VALUE), 0);
+  }
+
+  /** On any thread. */
+  boolean available() {
+    return cached(Long.MAX_VALUE) != null;
   }
 
   void current(Pending wanted) {
@@ -92,15 +122,15 @@ final class Fixes implements LocationListener {
     long duration = wanted.request.durationMs();
     if (cached != null || duration == 0) {
       wanted.done = true;
-      answer(wanted.receiver.binder(), cached);
+      answer(wanted.callback, seen(cached, wanted.request.granularity()));
       return;
     }
     wanted.timeout = () -> {
       finish(wanted);
-      answer(wanted.receiver.binder(), null);
+      answer(wanted.callback, null);
     };
     pending.add(wanted);
-    main.postDelayed(wanted.timeout, duration == Long.MAX_VALUE ? CURRENT_TIMEOUT_MS : duration);
+    main.postDelayed(wanted.timeout, duration == Long.MAX_VALUE ? CURRENT_TIMEOUT_MS : delay(duration));
     listen();
   }
 
@@ -108,7 +138,7 @@ final class Fixes implements LocationListener {
     finish(wanted);
   }
 
-  void register(GmsCall owner, Parcels.Receiver receiver, Parcels.Request request, IBinder status) {
+  void register(GmsCall owner, Parcels.Receiver receiver, Parcels.Request request, Runnable registered) {
     subscriptions.removeIf(s -> {
       boolean replaced = s.isFor(receiver) || receiver.replaced() != null && s.receiver.binder() == receiver.replaced();
       if (replaced) main.removeCallbacks(s.expiry);
@@ -118,10 +148,16 @@ final class Fixes implements LocationListener {
     subscriptions.add(subscription);
     log("updates requested");
     listen();
-    succeed(status);
+    registered.run();
     if (request.durationMs() != Long.MAX_VALUE) {
-      subscription.expiry = () -> remove(subscription, "updates expired");
-      main.postDelayed(subscription.expiry, request.durationMs());
+      subscription.expiry = () -> {
+        // That client's getCurrentLocation() answers null from an empty result.
+        if (request.emptyAtExpiry() && subscription.updates == 0 && receiver.type() == Parcels.Receiver.CALLBACK) {
+          send(subscription, null);
+        }
+        remove(subscription, "updates expired");
+      };
+      main.postDelayed(subscription.expiry, delay(request.durationMs()));
     }
     Location cached = cached(Long.MAX_VALUE);
     subscription.available = cached != null;
@@ -129,15 +165,15 @@ final class Fixes implements LocationListener {
     if (cached != null && age(cached) <= request.maxAgeMs()) offer(subscription, cached);
   }
 
-  void unregister(Parcels.Receiver receiver, IBinder status) {
+  void unregister(Parcels.Receiver receiver, Runnable removed) {
     for (Subscription s : new ArrayList<>(subscriptions)) {
       if (s.isFor(receiver)) remove(s, "updates removed");
     }
-    succeed(status);
+    removed.run();
   }
 
   void availability(Parcels.Receiver receiver) {
-    boolean available = cached(Long.MAX_VALUE) != null;
+    boolean available = available();
     gms.reply(() -> {
       Parcel out = Wire.call(AVAILABILITY_CALLBACK);
       out.writeInt(1);
@@ -148,9 +184,54 @@ final class Fixes implements LocationListener {
     });
   }
 
+  void addGeofences(Parcels.Fencing request, PendingIntent intent, IntConsumer result) {
+    result.accept(geofences.add(request, intent));
+    if (geofences.isEmpty()) {
+      stopIfIdle();  // the request replaced the last ones with expired ones
+      return;
+    }
+    listen();
+    Location cached = cached(Long.MAX_VALUE);
+    if (cached != null) geofences.evaluate(cached);
+  }
+
+  void removeGeofences(Parcels.Removal removal, Runnable removed) {
+    geofences.remove(removal);
+    removed.run();
+    stopIfIdle();
+  }
+
   /**
-   * The connection of {@code owner} was unbound. A PendingIntent's updates stay, as on a device: an idle client unbinds
-   * soon after registering one (15 s in the background), which is what that form is for.
+   * From here the fused clients and the geofences see only mock locations; the framework's providers go on. On the
+   * caller's thread, so that a getLastLocation() right after sees it.
+   */
+  void mockMode(boolean on) {
+    if (on == mocking) return;
+    mock = null;
+    mocking = on;
+    main.post(() -> {
+      // The other source's fix times must not hold back the first of this one's.
+      for (Subscription s : subscriptions) s.sent = null;
+      log(on ? "mock mode on" : "mock mode off");
+    });
+  }
+
+  /** False, and nothing done, with mock mode off. As {@link #mockMode} on the caller's thread. */
+  boolean mockLocation(Location location) {
+    if (!mocking) return false;
+    Location fix = new Location(location);
+    fix.setProvider(PROVIDER);
+    fix.setMock(true);
+    if (fix.getElapsedRealtimeNanos() == 0) fix.setElapsedRealtimeNanos(SystemClock.elapsedRealtimeNanos());
+    if (fix.getTime() == 0) fix.setTime(SimClock.currentTimeMillis());
+    mock = fix;
+    main.post(() -> deliver(new Location(fix)));
+    return true;
+  }
+
+  /**
+   * The connection of {@code owner} was unbound. A PendingIntent's updates and the geofences stay, as on a device: an
+   * idle client unbinds soon after registering one (15 s in the background), which is what those are for.
    */
   void drop(GmsCall owner) {
     for (Subscription s : new ArrayList<>(subscriptions)) {
@@ -168,17 +249,22 @@ final class Fixes implements LocationListener {
     for (Pending p : pending) main.removeCallbacks(p.timeout);
     subscriptions.clear();
     pending.clear();
+    geofences.clear();
     stopIfIdle();
   }
 
   @Override
   public void onLocationChanged(Location location) {
-    Location fix = fused(location);
+    if (!mocking) deliver(fused(location));
+  }
+
+  private void deliver(Location fix) {
     for (Pending p : new ArrayList<>(pending)) {
       finish(p);
-      answer(p.receiver.binder(), fix);
+      answer(p.callback, seen(fix, p.request.granularity()));
     }
     for (Subscription s : new ArrayList<>(subscriptions)) offer(s, fix);
+    geofences.evaluate(fix);
   }
 
   @Override
@@ -187,6 +273,7 @@ final class Fixes implements LocationListener {
   /** `location none`. A fix turns availability back on (offer). */
   @Override
   public void onProviderDisabled(String provider) {
+    if (mocking) return;
     for (Subscription s : subscriptions) {
       if (!s.available) continue;
       s.available = false;
@@ -194,7 +281,8 @@ final class Fixes implements LocationListener {
     }
   }
 
-  private void offer(Subscription s, Location fix) {
+  private void offer(Subscription s, Location raw) {
+    Location fix = seen(raw, s.request.granularity());
     // By the fixes' own times: when the looper delivers them is not part of the interval.
     if (s.sent != null && ((fix.getElapsedRealtimeNanos() - s.sent.getElapsedRealtimeNanos()) / 1_000_000
         < s.request.intervalMs() || s.sent.distanceTo(fix) < s.request.minDistance())) {
@@ -209,6 +297,22 @@ final class Fixes implements LocationListener {
     if (++s.updates >= s.request.maxUpdates()) remove(s, "updates complete");
   }
 
+  /** The fix as a client asking for this granularity sees it; null stays null. */
+  private Location seen(Location fix, int granularity) {
+    if (fix == null || granularity != GRANULARITY_COARSE
+        && gms.app().checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
+      return fix;
+    }
+    Fudger coarsen = fudger;
+    if (coarsen == null) {
+      // ANDROID_ID follows from the data slot, so the offsets do too.
+      coarsen = new Fudger(Settings.Secure.getString(gms.app().getContentResolver(), Settings.Secure.ANDROID_ID));
+      fudger = coarsen;
+    }
+    return coarsen.coarsen(fix);
+  }
+
+  /** {@code fix} is null only for a LocationCallback's empty result. */
   private void send(Subscription s, Location fix) {
     switch (s.receiver.type()) {
       case Parcels.Receiver.CALLBACK -> gms.reply(() -> {
@@ -224,11 +328,17 @@ final class Fixes implements LocationListener {
         Wire.send(s.receiver.binder(), 1, out);
       });
       case Parcels.Receiver.PENDING_INTENT -> {
-        // LocationResult.extractResult unmarshals it with the app's own CREATOR.
-        Parcel parcel = Parcel.obtain();
-        Parcels.writeResult(parcel, fix);
-        Intent extras = new Intent().putExtra(RESULT_EXTRA, parcel.marshall());
-        parcel.recycle();
+        Intent extras = new Intent();
+        if (s.request.legacy()) {
+          Parcelable result = appResult(fix);
+          if (result == null) {
+            remove(s, "updates dropped");
+            return;
+          }
+          extras.putExtra(OLD_RESULT_EXTRA, result);
+        } else {
+          extras.putExtra(RESULT_EXTRA, Parcels.bytes(p -> Parcels.writeResult(p, fix)));
+        }
         try {
           s.receiver.intent().send(gms.app(), 0, extras);
         } catch (PendingIntent.CanceledException e) {
@@ -236,6 +346,26 @@ final class Fixes implements LocationListener {
         }
       }
       default -> gms.log("location", "receiver type " + s.receiver.type() + " is not simulated");
+    }
+  }
+
+  /**
+   * The app's LocationResult holding the fix, made by its CREATOR (R8 keeps the name and CREATOR of a
+   * ReflectedParcelable), or null when this library's cannot be read.
+   */
+  private Parcelable appResult(Location fix) {
+    Parcel p = Parcel.obtain();
+    try {
+      Parcelable.Creator<?> creator = (Parcelable.Creator<?>)
+          gms.app().getClassLoader().loadClass(RESULT_CLASS).getField("CREATOR").get(null);
+      Parcels.writeResult(p, fix);
+      p.setDataPosition(0);
+      return (Parcelable) creator.createFromParcel(p);
+    } catch (ReflectiveOperationException | RuntimeException e) {
+      gms.log("location", "cannot make the app's LocationResult: " + e);
+      return null;
+    } finally {
+      p.recycle();
     }
   }
 
@@ -269,16 +399,24 @@ final class Fixes implements LocationListener {
     });
   }
 
-  private void succeed(IBinder status) {
-    if (status != null) Wire.statusCallback(gms, status, Wire.Status.SUCCESS);
-  }
-
-  /** The provider's last fix, or null with no location set (`location none`) or one older than {@code maxAgeMs}. */
+  /**
+   * The provider's last fix (in mock mode the last mock location), or null with none (`location none`, no mock location
+   * yet) or one older than {@code maxAgeMs}.
+   */
   private Location cached(long maxAgeMs) {
+    if (mocking) {
+      Location held = mock;  // read once: another thread may turn mock mode off
+      return held == null || age(held) > maxAgeMs ? null : new Location(held);
+    }
     if (!manager.isProviderEnabled(PROVIDER)) return null;
     Location last = manager.getLastKnownLocation(PROVIDER);
     if (last == null || age(last) > maxAgeMs) return null;
     return fused(last);
+  }
+
+  /** A delay for postDelayed, whose uptime plus delay overflows near Long.MAX_VALUE. */
+  static long delay(long millis) {
+    return Math.min(millis, Integer.MAX_VALUE);
   }
 
   private static long age(Location location) {
@@ -314,7 +452,7 @@ final class Fixes implements LocationListener {
   }
 
   private void stopIfIdle() {
-    if (!listening || !subscriptions.isEmpty() || !pending.isEmpty()) return;
+    if (!listening || !subscriptions.isEmpty() || !pending.isEmpty() || !geofences.isEmpty()) return;
     listening = false;
     manager.removeUpdates(this);
     log("framework updates stopped");

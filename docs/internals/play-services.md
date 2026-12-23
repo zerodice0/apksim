@@ -4,8 +4,9 @@ A stand-in for Google Play services (`com.google.android.gms`) and the Play Stor
 asked. It answers where the app's own client libraries look: the two packages in the PackageManager, `bindService` to
 them, their screens started for a result, and Credential Manager's `credential` system service. It references none of
 Google's client classes at compile time (R8 renames them in an app): only the wire protocol, which R8 cannot rename
-(interface descriptors, transaction codes, SafeParcelable field numbers), and framework types. The one class loaded
-from the app, `SignInAccount`, is by a name R8 keeps ([Google sign-in](#the-old-api-in-an-r8-release-build)).
+(interface descriptors, transaction codes, SafeParcelable field numbers), and framework types. The two classes loaded
+from the app, `SignInAccount` and, for old location libraries, `LocationResult`, are by names R8 keeps
+([Google sign-in](#the-old-api-in-an-r8-release-build), [Location](#location)).
 
 No result is Google's: there is no real account, Google signature or purchase (a purchase is signed only with the
 developer's own `--billing-key`, and a passkey's signature is real, made by apksim's own key). Nothing reaches Google
@@ -138,7 +139,7 @@ action, serviceId or new row edits `GmsTable`.
 | screen | signin | gms | `com.google.android.gms.auth.GOOGLE_SIGN_IN` | | `signin.SignInActivity` |
 | screen | billing | vending | `dev.apksim.gms.billing.BUY` (the action of apksim's buy PendingIntent) | | `billing.BuyActivity` |
 | system service | | | `credential` | | `signin.CredentialService` |
-| command | | | `gms fcm` / `signin` / `billing` / `integrity` | | `fcm.FcmCommand`, `signin.SignInCommand`, `billing.BillingCommand`, `integrity.IntegrityCommand` |
+| command | | | `gms fcm` / `signin` / `billing` / `integrity` / `activity` | | `fcm.FcmCommand`, `signin.SignInCommand`, `billing.BillingCommand`, `integrity.IntegrityCommand`, `location.ActivityCommand` |
 
 Every class needs a public no-argument constructor. One instance per `Gms` is kept.
 
@@ -400,12 +401,13 @@ services modules than it did without them.
 
 ## Location
 
-`location.LocationService` answers `FusedLocationProviderClient` (serviceId 23,
-`com.google.android.gms.location.internal.IGoogleLocationManagerService`). The fixes are the framework's `fused`
-provider's, so `location LAT LNG`, the routes, `location none` and `--location` apply unchanged; they reach the client
-with provider `fused` and the app's wall clock (`clock`). Its `features()` are `location_updates_with_callback` 1,
-`get_last_location_with_request` 1 and `get_current_location` 2: with them a 21.x client uses only the codes below.
-Wire formats were read from location 21.2.0 with `javap`.
+`location.LocationService` answers `FusedLocationProviderClient`, `GeofencingClient` and `ActivityRecognitionClient`
+(serviceId 23, `com.google.android.gms.location.internal.IGoogleLocationManagerService`). The fixes are the framework's
+`fused` provider's, so `location LAT LNG`, the routes, `location none` and `--location` apply unchanged; they reach the
+client with provider `fused` and the app's wall clock (`clock`). Its `features()` are `location_updates_with_callback`
+1, `get_last_location_with_request` 1, `get_current_location` 2, `geofences_with_callback` 1,
+`set_mock_mode_with_callback` 1 and `set_mock_location_with_callback` 1: with them a client of 21.1 or later uses only
+the codes below (older ones: "Old clients"). Wire formats were read from location 21.2.0 with `javap`.
 
 | code | call (arguments after the token) | answer |
 |---|---|---|
@@ -416,6 +418,15 @@ Wire formats were read from location 21.2.0 with `javap`.
 | 91 | availability: a request, LocationReceiver | `ILocationAvailabilityStatusCallback` (1: Status, LocationAvailability) |
 | 67 | flush: `IFusedLocationProviderCallback` | its `onFusedLocationProviderResult` (1: FusedLocationProviderResult) at once |
 | 63 | settings check: LocationSettingsRequest, `ISettingsCallbacks`, a String | its `onLocationSettingsResult` (1: LocationSettingsResult): always success, every state true |
+| 97 | add geofences: GeofencingRequest, PendingIntent, `IStatusCallback` | status, then transitions |
+| 98 | remove geofences: RemoveGeofencingRequest, `IStatusCallback` | status |
+| 70 | activity updates: ActivityRecognitionRequest, PendingIntent, `IStatusCallback` | status, then results |
+| 5 | the old `ActivityRecognitionApi`'s: interval (long), an int, PendingIntent | results |
+| 6 | remove activity updates: PendingIntent | |
+| 72 | activity transitions: ActivityTransitionRequest, PendingIntent, `IStatusCallback` | status, then results |
+| 73 | remove transitions: PendingIntent, `IStatusCallback` | status |
+| 84 | mock mode: boolean, `IStatusCallback` | status |
+| 85 | mock location: Location, `IStatusCallback` | status, then the fix; CommonStatusCodes.ERROR (13) with mock mode off |
 
 A parameter is `writeInt(1)` and the object, or `writeInt(0)`. Callbacks are one-way, each object the same way:
 
@@ -439,6 +450,20 @@ A parameter is `writeInt(1)` and the object, or `writeInt(0)`. Callbacks are one
 | LocationSettingsResult (written) | 1 Status, 2 LocationSettingsStates |
 | LocationSettingsStates (written) | 1 to 3 GPS, network, BLE usable, 4 to 6 the same present: all true |
 | LocationSettingsRequest | not read |
+| GeofencingRequest (read) | 1 list of ParcelableGeofence, 2 initial trigger (int) |
+| ParcelableGeofence (read and written) | 1 request ID, 2 expiration (long, elapsed realtime; -1 never), 3 type (short), 4, 5 latitude, longitude (double), 6 radius (float), 7 transitions, 8 responsiveness, 9 loitering delay (int) |
+| RemoveGeofencingRequest (read) | 1 request IDs (string list), 2 PendingIntent |
+| ActivityRecognitionRequest (read) | 1 interval (long ms) |
+| ActivityTransitionRequest (read) | 1 list of ActivityTransition (1 activity type, 2 transition type) |
+| ActivityRecognitionResult (written) | 1 list of DetectedActivity (1 type, 2 confidence), 2 time, 3 elapsed realtime (long ms), 4 an int (0) |
+| ActivityTransitionResult (written) | 1 list of ActivityTransitionEvent (1 activity type, 2 transition type, 3 elapsed nanos) |
+
+**PendingIntent extras**, as the client's own readers take them (the app's PendingIntent has to be mutable, as on a
+device). GeofencingEvent.fromIntent: `com.google.android.location.intent.extra.transition` (int),
+`…extra.geofence_list` (an `ArrayList<byte[]>` of marshalled ParcelableGeofences) and `…extra.triggering_location`
+(Location). ActivityRecognitionResult and ActivityTransitionResult:
+`com.google.android.location.internal.EXTRA_ACTIVITY_RESULT` and `…EXTRA_ACTIVITY_TRANSITION_RESULT`, each the
+marshalled object.
 
 **Delivery.** One framework listener, on the main looper, only while a request waits (the log says `framework updates
 stopped` when the last one goes). Each request's fixes are at least its interval apart by the fixes' own times (a
@@ -454,23 +479,100 @@ an idle client unbinds soon after registering one (15 s in the background), and 
 permission, with no fix too (`location none` is a device with location on and no position): apps that start updates
 only after it succeeds do start them.
 
-**Permission.** Every call but unregister, flush and the settings check needs ACCESS_FINE_LOCATION or
-ACCESS_COARSE_LOCATION, checked at the call: without both the client's Task fails with `SecurityException`. With COARSE
-alone the coordinates are the exact ones (a device coarsens them).
+**Geofences** (`Geofences`). Kept by request ID (the same ID replaces), at most 100 and 5 PendingIntents
+(GeofenceStatusCodes 1001, 1002). While any is registered the framework listener runs, and each fix the fused clients
+would get is compared with them: inside is within the radius, whatever the fix's accuracy. At a geofence's first fix
+(the current one at registration, if any) the initial trigger picks which of its transitions are sent; after it,
+crossings. The geofences one fix moves the same way share one event per PendingIntent. DWELL is sent after the
+loitering delay (app uptime) if no fix left the geofence. Expired ones (elapsed realtime) are dropped. `location none`
+changes nothing. Notification responsiveness is ignored: events come with the fix.
 
-**Not simulated:** geofences, activity recognition and sleep, device orientation, location switched off (the settings
-check never fails and there is no confirmation dialog), mock mode and mock locations (12, 13, 84, 85), the
-location-enabled and accuracy queries, and clients older than 20 (codes 7, 34, 59). Each unknown code is logged once
-and counted in `gms`. A PendingIntent gets results but no availability: its extra
+Registrations are in memory only. A device keeps them until it reboots or the app's data goes; here `restart` and
+`process-death` keep them (they keep the Application), and `quit`, the next launch and the next test drop them. No
+persistence: there is no reboot to model, and a test should start empty.
+
+**Activity recognition** (`Activities`). The activity is `gms activity TYPE [CONFIDENCE]`'s, STILL 100 at first. Route
+kinds (`location run|bike|drive`) do not set it: a GPX track has no kind, and a test that sets the activity itself does
+not depend on where the route is. An update request gets a result at once, at each command and every interval (at
+least 1 s); walking and running also list ON_FOOT. A transition request gets nothing for the activity it was registered
+in (not compared with a device), then EXIT and ENTER in one result at each change it asked for; TILTING and UNKNOWN
+change no transition state. Registrations live as the geofences' do.
+
+**Mock mode** (`Fixes`). While on, the fused clients and the geofences get only `setMockLocation`'s fixes (provider
+`fused`, `isMock()` true; a missing time or elapsed time is filled in), and no last location before the first. It takes
+effect on the caller's thread, where last location is read too, so a read right after sees it. It
+belongs to the Application, not the connection, so an unbind does not end it. The framework's `LocationManager` and
+`LocationSim` are not touched. No mock-location app op is required (a device's developer options are).
+
+**Coarse fixes** (`Fudger`). A client without ACCESS_FINE_LOCATION, or a request with `GRANULARITY_COARSE`
+(LocationRequest field 12, LastLocationRequest and CurrentLocationRequest field 2; `GRANULARITY_FINE` without the
+permission is a `SecurityException`), gets AOSP `LocationFudger`'s coarsening: bearing, speed, altitude and extras
+removed, an offset (normal, deviation 500 m an axis), the position snapped to a 2000 m grid, the accuracy at least
+2000 m. It is applied at delivery, before a request's distance filter; geofences (fine only) see the exact fixes. AOSP
+draws at random and mixes each hour's draw into the offset (weight 0.03, the old offset's sqrt(1 - 0.03²)); here each
+hour's draw is a function of the hour of the app's clock and ANDROID_ID (the data slot's), and the offset is the same
+mix of the last 8192 hours' draws, computed once an hour. So it drifts as AOSP's does, and a run with the same slot and
+`--clock` sees the same coordinates. The framework's `LocationManager` gives exact positions whatever the permission
+(apksim enforces none there), and this changes nothing of it. A coarse client's update rate is not reduced.
+
+**Old clients (before 21.1).** They do not ask for the features above, or not all of them, and send their own codes.
+What each version's proxy sends, from the bytecode of 17.1.0, 19.0.1, 20.0.0, 21.0.1 and 21.1.0:
+
+| library | last, current location | updates | availability | geofences | mock mode |
+|---|---|---|---|---|---|
+| 17 to 19 | 7; current is an update request | 59 | 34 | 57, 74, 2, 3 | 12, 13 |
+| 20.0 | 82, 87 | 59 | 34 | 57, 74, 2, 3 | 84, 85 |
+| 21.0 | 82, 87 | 88, 89 | 34 | 57, 74, 2, 3 | 84, 85 |
+| 21.1 and later | 90, 92 | 88, 89 | 91 | 97, 98 | 84, 85 |
+
+| code | call (arguments after the token) | answer |
+|---|---|---|
+| 7 | getLastLocation | the Location in the reply |
+| 82 | last location: LastLocationRequest, `ILocationStatusCallback` | as 90's, on that callback |
+| 87 | current location: CurrentLocationRequest, `ILocationStatusCallback`; returns an `ICancelToken` | as 92's |
+| 34 | location availability: the package name | LocationAvailability in the reply |
+| 59 | updates: LocationRequestUpdateData | `IFusedLocationProviderCallback` (1: FusedLocationProviderResult), then the fixes |
+| 12, 13 | mock mode (boolean), mock location (Location) | none (a location with mock mode off is logged and ignored) |
+| 57 | add geofences: GeofencingRequest, PendingIntent, `IGeofencerCallbacks` | its method 1: status code, request IDs |
+| 74 | remove geofences: RemoveGeofencingRequest, `IGeofencerCallbacks` | its method 2 (status, IDs) or 3 (status, a null PendingIntent: the client reads the status alone) |
+| 2, 3 | the same by PendingIntent, or by a string array of IDs: then `IGeofencerCallbacks`, the package name | the same |
+
+Last location (7, 82, 90) is answered without the main thread: the `GoogleApiClient` form of `getLastLocation` blocks
+its thread for the answer. 21.0's also waits for a listener of its own on the main thread, so a call from there gets
+null after 30 s (read from its bytecode; not tried on a device). Availability (34) is in the reply too.
+
+Activity recognition uses the codes above (updates: 5 up to 20.0, 70 from 21.0). LocationRequestUpdateData: 1 operation (1 request, 2 remove), 2
+LocationRequestInternal, 3 `ILocationListener`, 4 PendingIntent, 5 `ILocationCallback`, 6
+`IFusedLocationProviderCallback`. LocationRequestInternal: 1 LocationRequest, 12 a flag only `getCurrentLocation` sets,
+14 the maximum age of the first fix. The old LocationRequest: 2 interval, 3 fastest interval, 5 expiration (elapsed
+realtime), 6 maximum updates, 7 smallest displacement. A `getCurrentLocation` of 17 to 19 is such a request that
+expires after 30 s; with no fix by then it gets an empty LocationResult, from which the client answers null (not
+compared with a device). A PendingIntent's updates carry the app's own `LocationResult` object in
+`com.google.android.gms.location.EXTRA_LOCATION_RESULT`, made by its `CREATOR` from the bytes above (R8 keeps a
+ReflectedParcelable's name and CREATOR).
+
+**Permission.** Every call but the removals, unregister, flush and the settings check needs a permission, checked at
+the call: without it the client's Task fails with `SecurityException`. Fused location and mock mode: fine or coarse
+location. Geofences: ACCESS_FINE_LOCATION, and from targetSdk 29 ACCESS_BACKGROUND_LOCATION, without which the Task
+fails with status 1004 (GEOFENCE_INSUFFICIENT_LOCATION_PERMISSION). Activity recognition:
+`android.permission.ACTIVITY_RECOGNITION` (targetSdk 28 and older: the `com.google.android.gms.permission` one).
+
+**Not simulated:** sleep detection, device orientation, location switched off (the settings check never fails and there
+is no confirmation dialog), and the location-enabled and accuracy queries. Each unknown code is logged once and counted
+in `gms`. A PendingIntent gets results but no availability: its extra
 (`EXTRA_LOCATION_AVAILABILITY`) is a Parcelable of the client library's own class, which the simulation names nowhere
 (R8 may rename it), so `LocationAvailability.hasLocationAvailability` is false.
 
 **Checked** by `scripts/gms_checks/location.py`: a known fix, `location none`, no fix then `location` changes while
 subscribed, the 30 s of `getCurrentLocation`, a closed screen, a denied permission, the settings check, a
 `LocationListener` on a moving route, availability, flush, maximum updates, duration and interval, a
-PendingIntent's updates in the background after the client unbound (the fixture's buttons), and two `--instrument`
-tests on the same client connection (the fixture's `androidTest`, which its `build.sh` also builds). The exact status
-and message of a denied permission were not compared with a device's.
+PendingIntent's updates in the background after the client unbound, geofences (ENTER, DWELL, EXIT, the initial trigger,
+expiry, removal, the background permission, a registration across `process-death`), activity updates and transitions,
+mock mode, coarse coordinates (the fixture's buttons), the `legacy` module's 19.0.1, 20.0.0 and 21.0.1 clients (both
+forms of the API, a PendingIntent, a geofence, mock mode; with R8 too when `build.sh --release` built them), and two
+`--instrument` tests on the same client connection (the fixture's `androidTest`, which its `build.sh` also
+builds).
+The exact status and message of a denied permission or a refused mock location were not compared with a device's.
 
 ## FCM
 

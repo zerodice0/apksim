@@ -2,7 +2,9 @@ package dev.apksim.gms.location;
 
 import android.Manifest;
 import android.app.Application;
+import android.app.PendingIntent;
 import android.content.pm.PackageManager;
+import android.location.Location;
 import android.os.IBinder;
 import android.os.Parcel;
 import dev.apksim.gms.Feature;
@@ -11,22 +13,43 @@ import dev.apksim.gms.GmsBinder;
 import dev.apksim.gms.GmsCall;
 import dev.apksim.gms.GmsService;
 import dev.apksim.gms.Wire;
+import java.util.List;
+import java.util.function.IntConsumer;
 
 /**
- * IGoogleLocationManagerService, what FusedLocationProviderClient talks to (docs/internals/play-services.md
- * "Location"). The fixes are the framework's {@code fused} provider's, so `location`, `--location` and routes apply.
- * The settings check is always satisfied. Geofences, activity recognition and mock mode are not simulated: their codes
- * are unknown ones.
+ * IGoogleLocationManagerService, what FusedLocationProviderClient, GeofencingClient and ActivityRecognitionClient talk
+ * to (docs/internals/play-services.md "Location"). The fixes are the framework's {@code fused} provider's, so
+ * `location`, `--location` and routes apply, unless the app turned mock mode on. The settings check is always
+ * satisfied. Clients before 21.1 send their own codes for some or all of these: which, depends on the version.
  */
 public final class LocationService implements GmsService {
   private static final String DESCRIPTOR = "com.google.android.gms.location.internal.IGoogleLocationManagerService";
   private static final String CANCEL_TOKEN = "com.google.android.gms.common.internal.ICancelToken";
-  /** Offering these makes a 21.x client use 88-92 alone. */
+  /** Offering these makes a client of 21.1 or later use the codes with callbacks alone. */
   private static final Feature[] FEATURES = {
     new Feature("location_updates_with_callback", 1),
     new Feature("get_last_location_with_request", 1),
     new Feature("get_current_location", 2),
+    new Feature("geofences_with_callback", 1),
+    new Feature("set_mock_mode_with_callback", 1),
+    new Feature("set_mock_location_with_callback", 1),
   };
+  // Clients before 21.1. 5 is also the deprecated ActivityRecognitionApi's requestActivityUpdates in 21.
+  private static final int OLD_REMOVE_GEOFENCES_BY_INTENT = 2;
+  private static final int OLD_REMOVE_GEOFENCES_BY_ID = 3;
+  private static final int OLD_ACTIVITY_UPDATES = 5;
+  private static final int OLD_LAST_LOCATION = 7;
+  private static final int OLD_MOCK_MODE = 12;
+  private static final int OLD_MOCK_LOCATION = 13;
+  private static final int OLD_AVAILABILITY = 34;
+  private static final int OLD_ADD_GEOFENCES = 57;
+  private static final int OLD_UPDATES = 59;
+  private static final int OLD_REMOVE_GEOFENCES = 74;
+  /** IGeofencerCallbacks' methods. */
+  private static final int ADDED = 1;
+  private static final int REMOVED_BY_ID = 2;
+  private static final int REMOVED_BY_INTENT = 3;
+  private static final int REMOVE_ACTIVITY_UPDATES = 6;
   private static final int CHECK_SETTINGS = 63;
   private static final int FLUSH = 67;
   private static final int REGISTER = 88;
@@ -34,7 +57,19 @@ public final class LocationService implements GmsService {
   private static final int LAST_LOCATION = 90;
   private static final int AVAILABILITY = 91;
   private static final int CURRENT_LOCATION = 92;
+  // As 90 and 92 with the callback itself for a LocationReceiver: what the two reads' features make 20.0 and 21.0 send.
+  private static final int CALLBACK_LAST_LOCATION = 82;
+  private static final int CALLBACK_CURRENT_LOCATION = 87;
+  private static final int ACTIVITY_UPDATES = 70;
+  private static final int ACTIVITY_TRANSITIONS = 72;
+  private static final int REMOVE_ACTIVITY_TRANSITIONS = 73;
+  private static final int SET_MOCK_MODE = 84;
+  private static final int SET_MOCK_LOCATION = 85;
+  private static final int ADD_GEOFENCES = 97;
+  private static final int REMOVE_GEOFENCES = 98;
   private static final int CANCEL = 2;
+  /** GeofenceStatusCodes. */
+  private static final int GEOFENCE_INSUFFICIENT_LOCATION_PERMISSION = 1004;
 
   private Fixes fixes;
 
@@ -67,6 +102,33 @@ public final class LocationService implements GmsService {
     }
   }
 
+  /** A request for fine fixes needs the fine location; any other gets coarse ones without it (Fixes). */
+  private static void requirePermission(Application app, int granularity) {
+    requirePermission(app);
+    if (granularity == Fixes.GRANULARITY_FINE
+        && app.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+      throw new SecurityException("GRANULARITY_FINE needs the ACCESS_FINE_LOCATION permission.");
+    }
+  }
+
+  /** As on a device, geofencing needs the fine location; in the background too from Android 10, see addGeofences. */
+  private static void requireFineLocation(Application app) {
+    if (app.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+      throw new SecurityException("Client must have ACCESS_FINE_LOCATION permission to perform geofencing operations.");
+    }
+  }
+
+  private static void requireActivityRecognition(Application app) {
+    if (app.checkSelfPermission(Manifest.permission.ACTIVITY_RECOGNITION) == PackageManager.PERMISSION_GRANTED) return;
+    // Apps for Android 9 and older declare the Play services permission instead, granted at install.
+    if (app.getApplicationInfo().targetSdkVersion < 29
+        && app.checkSelfPermission("com.google.android.gms.permission.ACTIVITY_RECOGNITION")
+            == PackageManager.PERMISSION_GRANTED) {
+      return;
+    }
+    throw new SecurityException("Activity recognition requires the ACTIVITY_RECOGNITION permission.");
+  }
+
   /**
    * One client's connection. Arguments are read on the client's thread; everything that touches the subscriptions runs
    * on the main looper, in the order asked.
@@ -86,18 +148,19 @@ public final class LocationService implements GmsService {
     @Override
     protected boolean call(int code, Parcel data, Parcel reply, boolean oneway) {
       switch (code) {
-        case LAST_LOCATION -> {
+        case LAST_LOCATION, CALLBACK_LAST_LOCATION -> {
           Parcels.Single request = Parcels.argument(data, Parcels::lastRequest);
-          Parcels.Receiver receiver = Parcels.argument(data, Parcels::receiver);
-          requirePermission(gms.app());
-          gms.onMain(() -> fixes.last(request, receiver));
+          IBinder callback = statusCallback(data, code == LAST_LOCATION);
+          requirePermission(gms.app(), request.granularity());
+          // Not posted: the GoogleApiClient form of getLastLocation() blocks its thread, the main one too, for this.
+          fixes.last(request, callback);
           reply.writeNoException();
         }
-        case CURRENT_LOCATION -> {
+        case CURRENT_LOCATION, CALLBACK_CURRENT_LOCATION -> {
           Parcels.Single request = Parcels.argument(data, Parcels::currentRequest);
-          Parcels.Receiver receiver = Parcels.argument(data, Parcels::receiver);
-          requirePermission(gms.app());
-          Fixes.Pending pending = new Fixes.Pending(owner, request, receiver);
+          IBinder callback = statusCallback(data, code == CURRENT_LOCATION);
+          requirePermission(gms.app(), request.granularity());
+          Fixes.Pending pending = new Fixes.Pending(owner, request, callback);
           gms.onMain(() -> fixes.current(pending));
           reply.writeNoException();
           reply.writeStrongBinder(cancelToken(pending));
@@ -106,14 +169,14 @@ public final class LocationService implements GmsService {
           Parcels.Receiver receiver = Parcels.argument(data, Parcels::receiver);
           Parcels.Request request = Parcels.argument(data, Parcels::request);
           IBinder status = data.readStrongBinder();
-          requirePermission(gms.app());
-          gms.onMain(() -> fixes.register(owner, receiver, request, status));
+          requirePermission(gms.app(), request.granularity());
+          gms.onMain(() -> fixes.register(owner, receiver, request, success(status)));
           reply.writeNoException();
         }
         case UNREGISTER -> {
           Parcels.Receiver receiver = Parcels.argument(data, Parcels::receiver);
           IBinder status = data.readStrongBinder();
-          gms.onMain(() -> fixes.unregister(receiver, status));
+          gms.onMain(() -> fixes.unregister(receiver, success(status)));
           reply.writeNoException();
         }
         case AVAILABILITY -> {
@@ -138,12 +201,134 @@ public final class LocationService implements GmsService {
         }
         case FLUSH -> {
           IBinder callback = data.readStrongBinder();
-          gms.onMain(() -> gms.reply(() -> {
-            Parcel out = Wire.call("com.google.android.gms.location.internal.IFusedLocationProviderCallback");
-            out.writeInt(1);
-            Parcels.writeFusedResult(out, Wire.Status.SUCCESS);
-            Wire.send(callback, 1, out);
-          }));
+          gms.onMain(fusedSuccess(callback));
+          reply.writeNoException();
+        }
+        case ADD_GEOFENCES -> {
+          Parcels.Fencing request = Parcels.argument(data, Parcels::fencing);
+          PendingIntent intent = Parcels.argument(data, PendingIntent.CREATOR::createFromParcel);
+          IBinder status = data.readStrongBinder();
+          addGeofences(request, intent, added -> Wire.statusCallback(gms, status,
+              added == 0 ? Wire.Status.SUCCESS : new Wire.Status(added, null, null)));
+          reply.writeNoException();
+        }
+        case REMOVE_GEOFENCES -> {
+          Parcels.Removal removal = Parcels.argument(data, Parcels::removal);
+          IBinder status = data.readStrongBinder();
+          gms.onMain(() -> fixes.removeGeofences(removal, success(status)));
+          reply.writeNoException();
+        }
+        case OLD_ADD_GEOFENCES -> {
+          Parcels.Fencing request = Parcels.argument(data, Parcels::fencing);
+          PendingIntent intent = Parcels.argument(data, PendingIntent.CREATOR::createFromParcel);
+          IBinder callbacks = data.readStrongBinder();
+          String[] ids = request.fences().stream().map(Parcels.Fence::id).toArray(String[]::new);
+          addGeofences(request, intent, added -> geofencer(callbacks, ADDED, added, ids));
+          reply.writeNoException();
+        }
+        case OLD_REMOVE_GEOFENCES -> {
+          removeGeofences(Parcels.argument(data, Parcels::removal), data.readStrongBinder());
+          reply.writeNoException();
+        }
+        case OLD_REMOVE_GEOFENCES_BY_INTENT -> {
+          PendingIntent intent = Parcels.argument(data, PendingIntent.CREATOR::createFromParcel);
+          removeGeofences(new Parcels.Removal(null, intent), data.readStrongBinder());
+          reply.writeNoException();
+        }
+        case OLD_REMOVE_GEOFENCES_BY_ID -> {
+          String[] ids = data.createStringArray();
+          removeGeofences(new Parcels.Removal(List.of(ids), null), data.readStrongBinder());
+          reply.writeNoException();
+        }
+        case OLD_UPDATES -> {
+          Parcels.Update update = Parcels.argument(data, Parcels::update);
+          if (update.remove()) {
+            gms.onMain(() -> fixes.unregister(update.receiver(), fusedSuccess(update.done())));
+          } else {
+            requirePermission(gms.app());
+            gms.onMain(() -> fixes.register(owner, update.receiver(), update.request(), fusedSuccess(update.done())));
+          }
+          reply.writeNoException();
+        }
+        case OLD_LAST_LOCATION -> {
+          requirePermission(gms.app());
+          Location last = fixes.lastSeen();  // the client waits for it, maybe on the main thread
+          reply.writeNoException();
+          if (last == null) {
+            reply.writeInt(0);
+          } else {
+            reply.writeInt(1);
+            last.writeToParcel(reply, 0);
+          }
+        }
+        case OLD_AVAILABILITY -> {
+          requirePermission(gms.app());
+          reply.writeNoException();
+          reply.writeInt(1);
+          Parcels.writeAvailability(reply, fixes.available());
+        }
+        case ACTIVITY_UPDATES -> {
+          Long interval = Parcels.argument(data, Parcels::activityInterval);
+          PendingIntent intent = Parcels.argument(data, PendingIntent.CREATOR::createFromParcel);
+          IBinder status = data.readStrongBinder();
+          requireActivityRecognition(gms.app());
+          gms.onMain(() -> Activities.of(gms).request(intent, interval, status));
+          reply.writeNoException();
+        }
+        case OLD_ACTIVITY_UPDATES -> {
+          long interval = data.readLong();
+          data.readInt();  // triggerUpload
+          PendingIntent intent = Parcels.argument(data, PendingIntent.CREATOR::createFromParcel);
+          requireActivityRecognition(gms.app());
+          gms.onMain(() -> Activities.of(gms).request(intent, interval, null));
+          reply.writeNoException();
+        }
+        case REMOVE_ACTIVITY_UPDATES -> {
+          PendingIntent intent = Parcels.argument(data, PendingIntent.CREATOR::createFromParcel);
+          gms.onMain(() -> Activities.of(gms).remove(intent));
+          reply.writeNoException();
+        }
+        case ACTIVITY_TRANSITIONS -> {
+          List<Parcels.Transition> wanted = Parcels.argument(data, Parcels::transitions);
+          PendingIntent intent = Parcels.argument(data, PendingIntent.CREATOR::createFromParcel);
+          IBinder status = data.readStrongBinder();
+          requireActivityRecognition(gms.app());
+          gms.onMain(() -> Activities.of(gms).requestTransitions(intent, wanted, status));
+          reply.writeNoException();
+        }
+        case REMOVE_ACTIVITY_TRANSITIONS -> {
+          PendingIntent intent = Parcels.argument(data, PendingIntent.CREATOR::createFromParcel);
+          IBinder status = data.readStrongBinder();
+          gms.onMain(() -> Activities.of(gms).removeTransitions(intent, status));
+          reply.writeNoException();
+        }
+        case SET_MOCK_MODE -> {
+          boolean on = data.readInt() != 0;
+          IBinder status = data.readStrongBinder();
+          requirePermission(gms.app());
+          fixes.mockMode(on);
+          gms.onMain(success(status));
+          reply.writeNoException();
+        }
+        case SET_MOCK_LOCATION -> {
+          Location location = Parcels.argument(data, Location.CREATOR::createFromParcel);
+          IBinder status = data.readStrongBinder();
+          requirePermission(gms.app());
+          boolean mocked = fixes.mockLocation(location);
+          gms.onMain(() -> Wire.statusCallback(gms, status, mocked ? Wire.Status.SUCCESS
+              : new Wire.Status(13, "mock mode is not on", null)));  // CommonStatusCodes.ERROR
+          reply.writeNoException();
+        }
+        case OLD_MOCK_MODE -> {
+          boolean on = data.readInt() != 0;
+          requirePermission(gms.app());
+          fixes.mockMode(on);
+          reply.writeNoException();
+        }
+        case OLD_MOCK_LOCATION -> {
+          Location location = Parcels.argument(data, Location.CREATOR::createFromParcel);
+          requirePermission(gms.app());
+          if (!fixes.mockLocation(location)) gms.log("location", "a mock location was ignored: mock mode is not on");
           reply.writeNoException();
         }
         default -> {
@@ -151,6 +336,66 @@ public final class LocationService implements GmsService {
         }
       }
       return true;
+    }
+
+    /** The ILocationStatusCallback a read answers: inside a LocationReceiver, or the argument itself. */
+    private static IBinder statusCallback(Parcel data, boolean inReceiver) {
+      return inReceiver ? Parcels.argument(data, Parcels::receiver).binder() : data.readStrongBinder();
+    }
+
+    private void addGeofences(Parcels.Fencing request, PendingIntent intent, IntConsumer result) {
+      requireFineLocation(gms.app());
+      if (gms.app().getApplicationInfo().targetSdkVersion >= 29
+          && gms.app().checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+              != PackageManager.PERMISSION_GRANTED) {
+        gms.onMain(() -> result.accept(GEOFENCE_INSUFFICIENT_LOCATION_PERMISSION));
+      } else {
+        gms.onMain(() -> fixes.addGeofences(request, intent, result));
+      }
+    }
+
+    private void removeGeofences(Parcels.Removal removal, IBinder callbacks) {
+      String[] ids = removal.ids() == null ? null : removal.ids().toArray(new String[0]);
+      gms.onMain(() -> fixes.removeGeofences(removal,
+          () -> geofencer(callbacks, ids == null ? REMOVED_BY_INTENT : REMOVED_BY_ID, 0, ids)));
+    }
+
+    /**
+     * IGeofencerCallbacks, how a client before 21.1 hears of an add or a removal: a status code and the IDs. A removal
+     * by PendingIntent gets none back: the client reads the status alone, and Robolectric numbers a PendingIntent
+     * written here, off the client's threads, without a lock.
+     */
+    private void geofencer(IBinder callbacks, int method, int status, String[] ids) {
+      gms.reply(() -> {
+        Parcel out = Wire.call("com.google.android.gms.location.internal.IGeofencerCallbacks");
+        out.writeInt(status);
+        if (method == REMOVED_BY_INTENT) {
+          out.writeInt(0);
+        } else {
+          out.writeStringArray(ids);
+        }
+        Wire.send(callbacks, method, out);
+      });
+    }
+
+    /** Answers an IStatusCallback with success; nothing for a call without one. */
+    private Runnable success(IBinder status) {
+      return () -> {
+        if (status != null) Wire.statusCallback(gms, status, Wire.Status.SUCCESS);
+      };
+    }
+
+    /** As {@link #success}, for an IFusedLocationProviderCallback. */
+    private Runnable fusedSuccess(IBinder callback) {
+      return () -> {
+        if (callback == null) return;
+        gms.reply(() -> {
+          Parcel out = Wire.call("com.google.android.gms.location.internal.IFusedLocationProviderCallback");
+          out.writeInt(1);
+          Parcels.writeFusedResult(out, Wire.Status.SUCCESS);
+          Wire.send(callback, 1, out);
+        });
+      };
     }
 
     private IBinder cancelToken(Fixes.Pending pending) {

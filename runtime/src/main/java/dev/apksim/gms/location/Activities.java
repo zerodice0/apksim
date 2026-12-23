@@ -1,0 +1,190 @@
+package dev.apksim.gms.location;
+
+import android.app.PendingIntent;
+import android.content.Intent;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.SystemClock;
+import dev.apksim.SimClock;
+import dev.apksim.gms.Gms;
+import dev.apksim.gms.Wire;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Activity recognition (ActivityRecognitionClient): the activity is what `gms activity` last said, STILL until then. An
+ * update request gets an ActivityRecognitionResult at once, at each change and every detection interval; a transition
+ * request gets an ActivityTransitionResult at each change it asked for. Registrations are in memory only. Everything
+ * runs on the main looper.
+ */
+final class Activities {
+  // DetectedActivity's types.
+  private static final int IN_VEHICLE = 0;
+  private static final int ON_BICYCLE = 1;
+  private static final int ON_FOOT = 2;
+  private static final int STILL = 3;
+  private static final int UNKNOWN = 4;
+  private static final int TILTING = 5;
+  private static final int WALKING = 7;
+  private static final int RUNNING = 8;
+  /** By type; no type 6. */
+  private static final String[] NAMES =
+      {"IN_VEHICLE", "ON_BICYCLE", "ON_FOOT", "STILL", "UNKNOWN", "TILTING", null, "WALKING", "RUNNING"};
+  private static final int ENTER = 0;
+  private static final int EXIT = 1;
+  private static final long MIN_PERIOD_MS = 1000;
+  private static final String RESULT_EXTRA = "com.google.android.location.internal.EXTRA_ACTIVITY_RESULT";
+  private static final String TRANSITION_EXTRA =
+      "com.google.android.location.internal.EXTRA_ACTIVITY_TRANSITION_RESULT";
+
+  private static final class Updates {
+    final PendingIntent intent;
+    final long periodMs;
+    Runnable tick;
+
+    Updates(PendingIntent intent, long periodMs) {
+      this.intent = intent;
+      this.periodMs = periodMs;
+    }
+  }
+
+  private final Gms gms;
+  private final Handler main = new Handler(Looper.getMainLooper());
+  private final Map<PendingIntent, Updates> updates = new LinkedHashMap<>();
+  private final Map<PendingIntent, List<Parcels.Transition>> transitions = new LinkedHashMap<>();
+  private int current = STILL;
+  private int confidence = 100;
+  /** The activity transitions start from: UNKNOWN and TILTING are not activities to enter or leave. */
+  private int tracked = STILL;
+
+  private Activities(Gms gms) {
+    this.gms = gms;
+    gms.onClose(this::close);
+  }
+
+  static Activities of(Gms gms) {
+    return gms.state(Activities.class, () -> new Activities(gms));
+  }
+
+  /** The type named, or -1. */
+  static int type(String name) {
+    for (int i = 0; i < NAMES.length; i++) {
+      if (name.equalsIgnoreCase(NAMES[i])) return i;
+    }
+    return -1;
+  }
+
+  String status() {
+    return "activity " + NAMES[current] + " " + confidence + "; " + updates.size() + " update requests, "
+        + transitions.size() + " transition requests";
+  }
+
+  /** {@code status} is null for the old requestActivityUpdates, which takes no callback. */
+  void request(PendingIntent intent, long intervalMs, IBinder status) {
+    stop(intent);
+    Updates request = new Updates(intent, Fixes.delay(Math.max(MIN_PERIOD_MS, intervalMs)));
+    request.tick = () -> {
+      main.postDelayed(request.tick, request.periodMs);
+      send(request);
+    };
+    updates.put(intent, request);
+    log("updates requested");
+    succeed(status);
+    main.post(request.tick);
+  }
+
+  void remove(PendingIntent intent) {
+    stop(intent);
+    log("updates removed");
+  }
+
+  void requestTransitions(PendingIntent intent, List<Parcels.Transition> wanted, IBinder status) {
+    transitions.put(intent, wanted);
+    log("transitions requested");
+    succeed(status);
+  }
+
+  void removeTransitions(PendingIntent intent, IBinder status) {
+    transitions.remove(intent);
+    log("transitions removed");
+    succeed(status);
+  }
+
+  void set(int type, int confidence) {
+    current = type;
+    this.confidence = confidence;
+    log(NAMES[type] + " " + confidence);
+    for (Updates request : new ArrayList<>(updates.values())) {
+      main.removeCallbacks(request.tick);
+      request.tick.run();
+    }
+    if (type == UNKNOWN || type == TILTING || type == tracked) return;
+    List<Integer> left = activities(tracked);
+    List<Integer> entered = activities(type);
+    tracked = type;
+    for (Map.Entry<PendingIntent, List<Parcels.Transition>> each : new ArrayList<>(transitions.entrySet())) {
+      List<Parcels.Transition> events = new ArrayList<>();
+      for (int activity : left) {
+        if (!entered.contains(activity)) add(events, each.getValue(), new Parcels.Transition(activity, EXIT));
+      }
+      for (int activity : entered) {
+        if (!left.contains(activity)) add(events, each.getValue(), new Parcels.Transition(activity, ENTER));
+      }
+      if (events.isEmpty()) continue;
+      long now = SystemClock.elapsedRealtimeNanos();
+      byte[] result = Parcels.bytes(p -> Parcels.writeTransitionResult(p, events, now));
+      if (!deliver(each.getKey(), TRANSITION_EXTRA, result)) transitions.remove(each.getKey());
+    }
+  }
+
+  private static void add(List<Parcels.Transition> events, List<Parcels.Transition> wanted, Parcels.Transition event) {
+    if (wanted.contains(event)) events.add(event);
+  }
+
+  /** The activity and, for walking and running, ON_FOOT, which they are kinds of. */
+  private static List<Integer> activities(int type) {
+    return type == WALKING || type == RUNNING ? List.of(type, ON_FOOT) : List.of(type);
+  }
+
+  private void send(Updates request) {
+    List<Integer> probable = activities(current);
+    // ActivityRecognitionResult refuses a time of zero.
+    long time = Math.max(1, SimClock.currentTimeMillis());
+    long elapsed = Math.max(1, SystemClock.elapsedRealtime());
+    byte[] result = Parcels.bytes(p -> Parcels.writeActivityResult(p, probable, confidence, time, elapsed));
+    if (!deliver(request.intent, RESULT_EXTRA, result)) stop(request.intent);
+  }
+
+  /** False when the PendingIntent was cancelled. */
+  private boolean deliver(PendingIntent intent, String extra, byte[] result) {
+    try {
+      intent.send(gms.app(), 0, new Intent().putExtra(extra, result));
+      return true;
+    } catch (PendingIntent.CanceledException e) {
+      log("a cancelled PendingIntent was dropped");
+      return false;
+    }
+  }
+
+  private void stop(PendingIntent intent) {
+    Updates request = updates.remove(intent);
+    if (request != null) main.removeCallbacks(request.tick);
+  }
+
+  private void close() {
+    for (Updates request : updates.values()) main.removeCallbacks(request.tick);
+    updates.clear();
+    transitions.clear();
+  }
+
+  private void succeed(IBinder status) {
+    if (status != null) Wire.statusCallback(gms, status, Wire.Status.SUCCESS);
+  }
+
+  private void log(String what) {
+    gms.log("activity", what);
+  }
+}

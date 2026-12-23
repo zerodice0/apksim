@@ -4,12 +4,15 @@ import android.app.PendingIntent;
 import android.location.Location;
 import android.os.IBinder;
 import android.os.Parcel;
+import android.os.SystemClock;
 import dev.apksim.gms.SafeParcel;
 import dev.apksim.gms.Wire;
 import java.util.List;
+import java.util.function.Consumer;
 
 /**
- * The SafeParcelables of play-services-location 21.x, by field number (docs/internals/play-services.md "Location").
+ * The SafeParcelables of play-services-location 21.x, and the update requests of clients up to 20, by field number
+ * (docs/internals/play-services.md "Location").
  * The client writes a parameter as writeInt(1) and the object (writeInt(0) for none): {@link #argument}.
  */
 final class Parcels {
@@ -24,12 +27,34 @@ final class Parcels {
 
   /**
    * LocationRequest: {@code intervalMs} is the time between updates; {@code durationMs} is Long.MAX_VALUE and
-   * {@code maxUpdates} Integer.MAX_VALUE when unlimited.
+   * {@code maxUpdates} Integer.MAX_VALUE when unlimited. {@code granularity}: 0 what the permission allows, 1 coarse, 2
+   * fine. {@code legacy}: from a client up to 20. {@code emptyAtExpiry}: that client's getCurrentLocation, which waits
+   * for a result even when there is no fix.
    */
-  record Request(long intervalMs, float minDistance, int maxUpdates, long durationMs, long maxAgeMs) {}
+  record Request(long intervalMs, float minDistance, int maxUpdates, long durationMs, long maxAgeMs, int granularity,
+      boolean legacy, boolean emptyAtExpiry) {}
 
   /** LastLocationRequest and CurrentLocationRequest: how old a fix may be, and (current only) how long to wait. */
-  record Single(long maxAgeMs, long durationMs) {}
+  record Single(long maxAgeMs, long durationMs, int granularity) {}
+
+  /** A client up to 20's request or removal of updates; {@code done} is an IFusedLocationProviderCallback. */
+  record Update(boolean remove, Request request, Receiver receiver, IBinder done) {}
+
+  /**
+   * A Geofence (ParcelableGeofence): {@code expiresAt} is in elapsed realtime, -1 for never; {@code transitions} and a
+   * request's initial trigger are bits of 1 enter, 2 exit, 4 dwell.
+   */
+  record Fence(String id, long expiresAt, int type, double latitude, double longitude, float radius, int transitions,
+      int responsivenessMs, int loiteringMs) {}
+
+  /** GeofencingRequest. */
+  record Fencing(List<Fence> fences, int initialTrigger) {}
+
+  /** RemoveGeofencingRequest: by request IDs, or (ids null) by the PendingIntent. */
+  record Removal(List<String> ids, PendingIntent intent) {}
+
+  /** An ActivityTransition: a DetectedActivity type, and 0 enter or 1 exit. */
+  record Transition(int activity, int type) {}
 
   static <T> T argument(Parcel p, SafeParcel.Reader<T> reader) {
     return p.readInt() == 0 ? null : reader.read(p);
@@ -63,7 +88,7 @@ final class Parcels {
 
   /**
    * 2 interval, 3 minimum interval, 6 maximum updates, 7 minimum distance, 10 duration, 11 maximum age of the first
-   * fix. A passive request's interval is Long.MAX_VALUE: its updates come at its minimum interval.
+   * fix, 12 granularity. A passive request's interval is Long.MAX_VALUE: its updates come at its minimum interval.
    */
   static Request request(Parcel p) {
     long interval = 0;
@@ -72,6 +97,7 @@ final class Parcels {
     int maxUpdates = Integer.MAX_VALUE;
     long duration = Long.MAX_VALUE;
     long maxAge = 0;
+    int granularity = 0;
     int end = SafeParcel.beginRead(p);
     while (p.dataPosition() < end) {
       int h = SafeParcel.header(p);
@@ -82,18 +108,96 @@ final class Parcels {
         case 7 -> minDistance = SafeParcel.readFloat(p, h);
         case 10 -> duration = SafeParcel.readLong(p, h);
         case 11 -> maxAge = SafeParcel.readLong(p, h);
+        case 12 -> granularity = SafeParcel.readInt(p, h);
         default -> SafeParcel.skip(p, h);
       }
     }
-    return new Request(interval == Long.MAX_VALUE ? minInterval : interval, minDistance, maxUpdates, duration, maxAge);
+    return new Request(interval == Long.MAX_VALUE ? minInterval : interval, minDistance, maxUpdates, duration, maxAge,
+        granularity, false, false);
   }
 
-  /** LastLocationRequest: 1 maximum age. */
+  /**
+   * LocationRequestUpdateData: 1 operation (1 request, 2 remove), 2 LocationRequestInternal, 3 the ILocationListener,
+   * 4 the PendingIntent, 5 the ILocationCallback, 6 the IFusedLocationProviderCallback.
+   */
+  static Update update(Parcel p) {
+    int operation = 0;
+    Request request = null;
+    IBinder listener = null;
+    PendingIntent intent = null;
+    IBinder callback = null;
+    IBinder done = null;
+    int end = SafeParcel.beginRead(p);
+    while (p.dataPosition() < end) {
+      int h = SafeParcel.header(p);
+      switch (SafeParcel.id(h)) {
+        case 1 -> operation = SafeParcel.readInt(p, h);
+        case 2 -> request = SafeParcel.readObject(p, h, Parcels::requestInternal);
+        case 3 -> listener = SafeParcel.readBinder(p, h);
+        case 4 -> intent = SafeParcel.readParcelable(p, h, PendingIntent.CREATOR);
+        case 5 -> callback = SafeParcel.readBinder(p, h);
+        case 6 -> done = SafeParcel.readBinder(p, h);
+        default -> SafeParcel.skip(p, h);
+      }
+    }
+    Receiver receiver = intent != null ? new Receiver(Receiver.PENDING_INTENT, null, null, intent)
+        : callback != null ? new Receiver(Receiver.CALLBACK, null, callback, null)
+        : new Receiver(Receiver.LISTENER, null, listener, null);
+    return new Update(operation == 2, request, receiver, done);
+  }
+
+  /** A client up to 20's LocationRequest, as far as it is acted on; {@code expiresAt} is in elapsed realtime. */
+  private record OldRequest(long intervalMs, float minDistance, int maxUpdates, long expiresAt) {}
+
+  /** LocationRequestInternal: 1 LocationRequest, 12 a flag only getCurrentLocation sets, 14 the first fix's maximum age. */
+  private static Request requestInternal(Parcel p) {
+    OldRequest request = null;
+    boolean current = false;
+    long maxAge = Long.MAX_VALUE;
+    int end = SafeParcel.beginRead(p);
+    while (p.dataPosition() < end) {
+      int h = SafeParcel.header(p);
+      switch (SafeParcel.id(h)) {
+        case 1 -> request = SafeParcel.readObject(p, h, Parcels::oldRequest);
+        case 12 -> current = SafeParcel.readBoolean(p, h);
+        case 14 -> maxAge = SafeParcel.readLong(p, h);
+        default -> SafeParcel.skip(p, h);
+      }
+    }
+    long duration = request.expiresAt() == Long.MAX_VALUE ? Long.MAX_VALUE
+        : Math.max(0, request.expiresAt() - SystemClock.elapsedRealtime());
+    return new Request(request.intervalMs(), request.minDistance(), request.maxUpdates(), duration, maxAge, 0, true,
+        current);
+  }
+
+  /** 2 interval, 3 fastest interval, 5 expiration, 6 maximum updates, 7 smallest displacement. */
+  private static OldRequest oldRequest(Parcel p) {
+    long interval = 0;
+    long fastest = 0;
+    float minDistance = 0;
+    int maxUpdates = Integer.MAX_VALUE;
+    long expiresAt = Long.MAX_VALUE;
+    int end = SafeParcel.beginRead(p);
+    while (p.dataPosition() < end) {
+      int h = SafeParcel.header(p);
+      switch (SafeParcel.id(h)) {
+        case 2 -> interval = SafeParcel.readLong(p, h);
+        case 3 -> fastest = SafeParcel.readLong(p, h);
+        case 5 -> expiresAt = SafeParcel.readLong(p, h);
+        case 6 -> maxUpdates = SafeParcel.readInt(p, h);
+        case 7 -> minDistance = SafeParcel.readFloat(p, h);
+        default -> SafeParcel.skip(p, h);
+      }
+    }
+    return new OldRequest(interval == Long.MAX_VALUE ? fastest : interval, minDistance, maxUpdates, expiresAt);
+  }
+
+  /** LastLocationRequest: 1 maximum age, 2 granularity. */
   static Single lastRequest(Parcel p) {
     return single(p, 0);
   }
 
-  /** CurrentLocationRequest: 1 maximum age, 4 duration. */
+  /** CurrentLocationRequest: 1 maximum age, 2 granularity, 4 duration. */
   static Single currentRequest(Parcel p) {
     return single(p, 4);
   }
@@ -101,21 +205,182 @@ final class Parcels {
   private static Single single(Parcel p, int durationField) {
     long maxAge = Long.MAX_VALUE;
     long duration = Long.MAX_VALUE;
+    int granularity = 0;
     int end = SafeParcel.beginRead(p);
     while (p.dataPosition() < end) {
       int h = SafeParcel.header(p);
       int id = SafeParcel.id(h);
       if (id == 1) maxAge = SafeParcel.readLong(p, h);
+      else if (id == 2) granularity = SafeParcel.readInt(p, h);
       else if (id == durationField) duration = SafeParcel.readLong(p, h);
       else SafeParcel.skip(p, h);
     }
-    return new Single(maxAge, duration);
+    return new Single(maxAge, duration, granularity);
   }
 
-  /** LocationResult: 1 the list of Locations. */
+  /** GeofencingRequest: 1 the list of geofences, 2 the initial trigger. */
+  static Fencing fencing(Parcel p) {
+    List<Fence> fences = List.of();
+    int initialTrigger = 0;
+    int end = SafeParcel.beginRead(p);
+    while (p.dataPosition() < end) {
+      int h = SafeParcel.header(p);
+      switch (SafeParcel.id(h)) {
+        case 1 -> fences = SafeParcel.readList(p, h, Parcels::fence);
+        case 2 -> initialTrigger = SafeParcel.readInt(p, h);
+        default -> SafeParcel.skip(p, h);
+      }
+    }
+    return new Fencing(fences, initialTrigger);
+  }
+
+  /**
+   * ParcelableGeofence: 1 request ID, 2 expiration, 3 region type, 4 latitude, 5 longitude, 6 radius, 7 transitions,
+   * 8 responsiveness, 9 loitering delay.
+   */
+  private static Fence fence(Parcel p) {
+    String id = null;
+    long expiresAt = -1;
+    int type = 0;
+    double latitude = 0;
+    double longitude = 0;
+    float radius = 0;
+    int transitions = 0;
+    int responsiveness = 0;
+    int loitering = 0;
+    int end = SafeParcel.beginRead(p);
+    while (p.dataPosition() < end) {
+      int h = SafeParcel.header(p);
+      switch (SafeParcel.id(h)) {
+        case 1 -> id = SafeParcel.readString(p, h);
+        case 2 -> expiresAt = SafeParcel.readLong(p, h);
+        case 3 -> type = SafeParcel.readInt(p, h);  // a short, written as an int
+        case 4 -> latitude = SafeParcel.readDouble(p, h);
+        case 5 -> longitude = SafeParcel.readDouble(p, h);
+        case 6 -> radius = SafeParcel.readFloat(p, h);
+        case 7 -> transitions = SafeParcel.readInt(p, h);
+        case 8 -> responsiveness = SafeParcel.readInt(p, h);
+        case 9 -> loitering = SafeParcel.readInt(p, h);
+        default -> SafeParcel.skip(p, h);
+      }
+    }
+    return new Fence(id, expiresAt, type, latitude, longitude, radius, transitions, responsiveness, loitering);
+  }
+
+  /** As {@link #fence} reads it: what GeofencingEvent's triggering geofences are made of. */
+  static void writeFence(Parcel p, Fence fence) {
+    int start = SafeParcel.beginWrite(p);
+    SafeParcel.writeString(p, 1, fence.id());
+    SafeParcel.writeLong(p, 2, fence.expiresAt());
+    SafeParcel.writeInt(p, 3, fence.type());
+    SafeParcel.writeDouble(p, 4, fence.latitude());
+    SafeParcel.writeDouble(p, 5, fence.longitude());
+    SafeParcel.writeFloat(p, 6, fence.radius());
+    SafeParcel.writeInt(p, 7, fence.transitions());
+    SafeParcel.writeInt(p, 8, fence.responsivenessMs());
+    SafeParcel.writeInt(p, 9, fence.loiteringMs());
+    SafeParcel.endWrite(p, start);
+  }
+
+  /** RemoveGeofencingRequest: 1 request IDs, 2 the PendingIntent. */
+  static Removal removal(Parcel p) {
+    List<String> ids = null;
+    PendingIntent intent = null;
+    int end = SafeParcel.beginRead(p);
+    while (p.dataPosition() < end) {
+      int h = SafeParcel.header(p);
+      switch (SafeParcel.id(h)) {
+        case 1 -> ids = SafeParcel.readStringList(p, h);
+        case 2 -> intent = SafeParcel.readParcelable(p, h, PendingIntent.CREATOR);
+        default -> SafeParcel.skip(p, h);
+      }
+    }
+    return new Removal(ids, intent);
+  }
+
+  /** ActivityRecognitionRequest: 1 the detection interval. */
+  static Long activityInterval(Parcel p) {
+    long interval = 0;
+    int end = SafeParcel.beginRead(p);
+    while (p.dataPosition() < end) {
+      int h = SafeParcel.header(p);
+      if (SafeParcel.id(h) == 1) interval = SafeParcel.readLong(p, h);
+      else SafeParcel.skip(p, h);
+    }
+    return interval;
+  }
+
+  /** ActivityTransitionRequest: 1 the list of ActivityTransitions (1 activity type, 2 transition type). */
+  static List<Transition> transitions(Parcel p) {
+    List<Transition> transitions = List.of();
+    int end = SafeParcel.beginRead(p);
+    while (p.dataPosition() < end) {
+      int h = SafeParcel.header(p);
+      if (SafeParcel.id(h) == 1) transitions = SafeParcel.readList(p, h, Parcels::transition);
+      else SafeParcel.skip(p, h);
+    }
+    return transitions;
+  }
+
+  private static Transition transition(Parcel p) {
+    int activity = 0;
+    int type = 0;
+    int end = SafeParcel.beginRead(p);
+    while (p.dataPosition() < end) {
+      int h = SafeParcel.header(p);
+      switch (SafeParcel.id(h)) {
+        case 1 -> activity = SafeParcel.readInt(p, h);
+        case 2 -> type = SafeParcel.readInt(p, h);
+        default -> SafeParcel.skip(p, h);
+      }
+    }
+    return new Transition(activity, type);
+  }
+
+  /**
+   * ActivityRecognitionResult: 1 the DetectedActivities (1 type, 2 confidence), most probable first, 2 time, 3 elapsed
+   * realtime in ms, 4 an unused int.
+   */
+  static void writeActivityResult(Parcel p, List<Integer> activities, int confidence, long time, long elapsedMs) {
+    int start = SafeParcel.beginWrite(p);
+    SafeParcel.writeList(p, 1, activities, (out, activity) -> {
+      int detected = SafeParcel.beginWrite(out);
+      SafeParcel.writeInt(out, 1, activity);
+      SafeParcel.writeInt(out, 2, confidence);
+      SafeParcel.endWrite(out, detected);
+    });
+    SafeParcel.writeLong(p, 2, time);
+    SafeParcel.writeLong(p, 3, elapsedMs);
+    SafeParcel.writeInt(p, 4, 0);
+    SafeParcel.endWrite(p, start);
+  }
+
+  /** ActivityTransitionResult: 1 the ActivityTransitionEvents (1 activity type, 2 transition type, 3 elapsed nanos). */
+  static void writeTransitionResult(Parcel p, List<Transition> events, long elapsedNanos) {
+    int start = SafeParcel.beginWrite(p);
+    SafeParcel.writeList(p, 1, events, (out, event) -> {
+      int written = SafeParcel.beginWrite(out);
+      SafeParcel.writeInt(out, 1, event.activity());
+      SafeParcel.writeInt(out, 2, event.type());
+      SafeParcel.writeLong(out, 3, elapsedNanos);
+      SafeParcel.endWrite(out, written);
+    });
+    SafeParcel.endWrite(p, start);
+  }
+
+  /** The marshalled object, as a PendingIntent's extra carries it: the client unmarshals it with its own CREATOR. */
+  static byte[] bytes(Consumer<Parcel> writer) {
+    Parcel parcel = Parcel.obtain();
+    writer.accept(parcel);
+    byte[] bytes = parcel.marshall();
+    parcel.recycle();
+    return bytes;
+  }
+
+  /** LocationResult: 1 the list of Locations, empty with a null {@code location}. */
   static void writeResult(Parcel p, Location location) {
     int start = SafeParcel.beginWrite(p);
-    SafeParcel.writeList(p, 1, List.of(location), (out, l) -> l.writeToParcel(out, 0));
+    SafeParcel.writeList(p, 1, location == null ? List.of() : List.of(location), (out, l) -> l.writeToParcel(out, 0));
     SafeParcel.endWrite(p, start);
   }
 

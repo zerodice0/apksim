@@ -33,7 +33,8 @@ over the [control channel](https://apksim.dev/latest/automation/) (`--control PO
 | The app uses | With `--play-services sim` | Controlled by |
 |---|---|---|
 | `GoogleApiAvailability` | Play services are available | |
-| Fused location | Fixes from the simulated location | `--location`, `location` |
+| Fused location, geofences, mock mode | Fixes from the simulated location | `--location`, `location` |
+| Activity recognition | The activity you name | `gms activity` |
 | Firebase Cloud Messaging | A registration token (`--fcm`), messages you send | `gms fcm`, `push` |
 | Google sign-in (Credential Manager and `GoogleSignIn`) | Your test account, a cancel or an error | `--google-account`, `gms signin` |
 | Passwords and passkeys (Credential Manager) | Saved in the data slot and given back; passkeys sign real WebAuthn answers | `gms signin password`, `gms signin passkey` |
@@ -49,8 +50,31 @@ launch, then `location LAT LNG`, the run, bike, drive and GPX routes, and `locat
 Last location, current location, updates to a listener, callback or `PendingIntent`, and availability work, and the
 app needs the location permission as on a device (`--permissions grant` starts with it).
 
-`SettingsClient.checkLocationSettings` always succeeds, with no dialog. Geofences, activity recognition, mock locations
-and location clients older than version 20 are not simulated.
+With the coarse location permission alone, or a request that asks for `GRANULARITY_COARSE`, the fused location is
+coarsened as Android does it: a slowly moving random offset, snapped to a grid of about 2 km, with an accuracy of
+2000 m. The offset follows from the data slot and the app's clock, so `--clock` gives the same coordinates in every
+run. `LocationManager` still gives the exact position.
+
+`SettingsClient.checkLocationSettings` always succeeds, with no dialog.
+
+**Geofences.** `GeofencingClient` geofences are checked against each location: ENTER, EXIT and DWELL reach your
+`PendingIntent`, with the initial trigger, expiry, removal by ID or `PendingIntent`, and the permissions of a device
+(fine location, and from Android 10 background location). A location is inside when it is within the radius: its
+accuracy and the notification responsiveness are not acted on. Registrations are kept in memory: they are gone when
+apksim quits, as a device drops them when it reboots.
+
+**Activity recognition** reports what you tell it: `gms activity WALKING` (`STILL` until then; also `RUNNING`,
+`ON_BICYCLE`, `IN_VEHICLE`, `ON_FOOT`, `TILTING`, `UNKNOWN`), with a confidence of 100 or the number you add. Update
+requests get it at once, at each change and every detection interval (a second at least); transition requests get EXIT
+and ENTER at each change. The app needs the `ACTIVITY_RECOGNITION` permission. The `location run`, `bike` and `drive`
+routes do **not** change the activity: a test says both, and gets the same result each time.
+
+**Mock mode** (`setMockMode`, `setMockLocation`) gives the fused location and the geofences your app's own locations,
+with `isMock()` true. `LocationManager` keeps the simulated location. No "mock location app" setting is needed, as a
+device's developer options would ask.
+
+Location libraries from 17 on work, the `GoogleApiClient` form of the API included. Sleep detection and device
+orientation are not simulated.
 
 ## Push messages (FCM)
 
