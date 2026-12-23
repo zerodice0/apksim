@@ -4,6 +4,7 @@ import android.content.ComponentName;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.os.IBinder;
+import android.os.Looper;
 import dev.apksim.GmsGate;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -23,11 +24,24 @@ public final class GmsBinds {
   /** One connection bound to one service, with what the service's connects were given. */
   static final class Binding {
     private final GmsTable.Service row;
+    private final Executor executor;
     private final List<GmsCall> calls = new ArrayList<>();
     private volatile boolean unbound;
 
-    private Binding(GmsTable.Service row) {
+    private Binding(GmsTable.Service row, Executor executor) {
       this.row = row;
+      this.executor = executor;
+    }
+
+    private ComponentName name() {
+      return new ComponentName(row.pkg(), row.component());
+    }
+
+    /** A ServiceConnection's callback: on the bind's executor, or else the main thread, at once if this is it. */
+    private void callback(Gms gms, Runnable r) {
+      if (executor != null) executor.execute(r);
+      else if (Looper.getMainLooper().isCurrentThread()) r.run();
+      else gms.onMain(r);
     }
 
     /** False if the binding was unbound while the service connected: the caller disconnects the call itself. */
@@ -77,7 +91,7 @@ public final class GmsBinds {
     synchronized (bindings) {
       Map<String, Binding> mine = bindings.computeIfAbsent(connection, c -> new LinkedHashMap<>());
       if (mine.containsKey(row.key())) return true;  // bound already: its callback came, or is on its way
-      mine.put(row.key(), binding = new Binding(row));
+      mine.put(row.key(), binding = new Binding(row, executor));
     }
     IBinder binder;
     if (row.serviceId() == GmsTable.DIRECT) {
@@ -98,13 +112,44 @@ public final class GmsBinds {
       binder = new GmsBroker(gms, row, binding);
     }
     gms.bound(row.key());
-    ComponentName name = new ComponentName(row.pkg(), row.component());
     Runnable connected = () -> {
-      if (!binding.unbound) connection.onServiceConnected(name, binder);
+      if (!binding.unbound) connection.onServiceConnected(binding.name(), binder);
     };
+    // Never at once: a device answers after bindService has returned.
     if (executor != null) executor.execute(connected);
     else gms.onMain(connected);
     return true;
+  }
+
+  /**
+   * {@code from} was closed: each of its connections, bound to a broker or a direct service, gets onServiceDisconnected,
+   * as when the service's process dies. The client libraries' statics outlive a test, so this is what makes them drop
+   * the old binder and bind again. {@code to} still knows the connections: unbinding one calls nothing back.
+   */
+  static void disconnect(Gms from, Gms to) {
+    GmsBinds last = of(from);
+    GmsBinds next = of(to);
+    Map<ServiceConnection, Map<String, Binding>> old;
+    synchronized (last.bindings) {
+      old = new HashMap<>(last.bindings);
+      last.bindings.clear();
+    }
+    synchronized (next.bindings) {
+      for (ServiceConnection connection : old.keySet()) next.bindings.putIfAbsent(connection, new LinkedHashMap<>());
+    }
+    old.forEach((connection, mine) -> {
+      for (Binding binding : mine.values()) {
+        binding.unbind();
+        to.log(binding.row.key(), "disconnected: bound for the last Application");
+        binding.callback(to, () -> {
+          try {
+            connection.onServiceDisconnected(binding.name());
+          } catch (RuntimeException e) {
+            to.log(binding.row.key(), "onServiceDisconnected failed: " + e);
+          }
+        });
+      }
+    });
   }
 
   private void forget(ServiceConnection connection, Binding binding) {

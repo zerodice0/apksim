@@ -1,6 +1,7 @@
 package dev.apksim.gms;
 
 import android.os.Binder;
+import android.os.DeadObjectException;
 import android.os.Parcel;
 import android.os.RemoteException;
 
@@ -10,6 +11,8 @@ import android.os.RemoteException;
  */
 public abstract class GmsBinder extends Binder {
   private final String descriptor;
+  /** The instance this binder was made for. */
+  private final Gms owner = Gms.current();
 
   protected GmsBinder(String descriptor) {
     this.descriptor = descriptor;
@@ -27,6 +30,12 @@ public abstract class GmsBinder extends Binder {
   @Override
   protected final boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
     if (code < FIRST_CALL_TRANSACTION || code > LAST_CALL_TRANSACTION) return super.onTransact(code, data, reply, flags);
+    if (owner != null && owner.closed()) {
+      // A client that still holds it (from the last test): as a dead service's binder, which makes it bind again.
+      String dead = descriptor + " transaction " + code + " after close";
+      owner.log("binder", dead);
+      throw new DeadObjectException(dead);
+    }
     data.enforceInterface(descriptor);
     boolean oneway = (flags & FLAG_ONEWAY) != 0;
     try {

@@ -118,6 +118,14 @@ void log(String module, String line);                    // "[apksim] gms: MODUL
 One instance lives as long as its Application: `restart` and `process-death` keep the Application (and apksim's
 statics), so they keep the instance, its threads and connections; `quit` just ends the process, without `onClose`.
 
+**Between tests a client is disconnected and binds again.** The app's statics, and so the client libraries' connections,
+outlive a test. When the next test's Application is installed, the last instance is closed (`onClose`), then each of its
+bindings, broker or direct, gets `onServiceDisconnected` (on the main thread or the bind's executor), as when a
+service's process dies: the client drops the old binder and binds again, to the new instance. Unbinding an old
+connection calls nothing back. A call that still reaches an old `GmsBinder` throws `DeadObjectException`; a `reply` on
+the closed instance is logged and not made. So a module keeps nothing for a client across instances, and a direct
+binder that is not a `GmsBinder` must not count on calls after `onClose`.
+
 Modules keep **no static mutable state** (Robolectric's reset leaves apksim's statics): use `state`. Threads are named
 `apksim-gms-…`, made at first use and stopped from `onClose`. Keep credentials only in `dir().resolve("private")`
 (0700, files 0600): recordings copy the rest of the slot.
