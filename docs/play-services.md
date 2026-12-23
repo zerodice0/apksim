@@ -80,12 +80,16 @@ broadcast is sent.
 `FusedLocationProviderClient` gets the same location as the framework's `LocationManager`: `--location LAT,LNG` at
 launch, then `location LAT LNG`, the run, bike, drive and GPX routes, and `location none` for a device with no position.
 Last location, current location, updates to a listener, callback or `PendingIntent`, and availability work, and the
-app needs the location permission as on a device (`--permissions grant` starts with it).
+app needs the location permission as on a device (`--permissions grant` starts with it). Without the permission the
+client's calls, a flush included, fail with a `SecurityException` worded as a device words it.
 
-With the coarse location permission alone, or a request that asks for `GRANULARITY_COARSE`, the fused location is
-coarsened as Android does it: a slowly moving random offset, snapped to a grid of about 2 km, with an accuracy of
-2000 m. The offset follows from the data slot and the app's clock, so `--clock` gives the same coordinates in every
-run. `LocationManager` still gives the exact position.
+**Without the fine location permission** the location is coarsened as Android does it: a slowly moving random offset,
+snapped to a grid of about 2 km, with an accuracy of 2000 m. The offset follows from the data slot and the app's clock,
+so `--clock` gives the same coordinates in every run. This holds for the fused location, for a fused request that asks
+for `GRANULARITY_COARSE`, and for the framework's `LocationManager`, with or without `--play-services sim`. As Android
+throttles such an app, its updates come 10 minutes apart at least, from either API, and `LocationManager`'s last known
+location changes as seldom; the first fix of a request comes at once. A fused request's interval follows a permission
+granted while it runs, a `LocationManager` one keeps what it was made with. `location` still prints the exact position.
 
 **Location off.** `location off` turns the device's location setting off and `location on` back on;
 `adb shell settings put secure location_mode 0` and `--setting secure:location_mode=0` do the same, and like a device's
@@ -94,7 +98,8 @@ With the setting off:
 
 - `LocationManager.isLocationEnabled` and `isProviderEnabled` are false and there is no last known location.
 - The fused client's last and current location are null at once, updates stop, and availability is false, to a
-  `LocationCallback` and in a `PendingIntent`'s `LocationAvailability` extra alike.
+  `LocationCallback` and in a `PendingIntent`'s `LocationAvailability` extra alike. A request made while the setting is
+  off is told nothing, as on a device, and gets fixes once it is on again.
 - `SettingsClient.checkLocationSettings` fails with a `ResolvableApiException` (`RESOLUTION_REQUIRED`), and
   `isGoogleLocationAccuracyEnabled` is false.
 - `startResolutionForResult` answers without showing a dialog: what the request needs is turned on and the result is
@@ -133,9 +138,17 @@ and there is no conservative error. A device without sensors (a TV) gets one ori
 
 **Geofences.** `GeofencingClient` geofences are checked against each location: ENTER, EXIT and DWELL reach your
 `PendingIntent`, with the initial trigger, expiry, removal by ID or `PendingIntent`, and the permissions of a device
-(fine location, and from Android 10 background location). A location is inside when it is within the radius: its
-accuracy and the notification responsiveness are not acted on. Registrations are kept in memory: they are gone when
-apksim quits, as a device drops them when it reboots.
+(fine location, and from Android 10 background location). Registrations are kept in memory: they are gone when apksim
+quits, as a device drops them when it reboots.
+
+- A fix enters a geofence when its whole accuracy circle is within the radius, and leaves it when none of the circle is;
+  in between nothing changes. apksim's own fixes are accurate to 5 m.
+- A crossing is reported the geofence's notification responsiveness after the fix that made it, and not at all if the
+  location crosses back first. What holds when the geofence is added is reported at once.
+- A geofence that is added with the location already inside sends its DWELL 4.6 s later than its loitering delay.
+
+Two devices showed this with mock locations of 3 m and 100 m accuracy and a responsiveness of 0. They also evaluated
+about every 5 s, so their ENTER and EXIT came up to 5 s after the location moved; apksim sends them with the fix.
 
 **Activity recognition** reports what you tell it: `gms activity WALKING` (`STILL` until then; also `RUNNING`,
 `ON_BICYCLE`, `IN_VEHICLE`, `ON_FOOT`, `TILTING`, `UNKNOWN`), with a confidence of 100 or the number you add. Update
@@ -144,12 +157,17 @@ and ENTER at each change. The app needs the `ACTIVITY_RECOGNITION` permission. T
 routes do **not** change the activity: a test says both, and gets the same result each time.
 
 **Mock mode** (`setMockMode`, `setMockLocation`) gives the fused location and the geofences your app's own locations,
-with `isMock()` true. `LocationManager` keeps the simulated location. No "mock location app" setting is needed, as a
-device's developer options would ask.
+with the provider you set and `isMock()` true; `setMockLocation` outside mock mode fails with `DEVELOPER_ERROR` (10).
+`LocationManager` keeps the simulated location. A device also asks for the app to be chosen as the "mock location app"
+in its developer options; apksim does not.
 
 Location libraries from 17 on work, the `GoogleApiClient` form of the API included.
 
-None of the behaviour with a switch off has been compared with a device.
+**Compared with two devices:** geofences as above, the mock calls' failures and the mocked fix's provider, the
+permission failures, and with location off the settings check, the reads, availability and a callback that is told
+nothing. **Not compared:** what Google Location Accuracy changes, geofences when a switch is turned off, a subscription
+whose location is turned off while it runs, the coarse location and its throttling, sleep and orientation. On the
+devices, activity updates did not keep coming at the interval while a device lay still; here they do.
 
 ## Push messages (FCM)
 

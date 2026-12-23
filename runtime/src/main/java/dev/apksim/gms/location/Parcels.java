@@ -319,7 +319,7 @@ final class Parcels {
     SafeParcel.endWrite(p, start);
   }
 
-  /** RemoveGeofencingRequest: 1 request IDs, 2 the PendingIntent. */
+  /** RemoveGeofencingRequest: 1 request IDs (an empty list in a removal by PendingIntent), 2 the PendingIntent. */
   static Removal removal(Parcel p) {
     List<String> ids = null;
     PendingIntent intent = null;
@@ -332,7 +332,7 @@ final class Parcels {
         default -> SafeParcel.skip(p, h);
       }
     }
-    return new Removal(ids, intent);
+    return new Removal(ids == null || ids.isEmpty() ? null : ids, intent);
   }
 
   /** ActivityRecognitionRequest: 1 the detection interval. */

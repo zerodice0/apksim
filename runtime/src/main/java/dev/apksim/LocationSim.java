@@ -143,7 +143,7 @@ public final class LocationSim {
     switch (op) {
       case "" -> {
         if (!manager.isLocationEnabled()) return "off";
-        Location l = manager.getLastKnownLocation(LocationManager.GPS_PROVIDER);
+        Location l = ShadowSimLocationManager.exactLastKnown(manager, LocationManager.GPS_PROVIDER);
         return l == null ? "none" : String.format(Locale.ROOT, "%.6f, %.6f%s", l.getLatitude(), l.getLongitude(), route == null ? "" : " (moving)");
       }
       case "off", "on" -> {

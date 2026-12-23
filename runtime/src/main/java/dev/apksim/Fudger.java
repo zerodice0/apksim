@@ -1,16 +1,16 @@
-package dev.apksim.gms.location;
+package dev.apksim;
 
 import android.location.Location;
-import dev.apksim.SimClock;
 
 /**
- * Coarsens a fix as AOSP's LocationFudger does for a client with the coarse location alone: a random offset that moves
+ * Coarsens a fix as AOSP's LocationFudger does for a client without the fine location (the framework's LocationManager,
+ * and Play services' clients with --play-services sim): a random offset that moves
  * slowly, then a snap to a grid of about 2 km, with an accuracy of at least 2000 m. AOSP draws at random and mixes each
  * hour's draw into the offset (3% of it); here the draws are a function of the data slot and the hour of the app's
  * clock, mixed the same way over the last {@link #HOURS} hours, so that a run with the same slot and `--clock` sees the
  * same coordinates.
  */
-final class Fudger {
+public final class Fudger {
   private static final float ACCURACY_M = 2000;
   private static final long HOUR_MS = 3_600_000;
   /** AOSP's weights of an hour's new draw and of the offset before it. */
@@ -27,11 +27,11 @@ final class Fudger {
   private double east;
   private long hour = Long.MIN_VALUE;
 
-  Fudger(String slot) {
+  public Fudger(String slot) {
     seed = String.valueOf(slot).hashCode();
   }
 
-  synchronized Location coarsen(Location fine) {
+  public synchronized Location coarsen(Location fine) {
     long now = Math.floorDiv(SimClock.currentTimeMillis(), HOUR_MS);
     if (now != hour) offset(now);
     Location coarse = new Location(fine);

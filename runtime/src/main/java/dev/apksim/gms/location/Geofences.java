@@ -16,9 +16,10 @@ import java.util.Set;
 
 /**
  * The app's registered geofences (GeofencingClient), checked against each fix {@link Fixes} delivers; a transition is
- * sent to the PendingIntent as GeofencingEvent.fromIntent reads it. A fix is inside when it is within the radius of the
- * centre: its accuracy and the notification responsiveness are not acted on. Registrations are in memory only.
- * Everything runs on the main looper.
+ * sent to the PendingIntent as GeofencingEvent.fromIntent reads it. A fix says inside when all of its accuracy circle is
+ * within the radius, outside when none of it is, and nothing in between, as two devices did. A crossing is reported the
+ * geofence's notification responsiveness after the fix that made it, unless a fix crossed back first; what the first
+ * fix finds is reported at once. Registrations are in memory only. Everything runs on the main looper.
  */
 final class Geofences {
   // Geofence transitions, and GeofencingRequest's initial trigger bits, which have the same values.
@@ -32,14 +33,25 @@ final class Geofences {
   private static final int TOO_MANY_GEOFENCES = 1001;
   private static final int TOO_MANY_PENDING_INTENTS = 1002;
 
+  /**
+   * When two devices first evaluated a new geofence: one found inside at registration got its ENTER at once, and its
+   * DWELL this much later than the loitering delay.
+   */
+  private static final long FIRST_EVALUATION_MS = 4600;
+
   private static final String EXTRA = "com.google.android.location.intent.extra.";
 
   private static final class Fence {
     final Parcels.Fence spec;
     final PendingIntent intent;
     final int initialTrigger;
-    /** Null until the first fix. */
+    /** The side last reported; null until the first fix. */
     Boolean inside;
+    /** The side to report at {@link #due} (uptime), or null. */
+    Boolean next;
+    long due;
+    /** A fix left the geofence while its DWELL was waiting. */
+    boolean cut;
     Runnable dwell;
     Runnable expiry;
 
@@ -56,6 +68,7 @@ final class Geofences {
   private final Runnable ended;
   /** By request ID, which is what a new geofence replaces an old one by. */
   private final Map<String, Fence> fences = new LinkedHashMap<>();
+  private final Runnable report = this::report;
   private Location last;
 
   Geofences(Gms gms, Handler main, Runnable ended) {
@@ -110,39 +123,80 @@ final class Geofences {
   }
 
   void clear() {
+    main.removeCallbacks(report);
     fences.values().forEach(this::drop);
     fences.clear();
   }
 
-  /** ENTER and EXIT for the geofences this fix is on the other side of than the last one (the first: the triggers). */
+  /** ENTER and EXIT for the geofences this fix is on the other side of than the last report (the first: the triggers). */
   void evaluate(Location fix) {
     last = fix;
     if (fences.isEmpty()) return;
-    Map<PendingIntent, List<Parcels.Fence>> entered = new LinkedHashMap<>();
-    Map<PendingIntent, List<Parcels.Fence>> exited = new LinkedHashMap<>();
+    long now = SystemClock.uptimeMillis();
     float[] distance = new float[1];
     for (Fence f : fences.values()) {
       Location.distanceBetween(f.spec.latitude(), f.spec.longitude(), fix.getLatitude(), fix.getLongitude(), distance);
-      boolean inside = distance[0] <= f.spec.radius();
-      if (f.inside != null && f.inside == inside) continue;
-      int wanted = f.inside == null ? f.spec.transitions() & f.initialTrigger : f.spec.transitions();
-      f.inside = inside;
-      if (inside) {
-        if ((wanted & ENTER) != 0) entered.computeIfAbsent(f.intent, k -> new ArrayList<>()).add(f.spec);
-        if ((wanted & DWELL) != 0) dwell(f);
-      } else {
-        if (f.dwell != null) main.removeCallbacks(f.dwell);
-        if ((wanted & EXIT) != 0) exited.computeIfAbsent(f.intent, k -> new ArrayList<>()).add(f.spec);
+      float radius = f.spec.radius();
+      boolean inside = distance[0] + fix.getAccuracy() <= radius;
+      if (!inside && distance[0] - fix.getAccuracy() <= radius) continue;  // the fix cannot tell
+      if (f.next != null) {
+        if (f.inside != null && inside == f.inside) {  // back before the report: as if it never left
+          f.next = null;
+          if (f.cut) {
+            f.cut = false;
+            dwell(f, f.spec.loiteringMs());
+          }
+        }
+      } else if (f.inside == null || inside != f.inside) {
+        f.next = inside;
+        f.due = now + (f.inside == null ? 0 : Math.max(0, f.spec.responsivenessMs()));
+        if (!inside && f.dwell != null) {
+          main.removeCallbacks(f.dwell);
+          f.dwell = null;
+          f.cut = true;
+        }
       }
     }
+    report();
+  }
+
+  /** Sends what is due, the geofences one moment moves the same way in one event, and waits for the next. */
+  private void report() {
+    main.removeCallbacks(report);
+    long now = SystemClock.uptimeMillis();
+    long soonest = Long.MAX_VALUE;
+    Map<PendingIntent, List<Parcels.Fence>> entered = new LinkedHashMap<>();
+    Map<PendingIntent, List<Parcels.Fence>> exited = new LinkedHashMap<>();
+    for (Fence f : fences.values()) {
+      if (f.next == null) continue;
+      if (f.due > now) {
+        soonest = Math.min(soonest, f.due);
+        continue;
+      }
+      boolean first = f.inside == null;
+      int wanted = first ? f.spec.transitions() & f.initialTrigger : f.spec.transitions();
+      f.inside = f.next;
+      f.next = null;
+      f.cut = false;
+      if (f.inside) {
+        if ((wanted & ENTER) != 0) entered.computeIfAbsent(f.intent, k -> new ArrayList<>()).add(f.spec);
+        if ((wanted & DWELL) != 0) dwell(f, (first ? FIRST_EVALUATION_MS : 0) + f.spec.loiteringMs());
+      } else if ((wanted & EXIT) != 0) {
+        exited.computeIfAbsent(f.intent, k -> new ArrayList<>()).add(f.spec);
+      }
+    }
+    if (soonest != Long.MAX_VALUE) main.postDelayed(report, Fixes.delay(soonest - now));
     exited.forEach((intent, specs) -> send(intent, EXIT, specs));
     entered.forEach((intent, specs) -> send(intent, ENTER, specs));
   }
 
-  /** DWELL once the fixes have stayed inside for the loitering delay. */
-  private void dwell(Fence fence) {
-    fence.dwell = () -> send(fence.intent, DWELL, List.of(fence.spec));
-    main.postDelayed(fence.dwell, fence.spec.loiteringMs());
+  /** DWELL once the fixes have stayed inside for {@code delayMs}. */
+  private void dwell(Fence fence, long delayMs) {
+    fence.dwell = () -> {
+      fence.dwell = null;
+      send(fence.intent, DWELL, List.of(fence.spec));
+    };
+    main.postDelayed(fence.dwell, Fixes.delay(delayMs));
   }
 
   private void send(PendingIntent intent, int transition, List<Parcels.Fence> specs) {
@@ -167,6 +221,7 @@ final class Geofences {
    * ends, so the app has to add its geofences again.
    */
   void unavailable() {
+    main.removeCallbacks(report);
     Set<PendingIntent> told = new LinkedHashSet<>();
     for (Fence fence : fences.values()) {
       told.add(fence.intent);
