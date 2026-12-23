@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """The importance ActivityManager reports as the app goes to the background and comes back, with and without a
-service, on the test app's apksim://process screen (ProcessStateActivity). Usage: process-state-check.py PORT, an
-instance of the test app (e.g. --headless --control PORT). Exits non-zero with the reason on the first failure.
+service, on the test app's apksim://process screen (ProcessStateActivity), in onPause, onStop and
+onTrimMemory(UI_HIDDEN) too. Usage: process-state-check.py PORT, an instance of the test app (e.g. --headless
+--control PORT). Its screen is closed again at the end. Exits non-zero with the reason on the first failure.
 """
+import re
 import socket
 import sys
 import time
@@ -28,45 +30,48 @@ def send(cmd):
     return line.rstrip("\n")
 
 
-def until(text):
+def until(intent, history, left):
+    """Waits for the screen's whole text to be exactly this, and to stay it over a few more readings."""
+    # `nodes` gives a text's line breaks as the two characters backslash and n.
+    want = f"at start: {FOREGROUND}\\nintent: {intent}\\nhistory: {history}\\nleft: {left}"
     end = time.monotonic() + 15
-    while True:
+    matched = 0
+    while matched < 2:
         nodes = send("nodes")
-        if text in nodes:
-            return
-        if time.monotonic() > end:
-            sys.exit(f"process state check FAILED: no {text!r} on screen: {nodes[:600]}")
-        time.sleep(0.1)
+        shown = re.search(r'text="(at start: [^"]*)"', nodes)
+        if shown and shown.group(1) == want:
+            matched += 1
+        else:
+            matched = 0
+            if time.monotonic() > end:
+                sys.exit(f"process state check FAILED: wanted {want!r} on screen: {nodes[:600]}")
+        time.sleep(0.3 if matched else 0.1)
 
 
-def away(command, back, expected):
+def away(intent, command, back, expected):
     """Sends the app away with [command], brings it back, and checks what it read meanwhile."""
     assert send(command) == "ok", command
     time.sleep(0.6)
     assert send(back) == "ok", back
-    until(f"history: {FOREGROUND} {expected} {FOREGROUND}")
+    left = f"onPause {FOREGROUND}, onStop {expected}" + (f", onTrimMemory {expected}" if command == "home" else "")
+    until(intent, f"{FOREGROUND} {expected} {FOREGROUND}", left)
     print(f"{command}: {expected}, {back}: {FOREGROUND}")
 
 
-def open_screen(query=""):
-    answer = send("open apksim://process" + query)
-    assert answer.startswith("opening"), answer
-    until(f"history: {FOREGROUND}")
-    time.sleep(1)  # a started service runs, and stops, on the loop's next slow tick (300 ms)
-
-
-open_screen()
-until(f"at start: {FOREGROUND}")
 # Each case starts a fresh history (a new intent); the service started by one stays for the next.
-for query, command, back, expected in (
+for intent, (query, command, back, expected) in enumerate((
         ("", "home", "resume", CACHED),
         ("", "lock", "unlock", TOP_SLEEPING),
         ("?service=start", "home", "resume", SERVICE),
         ("?service=foreground", "home", "resume", FOREGROUND_SERVICE),
         ("", "lock", "unlock", FOREGROUND_SERVICE),
-        ("?service=stop", "home", "resume", CACHED)):
-    open_screen(query)
+        ("?service=stop", "home", "resume", CACHED)), start=1):
+    answer = send("open apksim://process" + query)
+    assert answer.startswith("opening"), answer
+    until(intent, FOREGROUND, "")
     if query:
         print("service " + query.split("=")[1])
-    away(command, back, expected)
+        time.sleep(1)  # a started service runs, and stops, on the loop's next slow tick (300 ms)
+    away(intent, command, back, expected)
+assert send("back") == "ok"
 print("process state check passed")

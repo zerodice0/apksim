@@ -199,14 +199,18 @@ it; both also pass on an API 37 emulator (but for the shadow-only tests, skipped
   a targetSdk below 26 reads the old values): 100 with the app in front (also before its first activity); behind
   `home`, or with its last activity finished or none asked for (`--no-activity`), 125 while a service has called
   startForeground, 300 while a started service runs, else 400; behind `lock` with an activity, 325 (or 125/300 with those
-  services). A test run is 100 with an activity started and 125 without, as under instrumentation on a device. Robolectric
-  left it at 100, so Firebase Messaging (`DisplayNotification.isAppForeground`) posted no notification for a message to
-  an app sent home. `scripts/process-state-check.py` (the test app's `apksim://process`) and `ProcessImportanceTest`
-  check it; the values come from AOSP's mapping and OomAdjuster, not from a run on a device. Not done: `stopService`
-  does not stop a started service here, so it counts until it stops itself; a running job or receiver and another app's
-  binding raise nothing; a component's `android:process` is not a second entry; `lastTrimLevel` stays 0;
-  `getUidImportance`, `getPackageImportance` and `getRunningServices` are Robolectric's, and `lock` changes neither
-  `KeyguardManager` nor `PowerManager`.
+  services). A test run is 100 with an activity started and 125 without, as under instrumentation on a device. The new
+  value is there in `onStop` and `onTrimMemory`, not yet in `onPause` (`DeviceControls.hide`). Before there is an
+  Application to look at (its constructor) the answer is 100, and nothing here makes one: the names and targetSdk are
+  the bind's (`ActivityThread.mBoundApplication`). Robolectric left it at 100, so Firebase Messaging
+  (`DisplayNotification.isAppForeground`) posted no notification for a message to an app sent home.
+  `scripts/process-state-check.py` (the test app's `apksim://process`; in ci-smoke's app leg), `ProcessImportanceTest`
+  and `manifest-fixture-check.sh` (the early calls) check it; the values come from AOSP's mapping and OomAdjuster, not
+  from a run on a device. Not done: `stopService` does not stop a started service here, so it counts until it stops
+  itself, and a device stops an app's background service about a minute after it leaves the screen, which apksim does
+  not; a running job or receiver and another app's binding raise nothing; a component's `android:process` is not a
+  second entry; `lastTrimLevel` stays 0; `getUidImportance`, `getPackageImportance` and `getRunningServices` are
+  Robolectric's, and `lock` changes neither `KeyguardManager` nor `PowerManager`.
 - `AppTasks`: the app's one task, id 1 in `Activity.getTaskId()`, `getAppTasks()` and `dumpsys activity` (`Host` keeps one stack). Its info is read from
   the activities alive at the call, the one whose onCreate is running included (`appTasks[0].setExcludeFromRecents(true)` is called there).
   `finishAndRemoveTask` finishes them all after the call returns, without the app's own `finish()`, as the system does: a running

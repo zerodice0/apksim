@@ -1032,10 +1032,15 @@ public final class DeviceControls {
     if (top == null) return "no activity";
     Crashes.app(() -> {
       if (why.equals("home") && leaving) top.userLeaving();
+      if (top.get().isResumed()) top.pause();
+    });
+    // Between onPause and onStop, where a device's process state changes: onPause still reads the app in front,
+    // onStop and onTrimMemory read it gone (ShadowSimActivityManager).
+    hiddenBy = why;
+    Crashes.app(() -> {
       Host.arrange(new java.util.ArrayList<>(stack), true);  // every visible one stopped and hidden
       if (why.equals("home")) app.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN);
     });
-    hiddenBy = why;
     AgentEvents.note("screen", why);
     ByteBuffer screen = placeholder(why);
     // A tab that has the bars' Home button sees where it went (a touch there brings the app back, as in the window).
