@@ -1,11 +1,12 @@
 """Instrumented tests (--instrument) with the Play services screens: PlayScreensTest (the fixture's androidTest, built by
 its build.sh) signs in with the old GoogleSignIn and buys, each succeeding and cancelled, and ends one test with a
-sign-in under way, after which no activity is left. Sim mode only."""
+sign-in under way, after which no activity is left; then AdIdTwiceTest reads the advertising ID in two tests with the same
+clients. Sim mode only."""
 from pathlib import Path
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[2]
-TESTS = "dev.apksim.gmsfixture.PlayScreensTest"
+TESTS = "dev.apksim.gmsfixture.PlayScreensTest,dev.apksim.gmsfixture.AdIdTwiceTest"
 
 
 def run(ctx):
@@ -21,5 +22,6 @@ def run(ctx):
     text = out.stdout + out.stderr
     log = ROOT / "work/gms-check/instrument.log"
     log.write_text(text)
-    ctx.expect(out.returncode == 0 and "OK (6 tests)" in text,
-               f"sign-in and purchase results reach the tests, and a test that ends during one leaves nothing ({log})")
+    ctx.expect(out.returncode == 0 and "OK (8 tests)" in text,
+               "sign-in and purchase results reach the tests, a test that ends during one leaves nothing, and the"
+               f" advertising ID answers in a later test ({log})")

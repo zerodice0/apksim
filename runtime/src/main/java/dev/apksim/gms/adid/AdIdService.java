@@ -11,17 +11,25 @@ import dev.apksim.gms.GmsService;
  * IAdvertisingIdService as com.google.android.gms:play-services-ads-identifier 18.3.0's proxy calls it: a direct
  * service, each call two-way. androidx.ads.identifier asks another action (androidx.ads.identifier.provider.GET_AD_ID),
  * which Play services does not serve, so it is not answered here either.
+ *
+ * <p>The binder outlives a test: the library's BlockingServiceConnection ignores onServiceDisconnected and keeps it for
+ * as long as the client is connected, as on a device, where Play services' process lives on. Each call reads the current
+ * instance's ID and setting.
  */
 public final class AdIdService implements GmsService {
   private static final String DESCRIPTOR = "com.google.android.gms.ads.identifier.internal.IAdvertisingIdService";
 
   @Override
   public IBinder connect(GmsCall call) {
-    Gms gms = call.gms();
     return new GmsBinder(DESCRIPTOR) {
       @Override
+      protected boolean outlivesInstance() {
+        return true;
+      }
+
+      @Override
       protected boolean call(int code, Parcel data, Parcel reply, boolean oneway) {
-        AdvertisingId id = AdvertisingId.of(gms);
+        AdvertisingId id = AdvertisingId.of(Gms.current());
         switch (code) {
           case 1 -> {  // getId
             String given = id.given();

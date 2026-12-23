@@ -26,7 +26,8 @@ SAVED = ["--play-services sim", "--fcm real", "--google-account " + OTHER,
 
 def state(app):
     """What `gms` and its modules say, without the counts of what the screens have bound so far."""
-    answers = {line: app.command(line) for line in ("gms", "gms fcm", "gms signin", "gms billing")}
+    # (`gms adsid` is first asked after the checkpoint: the replay has to give the same ID all the same.)
+    answers = {line: app.command(line) for line in ("gms", "gms fcm", "gms signin", "gms billing", "gms adsid")}
     answers["gms"] = answers["gms"].split("; binds: ")[0]
     return answers
 
@@ -145,7 +146,8 @@ def checks(ctx):
     catalog.write_text(text)
     recorded = record(ctx, ["--fcm", "local", "--google-account", ACCOUNT, "--billing", str(catalog)], bundle)
     ctx.expect(recorded["gms fcm"].startswith("fcm local") and "tester@example.com" in recorded["gms signin"]
-               and "gms_fixture_fake_product" in recorded["gms billing"], f"recorded state: {recorded}")
+               and "gms_fixture_fake_product" in recorded["gms billing"]
+               and recorded["gms adsid"].startswith("advertising ID "), f"recorded state: {recorded}")
     kept = manifest(bundle)["checkpoint"]["device"].get("playServices")
     ctx.expect(kept == {"fcm": "local", "googleAccount": ACCOUNT, "billing": [text]}, f"the checkpoint keeps: {kept}")
     catalog.unlink()  # a replay has the content, not the file

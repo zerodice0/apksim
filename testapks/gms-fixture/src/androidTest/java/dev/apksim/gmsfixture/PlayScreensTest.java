@@ -176,7 +176,7 @@ public class PlayScreensTest {
   }
 
   /** `apksim gms ARGS`, as a test sets what the stand-in answers. */
-  private static void gms(String args) throws IOException {
+  static void gms(String args) throws IOException {
     ParcelFileDescriptor out = InstrumentationRegistry.getInstrumentation().getUiAutomation()
         .executeShellCommand("apksim gms " + args);
     ByteArrayOutputStream answer = new ByteArrayOutputStream();

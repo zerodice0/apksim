@@ -91,6 +91,8 @@ def sim(ctx):
 
     # The fixture targets Android 16: without the AD_ID permission it gets zeros, with the limit as the user set it.
     apk = ctx.apk.parent.parent / "noAdId" / "gms-fixture-noAdId.apk"
+    if not ctx.expect(apk.is_file(), f"the noAdId APK is built (testapks/gms-fixture/build.sh): {apk}"):
+        return
     app = launch(ctx, apk=apk)
     ctx.expect(given(ctx, app, "false", how="open gmsfixture://adsid") == ZEROS, "zeros without the AD_ID permission")
     answer = app.command("gms adsid")
