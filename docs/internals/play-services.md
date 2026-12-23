@@ -440,8 +440,60 @@ app with a real project's values got a token and the next launch of its slot con
 
 ## Google sign-in
 
-Not implemented yet. Observed: Credential Manager's request is `ICredentialManager` transaction 1
-(`executeGetCredential`). The old `GoogleSignIn` intent reaches the `GOOGLE_SIGN_IN` screen with the extra `config`.
+Both of an app's ways to sign in, answered without a screen or an account chooser (`dev.apksim.gms.signin`):
+
+- **Credential Manager** (`CredentialService`, the framework's `credential` service, which androidx.credentials asks
+  first on API 34+): `GetGoogleIdOption` and `GetSignInWithGoogleOption`. Any other option (passwords, passkeys) finds
+  no credential, creating a credential finds no provider, `clearCredentialState` succeeds, and `prepareGetCredential`
+  fails as unknown.
+- **The old `GoogleSignIn` intent** (`SignInActivity`, the `GOOGLE_SIGN_IN` screen) and its service (`SignInService`,
+  serviceId 91): `signOut` succeeds, `silentSignIn` answers `SIGN_IN_REQUIRED` unless the library still has its saved,
+  unexpired account, `revokeAccess` fails with `INTERNAL_ERROR`.
+
+The account is `--google-account EMAIL[,NAME]`, or `gms signin account EMAIL [NAME...]|none` (this process only). Its ID
+is 21 digits from the email's SHA-256, the same in every run; without a name it has the email's local part.
+`gms signin next ok|cancel|error CODE` sets what one sign-in request answers, after which the account applies again.
+`gms signin` shows the account, that choice and the last request (its server client ID, nonce and filter).
+
+| Case | Credential Manager | GoogleSignIn |
+|---|---|---|
+| account | a `GoogleIdTokenCredential` (ID = email, ID token, names) | `RESULT_OK`; ID token with `requestIdToken`, email with `requestEmail`, names with the `profile` scope |
+| no account | `NoCredentialException` | `RESULT_CANCELED`, 12501 `SIGN_IN_CANCELLED` |
+| `next cancel` | `GetCredentialCancellationException` | `RESULT_CANCELED`, 12501 |
+| `next error CODE` | `GetCredentialUnknownException` with the code in its message | `RESULT_CANCELED`, status CODE (13 reads as 12501) |
+| `filterByAuthorizedAccounts` and the account never signed in to this app | `NoCredentialException` | |
+| the simulation off | never answered (Robolectric's binder), as without it | fails with 12500, as without it |
+
+Which accounts have signed in is kept in `<slot>.device/gms/signin.properties` (`--fresh` empties it; in memory in a
+test run). `--instrument` runs answer Credential Manager, but start no GoogleSignIn screen.
+
+**The ID token is fake.** It is a JWT of the account's claims (`iss` `https://accounts.google.com`, `aud` the server
+client ID, `sub`, `email`, `name`, `nonce`, `iat`, `exp` an hour on the app's clock) whose signature is fixed bytes.
+**Google's tokeninfo, Firebase Auth (`signInWithCredential`) and an app's server reject it.** What can be tried is the
+app's side of the flow: the request, cancel and error handling, what it shows of the account. Past that, point the app
+at a test server or answer its server's calls with `--network replay`. There is no `serverAuthCode`, access token or
+photo, and no One Tap (`beginSignIn`), `AuthorizationClient` or account chooser.
+
+### The old API in an R8 release build
+
+The library's `SignInHubActivity` reads the screen's success result as a `signInAccount` Parcelable extra of its own
+class `SignInAccount`, so the simulation must make one of the app's objects. It can, in a release build too:
+`SignInAccount`, `GoogleSignInAccount` and `SignInConfiguration` implement `ReflectedParcelable`, and
+play-services-basement's consumer rules keep the names of those classes and every `Parcelable`'s `CREATOR`. The
+simulation loads the class by name from the app's loader and calls its `CREATOR` on SafeParcel bytes (checked with the
+fixture built with `isMinifyEnabled = true`). A failure needs no object: the hub makes the `Status` from an int extra
+`errorCode`.
+
+| | SafeParcel fields used |
+|---|---|
+| `SignInConfiguration` (extra `config`, read) | 5 `GoogleSignInOptions` |
+| `GoogleSignInOptions` | 2 scopes, 4 idTokenRequested, 7 serverClientId |
+| `SignInAccount` (written) | 4 email, 7 `GoogleSignInAccount`, 8 user ID (4 and 8 must not be empty) |
+| `GoogleSignInAccount` | 2 id, 3 idToken, 4 email, 5 displayName, 8 expiry, 9 storage key, 10 scopes, 11, 12 names |
+| `Scope` | 1 version, 2 URI |
+
+`ISignInService` (descriptor `...auth.api.signin.internal.ISignInService`): 101 `silentSignIn`, 102 `signOut`, 103
+`revokeAccess`, each `(ISignInCallbacks, GoogleSignInOptions)` and answered on the callback's code of the same number.
 
 ## Billing
 
