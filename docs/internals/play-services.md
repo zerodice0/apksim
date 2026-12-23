@@ -62,11 +62,15 @@ starts with an empty simulation.
 | | `com.google.android.gms` | `com.android.vending` |
 |---|---|---|
 | versionCode | 254730035 | 84731030 |
-| signatures, signingInfo | Google's public release certificate (SHA-1 `38918a453d07199354f8b19af05ec6562ced5788`) | the same |
+| `signatures` (`GET_SIGNATURES`) | Google's first release certificate (SHA-1 `38918a453d07199354f8b19af05ec6562ced5788`) | the same |
+| `signingInfo`: signer now / history | `2169eddb…` / `38918a45…`, `bd324242…`, `2169eddb…` | `bd324242…` / `38918a45…`, `bd324242…` |
 | permissions | `com.google.android.c2dm.permission.SEND`, granted | |
 | services | each `GmsTable` service whose class is present | the same |
 
-The client libraries compare the certificate's bytes; nothing verifies an APK against it. FCM's newer client path
+The certificates (`GmsCertificates`, public values) and the lineages are what two devices reported (Android 16, Play
+services 26.45 and 26.48): both packages rotated their signer, and only `signatures` still gives the first one. The
+client libraries compare certificate bytes and accept a match anywhere in the history; `hasSigningCertificate` does
+too. Nothing verifies an APK against them. FCM's newer client path
 (`com.google.android.gms.internal.cloudmessaging`) asks for version 261200000 and falls back to the Messenger protocol
 at ours: keep it below that unless that path is simulated too (it logs "Google Play services out of date").
 

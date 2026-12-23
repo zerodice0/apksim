@@ -205,8 +205,8 @@ drives it across launches, and checks `adb shell settings get` when adb is on PA
 `apksim://uimode` opens `UiModeActivity`: UiModeManager's type and night mode and the device's touch screen and navigation, as
 Application.onCreate saw them and now, with the app's own `setNightMode` ("Night"); the end of `scripts/slot-check.sh` drives it.
 `apksim://process[?service=start|foreground|stop]` opens `ProcessStateActivity`: the process importance ActivityManager
-reports, as it was at the start, each value since the last intent (`home` and `lock` included) and what onPause, onStop
-and onTrimMemory(UI_HIDDEN) read; `service` starts, promotes or stops `ProcessStateService`
+reports, as it was at the start, each value since the last intent (`home` and `lock` included) and what onPause,
+onTrimMemory(UI_HIDDEN) and onStop read, in the order they came; `service` starts, promotes or stops `ProcessStateService`
 (`scripts/process-state-check.py`; docs/internals/storage-and-device.md `ShadowSimActivityManager`). A device stops an
 app's background service about a minute after it leaves the screen; apksim leaves it running, so it reads 300, not 400.
 `apksim://camera[?mode=compatible]` opens `CameraActivity`: CameraX's Preview in a PreviewView (a SurfaceView; `compatible`:

@@ -2,6 +2,7 @@ package dev.apksim;
 
 import android.animation.ValueAnimator;
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.Application;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -1030,17 +1031,25 @@ public final class DeviceControls {
     if (hiddenBy != null) return "already " + hiddenBy;
     ActivityController<? extends Activity> top = stack.peek();
     if (top == null) return "no activity";
+    // hiddenBy is what the process state is read from (ShadowSimActivityManager). A device's has changed by onPause when
+    // the screen goes off, and only after onPause when the app goes home.
+    if (why.equals("lock")) hiddenBy = why;
     Crashes.app(() -> {
       if (why.equals("home") && leaving) top.userLeaving();
       if (top.get().isResumed()) top.pause();
     });
-    // Between onPause and onStop, where a device's process state changes: onPause still reads the app in front,
-    // onStop and onTrimMemory read it gone (ShadowSimActivityManager).
     hiddenBy = why;
+    // As on a device: onTrimMemory(UI_HIDDEN) before onStop, and none while a foreground service keeps the process
+    // (ActivityManager sends it only to one no more important than PROCESS_STATE_IMPORTANT_BACKGROUND).
     Crashes.app(() -> {
-      Host.arrange(new java.util.ArrayList<>(stack), true);  // every visible one stopped and hidden
-      if (why.equals("home")) app.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN);
+      ActivityManager.RunningAppProcessInfo now = new ActivityManager.RunningAppProcessInfo();
+      ActivityManager.getMyMemoryState(now);
+      if (now.processState >= ActivityManager.PROCESS_STATE_IMPORTANT_BACKGROUND) {
+        app.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN);
+      }
     });
+    // Every visible one stopped and hidden.
+    Crashes.app(() -> Host.arrange(new java.util.ArrayList<>(stack), true));
     AgentEvents.note("screen", why);
     ByteBuffer screen = placeholder(why);
     // A tab that has the bars' Home button sees where it went (a touch there brings the app back, as in the window).

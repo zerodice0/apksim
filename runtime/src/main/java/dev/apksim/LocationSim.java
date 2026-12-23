@@ -137,7 +137,8 @@ final class LocationSim {
   }
 
   private void send(Location l) {
-    shadow.setLocationEnabled(true);
+    // Only when it is off: Robolectric broadcasts MODE_CHANGED at every set, changed or not, and fixes come each second.
+    if (!manager.isLocationEnabled()) shadow.setLocationEnabled(true);
     for (String p : PROVIDERS) {
       shadow.setProviderEnabled(p, true);
       Location copy = new Location(l);
