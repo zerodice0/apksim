@@ -552,6 +552,12 @@ public class SimRunner extends RobolectricTestRunner {
     for (String[] s : BASE_SHADOWS) {
       org.robolectric.internal.bytecode.LazyShadows.add(builder, s[0], s[1], "1".equals(s[2]));
     }
+    if (GmsGate.real()) {
+      org.robolectric.internal.bytecode.LazyShadows.add(builder, "android.app.slice.SliceManager",
+          "dev.apksim.ShadowRealGmsSliceManager", false);
+      org.robolectric.internal.bytecode.LazyShadows.add(builder, "libcore.io.IoUtils",
+          "dev.apksim.ShadowRealGmsIoUtils", false);
+    }
     boolean testRun = System.getProperty("apksim.instrument") != null;
     boolean realTimeClock = Boolean.getBoolean("apksim.realtimeClock");
     if (realTimeClock) {  // --realtime-clock
@@ -571,7 +577,7 @@ public class SimRunner extends RobolectricTestRunner {
           "dev.apksim.trace.ShadowSimTrace", false);
       // running instances: SystemClock.sleep takes real time, not simulated
       org.robolectric.internal.bytecode.LazyShadows.add(builder, "android.os.SystemClock",
-          "dev.apksim.ShadowRealSleep", false);
+          GmsGate.real() ? "dev.apksim.ShadowGmsClock" : "dev.apksim.ShadowRealSleep", false);
       // running instances: killing the app's own process ends it
       org.robolectric.internal.bytecode.LazyShadows.add(builder, "android.os.Process",
           "dev.apksim.Exits$ShadowKillableProcess", false);

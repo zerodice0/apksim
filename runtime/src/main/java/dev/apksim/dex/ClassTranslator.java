@@ -619,7 +619,7 @@ public final class ClassTranslator implements Opcodes {
   private void writeValue(AnnotationVisitor av, String key, Object v) {
     if (v == null) return;
     if (v instanceof EnumConst c) {
-      av.visitEnum(key, c.type(), c.name());
+      av.visitEnum(key, c.type(), hierarchy.enumName(DexFile.internal(c.type()), c.name()));
     } else if (v instanceof Nested n) {
       AnnotationVisitor sub = av.visitAnnotation(key, n.type());
       writeValues(sub, n.values());

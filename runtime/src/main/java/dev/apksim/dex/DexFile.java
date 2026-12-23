@@ -309,6 +309,11 @@ public final class DexFile {
     return java.util.Arrays.copyOf(out, n);
   }
 
+  /** The constant name of an enum's static field ({@link EnumNames}). */
+  public String enumConstantName(int classDefIdx, String field) {
+    return EnumNames.of(this, classDefIdx, field);
+  }
+
   public int classAccess(int classDefIdx) {
     return i32(classDefOffset(classDefIdx) + 4);
   }

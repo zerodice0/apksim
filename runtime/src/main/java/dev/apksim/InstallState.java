@@ -85,6 +85,23 @@ final class InstallState {
   }
 
   /**
+   * The {@code --peer} apps' packages in the PackageManager before attachBaseContext, where Google Play services already
+   * asks for the Google Services Framework's context. Their components' stand-ins come with {@link #launchPeers}, once the
+   * app is attached: a provider's attachInfo needs a running app. One that cannot be read is said by launchPeers.
+   */
+  static void installPeerPackages(android.content.Context context) {
+    for (int i = 0; ; i++) {
+      String apk = System.getProperty("apksim.peer." + i);
+      if (apk == null) return;
+      try {
+        SystemLink.installPackage(context, apk);
+      } catch (Exception | Error e) {
+        // launchPeers reads it again and says why.
+      }
+    }
+  }
+
+  /**
    * A standby's warm-up (StandbyWarmup, an app with no APK): the same steps on its application, so a launch finds their
    * classes loaded and the framework's permission levels read (~15 ms of a warm launch). Robolectric resets what they
    * set before the launch.

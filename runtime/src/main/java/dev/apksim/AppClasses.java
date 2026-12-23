@@ -1015,11 +1015,20 @@ final class AppClasses {
       out = new ClassTranslator(dex, at[1], owner -> {
         answers.computeIfAbsent(owner, o -> (byte) answer(o));
         return isInterface(owner);
-      }, (cls, name, desc) -> {
-        String question = HIERARCHY + cls + HIERARCHY + name + desc;
-        answers.computeIfAbsent(question, o -> (byte) answer(o));
-        answers.computeIfAbsent(question + HIERARCHY, o -> (byte) answer(o));
-        return shape(cls, name, desc);
+      }, new dev.apksim.dex.Hierarchy() {
+        @Override
+        public Shape of(String cls, String name, String desc) {
+          String question = HIERARCHY + cls + HIERARCHY + name + desc;
+          answers.computeIfAbsent(question, o -> (byte) answer(o));
+          answers.computeIfAbsent(question + HIERARCHY, o -> (byte) answer(o));
+          return shape(cls, name, desc);
+        }
+
+        @Override
+        public String enumName(String cls, String field) {
+          int[] enumAt = find(cls);
+          return enumAt == null ? field : dexes.get(enumAt[0]).view().enumConstantName(enumAt[1], field);
+        }
       }, sink, stripKotlinMetadata).translate();
     } catch (RuntimeException e) {
       // The class loader would report this only as "class not found".

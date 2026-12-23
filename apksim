@@ -269,7 +269,8 @@ Common options (each is listed with its values in the README, "Devices and launc
                                 With --instrument, type --window MODE to watch the tests.
   --float-on-top                keep the Mac window above other apps' windows (Window > Float on Top)
   --network record|replay FILE, --network-profile offline|3g|lossy
-  --play-services off|sim       a stand-in for Google Play services and the Play Store (default off), and with sim:
+  --play-services off|sim|real  a stand-in for Google Play services and the Play Store (default off), or real: Google's
+                                own APKs, run as apps (docs/play-services.md). With sim:
                                 --fcm off|local|real, --google-account EMAIL[,NAME][,PHOTO_URL]|oauth[:PORT]|none,
                                 --billing FILE|JSON|none,
                                 --billing-key FILE|none (RSA private key that signs the purchases)
@@ -829,7 +830,8 @@ while [[ -z "${SERVE:-}" && $# -gt 1 ]]; do
       EXTRA+=("-Dapksim.health.${HEALTH_N:-0}=$H"); HEALTH_N=$((${HEALTH_N:-0} + 1)); shift 2 ;;
     # A stand-in for Google Play services and the Play Store (dev.apksim.gms, docs/internals/play-services.md), off unless
     # asked. The three below need it (checked after the options, in any order).
-    --play-services) [[ "$2" == off || "$2" == sim ]] || { echo "--play-services takes off or sim" >&2; exit 2; }
+    # real runs Google's own Play services, Play Store and Services Framework APKs as apps (docs/play-services.md).
+    --play-services) [[ "$2" == off || "$2" == sim || "$2" == real ]] || { echo "--play-services takes off, sim or real" >&2; exit 2; }
       PLAY_SERVICES="$2"; shift 2 ;;
     # FCM with it: off (default), local (tokens made here, messages by `push`) or real (Google's push servers).
     --fcm) [[ "$2" == off || "$2" == local || "$2" == real ]] || { echo "--fcm takes off, local or real" >&2; exit 2; }
@@ -1076,6 +1078,7 @@ if [[ "${PLAY_SERVICES:-off}" != sim ]]; then
   [[ -z "${GOOGLE_ACCOUNT:-}" ]] || { echo "--google-account needs --play-services sim" >&2; exit 2; }
   [[ ${#BILLING[@]} == 0 ]] || { echo "--billing needs --play-services sim" >&2; exit 2; }
   [[ -z "${BILLING_KEY:-}" ]] || { echo "--billing-key needs --play-services sim" >&2; exit 2; }
+  [[ "${PLAY_SERVICES:-off}" != real ]] || EXTRA+=("-Dapksim.playServices=real")
 else
   resolve_gms_key
   EXTRA+=("-Dapksim.playServices=sim" "-Dapksim.gmsKey=$GMS_KEY")
@@ -1647,6 +1650,11 @@ fi
 # random placement of the JVM's class metadata, so not for a beamed instance, which runs a site's APK (docs/beam.md);
 # APKSIM_AOT_RELOCATE=1 (that value) keeps the JDK's relocation for any other launch (read as a JVM starts: a standby
 # already running keeps what it started with).
+# --play-services real: the org.apache.http.legacy shared library a device gives the apps that name it (Google's own do,
+# and Play services' check-in uses it). scripts/gms-real-setup.py makes it; docs/play-services.md.
+if [[ "${PLAY_SERVICES:-off}" == real && -f "$STATE/real/org.apache.http.legacy.jar" ]]; then
+  CP="$CP:$STATE/real/org.apache.http.legacy.jar"
+fi
 AOT=()
 if [[ "${APKSIM_APK_AOT:-}" == build && -z "${APKSIM_BEAM_SANDBOX:-}" && -n "${APKSIM_APK_AOT_JAR:-}" && -f "$APKSIM_APK_AOT_JAR" && ! -L "$APKSIM_APK_AOT_JAR" ]]; then
   # ApkAot's own record/create invocations: attach the framed per-APK JAR on -cp and let its --jvm AOTMode flags run.

@@ -15,12 +15,26 @@ public interface Hierarchy {
 
   Shape of(String internalName, String methodName, String descriptor);
 
+  /** The constant name of an app enum's static field ({@link EnumNames}); the field's own when the app does not say. */
+  default String enumName(String internalName, String field) {
+    return field;
+  }
+
   /** One DEX file's view: what the translator knew before the app's other files were consulted. */
   static Hierarchy of(DexFile dex) {
-    return (cls, name, desc) -> {
-      int def = dex.classDefIndex(cls);
-      if (def < 0) return null;
-      return new Shape(dex.superclassOf(def), dex.interfacesOf(def), dex.declaresMethod(def, name, desc));
+    return new Hierarchy() {
+      @Override
+      public Shape of(String cls, String name, String desc) {
+        int def = dex.classDefIndex(cls);
+        if (def < 0) return null;
+        return new Shape(dex.superclassOf(def), dex.interfacesOf(def), dex.declaresMethod(def, name, desc));
+      }
+
+      @Override
+      public String enumName(String cls, String field) {
+        int def = dex.classDefIndex(cls);
+        return def < 0 ? field : EnumNames.of(dex, def, field);
+      }
     };
   }
 }

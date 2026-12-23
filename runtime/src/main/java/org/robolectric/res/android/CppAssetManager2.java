@@ -584,10 +584,12 @@ public class CppAssetManager2 {
     String full_path = "assets/" + dirname;
     // std.unique_ptr<SortedVector<AssetDir.FileInfo>> files =
     //     util.make_unique<SortedVector<AssetDir.FileInfo>>();
-    SortedVector<FileInfo> files = new SortedVector<>();
-
-    // Start from the back.
-    for (CppApkAssets apk_assets : apk_assets_) {
+    // apksim: one entry per name, the earliest APK's. AOSP's SortedVector::add replaces an equal entry and it walks from
+    // the back; Robolectric's port inserts it again, so a file in the base and a split (Google Play services' phenotype
+    // metadata) was listed twice.
+    java.util.TreeMap<String, AssetDir.FileInfo> byName = new java.util.TreeMap<>();
+    for (int i = apk_assets_.size() - 1; i >= 0; i--) {
+      CppApkAssets apk_assets = apk_assets_.get(i);
       // auto func = [&](final String& name, FileType type) {
       ForEachFileCallback func =
           (final String name, FileType type) -> {
@@ -595,12 +597,16 @@ public class CppAssetManager2 {
             info.setFileName(new String8(name));
             info.setFileType(type);
             info.setSourceName(new String8(apk_assets.GetPath()));
-            files.add(info);
+            byName.put(name, info);
           };
 
       if (!apk_assets.ForEachFile(full_path, func)) {
         return new AssetDir();
       }
+    }
+    SortedVector<FileInfo> files = new SortedVector<>();
+    for (AssetDir.FileInfo info : byName.values()) {
+      files.add(info);
     }
 
     // std.unique_ptr<AssetDir> asset_dir = util.make_unique<AssetDir>();
