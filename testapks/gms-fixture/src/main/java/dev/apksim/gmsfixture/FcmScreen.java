@@ -1,7 +1,9 @@
 package dev.apksim.gmsfixture;
 
 import android.Manifest;
+import android.app.NotificationManager;
 import android.content.Context;
+import android.service.notification.StatusBarNotification;
 import com.google.android.gms.cloudmessaging.Rpc;
 import com.google.android.gms.tasks.Task;
 import com.google.firebase.installations.FirebaseInstallations;
@@ -50,6 +52,13 @@ final class FcmScreen extends Screen {
     activity.button("delegation", () -> delegation("fcm.delegation"));
     activity.button("delegation on", () -> delegate(true));
     activity.button("delegation off", () -> delegate(false));
+    activity.button("notification tags", () -> {
+      StringBuilder tags = new StringBuilder();
+      for (StatusBarNotification n : activity.getSystemService(NotificationManager.class).getActiveNotifications()) {
+        tags.append(' ').append(n.getTag());
+      }
+      Report.line("fcm.tags", "are" + tags);
+    });
     // What firebase-messaging asks Play services for, to count the notifications it proxied.
     activity.button("retain proxied", () -> report("fcm.retain",
         () -> new Rpc(activity).setRetainProxiedNotifications(true), done -> Report.line("fcm.retain", "ok")));

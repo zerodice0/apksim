@@ -173,10 +173,11 @@ Path dir();                       // <slot>.device/gms (0700, made at first use)
 void onMain(Runnable r);
 void reply(Runnable call);        // the one apksim-gms-binder thread, in order: for calls to client callbacks
 void onClose(Runnable r);         // a new Application replaces this one (the next test)
-void deliverPush(Intent receive); // as `push`: the RECEIVE broadcast, the messaging service bound first
-void publish();                   // add the services served now (after `gms fcm mode` sets -Dapksim.fcm); it removes none
 void log(String module, String line);                    // "[apksim] gms: MODULE: LINE" unless -Dapksim.quiet
 ```
+
+A message a module received goes to the app as `push` delivers one, through `DeviceControls.receivePush` on the main
+thread (the RECEIVE broadcast, the messaging service bound first).
 
 One instance lives as long as its Application: `restart` and `process-death` keep the Application (and apksim's
 statics), so they keep the instance, its threads and connections; `quit` just ends the process, without `onClose`.
@@ -642,7 +643,10 @@ A RECEIVE broadcast carries `google.original_priority` (the sender's) and `googl
 arrived with), `high` or `normal`; firebase-messaging's `RemoteMessage.getPriority()` reads the second (else
 `google.priority_reduced`, then `google.priority`), `getOriginalPriority()` the first (else `google.priority`).
 
-- `push` sets both: `--priority` (default `normal`, HTTP v1's default) and `--delivered-priority` (default the same).
+- `push` sets both under `--play-services sim`: `--priority` (default as HTTP v1's
+  [AndroidMessagePriority](https://firebase.google.com/docs/reference/fcm/rest/v1/projects.messages#AndroidMessagePriority):
+  `high` for a notification message, `normal` for data) and `--delivered-priority` (default the same). Without the
+  simulation a message carries them only when one of the two flags is given, as `push` did before them.
 - Real FCM passes on the server's `google.original_priority`, `google.delivered_priority`, `google.priority` and
   `google.priority_reduced` (no sender can send `google.*`; every other such key is still dropped), and sets the
   delivered one to the original when only that came. **Not compared with a device:** that the server sends these keys in
@@ -818,12 +822,15 @@ tokens move into `device/` at the slot's next launch, before `--fresh` empties a
 **Deleting old tokens.** The tokens `--fresh` drops are first added to `device/fcm-unregister.properties`
 (`Storage.prepareDeviceDir`). The next `--fcm real` launch deletes each at Google (`Register.deleteAll`: register3 with
 `delete=1`, the app and the sender, none of the client's extras, which only a running app's library has), on its own
-thread (`apksim-gms-unregister`), and a token request does so before it registers: a deletion names the app and sender,
-not the token, so it must not follow the new registration. One that registers the same sender drops the entry. An answer,
-a refusal too, ends it; anything else is tried again at the next launch or request. `forget-device` under `--fcm real`
-asks for the stored and pending tokens' deletion after it has deleted its files, and waits 10 s at most; in other modes,
-and after `ctl.py erase` or a wipe, Google is not asked. **Not compared with a device:** that Google accepts a deletion
-without the client's extras.
+thread (`apksim-gms-unregister`), or from a token request that comes first: once a launch. A deletion names the app and
+sender, not the token, so it must never follow a new registration: deletions and registrations hold one lock, and an entry
+whose sender has a registration since is dropped unasked. An answer ends an entry, a refusal too unless it says to try
+later (`SERVICE_NOT_AVAILABLE`, `INTERNAL_SERVER_ERROR`, `InternalServerError`, `PHONE_REGISTRATION_ERROR`); what is left
+is asked again at the next launch. `forget-device` under `--fcm real` deletes its files, then asks for the stored and
+pending tokens' deletion on that thread, once, without waiting (the command runs on the main thread, which the watchdog
+times); `gms fcm` and the log say what became of it. In other modes, and after `ctl.py erase` or a wipe, Google is not
+asked. **Not compared with a device:** that Google accepts a deletion without the client's extras, and which `Error=`
+values it gives one.
 
 `forget-device` deletes every file of `device/`, and beside it only those whose names start with `fcm-real.properties`,
 `checkin.properties` or `mcs.properties` (damaged, half-written and an earlier build's too): sign-in's `passwords.json`

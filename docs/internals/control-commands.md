@@ -129,7 +129,8 @@ instance startService runs, and an `android:process` service gets its local bind
 `push key=value...` or `push {"data":{..},"notification":{..}}` delivers an FCM message as Play Services would: the
 c2dm RECEIVE broadcast to the app's FCM receiver, with the messaging service pre-bound (Robolectric connects a binding
 only to a registered binder). Checked with the owner's app: its messaging service posts the alert. Flags before the
-payload: `--priority high|normal` (default normal) and `--delivered-priority high|normal` set
+payload: `--priority high|normal` (default, with `--play-services sim`: high for a notification message, normal for
+data; else none unless given) and `--delivered-priority high|normal` set
 `google.original_priority` and `google.delivered_priority`; `--proxy allow|deny|if_priority_lowered` is FCM's
 `android.notification.proxy`, which with `--play-services sim` decides whether Play services posts a notification
 message itself (play-services.md "Proxied notifications").

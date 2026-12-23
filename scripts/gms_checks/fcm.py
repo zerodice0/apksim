@@ -271,15 +271,20 @@ def delegation(ctx):
     enabled = pressed(app, "delegation", "fcm.delegation")
     ctx.expect(enabled == "fcm.delegation enabled=true", "delegation is on after the library's first launch: " + enabled)
     proxied(ctx, app, "--proxy allow", "Allowed", "proxy allow")
-    proxied(ctx, app, "--priority high --delivered-priority normal", "Lowered", "a lowered priority")
-    delivered(ctx, app, "", "Normal", "normal priority", " priority=2 original=2")
+    proxied(ctx, app, "--delivered-priority normal", "Lowered", "a lowered priority (a notification's default is high)")
+    tags = pressed(app, "notification tags", "fcm.tags").split()[2:]  # after "fcm.tags are"
+    ctx.expect(len(tags) == 2 and len(set(tags)) == 2 and all(t.startswith("FCM-Notification:apksim-") for t in tags),
+               f"each proxied message has a tag of its own, from its ID: {tags}")
+    delivered(ctx, app, "--priority normal", "Normal", "normal priority", " priority=2 original=2")
+    delivered(ctx, app, "", "Default", "a notification's default priority", " priority=1 original=1")
     delivered(ctx, app, "--priority high", "High", "high priority", " priority=1 original=1")
     delivered(ctx, app, "--priority high --delivered-priority normal --proxy deny", "Denied", "proxy deny",
               " priority=2 original=1")
     app.mark()
     app.command("push --proxy allow data=1")
     line = app.wait_line("fcm.message ")
-    ctx.expect(line is not None and "data={data=1}" in line, f"a data message is never proxied: {line}")
+    ctx.expect(line is not None and "data={data=1}" in line and line.endswith(" priority=2 original=2"),
+               f"a data message is never proxied, and is normal priority: {line}")
     usage = app.command("push --priority urgent a=1")
     ctx.expect(usage.startswith("usage: push"), "an unknown priority is refused: " + usage)
 
@@ -366,6 +371,11 @@ def run(ctx):
         app = ctx.launch(OPTIONS)
         line = token_line(app)
         ctx.expect(line == NO_TOKEN, "no token without the simulation: " + line)
+        app.mark()
+        app.command("push a=1")
+        line = app.wait_line("fcm.message ")
+        ctx.expect(line is not None and line.endswith(" priority=0 original=0"),
+                   f"without the simulation `push` gives no priority unasked: {line}")
         app.quit()
         old_libraries(ctx)
         if served:

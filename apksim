@@ -1179,12 +1179,13 @@ for a in ${ORIG[@]+"${ORIG[@]}"}; do
 done
 [[ -n "${HEADERS_FILE:-}" ]] && CLIENT_ARGS=(--header-file "$HEADERS_FILE" "${CLIENT_ARGS[@]+"${CLIENT_ARGS[@]}"}")
 # A bundle's repro.sh repeats this launch: its arguments (unit separators between them), folder and launcher; a
-# --header's value is left out (it is a credential: repro.sh is uploaded with CI artifacts), and --billing-key with the
-# private key file it names (repro.sh says so in a comment: Bundles.repro).
+# --header's value and a -D…password= option's are left out (credentials: repro.sh is uploaded with CI artifacts), and
+# --billing-key with the private key file it names (repro.sh says so in a comment: Bundles.repro).
 if [[ -n "${BUNDLES:-}" ]]; then
   REDACTED=(); PREV=""
   for a in ${ORIG[@]+"${ORIG[@]}"}; do
     if [[ "$a" == --billing-key || "$PREV" == --billing-key ]]; then :
+    elif [[ "$a" == -D*[Pp]assword=* ]]; then REDACTED+=("${a%%=*}=REDACTED")  # --jvm's, a proxy's among them
     elif [[ "$PREV" == --header ]]; then REDACTED+=("${a%%:*}: REDACTED")
     elif [[ "$PREV" == --header-file ]]; then REDACTED+=("REDACTED")
     else REDACTED+=("$a"); fi

@@ -20,7 +20,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TimeZone;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * {@code --fcm real}: this data slot's anonymous device at Google, the tokens registered for it and the connection its
@@ -38,8 +38,17 @@ public final class RealFcm {
   private final Gms gms;
   /** Google's servers, through the proxy the JVM had before the app's code ran. */
   private final Https https = Https.google();
-  /** Held while old tokens are deleted: a new registration waits, since a deletion names the sender, not the token. */
+  /**
+   * Held while old tokens are deleted and while a registration is made: a deletion names the app and the sender, not the
+   * token, so none may be under way once a new token is asked for.
+   */
   private final Object deleting = new Object();
+  /** This launch has asked for the deletion of what --fresh dropped, and does not again. Guarded by deleting. */
+  private boolean deletionTried;
+  /** The thread that does so for a slot that connects without a token request was started. */
+  private final AtomicBoolean deletionStarted = new AtomicBoolean();
+  /** What `gms fcm` says of the deletion `forget-device` asked for, or null. */
+  private volatile String forgotten;
   private Credentials store; // guarded by this; null until first used
   private Mcs mcs; // guarded by this
   /** `gms fcm disconnect`, a change of mode, or closed: no connection until `gms fcm connect`. Guarded by this. */
@@ -74,30 +83,36 @@ public final class RealFcm {
     RealFcm fcm = of(gms);
     try {
       if (!fcm.store().registrations().isEmpty()) fcm.connect();
-      if (!fcm.store().pending().isEmpty()) background(fcm::deletePending);
+      if (!fcm.store().pending().isEmpty() && !fcm.deletionStarted.getAndSet(true)) background(fcm::deletePending);
     } catch (IOException e) {
       gms.log("fcm", "cannot read the saved registration: " + e);
     }
   }
 
-  private static Thread background(Runnable r) {
+  private static void background(Runnable r) {
     Thread t = new Thread(r, "apksim-gms-unregister");
     t.setDaemon(true);
     t.start();
-    return t;
   }
 
-  /** Deletes at Google what an install before --fresh registered. A failure leaves it for the next time. */
+  /**
+   * Deletes at Google what an install before --fresh registered, once a launch. What could not be deleted is left for the
+   * next launch.
+   */
   private void deletePending() {
     synchronized (deleting) {
+      if (deletionTried) return;
       try {
         Credentials store = store();
+        // A sender registered since has a new token, which a deletion would take with it.
+        for (Credentials.Registration now : store.registrations()) store.removePending(now.packageName(), now.sender());
         List<Credentials.Registration> pending = store.pending();
         if (pending.isEmpty() || Net.offline()) return;
+        deletionTried = true;
         Checkin.Result credentials = store.device();
         // Without the device that registered them there is nothing to ask with.
         List<Credentials.Registration> done = credentials == null ? pending
-            : Register.deleteAll(https, credentials, device(), app(), pending, line -> gms.log("fcm", line));
+            : Register.deleteAll(https, credentials, device(), app(), pending, line -> gms.log("fcm", line)).done();
         for (Credentials.Registration r : done) store.removePending(r.packageName(), r.sender());
       } catch (IOException | RuntimeException e) {
         gms.log("fcm", "cannot delete the old tokens: " + e);
@@ -124,8 +139,9 @@ public final class RealFcm {
 
   /**
    * `gms fcm forget-device`: the connection ends, and this computer drops the slot's device and its tokens. The next
-   * token request checks in as a new one. Google keeps the old device; with `tellGoogle` (--fcm real) it is asked to
-   * delete the tokens first, waiting at most 10 s. Null when there was no device, else what Google was asked, if anything.
+   * token request checks in as a new one. Google keeps the old device; with `tellGoogle` (--fcm real) it is then asked to
+   * delete the tokens, on a thread of its own: the command runs on the main thread and does not wait. The log and
+   * `gms fcm` say what became of it. Null when there was no device, else what Google is asked, if anything.
    */
   String forgetDevice(boolean tellGoogle) throws IOException {
     Credentials store;
@@ -143,24 +159,21 @@ public final class RealFcm {
       if (!store.forgetDevice()) return null;
     }
     if (!tellGoogle || credentials == null || tokens.isEmpty()) return "";
-    if (Net.offline()) return " (the network is offline: Google was not asked to delete the tokens)";
+    if (Net.offline()) return " (the network is offline: Google is not asked to delete the tokens)";
     Checkin.Device device = device();
     Register.App app = app();
     Checkin.Result old = credentials;
     List<Credentials.Registration> asked = tokens;
-    AtomicInteger deleted = new AtomicInteger();
-    Thread t = background(() -> {
+    forgotten = "asking Google to delete " + asked.size() + " forgotten token(s)";
+    background(() -> {
       synchronized (deleting) {
-        deleted.set(Register.deleteAll(https, old, device, app, asked, line -> gms.log("fcm", line)).size());
+        Register.Deletion result = Register.deleteAll(https, old, device, app, asked, line -> gms.log("fcm", line));
+        forgotten = "forgotten token(s): " + result.deleted().size() + " deleted by Google, " + result.refused().size()
+            + " refused, " + (asked.size() - result.done().size()) + " not deleted";
+        gms.log("fcm", forgotten);
       }
     });
-    try {
-      t.join(10_000);
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-    }
-    return t.isAlive() ? " (Google has not answered the deletion of its tokens yet)"
-        : " (Google was asked to delete its tokens: " + deleted.get() + " of " + asked.size() + " done)";
+    return " (asking Google to delete its tokens; `gms fcm` says how that went)";
   }
 
   /** `gms fcm connect`: false for a slot that has no checked-in device to log in with. */
@@ -193,24 +206,26 @@ public final class RealFcm {
         if (generation != store.generation()) throw new IOException("the device was forgotten meanwhile");
         connect();
       }
-      deletePending();
       Register.App app = app();
       boolean topic = extras.containsKey("gcm.topic");
-      if (request.containsKey("delete")) {
-        Register.unregister(https, credentials, device, app, sender, extras);
-        if (!topic) store.removeRegistration(pkg, sender);
-        return IidService.result("unregistered", pkg);
-      }
-      String token = Register.register(https, credentials, device, app, sender, extras);
-      if (!topic) {
-        if (!store.saveRegistration(new Credentials.Registration(pkg, sender, token, System.currentTimeMillis()),
-            generation)) {
-          throw new IOException("the device was forgotten meanwhile");
+      synchronized (deleting) {
+        deletePending();
+        if (request.containsKey("delete")) {
+          Register.unregister(https, credentials, device, app, sender, extras);
+          if (!topic) store.removeRegistration(pkg, sender);
+          return IidService.result("unregistered", pkg);
         }
-        store.removePending(pkg, sender);
-        gms.log("fcm", "a token was issued for sender " + sender);
+        String token = Register.register(https, credentials, device, app, sender, extras);
+        if (!topic) {
+          if (!store.saveRegistration(new Credentials.Registration(pkg, sender, token, System.currentTimeMillis()),
+              generation)) {
+            throw new IOException("the device was forgotten meanwhile");
+          }
+          store.removePending(pkg, sender);
+          gms.log("fcm", "a token was issued for sender " + sender);
+        }
+        return IidService.result("registration_id", token);
       }
-      return IidService.result("registration_id", token);
     } catch (Register.Rejected e) {
       gms.log("fcm", e.getMessage());
       return IidService.result("error", e.code());
@@ -243,6 +258,8 @@ public final class RealFcm {
     }
     String problem = error;
     if (problem != null) s.append("; error: ").append(problem);
+    String asked = forgotten;
+    if (asked != null) s.append("; ").append(asked);
     return s.toString();
   }
 

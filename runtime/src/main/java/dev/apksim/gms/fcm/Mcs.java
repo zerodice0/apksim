@@ -364,7 +364,9 @@ public final class Mcs implements Closeable {
         calledOff = closed || retryNow || !online.getAsBoolean();
       }
       if (seen != null) seen.end(false, calledOff ? null : e.toString());
-      else if (!secured && !calledOff) OwnConnection.failed(HOST, line.port(), "TLS handshake: " + e);
+      else if (!secured && !calledOff && !Net.closedHere(line.tcp())) {
+        OwnConnection.failed(HOST, line.port(), "TLS handshake: " + e);
+      }
       throw e;
     } finally {
       synchronized (lock) {

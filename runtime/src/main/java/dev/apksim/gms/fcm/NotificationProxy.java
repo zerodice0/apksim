@@ -13,7 +13,6 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.SystemClock;
 import dev.apksim.GmsGate;
 import dev.apksim.gms.Gms;
 import java.io.IOException;
@@ -28,6 +27,7 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayDeque;
 import java.util.Base64;
 import java.util.Properties;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -46,6 +46,8 @@ import org.json.JSONObject;
  */
 public final class NotificationProxy {
   private static final int MAX_RETAINED = 100;
+  /** For a message without an ID. */
+  private static final AtomicInteger POSTED = new AtomicInteger();
   private static final String FALLBACK_CHANNEL = "fcm_fallback_notification_channel";
 
   private final Gms gms;
@@ -168,9 +170,13 @@ public final class NotificationProxy {
     if (color != 0) builder.setColor(color);
     builder.setAutoCancel(!"true".equals(notificationValue(extras, "sticky"))
         && !"1".equals(notificationValue(extras, "sticky")));
-    builder.setContentIntent(contentIntent(app, extras));
+    // Its own tag and request code, from the message's ID: the clock the library's come from can stand still while
+    // several messages are posted.
+    String id = extras.getString("google.message_id");
+    String own = id != null ? id : "n" + POSTED.incrementAndGet();
+    builder.setContentIntent(contentIntent(app, extras, own.hashCode()));
     String tag = notificationValue(extras, "tag");
-    manager.notify(tag != null ? tag : "FCM-Notification:" + SystemClock.uptimeMillis(), 0, builder.build());
+    manager.notify(tag != null ? tag : "FCM-Notification:" + own, 0, builder.build());
   }
 
   private static Bundle metaData(Application app) {
@@ -248,7 +254,7 @@ public final class NotificationProxy {
   }
 
   /** What a tap opens: the click action or link, else the launcher activity, with the message's data as extras. */
-  private static PendingIntent contentIntent(Application app, Bundle extras) {
+  private static PendingIntent contentIntent(Application app, Bundle extras, int request) {
     Intent open = null;
     String action = notificationValue(extras, "click_action");
     if (action != null) open = new Intent(action).setPackage(app.getPackageName());
@@ -265,7 +271,6 @@ public final class NotificationProxy {
       if (key.startsWith("gcm.n.") || key.startsWith("gcm.notification.")) data.remove(key);
     }
     open.putExtras(data);
-    int request = (int) SystemClock.uptimeMillis();
     return PendingIntent.getActivity(app, request, open, PendingIntent.FLAG_ONE_SHOT | PendingIntent.FLAG_IMMUTABLE);
   }
 
