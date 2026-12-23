@@ -29,6 +29,20 @@ public abstract class GmsBinder extends Binder {
   }
 
   /**
+   * Binder's own does nothing for a binder of this process. Kept, so that the client hears of it when this instance's
+   * successor replaces it, as when the service's process dies: Play Core fails the requests it waits on only then.
+   */
+  @Override
+  public void linkToDeath(DeathRecipient recipient, int flags) {
+    if (owner != null && !outlivesInstance()) owner.link(recipient);
+  }
+
+  @Override
+  public boolean unlinkToDeath(DeathRecipient recipient, int flags) {
+    return owner != null && owner.unlink(recipient);
+  }
+
+  /**
    * One call; {@code data} is past the interface token. Arguments are read before returning (the caller recycles
    * data); callbacks go through {@link Gms#reply}, never from inside this. A two-way call writes
    * reply.writeNoException() and its result. False for a code this does not know: it is counted for `gms`, said once a

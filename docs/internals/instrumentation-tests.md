@@ -611,6 +611,10 @@ singleTask/singleTop activity is delivered to its onNewIntent. More of a device'
   to the background), so UiAutomator, UiAutomation's windows and screenshots, and failure bundles see only the top
   one, and gets the window focus back when it returns (`StackWindowsTest`). UiDevice rotation puts the windows back
   in the stack's order afterwards (a recreated activity's window is added last) and the focus on the top one.
+  A start still queued on the main thread when the test's cleanup runs it (`finishLeftOpen`) launches nothing: the new
+  activity would be in no list of activities to destroy (`StartActivityTest`).
+  `startIntentSenderForResult`'s fill-in intent and flags are merged into a mutable PendingIntent's intent as the system
+  does (Robolectric sends the PendingIntent's own alone), in test runs and running instances alike.
   Robolectric's own stops (ActivityScenario.moveToState) leave windows as they were, and any resume shows a hidden
   window again with the focus (`ShadowSimInstrumentation.callActivityOnResume`), so `moveToState(RESUMED)` after one
   of apksim's stops brings the screen back.

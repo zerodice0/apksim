@@ -37,6 +37,8 @@ public final class Gms {
   private final Map<Class<?>, Object> states = new ConcurrentHashMap<>();
   private final Map<String, Object> instances = new ConcurrentHashMap<>();
   private final List<Runnable> closing = new ArrayList<>();
+  /** Who linked to a death of this instance's binders. */
+  private final List<IBinder.DeathRecipient> deaths = new ArrayList<>();
   /** What `gms` reports, in the order first seen: counts by name. */
   private final Map<String, Integer> binds = new LinkedHashMap<>();
   private final Map<String, Integer> refused = new LinkedHashMap<>();
@@ -73,7 +75,26 @@ public final class Gms {
       dev.apksim.gms.fcm.RealFcm.resume(gms);
     }
     // Last: these are the app's callbacks, and one that binds again at once must find the new instance.
-    if (last != null) GmsBinds.disconnect(last, gms);
+    if (last != null) {
+      // Taken first: a client unlinks as it hears of the disconnection, and the death is on its way all the same.
+      List<IBinder.DeathRecipient> dead = last.takeDeaths();
+      GmsBinds.disconnect(last, gms);
+      for (IBinder.DeathRecipient recipient : dead) gms.reply(recipient::binderDied);
+    }
+  }
+
+  synchronized void link(IBinder.DeathRecipient recipient) {
+    deaths.add(recipient);
+  }
+
+  synchronized boolean unlink(IBinder.DeathRecipient recipient) {
+    return deaths.remove(recipient);
+  }
+
+  private synchronized List<IBinder.DeathRecipient> takeDeaths() {
+    List<IBinder.DeathRecipient> taken = new ArrayList<>(deaths);
+    deaths.clear();
+    return taken;
   }
 
   /** The instance of the current Application, or null. */

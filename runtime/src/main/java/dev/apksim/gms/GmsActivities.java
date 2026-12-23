@@ -11,13 +11,14 @@ public final class GmsActivities {
 
   /**
    * Whether {@code className} is a client library's own activity between the app and a screen here: the old
-   * GoogleSignIn's hub, the billing library's purchase proxy, or Play Core's dialog wrapper (Play Integrity). A test
-   * run, which starts no activity, starts these.
+   * GoogleSignIn's hub, the billing library's purchase proxy, Play Core's dialog wrapper (Play Integrity), or the one
+   * that resolves a ConnectionResult. A test run, which starts no activity, starts these.
    */
   public static boolean libraryActivity(String className) {
     return className.equals("com.google.android.gms.auth.api.signin.internal.SignInHubActivity")
         || className.equals("com.android.billingclient.api.ProxyBillingActivity")
-        || className.equals("com.google.android.play.core.common.PlayCoreDialogWrapperActivity");
+        || className.equals("com.google.android.play.core.common.PlayCoreDialogWrapperActivity")
+        || className.equals("com.google.android.gms.common.api.GoogleApiActivity");
   }
 
   /**
@@ -27,12 +28,10 @@ public final class GmsActivities {
   public static boolean start(Activity requester, Intent intent, BiConsumer<Integer, Intent> deliver) {
     Gms gms = Gms.current();
     if (gms == null) return false;
-    String pkg = intent.getPackage();
-    if (pkg == null && intent.getComponent() != null) pkg = intent.getComponent().getPackageName();
-    GmsTable.Screen row = GmsTable.screen(pkg, intent.getAction());
+    GmsTable.Screen row = GmsTable.screen(intent);
     if (row == null) return false;
     if (!GmsTable.present(row.impl())) {
-      gms.refused(row.action());
+      gms.refused(intent.getAction());
       return false;
     }
     AtomicBoolean done = new AtomicBoolean();

@@ -1,14 +1,20 @@
 package dev.apksim.gmsfixture;
 
+import android.app.PendingIntent;
+import android.content.Intent;
+import android.content.IntentSender;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
 import android.content.pm.SigningInfo;
+import com.google.android.gms.common.ConnectionResult;
 import com.google.android.gms.common.GoogleApiAvailability;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 
 final class AvailabilityScreen extends Screen {
+  private static final int DIALOG = 71, PENDING = 72, RESOLVER = 73;
+
   AvailabilityScreen(MainActivity activity) {
     super(activity);
   }
@@ -17,7 +23,41 @@ final class AvailabilityScreen extends Screen {
   void open() {
     activity.button("check", this::check);
     activity.button("signers", this::signers);
+    // What an app does about an error the library calls resolvable: its dialog, its PendingIntent, and the activity the
+    // library puts between a ConnectionResult's resolution and the app.
+    activity.button("update dialog", () -> GoogleApiAvailability.getInstance()
+        .showErrorDialogFragment(activity, ConnectionResult.SERVICE_VERSION_UPDATE_REQUIRED, DIALOG));
+    activity.button("disabled intent", () -> resolve(ConnectionResult.SERVICE_DISABLED, PENDING));
+    activity.button("resolver", this::resolver);
     check();
+  }
+
+  private void resolve(int code, int request) {
+    PendingIntent page = GoogleApiAvailability.getInstance().getErrorResolutionPendingIntent(activity, code, request);
+    try {
+      activity.startIntentSenderForResult(page.getIntentSender(), request, null, 0, 0, 0);
+    } catch (IntentSender.SendIntentException e) {
+      Report.failure("availability.resolved", e);
+    }
+  }
+
+  /** GoogleApiActivity, started as the library starts it (its own factory is obfuscated): with a resolution. */
+  private void resolver() {
+    PendingIntent resolution = GoogleApiAvailability.getInstance()
+        .getErrorResolutionPendingIntent(activity, ConnectionResult.SERVICE_MISSING, RESOLVER);
+    activity.startActivityForResult(
+        new Intent().setClassName(activity, "com.google.android.gms.common.api.GoogleApiActivity")
+            .putExtra("pending_intent", resolution)
+            .putExtra("notify_manager", false),
+        RESOLVER);
+  }
+
+  @Override
+  void onResult(int requestCode, int resultCode, Intent data) {
+    if (requestCode >= DIALOG && requestCode <= RESOLVER) {
+      String how = requestCode == DIALOG ? "dialog" : requestCode == PENDING ? "intent" : "resolver";
+      Report.line("availability.resolved", how + " resultCode=" + resultCode);
+    }
   }
 
   /**
@@ -35,11 +75,27 @@ final class AvailabilityScreen extends Screen {
             + " now=" + prints(signing.getApkContentsSigners())
             + " history=" + prints(signing.getSigningCertificateHistory())
             + " past=" + signing.hasPastSigningCertificates()
-            + " has-first=" + packages.hasSigningCertificate(name, first.toByteArray(), PackageManager.CERT_INPUT_RAW_X509));
+            + " has-first=" + packages.hasSigningCertificate(name, first.toByteArray(), PackageManager.CERT_INPUT_RAW_X509)
+            + " unasked=" + unasked(packages, name, info));
       } catch (PackageManager.NameNotFoundException | NoSuchAlgorithmException | RuntimeException e) {
         Report.failure("availability.signers", e);
       }
     }
+  }
+
+  /** Whether what was not asked for is left out, as on a device: by getPackageInfo and by getInstalledPackages. */
+  private static String unasked(PackageManager packages, String name, PackageInfo signing)
+      throws PackageManager.NameNotFoundException {
+    PackageInfo plain = packages.getPackageInfo(name, 0);
+    PackageInfo old = packages.getPackageInfo(name, PackageManager.GET_SIGNATURES);
+    StringBuilder listed = new StringBuilder("missing");
+    for (PackageInfo each : packages.getInstalledPackages(0)) {
+      if (name.equals(each.packageName)) {
+        listed = new StringBuilder().append(each.signatures == null && each.signingInfo == null);
+      }
+    }
+    return (plain.signatures == null && plain.signingInfo == null) + "," + (old.signingInfo == null)
+        + "," + (signing.signatures == null) + "," + listed;
   }
 
   private static String prints(Signature... signatures) throws NoSuchAlgorithmException {
