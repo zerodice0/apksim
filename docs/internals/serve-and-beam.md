@@ -708,6 +708,15 @@ deadline and stops on the first error. The check counts taps across a timeout an
   that does not open or fails its first frame: a macOS VM's paravirtualized encoder opens a low-latency session and
   then fails every frame (-12908), which used to leave the stream on JPEG there. `Control` serves each connection
   on its own thread, so one can stream while another drives.
+  The low-latency rate control drops frames it cannot fit in the bit rate (a status of noErr with
+  `kVTEncodeInfo_FrameDropped`). That is not a failure: `H264Encoder.encode` gives an empty array, the session stays,
+  and the screen is encoded again 120 ms later if nothing newer comes. Treated as a failure, it reopened the encoder,
+  whose keyframe was over the budget again, so the next frame was dropped too: every frame a keyframe, 37 ms each, about
+  12 fps, until the tab left (a slow tab that the bit rate adaptor had stepped down to 1000-1500 kbps; `serve-check.py`'s
+  pacing checks). Measured on an M1 Max, macOS 27.2 (2026-12-24), 822x1782: the low-latency session takes about 8 ms a
+  frame for its first couple of hundred frames and about 16 ms after, so an H.264 stream holds about 60 fps there, for
+  any `ExpectedFrameRate`; an ordinary session with `RealTime` false took 6 ms in the same harness (not adopted: its
+  rate control and quality were not measured).
 - `TabShell`: `tabshell limited|full BASE64`, an `adb shell` line a browser tab sent (`apksim serve` and `beam`,
   issue 397; docs/serve.md "Shell commands", docs/beam.md "adb commands in a session"), run by `AdbShell.runForTab` on
   the control connection's own thread (the shell's commands wait for Host's loop) and answered `ok STATUS BASE64`.

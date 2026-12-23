@@ -860,6 +860,10 @@ def check_h264_pacing(url, token, app, a):
         return
     print("  -- H.264 pacing (a tab slower than the app)")
     s.after(["touch down 720 1690", "touch up 720 1690"], 1.0)  # the Shader tab: every frame differs
+    # The baseline is the rate the stream holds, not its first seconds: a Mac's VideoToolbox encoder can start at about
+    # half its later time per frame (M1 Max: 8 ms for the first couple of hundred frames, then 16 ms: 100 fps, then 62,
+    # with a tab that acks at once).
+    s.pump(3)
     n0, t0 = len(s.frames), time.time()
     s.pump(2)
     app_fps = (len(s.frames) - n0) / (time.time() - t0)
