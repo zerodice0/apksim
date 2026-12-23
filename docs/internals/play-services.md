@@ -170,7 +170,7 @@ it must not wait for another thread, nor for a lock of the module's that a threa
 static void install(Application app, Path deviceDir);   // closes the last one, adds the packages; see FCM for `real`
 static Gms current();                                    // or null
 Application app();
-Path dir();                       // <slot>.device/gms (0700, made at first use); null in a test run
+Path dir();                       // <slot>.device/gms (0700, made at first use: the launch's ad ID seed); null in a test run
 <T> T state(Class<T> key, Supplier<T> make);             // one kept per Application; a Flushable one is flushed with the slot
 void onMain(Runnable r);
 void reply(Runnable call);        // the one apksim-gms-binder thread, in order: for calls to client callbacks
@@ -191,6 +191,15 @@ service's process dies: the client drops the old binder and binds again, to the 
 connection calls nothing back. A call that still reaches an old `GmsBinder` throws `DeadObjectException`; a `reply` on
 the closed instance is logged and not made. So a module keeps nothing for a client across instances, and a direct
 binder that is not a `GmsBinder` must not count on calls after `onClose`.
+
+**A client that ignores the disconnect** keeps the old binder, so a service of such a client overrides
+`GmsBinder.outlivesInstance` and answers from `Gms.current()`. Of the client libraries' connections read with `javap`,
+only basement's `BlockingServiceConnection` has an empty `onServiceDisconnected` (18.1.0 to 18.9.0), and of what is
+served only the advertising ID's client uses it. `BaseGmsClient` and `GmsClientSupervisor` (location, sign-in,
+SafetyNet), Billing 9.2.1, Play Integrity 1.7.0 and cloud-messaging 17.4.0's `MessengerIpcClient` all drop the binder.
+`credential` is no binding and hears no disconnect: an app that keeps the framework's `CredentialManager` object from
+one test to the next would call the last instance's service, whose answers are not delivered (by reading the code; not
+reproduced, and not changed).
 
 Modules keep **no static mutable state** (Robolectric's reset leaves apksim's statics): use `state`. Threads are named
 `apksim-gms-…`, made at first use and stopped from `onClose`. Keep credentials only in `dir().resolve("private")`
@@ -402,6 +411,9 @@ With the switch off, no time differs from the runtime without the simulation bey
 p ≥ 0.06), and every footprint median is within 1 MB (p ≥ 0.17). Of the 12 memory comparisons two reach p < 0.05: the
 fixture's RSS, +0.4 MB (p = 0.01), and its standby's RSS, +0.1 MB (p = 0.03), sizes that do not matter here. Using two
 APIs under `sim` costs about 3 MB.
+
+Since these measurements a `sim` launch also loads `adid.AdvertisingId` and reads the slot's `gms/adsid.properties`
+(written at its first launch); not measured again.
 
 Classes and threads (a cold launch with `-Xlog:class+load`, `jcmd Thread.print`):
 
@@ -1408,12 +1420,14 @@ reaches its failure listener.
 
 | What | Value | Source |
 |---|---|---|
-| The ID | a version 4 UUID from SHA-256(seed, resets); the seed is random, made at first use | `adsid.properties` in `<slot>.device/gms`; a test run: a fixed seed, in memory |
+| The ID | a version 4 UUID from SHA-256(seed, resets); the seed is random, made at the slot's first launch with the simulation | `adsid.properties` in `<slot>.device/gms`; a test run: a fixed seed, in memory |
 | Limit ad tracking on | zeros, `isLimitAdTrackingEnabled` true | Android 12: an ad ID the user turned off reads as zeros ([Play Console help](https://support.google.com/googleplay/android-developer/answer/6048248), checked 2026-12-24) |
 | Target SDK 33+ without `com.google.android.gms.permission.AD_ID` | zeros, the limit as set | the same page and [`AdvertisingIdClient.Info.getId`](https://developers.google.com/android/reference/com/google/android/gms/ads/identifier/AdvertisingIdClient.Info) (checked 2026-12-24); not compared with a device |
 
 The ID is per data slot, so two apps see different IDs where a device gives every app the same one. A recording carries
-`adsid.properties`; a replay from before the app first read the ID makes another.
+`adsid.properties`, and `Gms.install` writes the seed at launch (`AdvertisingId.keepSeed`), before any checkpoint, so a
+replay gives the recorded ID even to an app that first asked after it. A damaged file is replaced by a new seed. The
+binder answers across tests ("Between tests").
 
 **androidx.ads.identifier is not served.** `ads-identifier` 1.0.0-alpha05 does not use Play services' action: it looks
 for a service answering `androidx.ads.identifier.provider.GET_AD_ID`, binds it and calls

@@ -699,8 +699,8 @@ public final class DeviceControls {
         return clip == null || clip.getItemCount() == 0 ? "(empty)" : String.valueOf(clip.getItemAt(0).coerceToText(app));
       }
       case "gms" -> {
-        // gms [fcm|signin|billing|integrity|activity ...]: the Play services simulation (--play-services sim,
-        // dev.apksim.gms).
+        // gms [fcm|signin|billing|integrity|activity|adsid|safetynet ...]: the Play services simulation
+        // (--play-services sim, dev.apksim.gms).
         return gms(a);
       }
       case "push" -> {

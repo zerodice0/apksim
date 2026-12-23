@@ -20,6 +20,15 @@ public abstract class GmsBinder extends Binder {
   }
 
   /**
+   * Whether calls are still answered after a new Application replaced the instance this binder was made for: for a
+   * service whose client ignores onServiceDisconnected and so keeps the binder. Such a binder keeps nothing of its
+   * instance, and asks Gms.current() at each call.
+   */
+  protected boolean outlivesInstance() {
+    return false;
+  }
+
+  /**
    * One call; {@code data} is past the interface token. Arguments are read before returning (the caller recycles
    * data); callbacks go through {@link Gms#reply}, never from inside this. A two-way call writes
    * reply.writeNoException() and its result. False for a code this does not know: it is counted for `gms`, said once a
@@ -30,7 +39,7 @@ public abstract class GmsBinder extends Binder {
   @Override
   protected final boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
     if (code < FIRST_CALL_TRANSACTION || code > LAST_CALL_TRANSACTION) return super.onTransact(code, data, reply, flags);
-    if (owner != null && owner.closed()) {
+    if (owner != null && owner.closed() && !outlivesInstance()) {
       // A client that still holds it (from the last test): as a dead service's binder, which makes it bind again.
       String dead = descriptor + " transaction " + code + " after close";
       owner.log("binder", dead);

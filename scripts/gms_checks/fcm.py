@@ -401,8 +401,9 @@ def session(ctx):
     ctx.expect(line == NO_TOKEN, "--fcm off fails as without the simulation: " + line)
     ctx.expect(app.command("gms fcm") == "fcm off", "`gms fcm` says off")
     ctx.expect("apksim-gms-" not in app.threads(), "--fcm off starts no thread")
-    ctx.expect(not (STATE / "fcm-local.properties").exists() and not (STATE / "private").exists(),
-               "--fcm off writes nothing to the slot but the notification delegate")
+    ctx.expect(not [p for p in STATE.glob("fcm*") if p.name != "fcm-proxy.properties"]
+               and not (STATE / "private").exists(),
+               "--fcm off writes nothing of FCM to the slot but the notification delegate")
     answer = app.command("gms fcm mode local")
     ctx.expect(answer == "fcm local", "`gms fcm mode local`: " + answer)
     token(ctx, app, "a token after the mode command")

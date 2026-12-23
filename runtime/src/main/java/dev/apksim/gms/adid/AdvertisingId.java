@@ -21,10 +21,11 @@ import java.util.UUID;
 
 /**
  * The simulated device's advertising ID and its limit ad tracking setting, kept in
- * {@code <slot>.device/gms/adsid.properties}: the ID is made from a random seed at its first use and the number of
- * resets, so it stays for the data slot and --fresh gives another. A test run keeps nothing and starts from a fixed seed.
+ * {@code <slot>.device/gms/adsid.properties}: the ID is made from a random seed, made at the slot's first launch with
+ * the simulation, and the number of resets, so it stays for the data slot and --fresh gives another. A test run keeps
+ * nothing and starts from a fixed seed.
  */
-final class AdvertisingId {
+public final class AdvertisingId {
   /** What Android 12 and later give an app that may not have the ID. */
   private static final String ZEROS = "00000000-0000-0000-0000-000000000000";
   private static final String PERMISSION = "com.google.android.gms.permission.AD_ID";
@@ -44,30 +45,42 @@ final class AdvertisingId {
     this.gms = gms;
   }
 
+  /**
+   * At each launch: the slot has its seed before any recording's checkpoint copies it, so a replay gives the app the ID
+   * it got, however late it first asked.
+   */
+  public static void keepSeed(Gms gms) {
+    AdvertisingId id = of(gms);
+    synchronized (id) {
+      id.load();
+    }
+  }
+
   private void load() {
     if (loaded) return;
-    loaded = true;
     Path dir = gms.dir();
     if (dir == null) {
       seed = "test run";
+      loaded = true;
       return;
     }
     file = dir.resolve("adsid.properties");
     Properties kept = new Properties();
     try (Reader in = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
       kept.load(in);
+      resets = Integer.parseInt(kept.getProperty("resets", "0"));
+      limit = Boolean.parseBoolean(kept.getProperty("limit"));
+      seed = kept.getProperty("seed");
     } catch (NoSuchFileException e) {
-      // the slot's first use
-    } catch (IOException e) {
-      gms.log("adsid", "cannot read " + file + ": " + e);
+      // the slot's first launch
+    } catch (IOException | IllegalArgumentException e) {  // a damaged escape or number too
+      gms.log("adsid", "cannot read " + file + ", so a new advertising ID: " + e);
     }
-    seed = kept.getProperty("seed");
-    resets = Integer.parseInt(kept.getProperty("resets", "0"));
-    limit = Boolean.parseBoolean(kept.getProperty("limit"));
     if (seed == null) {
       seed = UUID.randomUUID().toString();
       save();
     }
+    loaded = true;
   }
 
   private void save() {

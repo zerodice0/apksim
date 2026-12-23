@@ -42,7 +42,7 @@ send it over the [control channel](https://apksim.dev/latest/automation/) (`--co
 | Play Billing | Your products, and the outcome of each purchase | `--billing`, `--billing-key`, `gms billing` |
 | Play Integrity (classic and standard requests, remediation dialogs) | A test token with the verdicts you choose, or an error, and a stand-in dialog. Google rejects the token | `gms integrity` |
 | Advertising ID (`AdvertisingIdClient`) | An ID of the data slot's own, or zeros ([Advertising ID](#advertising-id)) | `gms adsid` |
-| SafetyNet | What a device answers now: attestation and reCAPTCHA fail, Verify Apps works ([SafetyNet](#safetynet)) | `gms safetynet` |
+| SafetyNet | Attestation and reCAPTCHA fail as on a device now, Verify Apps works, Safe Browsing lookups fail ([SafetyNet](#safetynet)) | `gms safetynet` |
 | Google Maps | No map: run the app with [`--engine droidsim`](droidsim-engine.md) | |
 | Wearable, analytics and other modules | Refused, as on a device whose Play services lacks them | |
 
@@ -623,7 +623,8 @@ offer: `isAdvertisingIdProviderAvailable` is false and `getAdvertisingIdInfo` fa
 
 ## SafetyNet
 
-Google has turned parts of SafetyNet down, and the stand-in answers as a device does now, not as SafetyNet once did.
+Google has turned attestation and reCAPTCHA down, and for those two the stand-in answers as a device does now, not as
+SafetyNet once did.
 
 | `SafetyNetClient` | Answer |
 |---|---|
@@ -633,7 +634,7 @@ Google has turned parts of SafetyNet down, and the stand-in answers as a device 
 | `listHarmfulApps` | No apps, or the ones you add; `ApiException` 12005 with Verify Apps off |
 | `initSafeBrowsing` | Succeeds |
 | `shutdownSafeBrowsing` | Nothing comes back, as on a device: the library never completes its `Task` |
-| `lookupUri` | `ApiException` 12001 (`SAFE_BROWSING_MISSING_API_KEY`) without a key in the call or the manifest, 12009 (`SAFE_BROWSING_API_NOT_INITIALIZED`) without `initSafeBrowsing`, else 12002 (`SAFE_BROWSING_API_NOT_AVAILABLE`) |
+| `lookupUri` | `ApiException` 12001 (`SAFE_BROWSING_MISSING_API_KEY`) without a key in the call or the manifest, 12009 (`SAFE_BROWSING_API_NOT_INITIALIZED`) without `initSafeBrowsing`, else 12002 (`SAFE_BROWSING_API_NOT_AVAILABLE`). Google has not turned Safe Browsing down: a device looks the address up, but nothing here reaches Google, so the lookup fails |
 
 | Command | Does |
 |---|---|
@@ -685,7 +686,9 @@ To move off SafetyNet, see [Play Integrity](#play-integrity).
   again (the recording does not carry the registration). `--billing-key` is not recorded: give it to `replay` again if
   the app checks signatures. Purchases, products added with `gms billing product add` and the account chosen with
   `gms signin account` are in the data slot, which the recording carries (a recorded `--google-account` wins over that
-  account). Not restored from before the point a replay starts: what `gms signin next`, `gms billing next`,
+  account). So is what the [advertising ID](#advertising-id) is made from, a random seed and the number of resets: the
+  replay's app gets the recorded ID, and whoever has the recording can work out the IDs the app had. Use `--fresh` or
+  another data slot afterwards to part the two. Not restored from before the point a replay starts: what `gms signin next`, `gms billing next`,
   `gms integrity`, `gms activity` or `gms safetynet` set, geofences and mock mode, and a removal or replacement of one of `--billing`'s
   products.
 - **Saved passwords and passkeys** are not in a recording. A replay that reads one saved before the recording's start

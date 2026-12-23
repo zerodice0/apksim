@@ -52,7 +52,8 @@ public final class Gms {
   /**
    * Each launch and each test, from InstallState when the switch is on: closes the last Application's instance (its
    * threads and connections), adds the two packages and tells the last one's connections that they are disconnected.
-   * Starts nothing, but for real FCM's connection in a slot that holds a registration.
+   * Starts nothing, but for real FCM's connection in a slot that holds a registration; writes only a slot's first
+   * advertising ID seed.
    */
   public static synchronized void install(Application app, Path deviceDir) {
     Gms last = current;
@@ -66,6 +67,7 @@ public final class Gms {
       java.util.Map<String, ?> services = ReflectionHelpers.getStaticField(ShadowServiceManager.class, "binderServices");
       services.remove("credential");
     }
+    if (deviceDir != null) dev.apksim.gms.adid.AdvertisingId.keepSeed(gms);
     if ("real".equals(dev.apksim.GmsGate.fcm())) dev.apksim.gms.fcm.RealFcm.resume(gms);
     // Last: these are the app's callbacks, and one that binds again at once must find the new instance.
     if (last != null) GmsBinds.disconnect(last, gms);

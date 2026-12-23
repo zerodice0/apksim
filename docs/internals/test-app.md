@@ -123,13 +123,15 @@ so a failure on a newer runtime is either the platform's change (look it up in t
   committed. `scripts/known-gaps-check.py` (robolectric-overrides.md "Known gaps").
 - `testapks/loader-fixture`: a native library of loader and bionic checks inside the test app (see "Instrumentation tests").
 - `testapks/gms-fixture`: an app on the real client libraries (play-services-base, location and auth, firebase-messaging,
-  Credential Manager with googleid, Play Billing, Play Integrity), for apksim's stand-in for Play services. A screen per
-  `gmsfixture://availability|location|fcm|signin|billing|integrity` link (or the `screen` string extra); every result is
+  Credential Manager with googleid, Play Billing, Play Integrity, play-services-ads-identifier, androidx
+  ads-identifier and play-services-safetynet), for apksim's stand-in for Play services. A screen per
+  `gmsfixture://availability|location|fcm|signin|billing|integrity|adsid|safetynet` link (or the `screen` string extra); every result is
   one logcat line `gms-fixture: ITEM RESULT`, also on the screen. The Firebase project is fake, so a token request fails
   (but under `--fcm local`, where apksim stands in), unless `projectId`, `appId`, `apiKey` and `senderId` come as string
   extras, as the link's query or in `gms-fixture.properties` (`Config.java`); the whole token goes to
   `files/fcm-token.txt`, its first 12 characters to the log. Built by its
-  `build.sh` (Gradle, the test app's wrapper), the APK not committed. `scripts/gms-check.py` drives it, as
+  `build.sh` (Gradle, the test app's wrapper), the APK not committed; so is its `noAdId` build type, the debug build
+  without the `AD_ID` permission. `scripts/gms-check.py` drives it, as
   `ci-smoke.sh`'s device part does in the Linux image when the APK was built. Its `legacy` module is a second app on
   play-services-location 19.0.1, 20.0.0 and 21.0.1 (a flavor each: the older transactions), which `build.sh` copies to
   `build/outputs/apk/legacy/` (with `--release`, the R8 builds). Its `legacyfcm` module is a third, on firebase-messaging
