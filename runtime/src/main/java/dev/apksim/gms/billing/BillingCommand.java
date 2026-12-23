@@ -17,7 +17,7 @@ import org.robolectric.shadows.ShadowApplication;
 public final class BillingCommand implements GmsCommand {
   private static final String PLAY_BROADCAST = "com.google.android.finsky.permission.PLAY_BILLING_LIBRARY_BROADCAST";
   private static final String USAGE = "error: usage: gms billing [product add ID inapp|subs PRICE CURRENCY [TITLE]"
-      + " | product remove ID | next ok|cancel|pending|error CODE | purchases | complete TOKEN | refund TOKEN | clear]";
+      + " | product remove ID | product clear | next ok|cancel|pending|error CODE | purchases | complete TOKEN | refund TOKEN | clear]";
 
   @Override
   public String run(Gms gms, String[] a) {
@@ -62,7 +62,10 @@ public final class BillingCommand implements GmsCommand {
         .map(p -> p.id() + " " + p.type() + " " + p.price().toPlainString() + " " + p.currency())
         .collect(Collectors.joining(", "));
     Purchases owned = Purchases.of(gms);
-    return "simulated Play Store (no money moves; purchase signatures are empty, so a server's check fails); products: "
+    String signatures = PurchaseKey.of(gms).signs()
+        ? "purchases are signed with --billing-key, not Play's key, so only a check against its public key passes"
+        : "purchase signatures are empty, so a server's check fails";
+    return "simulated Play Store (no money moves; " + signatures + "); products: "
         + (products.isEmpty() ? "none" : products) + "; next purchase: " + owned.next() + "; purchases: "
         + owned.all().size();
   }
@@ -72,10 +75,11 @@ public final class BillingCommand implements GmsCommand {
     if (a.length == 4 && a[2].equals("remove")) {
       return catalog.remove(a[3]) ? "ok: removed " + a[3] : "error: no product " + a[3];
     }
+    if (a.length == 3 && a[2].equals("clear")) return "ok: cleared " + catalog.clear() + " products";
     if (a.length < 7 || !a[2].equals("add")) return USAGE;
     String title = a.length > 7 ? String.join(" ", Arrays.copyOfRange(a, 7, a.length)) : a[3];
     try {
-      catalog.put(Catalog.product(a[3], a[4], a[5], a[6], title, "", "P1M"));
+      catalog.add(Catalog.product(a[3], a[4], a[5], a[6], title, "", "P1M"));
     } catch (IllegalArgumentException e) {
       return "error: " + e.getMessage();
     }
@@ -89,11 +93,13 @@ public final class BillingCommand implements GmsCommand {
     String packageName = gms.app().getPackageName();
     Bundle extras = BillingService.result(BillingService.OK);
     try {
-      extras.putStringArrayList("INAPP_PURCHASE_DATA_LIST", new ArrayList<>(List.of(paid.data(packageName, null))));
+      String data = paid.data(packageName, null);
+      extras.putStringArrayList("INAPP_PURCHASE_DATA_LIST", new ArrayList<>(List.of(data)));
+      extras.putStringArrayList("INAPP_DATA_SIGNATURE_LIST",
+          new ArrayList<>(List.of(PurchaseKey.of(gms).sign(data))));
     } catch (JSONException e) {
       throw new IllegalStateException(e);
     }
-    extras.putStringArrayList("INAPP_DATA_SIGNATURE_LIST", new ArrayList<>(List.of("")));
     // From API 21 the library's receiver asks its sender for the Play Store's permission. The sender here is the app's
     // own process, so it holds the permission for this one send (receivers are chosen as it is sent), and keeps it only
     // if it had it already.

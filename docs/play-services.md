@@ -20,8 +20,9 @@ Google. The one exception is `--fcm real`, which you ask for separately ([Real p
 | `--fcm` | `off`, `local`, `real` | `off` | How the app gets a push registration token |
 | `--google-account` | `EMAIL[,NAME]` | none | The account Google sign-in answers with |
 | `--billing` | a JSON file or inline JSON, repeatable | none | The products the Play Store sells |
+| `--billing-key` | an RSA private key file (PEM or PKCS#8 DER) | none | [Signs the purchases](#signed-purchases) |
 
-The last three need `--play-services sim`. The `gms` control command shows and changes the stand-in while the app runs:
+The last four need `--play-services sim`. The `gms` control command shows and changes the stand-in while the app runs:
 send it over the [control channel](https://apksim.dev/latest/automation/) (`--control PORT`) or as
 `adb shell apksim gms` (`--adb PORT`). `gms` alone reports what the app has connected to and what was refused.
 
@@ -33,7 +34,7 @@ send it over the [control channel](https://apksim.dev/latest/automation/) (`--co
 | Fused location | Fixes from the simulated location | `--location`, `location` |
 | Firebase Cloud Messaging | A registration token (`--fcm`), messages you send | `gms fcm`, `push` |
 | Google sign-in (Credential Manager and `GoogleSignIn`) | Your test account, a cancel or an error | `--google-account`, `gms signin` |
-| Play Billing | Your products, and the outcome of each purchase | `--billing`, `gms billing` |
+| Play Billing | Your products, and the outcome of each purchase | `--billing`, `--billing-key`, `gms billing` |
 | Google Maps | No map: run the app with [`--engine droidsim`](droidsim-engine.md) | |
 | Play Integrity, SafetyNet, Wearable, ads ID, analytics and other modules | Refused, as on a device whose Play services lacks them | |
 
@@ -130,24 +131,78 @@ purchase screen is shown.
 ```
 
 `--billing` takes such a file (or the JSON itself), and `gms billing product add ID inapp|subs PRICE CURRENCY [TITLE]`
-adds one while the app runs. With no products, every query answers "not found". Purchases are kept in the data slot until
-`--fresh`.
+adds one while the app runs. With no products, every query answers "not found". Purchases and added products are kept in
+the data slot until `--fresh`, so a later launch has them without the command.
+
+Where `--billing` and an added product have the same ID, a launch sells `--billing`'s; an `add` made while the app runs
+replaces it until the app quits. `gms billing product remove` and `clear` take products of both kinds off sale and forget
+the added ones; `--billing` brings its own back at the next launch.
 
 | Command | Does |
 |---|---|
 | `gms billing` | Shows the products, the next outcome and how many are owned |
+| `gms billing product add ID inapp\|subs PRICE CURRENCY [TITLE]` | Adds a product, or replaces the one with that ID |
+| `gms billing product remove ID`, `gms billing product clear` | Removes one product, or all |
 | `gms billing next ok\|cancel\|pending\|error CODE` | Chooses the next purchase's outcome |
 | `gms billing purchases` | Lists the purchases |
 | `gms billing complete TOKEN` | Pays a pending purchase |
 | `gms billing refund TOKEN`, `gms billing clear` | Removes one purchase, or all |
 
-**The purchase signature is empty.** An app or server that verifies it with your Play Console licence key rejects the
-purchase, and the Google Play Developer API does not know its token. A real payment, purchase or refund cannot be tested
-here.
+`getBillingConfigAsync` answers with the country of the device's locale (`--locale`, `locale`; `US` if it has none), not
+with a Play account's country.
 
-**Not simulated:** billing configuration (`getBillingConfigAsync`), alternative billing and external offers answer
-`FEATURE_NOT_SUPPORTED`, although `isFeatureSupported` says they are supported, and there are no in-app messages.
-Products added with `gms billing product add` last until the app quits; `--billing` gives them at every launch.
+### Signed purchases
+
+Without `--billing-key` the purchase signature is empty, so an app that checks it (`Security.verifyPurchase`) rejects
+every purchase. To test that path, make a key pair of your own and give apksim the private half:
+
+```bash
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out billing-test.pem
+openssl pkey -in billing-test.pem -pubout -outform DER | openssl base64 -A   # the public key, base64 X.509
+apksim --play-services sim --billing products.json --billing-key billing-test.pem app.apk
+```
+
+The second command prints the public key in the form of Play Console's licence key. Build your app's **debug** variant
+with it, and leave your release variant on the real one, for example:
+
+```kotlin
+// build.gradle.kts
+android {
+  buildFeatures { buildConfig = true }
+  buildTypes {
+    debug { buildConfigField("String", "BILLING_PUBLIC_KEY", "\"MIIBIjANBgkqh...\"") }
+    release { buildConfigField("String", "BILLING_PUBLIC_KEY", "\"(Play Console's licence key)\"") }
+  }
+}
+```
+
+apksim then signs each purchase's `originalJson` with SHA1withRSA, as Play does. Use a key made for testing, never one
+that signs anything real:
+
+- **Where to keep it.** On a Mac the sandbox does not let an instance read `~/Documents`, `~/Desktop`, `~/.config`,
+  `~/.ssh` and other private folders (also `~/.aws`, `~/.gnupg`, and the Keychains, Cookies, Google and Firefox folders
+  of `~/Library`). apksim refuses a key kept there: move it to another folder.
+- **The app can read it.** The app runs in apksim's process, so it can learn the path and read the file.
+- **What keeps it.** apksim only reads the file and writes the key nowhere. Recordings and a test bundle's `repro.sh`
+  hold neither the key nor its path, so give `--billing-key` to `apksim replay` again if the replayed app checks
+  signatures, and add it to `repro.sh`. The path alone can show elsewhere: in a failed test's `failure.txt` (when the
+  key does not load), in a native crash report (`hs_err_pid*.log` holds the command line), in what
+  `scripts/pr-evidence.py` writes about the options it was given, and in `ps` while apksim runs.
+
+**Nothing here is Play's signature.** An app or server that verifies with your Play Console licence key rejects the
+purchase, with or without `--billing-key`, and the Google Play Developer API does not know its token. A real payment,
+purchase or refund cannot be tested here.
+
+**Values compared with devices** (with an unpublished test app): `acknowledgePurchase` and `consumeAsync` of a token no
+purchase has answer `DEVELOPER_ERROR`, and `isAlternativeBillingOnlyAvailableAsync` answers `BILLING_UNAVAILABLE`, as
+those devices did. Buying a product the store does not have differs: a device showed the Play Store's error screen and
+then reported `ERROR` to the purchases listener, where apksim answers `ITEM_UNAVAILABLE` at once.
+
+**Not simulated:** alternative billing and external offers are refused (`BILLING_UNAVAILABLE` for alternative billing's
+availability, `FEATURE_NOT_SUPPORTED` for the other calls, which were not compared with a device), and there are no in-app
+messages. `isFeatureSupported` still says OK for them, as it does on any device with a current Play Store: the library
+answers it from the store's API version alone, without asking whether your app may use the feature. Check the result of
+the call itself (`isAlternativeBillingOnlyAvailableAsync`, `isExternalOfferAvailableAsync`).
 
 ## Tests, browser sessions and recordings
 
@@ -157,8 +212,8 @@ Products added with `gms billing product add` last until the app quits; `--billi
 - **Instrumented tests** (`--instrument`) take the same options, and a test can run `gms` commands through
   `UiAutomation.executeShellCommand("apksim gms …")`. Every test starts with an empty stand-in. Credential Manager is
   answered and products can be queried, but the `GoogleSignIn` screen and purchase flows are not started in a test run.
-- **`apksim serve` and `apksim beam`** accept `--play-services` and `--google-account`, not `--fcm` or `--billing`, and
-  their tabs do not take `gms` commands. The exception is a beam session with the full adb shell
+- **`apksim serve` and `apksim beam`** accept `--play-services` and `--google-account`, not `--fcm`, `--billing` or
+  `--billing-key`, and their tabs do not take `gms` commands. The exception is a beam session with the full adb shell
   (`apksim beam config allow-adb on`, and a session that asked for adb): `apksim gms …` works there.
 - **MCP** sessions accept `--play-services` and `--google-account`, and run `gms` commands with the `device` tool
   (`gms fcm mode local`, `gms billing product add …`).

@@ -218,6 +218,7 @@ at all. The app runs and renders the same in each; click the Dock icon to bring 
 | `--fcm off\|local\|real` | With `--play-services sim`: how the app gets a push token; `real` registers with Google's push servers ([read first](play-services.md#real-push-messages)) |
 | `--google-account EMAIL[,NAME]` | With `--play-services sim`: the test account Google sign-in answers with |
 | `--billing FILE\|JSON` | With `--play-services sim`: the products the simulated Play Store sells. Repeatable |
+| `--billing-key FILE` | With `--play-services sim`: an RSA private key for testing that [signs the simulated purchases](play-services.md#signed-purchases) |
 | `--soft-keyboard` | Draw a soft keyboard for text fields, with real IME insets |
 | `--status-bar on\|off`, `--nav-bar gesture\|buttons\|off` | Whether the device has a status bar and a navigation bar, gestures (a 24 dp bar with a handle) or three buttons (a 48 dp bar with Back, Home and Recents, which take the touches on it) (default: phone, foldable and tablet have both, with gestures; desktop and TV neither). A bar that is off is not drawn and gives the app no inset |
 | `--fresh` | Erase the app's data first, with the data slot's `/sdcard` and Settings values: a new device with the app just installed |

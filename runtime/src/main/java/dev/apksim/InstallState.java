@@ -35,15 +35,15 @@ final class InstallState {
     // --play-services sim: Play services and the Play Store, before the providers (Firebase's initializes in one).
     if (GmsGate.on()) {
       dev.apksim.gms.Gms.install(app, SlotDevice.currentDir());
-      if (System.getProperty("apksim.billing.0") != null) billingOption();
+      if (System.getProperty("apksim.billing.0") != null || System.getProperty("apksim.billingKey") != null) billingOption();
     }
     MediaStoreProvider.install(app);  // a system provider: there before the app's own start
     installProviders(app);
   }
 
   /**
-   * --billing is read at launch: one that does not load ends a running instance with exit 2, as a bad --health does; in
-   * a test run each test's setup fails.
+   * --billing and --billing-key are read at launch: one that does not load ends a running instance with exit 2, as a bad
+   * --health does; in a test run each test's setup fails.
    */
   private static void billingOption() {
     try {
@@ -51,7 +51,7 @@ final class InstallState {
     } catch (IllegalArgumentException e) {
       System.err.println("[apksim] " + e.getMessage());
       if (!TestActivities.testRun() && System.getProperty("apksim.package") != null) {
-        Exits.log(2, "bad --billing");
+        Exits.log(2, "bad --billing or --billing-key");
         Standby.halt(2);
       }
       throw e;

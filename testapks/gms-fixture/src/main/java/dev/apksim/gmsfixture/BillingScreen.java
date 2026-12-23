@@ -1,5 +1,8 @@
 package dev.apksim.gmsfixture;
 
+import android.content.Intent;
+import android.net.Uri;
+import android.util.Base64;
 import com.android.billingclient.api.AcknowledgePurchaseParams;
 import com.android.billingclient.api.BillingClient;
 import com.android.billingclient.api.BillingClientStateListener;
@@ -14,12 +17,20 @@ import com.android.billingclient.api.Purchase;
 import com.android.billingclient.api.QueryProductDetailsParams;
 import com.android.billingclient.api.QueryPurchasesParams;
 import com.android.billingclient.api.UnfetchedProduct;
+import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.security.KeyFactory;
+import java.security.PublicKey;
+import java.security.Signature;
+import java.security.spec.X509EncodedKeySpec;
 import java.util.List;
 import java.util.function.Consumer;
 
 /**
  * Connects, then asks for a one-time product (a fake ID) and the purchases; the flow, acknowledging or consuming what
- * it bought, two subscriptions and a change between them, and calls a test store may not support start from buttons.
+ * it bought, two subscriptions and a change between them, the billing config, the features the library reports, and
+ * calls a test store may not support start from buttons. With a public key (billingKey, the base64 X.509 form Play
+ * Console shows; the link's query or a string extra), purchase signatures are checked against it.
  */
 final class BillingScreen extends Screen {
   private static final String PRODUCT = "gms_fixture_fake_product";
@@ -28,6 +39,7 @@ final class BillingScreen extends Screen {
 
   private BillingClient client;
   private ProductDetails product;
+  private String publicKey;
 
   BillingScreen(MainActivity activity) {
     super(activity);
@@ -35,6 +47,10 @@ final class BillingScreen extends Screen {
 
   @Override
   void open() {
+    Intent intent = activity.getIntent();
+    publicKey = intent.getStringExtra("billingKey");
+    Uri uri = intent.getData();
+    if (publicKey == null && uri != null && uri.isHierarchical()) publicKey = uri.getQueryParameter("billingKey");
     activity.button("startConnection", this::connect);
     activity.button("queryProductDetails", this::queryProducts);
     activity.button("launchBillingFlow", this::launchFlow);
@@ -44,11 +60,17 @@ final class BillingScreen extends Screen {
     activity.button("subscribeBasic", () -> subscribe(SUB_BASIC, null));
     activity.button("upgradeToPro", this::upgrade);
     activity.button("querySubscriptions", this::querySubscriptions);
+    activity.button("verifySignature", this::verifySignature);
+    activity.button("getBillingConfig", this::billingConfig);
+    activity.button("listFeatures", this::listFeatures);
     activity.button("unsupportedCalls", this::unsupportedCalls);
     try {
       client = BillingClient.newBuilder(activity)
-          .setListener((result, purchases) ->
-              Report.line("billing.updated", describe(result) + " purchases=" + describe(purchases)))
+          .setListener((result, purchases) -> {
+            // (Before billing.updated, so a check that waits for that line finds this one logged.)
+            if (publicKey != null && purchases != null) Report.line("billing.signature.updated", verify(purchases));
+            Report.line("billing.updated", describe(result) + " purchases=" + describe(purchases));
+          })
           .enablePendingPurchases(PendingPurchasesParams.newBuilder().enableOneTimeProducts().build())
           .build();
       connect();
@@ -196,23 +218,78 @@ final class BillingScreen extends Screen {
             Report.line("billing.subscriptions", describe(result) + " purchases=" + describe(purchases)));
   }
 
-  private void unsupportedCalls() {
+  private void verifySignature() {
+    try {
+      client.queryPurchasesAsync(
+          QueryPurchasesParams.newBuilder().setProductType(BillingClient.ProductType.INAPP).build(),
+          (result, purchases) -> Report.line("billing.signature", verify(purchases)));
+    } catch (RuntimeException e) {
+      Report.failure("billing.signature", e);
+    }
+  }
+
+  /** Each purchase's signature as an app's Security.verifyPurchase checks it: valid, invalid or unsigned. */
+  private String verify(List<Purchase> purchases) {
+    if (publicKey == null) return "no-key";
+    if (purchases.isEmpty()) return "no-purchases";
+    try {
+      PublicKey key = KeyFactory.getInstance("RSA")
+          .generatePublic(new X509EncodedKeySpec(Base64.decode(publicKey, Base64.DEFAULT)));
+      StringBuilder s = new StringBuilder();
+      for (Purchase each : purchases) {
+        if (s.length() > 0) s.append(',');
+        s.append(String.join("+", each.getProducts())).append(':');
+        if (each.getSignature().isEmpty()) {
+          s.append("unsigned");
+          continue;
+        }
+        Signature signature = Signature.getInstance("SHA1withRSA");
+        signature.initVerify(key);
+        signature.update(each.getOriginalJson().getBytes(StandardCharsets.UTF_8));
+        s.append(signature.verify(Base64.decode(each.getSignature(), Base64.DEFAULT)) ? "valid" : "invalid");
+      }
+      return s.toString();
+    } catch (GeneralSecurityException | IllegalArgumentException e) {
+      return "failed " + e;
+    }
+  }
+
+  private void billingConfig() {
+    try {
+      client.getBillingConfigAsync(GetBillingConfigParams.newBuilder().build(),
+          (result, config) -> Report.line("billing.config",
+              describe(result) + " country=" + (config == null ? "null" : config.getCountryCode())));
+    } catch (RuntimeException e) {
+      Report.failure("billing.config", e);
+    }
+  }
+
+  /** Every BillingClient.FeatureType with isFeatureSupported's response code. */
+  private void listFeatures() {
     try {
       StringBuilder features = new StringBuilder();
-      for (String feature : List.of(BillingClient.FeatureType.SUBSCRIPTIONS, BillingClient.FeatureType.BILLING_CONFIG,
-          BillingClient.FeatureType.IN_APP_MESSAGING, BillingClient.FeatureType.ALTERNATIVE_BILLING_ONLY,
-          BillingClient.FeatureType.EXTERNAL_OFFER)) {
+      for (String feature : List.of(BillingClient.FeatureType.SUBSCRIPTIONS,
+          BillingClient.FeatureType.SUBSCRIPTIONS_UPDATE, BillingClient.FeatureType.PRICE_CHANGE_CONFIRMATION,
+          BillingClient.FeatureType.CROSS_SELL, BillingClient.FeatureType.IN_APP_MESSAGING,
+          BillingClient.FeatureType.PRODUCT_DETAILS, BillingClient.FeatureType.BILLING_CONFIG,
+          BillingClient.FeatureType.ALTERNATIVE_BILLING_ONLY, BillingClient.FeatureType.EXTERNAL_OFFER,
+          BillingClient.FeatureType.INCLUDE_SUSPENDED_SUBSCRIPTIONS)) {
         features.append(feature).append('=').append(client.isFeatureSupported(feature).getResponseCode()).append(' ');
       }
       Report.line("billing.features", features.toString().trim());
-      client.getBillingConfigAsync(GetBillingConfigParams.newBuilder().build(),
-          (result, config) -> Report.line("billing.config", describe(result)));
+    } catch (RuntimeException e) {
+      Report.failure("billing.features", e);
+    }
+  }
+
+  private void unsupportedCalls() {
+    try {
       client.isAlternativeBillingOnlyAvailableAsync(result -> Report.line("billing.alternative", describe(result)));
       client.showInAppMessages(activity,
           InAppMessageParams.newBuilder().addAllInAppMessageCategoriesToShow().build(),
           result -> Report.line("billing.message", "code=" + result.getResponseCode()));
     } catch (RuntimeException e) {
-      Report.failure("billing.features", e);
+      Report.failure("billing.unsupported", e);
     }
   }
 

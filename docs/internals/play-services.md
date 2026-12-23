@@ -7,7 +7,8 @@ Google's client classes at compile time (R8 renames them in an app): only the wi
 (interface descriptors, transaction codes, SafeParcelable field numbers), and framework types. The one class loaded
 from the app, `SignInAccount`, is by a name R8 keeps ([Google sign-in](#the-old-api-in-an-r8-release-build)).
 
-No result is a real one: there is no real account, signature or purchase. Nothing reaches Google either, except with
+No result is a real one: there is no real account or purchase, and no signature of Google's (a purchase is signed only
+with the developer's own `--billing-key`). Nothing reaches Google either, except with
 `--fcm real` (see "FCM"), which registers with Google's push servers and receives from them.
 
 ## Switches
@@ -18,11 +19,13 @@ No result is a real one: there is no real account, signature or purchase. Nothin
 | `--fcm` | `off`, `local`, `real` | `-Dapksim.fcm=local\|real` | off |
 | `--google-account` | `EMAIL[,NAME]` | `-Dapksim.googleAccount=` | none |
 | `--billing` | `FILE\|JSON`, repeatable | `-Dapksim.billing.N=` (files as absolute paths) | none |
+| `--billing-key` | `FILE` (RSA private key) | `-Dapksim.billingKey=` (absolute path) | none |
 
-The launcher refuses the last three without `--play-services sim`, and `--fcm real` with `--instrument`,
-`--network replay` or `--no-network`. All four `-D` names are in the launcher's warm list; **read them only after the
+The launcher refuses the last four without `--play-services sim`, and `--fcm real` with `--instrument`,
+`--network replay` or `--no-network`. All five `-D` names are in the launcher's warm list; **read them only after the
 hand-off** (never in a `static final` or `StandbyWarmup`). serve, beam and mcp take `--play-services` and
-`--google-account`, not `--fcm` or `--billing` (launch-options.tsv). An mcp session and the control port use
+`--google-account`, not `--fcm`, `--billing` or `--billing-key` (launch-options.tsv: the last two read a file of the
+host). An mcp session and the control port use
 `gms fcm mode local` and `gms billing product add` instead. serve and beam tabs do not support `gms` commands (they are
 not in the tabs' allow list): no FCM and no added Billing products there. The exception is beam's full adb shell
 (`apksim beam config allow-adb on` and a session that asked for adb, docs/beam.md), whose `apksim CMD` reaches them.
@@ -570,10 +573,11 @@ fails the sign-in with `INTERNAL_ERROR`. Check the release build with `testapks/
 ## Billing
 
 `dev.apksim.gms.billing` answers the Play Store's `IInAppBillingService` (a direct binding) and the purchase screen.
-No money moves, and **the purchase signature (`INAPP_DATA_SIGNATURE`) is empty**: an app or a server that verifies it
-with the Play Console's licence key rejects the purchase, and the Google Play Developer API knows no such token. What
-can be tested is the app's flow (connect, products, buy, cancel, pending, errors, restore, acknowledge, consume), not
-a real purchase, payment or refund.
+No money moves, and **the purchase signature (`INAPP_DATA_SIGNATURE`) is never Play's**: it is empty, or made with the
+developer's `--billing-key` ([Signatures](#signatures)). An app or a server that verifies it with the Play Console's
+licence key rejects the purchase, and the Google Play Developer API knows no such token. What can be tested is the app's
+flow (connect, products, buy, cancel, pending, errors, restore, acknowledge, consume) and its own signature check
+against a test key, not a real purchase, payment or refund.
 
 ### Transactions (billing 9.2.1)
 
@@ -589,14 +593,15 @@ result then coming through their callback); 1401–2101 are one-way.
 | 2101 | initialize: api (25), package, extras, `IInAppBillingInitializeCallback` | `startConnection`, after code 1 | callback: `RESPONSE_CODE`, `BILLING_API_VERSION_KEY` 26 |
 | 901 | getSkuDetailsExtraParams: api, package, type, {`ITEM_ID_LIST`}, extras (`SKU_DETAILS_RESPONSE_FORMAT`=`PRODUCT_DETAILS`) | `queryProductDetailsAsync`, 20 IDs a call | `DETAILS_LIST` and `UNFETCHED_PRODUCT_LIST`, JSON strings (no proto) |
 | 8 | getBuyIntentExtraParams: api, package, productId, type, developerPayload, extras | `launchBillingFlow` | `RESPONSE_CODE`, `BUY_INTENT` (a PendingIntent) |
-| 11 | getPurchasesExtraParams: api, package, type, continuation token, extras | `queryPurchasesAsync` | `INAPP_PURCHASE_ITEM_LIST`, `INAPP_PURCHASE_DATA_LIST`, `INAPP_DATA_SIGNATURE_LIST` |
+| 11 | getPurchasesExtraParams: api, package, type, continuation token, extras (`includeSuspendedSubscriptions`, not read) | `queryPurchasesAsync` | `INAPP_PURCHASE_ITEM_LIST`, `INAPP_PURCHASE_DATA_LIST`, `INAPP_DATA_SIGNATURE_LIST` |
 | 902 | acknowledgePurchase: api, package, token, extras | `acknowledgePurchase` | `RESPONSE_CODE` |
 | 12 | consumePurchaseExtraParams: api, package, token, extras | `consumeAsync` | `RESPONSE_CODE` |
 | 801 | subscription management intent | `showSubscriptionManagement…` | `RESPONSE_CODE` -2 |
-| 1201 | in-app messages: api, package, extras, callback | `showInAppMessages` | callback: -2 (the library reports no action needed) |
-| 1301 | billing config: same shape | `getBillingConfigAsync` | callback: -2 |
-| 1401–1601 | alternative billing: same shape | `…AlternativeBillingOnly…` | callback: -2 |
-| 1701–1901 | external offers: same shape | `…ExternalOffer…` | callback: -2 |
+| 1201 | in-app messages: api, package, extras, callback | `showInAppMessages` | callback: -2 (the library reads only `KEY_LAUNCH_INTENT`, so it reports no action needed) |
+| 1301 | billing config: api (18), package, extras, callback | `getBillingConfigAsync` | callback: `RESPONSE_CODE` 0, `BILLING_CONFIG` = `{"countryCode":"KR"}` (a JSON string; `BillingConfig` reads nothing else) |
+| 1401 | alternative billing: same shape | `isAlternativeBillingOnlyAvailableAsync` | callback: 3 (BILLING_UNAVAILABLE) |
+| 1501, 1601 | alternative billing: same shape | reporting details, information dialog | callback: -2 |
+| 1701, 1801, 1901 | external offers: same shape | the same three of `…ExternalOffer…` | callback: -2 |
 
 Not sent by 9.2.1 at this API version, and not answered: 3, 4, 5 (the version-3 buy intent, purchases and consume) and
 2001 (delegate to backend, behind a Play Store experiment flag). Calls only older libraries make are not answered
@@ -605,13 +610,59 @@ either, among them 2 (getSkuDetails), 7 (getBuyIntentToReplaceSkus) and 9 (getPu
 answered is logged, listed by `gms`, and gets an `UnsupportedOperationException`. Every callback interface has one
 method, code 1, that takes a Bundle.
 
-Behaviour that decides the version: the library turns features on by `BILLING_API_VERSION_KEY`. 26 gives product
-details and suspended-subscription queries (which return no suspended ones). It compares versions only, so
-`isFeatureSupported` also says OK for `BILLING_CONFIG`, `IN_APP_MESSAGING`, `ALTERNATIVE_BILLING_ONLY` and
-`EXTERNAL_OFFER`, none of which is simulated: `getBillingConfigAsync` (no country to test), alternative billing and
-external offers answer FEATURE_NOT_SUPPORTED (-2), and `showInAppMessages` reports that no action is needed. From 21
-the library's `PURCHASES_UPDATED` receiver asks its sender for
+### Features
+
+`isFeatureSupported` asks the service nothing: the library sets one flag per feature when `initialize` is answered, from
+`BILLING_API_VERSION_KEY` alone (`BillingClientImpl`'s version comparisons in 9.2.1), and answers OK or
+FEATURE_NOT_SUPPORTED (-2) from the flag. apksim answers 26, so every `FeatureType` is OK:
+
+| `FeatureType` | String | From version | Calls it gates | apksim |
+|---|---|---|---|---|
+| `SUBSCRIPTIONS` | `subscriptions` | 3 | 901, 8, 11, 902 with type `subs` | simulated |
+| `SUBSCRIPTIONS_UPDATE` | `subscriptionsUpdate` | 5 | 8 with `oldSkuPurchaseToken` | simulated |
+| `PRICE_CHANGE_CONFIRMATION` | `priceChangeConfirmation` | 8 | none in 9.2.1 | nothing to answer |
+| `IN_APP_MESSAGING` | `bbb` | 12 | 1201 | never a message |
+| `CROSS_SELL` | `aaa` | 15 | none in 9.2.1 | nothing to answer |
+| `PRODUCT_DETAILS` | `fff` | 17 | 901 | simulated |
+| `BILLING_CONFIG` | `ggg` | 18 | 1301 | simulated |
+| `ALTERNATIVE_BILLING_ONLY` | `jjj` | 21 | 1401, 1501, 1601 | refused (3 or -2) |
+| `EXTERNAL_OFFER` | `kkk` | 24 | 1701, 1801, 1901 | refused (-2) |
+| `INCLUDE_SUSPENDED_SUBSCRIPTIONS` | `nnn` | 26 | 11 with `includeSuspendedSubscriptions` | simulated: nothing is ever suspended |
+
+**Why 26, though it says OK for two features whose calls are refused.** 26 is what a query for suspended subscriptions
+needs: below it the library fails such a query itself (-2), so a restore that asks for them would get nothing at all. A
+version low enough to say no to alternative billing (20 or less) cannot have both, and a device whose Play Store answers
+26 or more says OK for all of them too, whether or not the app is enrolled (compared with devices: all ten features
+OK). An app learns that from the call, which apksim refuses. 27 and 28 add features that are not simulated. The library also
+knows unpublished strings (`ccc`, `ddd`, `eee`, `hhh`, `iii`, `lll`, `mmm`, `ooo`, `ppp`), gated the same way.
+
+From 21 the library's `PURCHASES_UPDATED` receiver asks its sender for
 `com.google.android.finsky.permission.PLAY_BILLING_LIBRARY_BROADCAST`, so the app is granted it for that one send.
+
+### Compared with devices
+
+Two devices (Android 16, Play Store 55.1.15), with the fixture's unpublished app, which has no products and is enrolled
+in nothing (2026-12-24). The response codes are what apksim took from them; its debug messages are its own.
+
+| Call | Devices | apksim |
+|---|---|---|
+| `isFeatureSupported`, the ten features | OK | the same |
+| `getBillingConfigAsync` | OK, the account's country | OK, the locale's country |
+| `isAlternativeBillingOnlyAvailableAsync` | 3 (BILLING_UNAVAILABLE) | the same (the value comes from the devices) |
+| `acknowledgePurchase`, `consumeAsync` of an unknown token | 5 (DEVELOPER_ERROR) | the same (from the devices) |
+| `showInAppMessages` | no action needed | the same |
+| a purchase of a product the store does not have | `launchBillingFlow` OK, then the store's error screen; closed, the listener gets 6 (ERROR) | **differs**: `launchBillingFlow` and the listener get 4 (ITEM_UNAVAILABLE) |
+
+The last row is kept as it was: the app was not published, so the devices' code may be about that and not about the
+product. Alternative billing's other two calls and external offers were not measured and keep -2 (what a store answers
+an app that is not enrolled is not in the library, which passes the store's code on). Nor was a consumed or refunded
+token: apksim answers it as an unknown one.
+
+### Billing config
+
+The country is the device locale's (`Resources.getSystem()`: what `--locale` and the `locale` command set, which an
+app's own `Locale.setDefault` does not change), else the default `Locale`'s, else `US`; a three-digit region (`es-419`)
+counts as none. On a device it is the Play account's country, which nothing here simulates.
 
 ### Purchase flow
 
@@ -621,7 +672,7 @@ for one purchase, then `ok` again:
 
 | `gms billing next` | Result | The purchases listener gets |
 |---|---|---|
-| `ok` (default) | `RESULT_OK`, `INAPP_PURCHASE_DATA`, empty signature | OK, a PURCHASED purchase |
+| `ok` (default) | `RESULT_OK`, `INAPP_PURCHASE_DATA`, `INAPP_DATA_SIGNATURE` | OK, a PURCHASED purchase |
 | `pending` | the same, `purchaseState` 4, no `orderId` | OK, a PENDING purchase; `gms billing complete TOKEN` pays it and sends `com.android.vending.billing.PURCHASES_UPDATED` |
 | `cancel` | `RESULT_CANCELED`, `RESPONSE_CODE` 1 | USER_CANCELED, null purchases |
 | `error CODE` | `RESULT_CANCELED`, `RESPONSE_CODE` CODE | that code, null purchases |
@@ -630,15 +681,23 @@ Before the screen, code 8 answers an unknown product 4 (ITEM_UNAVAILABLE), an ow
 `next` outcome is kept), and several products in one flow -2. A subscription change (`oldSkuPurchaseToken`) that is
 paid at once replaces the old purchase. A pending one leaves it owned, with a `pendingPurchaseUpdate` naming the new
 product and token (`Purchase.getPendingPurchaseUpdate()`); the new purchase is listed as PENDING beside it, and
-`gms billing complete` pays it and removes the old one. Acknowledge and consume of an unknown token answer 8
-(ITEM_NOT_OWNED); of a pending purchase, or consume of a subscription, 5 (DEVELOPER_ERROR). These codes and what a
-pending change lists have not been compared with a device.
+`gms billing complete` pays it and removes the old one. Acknowledge and consume of an unknown token answer 5
+(DEVELOPER_ERROR), as measured on devices ([Compared with devices](#compared-with-devices)); of a pending purchase, or
+consume of a subscription, 5 too. The codes for those last two, ITEM_ALREADY_OWNED and what a pending change lists have
+not been compared with a device.
 
 ### Catalog and purchases
 
 The products are those of `--billing FILE|JSON` (repeatable) and `gms billing product add`; a later entry with the
 same ID replaces the earlier. An empty catalog answers every query with "not found" (UnfetchedProduct status 3), and
-`launchBillingFlow` needs a queried product. The catalog is not saved.
+`launchBillingFlow` needs a queried product.
+
+The added products (not `--billing`'s) are saved in `<slot>.device/gms/billing-products.json`, in `--billing`'s format,
+the way purchases are: renamed into place, gone with `--fresh`, in memory only in a test run, and a file that does not
+read gives none and is kept as `billing-products.json.bad-TIME` by the next change. **At launch `--billing` wins** over a
+saved product with its ID: the option is what this launch asks for, and a product added long ago would otherwise shadow
+an edited catalog file. While the app runs the last `add` wins. `product remove` and `product clear` drop both kinds and
+save; `--billing`'s are back at the next launch. `gms billing clear` is about purchases only.
 
 ```json
 {"products": [
@@ -661,7 +720,7 @@ not read gives no purchases, and the next change keeps it as `billing.json.bad-T
 | Command | Does |
 |---|---|
 | `gms billing` | products, the next outcome, how many are owned |
-| `gms billing product add ID inapp\|subs PRICE CURRENCY [TITLE]` / `product remove ID` | edits the catalog |
+| `gms billing product add ID inapp\|subs PRICE CURRENCY [TITLE]` / `product remove ID` / `product clear` | edits the catalog |
 | `gms billing next ok\|cancel\|pending\|error CODE` | the next purchase's outcome |
 | `gms billing purchases` | token, product, type and state of each |
 | `gms billing complete TOKEN` | a pending purchase is paid |
@@ -670,3 +729,24 @@ not read gives no purchases, and the next change keeps it as `billing.json.bad-T
 
 As said under "Where it hooks", `--instrument` runs start no screens: a test can query products and purchases, but a
 purchase flow there gets no result.
+
+### Signatures
+
+`--billing-key FILE` is an unencrypted RSA private key, PEM (PKCS#8, or the PKCS#1 `RSA PRIVATE KEY` that LibreSSL's
+`genrsa` writes) or PKCS#8 DER. With it `INAPP_DATA_SIGNATURE` (the purchase screen, `queryPurchasesAsync`, the
+`PURCHASES_UPDATED` broadcast) is base64 of SHA1withRSA over the UTF-8 bytes of the purchase's JSON, which is Play's
+scheme, so an app built with the key's public half runs its real `verifyPurchase`. Signatures are made at each answer
+and not saved (RSA's are deterministic). Without it they are empty, as before.
+
+`PurchaseKey` reads the file at launch; one that does not read or parse ends it with exit 2, like `--billing`.
+
+**The sandbox.** A Mac instance may not read a home's private folders (`PRIVATE_DIRS` in the launcher), so the launcher
+refuses a key there and says to move it, matching as the profile does. The profile is not opened for the file: a
+standby's profile is fixed when it boots.
+
+**What holds the key or its path.** apksim writes the key nowhere. Recordings and their replays carry neither (give the
+option to `replay` again), and the launcher leaves it out of the arguments a test bundle's `repro.sh` repeats, which says
+so in a comment. **The path can still be written**: a test run's `failure.txt` when the key does not load (the
+exception's message), a native crash report of a cold launch (the JVM's command line), `scripts/pr-evidence.py`'s log and
+JSON (the options it passed on), and `ps`. The app runs in the same process: it can read the property and the file, so
+the key is one for testing.
