@@ -27,6 +27,8 @@ public final class GmsBinds {
     private final Executor executor;
     private final List<GmsCall> calls = new ArrayList<>();
     private volatile boolean unbound;
+    /** Whether onServiceConnected has been called. */
+    private volatile boolean connected;
 
     private Binding(GmsTable.Service row, Executor executor) {
       this.row = row;
@@ -113,7 +115,9 @@ public final class GmsBinds {
     }
     gms.bound(row.key());
     Runnable connected = () -> {
-      if (!binding.unbound) connection.onServiceConnected(binding.name(), binder);
+      if (binding.unbound) return;
+      binding.connected = true;
+      connection.onServiceConnected(binding.name(), binder);
     };
     // Never at once: a device answers after bindService has returned.
     if (executor != null) executor.execute(connected);
@@ -124,7 +128,9 @@ public final class GmsBinds {
   /**
    * {@code from} was closed: each of its connections, bound to a broker or a direct service, gets onServiceDisconnected,
    * as when the service's process dies. The client libraries' statics outlive a test, so this is what makes them drop
-   * the old binder and bind again. {@code to} still knows the connections: unbinding one calls nothing back.
+   * the old binder and bind again. {@code to} still knows the connections: unbinding one calls nothing back. A binding
+   * whose onServiceConnected has not been called (it waited in a main queue a test's end emptied) is instead bound
+   * again, to {@code to}: its client was never given a binder to lose, and would wait for one for ever.
    */
   static void disconnect(Gms from, Gms to) {
     GmsBinds last = of(from);
@@ -140,6 +146,11 @@ public final class GmsBinds {
     old.forEach((connection, mine) -> {
       for (Binding binding : mine.values()) {
         binding.unbind();
+        if (!binding.connected) {
+          to.log(binding.row.key(), "bound for the last Application and not connected yet: connecting");
+          next.connect(to, binding.row, binding.executor, connection);
+          continue;
+        }
         to.log(binding.row.key(), "disconnected: bound for the last Application");
         binding.callback(to, () -> {
           try {

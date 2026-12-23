@@ -47,7 +47,8 @@ final class GmsPackages {
   /**
    * {@code lineage}: the package's signing certificates, oldest first, the last one the signer now. As on a device,
    * the old {@code signatures} field gives the first, {@code getApkContentsSigners} the last and
-   * {@code getSigningCertificateHistory} all of them; a check for any of them passes.
+   * {@code getSigningCertificateHistory} all of them; a check for any of them passes. A caller gets each only with its
+   * flag (ShadowSimPackageManager).
    */
   private static PackageInfo info(String name, String label, String versionName, long version, int uid,
       String... lineage) {

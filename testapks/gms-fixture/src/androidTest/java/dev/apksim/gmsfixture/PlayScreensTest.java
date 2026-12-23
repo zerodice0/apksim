@@ -121,6 +121,22 @@ public class PlayScreensTest {
     }
   }
 
+  /**
+   * The pages an error's resolution leads to come back cancelled, also through the library's GoogleApiActivity, which a
+   * test run starts for that. (The error dialog's button is in a window of its own: scripts/gms_checks/availability.py
+   * presses it.)
+   */
+  @Test
+  public void resolutionsComeBack() throws Exception {
+    try (ActivityScenario<MainActivity> screen = open("availability")) {
+      press(screen, "disabled intent");
+      Assert.assertEquals("availability.resolved intent resultCode=0", await(screen, "availability.resolved intent "));
+      press(screen, "resolver");
+      Assert.assertEquals("availability.resolved resolver resultCode=0",
+          await(screen, "availability.resolved resolver "));
+    }
+  }
+
   /** The billing screen, connected, with its product known and nothing owned: what an empty stand-in answers. */
   private static ActivityScenario<MainActivity> openBilling() throws Exception {
     ActivityScenario<MainActivity> screen = open("billing");

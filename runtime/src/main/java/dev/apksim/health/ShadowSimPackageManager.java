@@ -45,7 +45,38 @@ public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
     }
     if (dev.apksim.GmsGate.on()) dev.apksim.KnownGaps.playServicesLookup(packageName);
     applySignatures(packageName, Integer.toUnsignedLong(flags), pi);
+    onlyAskedSignatures(Integer.toUnsignedLong(flags), pi);
     return pi;
+  }
+
+  @Implementation
+  @Override
+  public java.util.List<PackageInfo> getInstalledPackages(int flags) {
+    java.util.List<PackageInfo> all = super.getInstalledPackages(flags);
+    for (PackageInfo pi : all) onlyAskedSignatures(Integer.toUnsignedLong(flags), pi);
+    return all;
+  }
+
+  @Implementation(minSdk = 33)
+  @Override
+  protected java.util.List<PackageInfo> getInstalledPackages(
+      @org.robolectric.annotation.ClassName("android.content.pm.PackageManager$PackageInfoFlags") Object flags) {
+    java.util.List<PackageInfo> all = super.getInstalledPackages(flags);
+    long bits = flags instanceof PackageManager.PackageInfoFlags pif ? pif.getValue() : 0L;
+    for (PackageInfo pi : all) onlyAskedSignatures(bits, pi);
+    return all;
+  }
+
+  /**
+   * --play-services sim's two packages as a device fills them (AOSP PackageInfoUtils): {@code signatures} only with
+   * GET_SIGNATURES, {@code signingInfo} only with GET_SIGNING_CERTIFICATES. Robolectric hands back what a package was
+   * added with, whatever the flags. {@code pi} is the caller's own copy.
+   */
+  private static void onlyAskedSignatures(long flags, PackageInfo pi) {
+    if (!dev.apksim.GmsGate.on() || pi == null
+        || !(dev.apksim.GmsGate.GMS.equals(pi.packageName) || dev.apksim.GmsGate.VENDING.equals(pi.packageName))) return;
+    if ((flags & PackageManager.GET_SIGNATURES) == 0) pi.signatures = null;
+    if ((flags & PackageManager.GET_SIGNING_CERTIFICATES) == 0) pi.signingInfo = null;
   }
 
   @Implementation
@@ -73,6 +104,7 @@ public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
     if (dev.apksim.GmsGate.on()) dev.apksim.KnownGaps.playServicesLookup(packageName);
     long flagBits = flags instanceof PackageManager.PackageInfoFlags pif ? pif.getValue() : 0L;
     applySignatures(packageName, flagBits, pi);
+    onlyAskedSignatures(flagBits, pi);
     return pi;
   }
 

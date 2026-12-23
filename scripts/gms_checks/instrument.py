@@ -1,12 +1,13 @@
 """Instrumented tests (--instrument) with the Play services screens: PlayScreensTest (the fixture's androidTest, built by
-its build.sh) signs in with the old GoogleSignIn and buys, each succeeding and cancelled, and ends one test with a
-sign-in under way, after which no activity is left; then AdIdTwiceTest reads the advertising ID in two tests with the same
-clients. Sim mode only."""
+its build.sh) signs in with the old GoogleSignIn and buys, each succeeding and cancelled, comes back from the pages an
+error resolves to, and ends one test with a sign-in under way, after which no activity is left. AcrossTestsTest ends
+tests with requests under way, each of which still comes to an end; then AdIdTwiceTest reads the advertising ID in two
+tests with the same clients. Sim mode only."""
 from pathlib import Path
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[2]
-TESTS = "dev.apksim.gmsfixture.PlayScreensTest,dev.apksim.gmsfixture.AdIdTwiceTest"
+TESTS = ",".join("dev.apksim.gmsfixture." + name for name in ("PlayScreensTest", "AcrossTestsTest", "AdIdTwiceTest"))
 
 
 def run(ctx):
@@ -22,6 +23,6 @@ def run(ctx):
     text = out.stdout + out.stderr
     log = ROOT / "work/gms-check/instrument.log"
     log.write_text(text)
-    ctx.expect(out.returncode == 0 and "OK (8 tests)" in text,
-               "sign-in and purchase results reach the tests, a test that ends during one leaves nothing, and the"
-               f" advertising ID answers in a later test ({log})")
+    ctx.expect(out.returncode == 0 and "OK (12 tests)" in text,
+               "sign-in, purchase and resolution results reach the tests, a test that ends during one leaves nothing,"
+               f" requests left under way end, and the advertising ID answers in a later test ({log})")

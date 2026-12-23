@@ -599,17 +599,38 @@ public final class TestActivities {
       post(() -> permissionsResult(a, requestCode, permissions, results, deviceId));
     }
 
-    /** Names the activity an IntentSender is started for: the PendingIntent's own start carries none. */
+    /**
+     * Names the activity an IntentSender is started for (the PendingIntent's own start carries none), and merges the
+     * fill-in intent and flags into a mutable PendingIntent's intent as the system does (PendingIntentRecord.sendInner):
+     * Robolectric sends the PendingIntent's own alone. An immutable one ignores them.
+     */
     @Implementation
     @Override
     public void startIntentSenderForResult(IntentSender intent, int requestCode, Intent fillInIntent, int flagsMask,
         int flagsValues, int extraFlags, Bundle options) throws IntentSender.SendIntentException {
+      Intent[] saved = null;
+      Intent own = null;
+      if ((fillInIntent != null || flagsMask != 0) && intent instanceof org.robolectric.fakes.RoboIntentSender sender) {
+        org.robolectric.shadows.ShadowPendingIntent pending = Shadow.extract(sender.getPendingIntent());
+        saved = pending.getSavedIntents();
+        if (!pending.isImmutable() && saved != null && saved.length > 0) {
+          // Robolectric sends the saved intents themselves: the merged copy stands in for the last one while it does.
+          own = saved[saved.length - 1];
+          Intent merged = new Intent(own);
+          if (fillInIntent != null) merged.fillIn(fillInIntent, pending.getFlags());
+          int mask = flagsMask & ~(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+              | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+          merged.setFlags((merged.getFlags() & ~mask) | (flagsValues & mask));
+          saved[saved.length - 1] = merged;
+        }
+      }
       Activity outer = sendingFor;
       sendingFor = realActivity;
       try {
         super.startIntentSenderForResult(intent, requestCode, fillInIntent, flagsMask, flagsValues, extraFlags, options);
       } finally {
         sendingFor = outer;
+        if (own != null) saved[saved.length - 1] = own;
       }
     }
 
@@ -1719,7 +1740,10 @@ public final class TestActivities {
       ActivityInfo info = ri == null ? null : ri.activityInfo;
       if (info == null || !info.packageName.equals(app.getPackageName())) return;
       List<Activity> running = withWindows();
-      if (Boolean.getBoolean("apksim.startActivities") && Host.clearsTask(intent)) {
+      // A start still queued when the test's cleanup runs the main queue: a new activity now would be in no list of
+      // activities to destroy, and would live on into the next test.
+      boolean launches = Boolean.getBoolean("apksim.startActivities") && !finishingLeftOpen;
+      if (launches && Host.clearsTask(intent)) {
         clearTaskAndLaunch(intent, info, running);
         return;
       }
@@ -1732,7 +1756,7 @@ public final class TestActivities {
           || info.launchMode == ActivityInfo.LAUNCH_SINGLE_INSTANCE
           || ((info.launchMode == ActivityInfo.LAUNCH_SINGLE_TOP || (intent.getFlags() & Intent.FLAG_ACTIVITY_SINGLE_TOP) != 0) && onTop));
       if (!reuse) {
-        if (Boolean.getBoolean("apksim.startActivities")) launch(intent, info, running, started -> {});
+        if (launches) launch(intent, info, running, started -> {});
         return;
       }
       ActivityController<?> c = controller(existing);

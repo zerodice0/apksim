@@ -100,6 +100,7 @@ process registers its own. Nor are `integrity expire`'s providers, which end wit
 | `bindService`, `unbindService` (running instances and test runs) | `TestActivities.ShadowSimInstrumentation` → `GmsBinds`, after the app's own services |
 | The app's Firebase Installations requests (`--fcm local`) | `Net.standIn` → the network engine → the server, else `fcm.Installations` ([below](#firebase-installations-under---fcm-local)) |
 | For-result starts that leave the app | `ActivityResults.outside` → `GmsActivities.start`; in test runs `TestActivities.playServicesStart` |
+| `linkToDeath` on a stand-in binder | `GmsBinder` → `Gms.link`: told when a test's Application replaces the instance |
 | `startIntentSenderForResult`, in test runs | `TestActivities.ShadowSimActivity` names the activity the result is for |
 | `ServiceManager` lookup of `credential` | `LazyBinderServices.onMiss` → `Gms.systemService` |
 | `gms` control command | `DeviceControls` → `GmsCommands.run` |
@@ -107,10 +108,12 @@ process registers its own. Nor are `integrity expire`'s providers, which end wit
 | A recording's checkpoint | `FlightRecorder` leaves `<slot>.device/gms/private/` out; `gms` commands that change state are recorded; with the switch on, the checkpoint's `device.playServices` holds the options |
 | `apksim replay` | `ReplayPlan.playServicesOptions` turns `device.playServices` back into launch options |
 
-`startIntentSenderForResult` needs no hook: Robolectric's `ShadowActivity` sends the PendingIntent through
-`Instrumentation.execStartActivity`, so it reaches `Host.updateActivityStack` like `startActivityForResult` (checked
-with a scratch app: in-app target, a target outside the app answered `RESULT_CANCELED`). Robolectric drops the fill-in
-intent: a mutable PendingIntent's extras added by it are missing.
+`startIntentSenderForResult` needs no hook for the simulation: Robolectric's `ShadowActivity` sends the PendingIntent
+through `Instrumentation.execStartActivity`, so it reaches `Host.updateActivityStack` like `startActivityForResult`
+(checked with a scratch app: in-app target, a target outside the app answered `RESULT_CANCELED`). It drops the fill-in
+intent, though, so `TestActivities.ShadowSimActivity` merges it (with `flagsMask`/`flagsValues`, the URI grant flags
+excluded) into a mutable PendingIntent's intent for that send, as `PendingIntentRecord.sendInner` does, with or without
+the simulation.
 
 The Maps SDK's lookup of the two packages is still reported as a gap (`KnownGaps.playServicesLookup`): no map is drawn
 either way.
@@ -118,9 +121,10 @@ either way.
 A test run has no activity stack of apksim's (`Host`): a start is only recorded. With the simulation on,
 `TestActivities.playServicesStart` carries out the ones a screen needs, at the main queue's next turn:
 
-- A start of `SignInHubActivity` (the old `GoogleSignIn`), `ProxyBillingActivity` or `PlayCoreDialogWrapperActivity`
-  (Play Integrity's dialogs; `GmsActivities.libraryActivity`)
-  launches it as `--start-activities` would, with or without that option. When it finishes, the result of a for-result
+- A start of `SignInHubActivity` (the old `GoogleSignIn`), `ProxyBillingActivity`, `PlayCoreDialogWrapperActivity`
+  (Play Integrity's dialogs) or `GoogleApiActivity` (the error dialog's and the resolution PendingIntent's way out)
+  (`GmsActivities.libraryActivity`) launches it as `--start-activities` would, with or without that option. When it
+  finishes, the result of a for-result
   start goes back through `ActivityResults`, before the requester resumes. Without this neither screen is ever asked
   for: it is the library's activity that starts it. Its result is waited for from before its lifecycle runs, and the
   screens it asks for meanwhile are answered only once it is up: Robolectric's `setup()` runs the main queue between
@@ -136,8 +140,8 @@ Every other start stays recorded only, as suites written for Robolectric expect.
 for `startActivityForResult`, so both of `GoogleSignIn`'s starts can be stubbed (the start never reaches apksim). Not
 the purchase screen: an IntentSender's start does not go through the stubs, so to replace a purchase a test stubs the
 start of `ProxyBillingActivity`. A test that fakes the `GoogleSignIn` result itself now gets the stand-in's as well:
-accepted, since with `sim` a test asks for the stand-in. Not done: `GoogleApiActivity` and
-`ProxyBillingActivityV2`, whose flows have no screen here. `gms` works as a test's shell command
+accepted, since with `sim` a test asks for the stand-in. Not done: `ProxyBillingActivityV2`, whose flows have no screen
+here. `gms` works as a test's shell command
 (`UiAutomation.executeShellCommand("apksim gms …")`, `AdbShell.testRunControl`), run on the main thread; each test
 starts with an empty simulation, and `TestActivities.beforeReset` drops the results still owed.
 
@@ -150,6 +154,12 @@ starts with an empty simulation, and `TestActivities.beforeReset` drops the resu
 | `signingInfo`: signer now / history | `2169eddb…` / `38918a45…`, `bd324242…`, `2169eddb…` | `bd324242…` / `38918a45…`, `bd324242…` |
 | permissions | `com.google.android.c2dm.permission.SEND`, granted | |
 | services | each `GmsTable` service whose class is present | the same |
+
+As on a device (AOSP `PackageInfoUtils`), `getPackageInfo` and `getInstalledPackages` fill `signatures` only with
+`GET_SIGNATURES` and `signingInfo` only with `GET_SIGNING_CERTIFICATES` (`ShadowSimPackageManager`, only with `sim`;
+Robolectric hands back both whatever the flags). The client libraries ask with one of them or both (read from the
+fixture's APK: `GoogleSignatureVerifier`, `GooglePlayServicesUtilLight`, `UidVerifier`, `AndroidUtilsLight` and Play
+Integrity pass 64, `0x08000040` or `0x08002040`). `hasSigningCertificate` needs no flag.
 
 The certificates (`GmsCertificates`, public values) and the lineages are what two devices reported (Android 16, Play
 services 26.45 and 26.48): both packages rotated their signer, and only `signatures` still gives the first one. The
@@ -230,6 +240,12 @@ SafetyNet), Billing 9.2.1, Play Integrity 1.7.0 and cloud-messaging 17.4.0's `Me
 `credential` is no binding and hears no disconnect: an app that keeps the framework's `CredentialManager` object from
 one test to the next would call the last instance's service, whose answers are not delivered (by reading the code; not
 reproduced, and not changed).
+
+A request under way when the test ends still comes to an end. `GmsBinder.linkToDeath` recipients of the old instance
+are told `binderDied` (on the new instance's binder thread), as when a service's process dies: Play Core's `ae.k` then
+fails its pending Tasks ("Binder has died"). A binding whose `onServiceConnected` was still queued, which the reset of
+the main queue dropped, is bound again to the new instance rather than disconnected, so a client waiting for it does not
+wait for ever (`AcrossTestsTest`).
 
 Modules keep **no static mutable state** (Robolectric's reset leaves apksim's statics): use `state`. Threads are named
 `apksim-gms-…`, made at first use and stopped from `onClose`. Keep credentials only in `dir().resolve("private")`
@@ -318,6 +334,12 @@ interface GmsActivityRequest { Gms gms(); Activity requester(); Intent intent();
 `finish` posts the result to the requester's `onActivityResult`, once. No window is shown, except Play Integrity's dialog
 on `requester()` ([below](#remediation-dialogs-dialogactivity)).
 
+The screens an availability error resolves to (`Resolution`, `GmsTable`'s `RESOLVE` row) finish at once with
+`RESULT_CANCELED`: the Play Store's page of Play services (`market://details?id=com.google.android.gms`, package
+`com.android.vending`) and the system's settings page of it (`ACTION_APPLICATION_DETAILS_SETTINGS`,
+`package:com.google.android.gms`), the intents `GoogleApiAvailabilityLight.getErrorResolutionIntent` returns. There is
+nothing to update or enable, and no command changes what availability answers.
+
 ### Commands and system services
 
 ```java
@@ -341,9 +363,6 @@ which `ICredentialManager.Stub.asInterface` returns as is, with no Parcel.
 
 ## Not done
 
-- Signatures without asking: `getPackageInfo` and `getInstalledPackages` give the two packages' `signatures` and
-  `signingInfo` whatever the flags. A device fills them only with `GET_SIGNATURES` / `GET_SIGNING_CERTIFICATES`, so an
-  app's signature check that forgets the flag fails there and passes here.
 - Replay restores the launch's options and what the slot holds, not what commands left in memory. What `gms signin
   next`, `gms billing next`, `gms integrity`, `gms activity` or `gms safetynet` set, geofences, mock mode, and a `gms billing product`
   change to one of `--billing`'s products, before the checkpoint a replay starts from are not there, since that command
@@ -389,8 +408,9 @@ already in the driver's `MODULES`):
   fixture's lines since the last `open`), `App.mark()`, `App.output`, `App.threads()`, `App.quit()`.
 
 `instrument.py` runs the fixture's `PlayScreensTest` with `--instrument`: the old `GoogleSignIn` and a purchase, each
-succeeding and cancelled, through both of the screens above, and a test that ends with a sign-in under way, after which
-the next finds no activity left.
+succeeding and cancelled, through both of the screens above, the pages an availability error resolves to, and a test
+that ends with a sign-in under way, after which the next finds no activity left. It also runs `AcrossTestsTest`, whose
+tests end with Play Integrity requests under way, one still connecting and one waiting for its answer.
 
 `adsid.py` and `safetynet.py` check those two on their screens; `adsid.py` also runs the fixture's noAdId build.
 

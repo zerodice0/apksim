@@ -1,5 +1,8 @@
 package dev.apksim.gms;
 
+import android.content.Intent;
+import android.net.Uri;
+import android.provider.Settings;
 import dev.apksim.GmsGate;
 
 /**
@@ -73,9 +76,23 @@ final class GmsTable {
     };
   }
 
-  static Screen screen(String pkg, String action) {
+  /** The pages GoogleApiAvailability.getErrorResolutionIntent names: they are told by their data too. */
+  private static final Screen RESOLVE = new Screen("availability", GmsGate.GMS, null, "dev.apksim.gms.Resolution");
+
+  static Screen screen(Intent intent) {
+    String pkg = intent.getPackage();
+    if (pkg == null && intent.getComponent() != null) pkg = intent.getComponent().getPackageName();
+    String action = intent.getAction();
     for (Screen s : SCREENS) if (s.pkg().equals(pkg) && s.action().equals(action)) return s;
-    return null;
+    Uri data = intent.getData();
+    if (data == null) return null;
+    // Missing or too old: market://details?id=com.google.android.gms, in the Play Store.
+    boolean store = Intent.ACTION_VIEW.equals(action) && GmsGate.VENDING.equals(pkg) && "market".equals(data.getScheme())
+        && "details".equals(data.getAuthority()) && GmsGate.GMS.equals(data.getQueryParameter("id"));
+    // Disabled: its page in Settings.
+    boolean settings = Settings.ACTION_APPLICATION_DETAILS_SETTINGS.equals(action)
+        && data.toString().equals("package:" + GmsGate.GMS);
+    return store || settings ? RESOLVE : null;
   }
 
   /** Whether this build has the class, without loading it. */

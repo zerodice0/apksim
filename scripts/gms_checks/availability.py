@@ -86,15 +86,33 @@ def standby_keeps_nothing(ctx):
 
 
 def signers(ctx, app):
-    """The two packages' certificates read as a device's do: the old field gives the first, signingInfo the lineage."""
+    """The two packages' certificates read as a device's do: the old field gives the first, signingInfo the lineage,
+    and neither is there unless its flag asks for it."""
     app.command("wait 1000")  # the availability line is logged before the buttons are laid out
     answer = app.command("tap-text signers")
     ctx.expect(not answer.startswith("not found"), f"availability: tapped signers: {answer}")
     for name, now, history in (("com.google.android.gms", "2169eddb", "38918a45,bd324242,2169eddb"),
                                ("com.android.vending", "bd324242", "38918a45,bd324242")):
-        want = f"availability.signers {name} signatures=38918a45 now={now} history={history} past=true has-first=true"
+        want = (f"availability.signers {name} signatures=38918a45 now={now} history={history} past=true has-first=true"
+                " unasked=true,true,true,true")
         line = app.wait_line(f"availability.signers {name} ")
         ctx.expect(line == want, f"signers: {line}")
+
+
+def resolutions(ctx, app):
+    """What an app does about a resolvable error: each way ends with RESULT_CANCELED, as backing out of the page."""
+    for button, then, how in (("update dialog", "Update", "dialog"), ("disabled intent", None, "intent"),
+                              ("resolver", None, "resolver")):
+        app.open("gmsfixture://availability")
+        app.command("wait 1000")
+        answer = app.command("tap-text " + button)
+        ctx.expect(not answer.startswith("not found"), f"availability: tapped {button}: {answer}")
+        if then:
+            app.command("wait 1000")
+            answer = app.command("tap-text " + then)
+            ctx.expect(not answer.startswith("not found"), f"availability: tapped the dialog's {then}: {answer}")
+        line = app.wait_line(f"availability.resolved {how} ")
+        ctx.expect(line == f"availability.resolved {how} resultCode=0", f"the {how} comes back cancelled: {line}")
 
 
 def sim(ctx):
@@ -103,6 +121,7 @@ def sim(ctx):
     line = app.wait_line("availability ")
     ctx.expect(line is not None and line.startswith("availability code=0 "), f"Play services is available: {line}")
     signers(ctx, app)
+    resolutions(ctx, app)
     ctx.expect("apksim-gms-" not in app.threads(), "no apksim-gms- thread while no API is used")
     answer = app.command("gms")
     ctx.expect(answer.startswith("play services sim, fcm off"), "`gms` reports the simulation: " + answer)

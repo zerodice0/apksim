@@ -37,7 +37,7 @@ yet, the verdict, the activity and `gms fcm mode`.
 
 | The app uses | With `--play-services sim` | Controlled by |
 |---|---|---|
-| `GoogleApiAvailability` | Play services are available | |
+| `GoogleApiAvailability` | Play services are available; the screens that would fix an error come back cancelled | |
 | Fused location, geofences, mock mode | Fixes from the simulated location | `--location`, `location` |
 | Activity recognition | The activity you name | `gms activity` |
 | Firebase Cloud Messaging | A registration token (`--fcm`), messages you send, proxied notifications | `gms fcm`, `push` |
@@ -314,7 +314,8 @@ error (`GetCredentialUnknownException`, or status 8); `network offline` is statu
     recording copies, and the app may send the token on, which the network tap shows. A token lasts an hour.
   - apksim prints your email in `gms signin` and in its log (each sign-in's `ok EMAIL` line; the sign-in address, when
     the app names your account).
-  - apksim keeps which accounts have signed in to the app in the slot's `gms/private` folder, which recordings and moves to another machine leave out.
+  - apksim keeps which accounts have signed in to the app in the slot's `gms/private` folder, which recordings and
+    moves to another machine leave out.
 - It cannot be combined with `--instrument`, `--network replay` or `--no-network`, and `apksim serve` and `beam` refuse
   it, since the browser would open on the server.
 
