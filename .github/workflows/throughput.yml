@@ -57,6 +57,7 @@ jobs:
       - uses: ./.github/actions/linux-build
         with:
           test-app: 'false'
+          flatten: 'false'  # the runtime only goes into the image
       - uses: actions/download-artifact@v4
         with:
           name: testapp

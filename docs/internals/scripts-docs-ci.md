@@ -553,10 +553,11 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   anywhere else must be added to the key**, or the checks run an old APK. `build`, `quick-checks` (restore only; on a
   miss it waits for `build`'s `testapp` artifact with `ci-wait-artifact.sh`), release.yml's `apks` and visual-diff.yml
   share it; `build`'s `testapp` artifact is what every later job takes, cached or not. A run that restored the APKs
-  leaves the Gradle home cache as it was. Jobs whose runtime only goes into an image pass `flatten: 'false'` (the image
-  build flattens the framework jar itself), and `build` and `build-arm64` have `docker-build.sh` write the image to a
-  tar file (`APKSIM_IMAGE_TAR`) instead of loading it and saving it again. `run_lanes` in `ci-smoke.sh` ends each
-  lane's output with the seconds it took.
+  leaves the Gradle home cache as it was, so the APKs are saved only when the job succeeds, after that cache
+  (`actions/cache` sits before `setup-gradle`, and post steps run in reverse). Jobs whose runtime only goes into an
+  image pass `flatten: 'false'` (the image build flattens the framework jar itself), and `build` and `build-arm64` have
+  `docker-build.sh` write the image to a tar file (`APKSIM_IMAGE_TAR`) instead of loading it and saving it again.
+  `run_lanes` in `ci-smoke.sh` ends each lane's output with the seconds it took.
   `test-cpu-gate` (with the `build` job's image and the anchor's from GHCR, beside the legs; `linux-smoke` does not wait for
   it) runs `scripts/test-cpu-gate.py --advisory`: a summary and a warning, never a failure, until about 30 jobs have shown
   the runner's spread; deleting `--advisory` makes it fail (docs/test-cpu-gate.md "Making it required").
