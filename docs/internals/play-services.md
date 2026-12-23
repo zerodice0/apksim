@@ -507,5 +507,92 @@ fails the sign-in with `INTERNAL_ERROR`. Check the release build with `testapks/
 
 ## Billing
 
-Not implemented yet. Observed with billing 9.2.1: the service is bound directly, and the first call on
-`startConnection` is transaction 1.
+`dev.apksim.gms.billing` answers the Play Store's `IInAppBillingService` (a direct binding) and the purchase screen.
+No money moves, and **the purchase signature (`INAPP_DATA_SIGNATURE`) is empty**: an app or a server that verifies it
+with the Play Console's licence key rejects the purchase, and the Google Play Developer API knows no such token. What
+can be tested is the app's flow (connect, products, buy, cancel, pending, errors, restore, acknowledge, consume), not
+a real purchase, payment or refund.
+
+### Transactions (billing 9.2.1)
+
+Read from the library's bytecode (its AIDL proxy and `BillingClientImpl`) and confirmed with the fixture. Arguments are
+int, String, Bundle (`writeInt(1)` then the Bundle) and callback binders; a two-way answer is `writeNoException`, then
+for a Bundle `writeInt(1)` and the Bundle.
+
+| Code | Call: arguments | Sent by | Answer |
+|---|---|---|---|
+| 1 | isBillingSupported: api, package, type | `startConnection` | int 0 |
+| 10 | isBillingSupportedExtraParams: the same, with a Bundle | not by 9.2.1; earlier libraries | int 0 |
+| 2101 | initialize: api (25), package, extras, `IInAppBillingInitializeCallback` | `startConnection`, after code 1 | callback: `RESPONSE_CODE`, `BILLING_API_VERSION_KEY` 26 |
+| 901 | getSkuDetailsExtraParams: api, package, type, {`ITEM_ID_LIST`}, extras (`SKU_DETAILS_RESPONSE_FORMAT`=`PRODUCT_DETAILS`) | `queryProductDetailsAsync`, 20 IDs a call | `DETAILS_LIST` and `UNFETCHED_PRODUCT_LIST`, JSON strings (no proto) |
+| 8 | getBuyIntentExtraParams: api, package, productId, type, developerPayload, extras | `launchBillingFlow` | `RESPONSE_CODE`, `BUY_INTENT` (a PendingIntent) |
+| 11 | getPurchasesExtraParams: api, package, type, continuation token, extras | `queryPurchasesAsync` | `INAPP_PURCHASE_ITEM_LIST`, `INAPP_PURCHASE_DATA_LIST`, `INAPP_DATA_SIGNATURE_LIST` |
+| 902 | acknowledgePurchase: api, package, token, extras | `acknowledgePurchase` | `RESPONSE_CODE` |
+| 12 | consumePurchaseExtraParams: api, package, token, extras | `consumeAsync` | `RESPONSE_CODE` |
+| 801 | subscription management intent | `showSubscriptionManagement…` | `RESPONSE_CODE` -2 |
+| 1201 | in-app messages: api, package, extras, callback | `showInAppMessages` | callback: -2 (the library reports no action needed) |
+| 1301 | billing config: same shape | `getBillingConfigAsync` | callback: -2 |
+| 1401–1601 | alternative billing: same shape | `…AlternativeBillingOnly…` | callback: -2 |
+| 1701–1901 | external offers: same shape | `…ExternalOffer…` | callback: -2 |
+
+Not sent by 9.2.1 at this API version, and not answered: 3, 4, 5 (the version-3 buy intent, purchases and consume),
+2001 (delegate to backend, behind a Play Store experiment flag). A code that is not answered is logged and listed by
+`gms`. Every callback interface has one method, code 1, that takes a Bundle.
+
+Behaviour that decides the version: the library turns features on by `BILLING_API_VERSION_KEY`. 26 gives product
+details and suspended-subscription queries (which return no suspended ones); `isFeatureSupported` says OK for
+alternative billing and external offers too, whose calls then answer -2. From 21 the library's `PURCHASES_UPDATED`
+receiver asks its sender for `com.google.android.finsky.permission.PLAY_BILLING_LIBRARY_BROADCAST`, so the app is
+granted it for that one send.
+
+### Purchase flow
+
+`launchBillingFlow` starts the library's `ProxyBillingActivity`, which starts `BUY_INTENT` for a result
+(`startIntentSenderForResult`); `BuyActivity` answers it without showing anything. The outcome is `gms billing next`'s,
+for one purchase, then `ok` again:
+
+| `gms billing next` | Result | The purchases listener gets |
+|---|---|---|
+| `ok` (default) | `RESULT_OK`, `INAPP_PURCHASE_DATA`, empty signature | OK, a PURCHASED purchase |
+| `pending` | the same, `purchaseState` 4, no `orderId` | OK, a PENDING purchase; `gms billing complete TOKEN` pays it and sends `com.android.vending.billing.PURCHASES_UPDATED` |
+| `cancel` | `RESULT_CANCELED`, `RESPONSE_CODE` 1 | USER_CANCELED, null purchases |
+| `error CODE` | `RESULT_CANCELED`, `RESPONSE_CODE` CODE | that code, null purchases |
+
+Before the screen, code 8 answers an unknown product 4 (ITEM_UNAVAILABLE), an owned one 7 (ITEM_ALREADY_OWNED; the
+`next` outcome is kept), and several products in one flow -2. A subscription update (`oldSkuPurchaseToken`) replaces
+the old purchase when the new one is made. Acknowledge and consume of an unknown token answer 8 (ITEM_NOT_OWNED);
+of a pending purchase, or consume of a subscription, 5 (DEVELOPER_ERROR). These codes have not been compared with a
+device.
+
+### Catalog and purchases
+
+The products are those of `--billing FILE|JSON` (repeatable) and `gms billing product add`; a later entry with the
+same ID replaces the earlier. An empty catalog answers every query with "not found" (UnfetchedProduct status 3), and
+`launchBillingFlow` needs a queried product. The catalog is not saved.
+
+```json
+{"products": [
+  {"id": "coins", "type": "inapp", "price": "0.99", "currency": "USD", "title": "Coins", "description": ""},
+  {"id": "pro", "type": "subs", "price": "4.50", "currency": "EUR", "period": "P1M"}
+]}
+```
+
+A plain array of the products works too. `type` defaults to `inapp`, `title` to the ID, `period` to `P1M`; a
+subscription has one base plan (`base`) with one recurring phase. Prices are formatted for the device's locale.
+
+Purchases are saved in `<slot>.device/gms/billing.json` (a test run keeps them in memory, empty at each test), so a
+later launch restores them and `--fresh` has none. The same purchases in the same order have the same order IDs
+(`GPA.3300-0000-0000-00001`) and tokens (`apksim.1.…`); `purchaseTime` is the app's clock.
+
+| Command | Does |
+|---|---|
+| `gms billing` | products, the next outcome, how many are owned |
+| `gms billing product add ID inapp\|subs PRICE CURRENCY [TITLE]` / `product remove ID` | edits the catalog |
+| `gms billing next ok\|cancel\|pending\|error CODE` | the next purchase's outcome |
+| `gms billing purchases` | token, product, type and state of each |
+| `gms billing complete TOKEN` | a pending purchase is paid |
+| `gms billing refund TOKEN` | removes a purchase (the app is not told, as on a device; it sees it at its next query) |
+| `gms billing clear` | removes all purchases and resets `next` |
+
+As U0 says above, `--instrument` runs start no screens: a test can query products and purchases, but a purchase flow
+there gets no result.
