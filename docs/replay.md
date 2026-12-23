@@ -74,8 +74,9 @@ prints):
 6. Once that stack's first frame is drawn, `input.jsonl` is played at its recorded offsets on the app's clock
    (`t - checkpoint.uptime`): each event goes to the Host loop as live input does (`Host.dispatch`: the same touch,
    key, character, Back, wheel and resize paths as the window, `--control` and adb), each at its own time rather than
-   the loop's 7 ms spacing for queued input, and device commands (`rotate`, `open`, `appearance`, `network`...) run as
-   commands. Characters left out of the recording (password fields, pasted text) are typed as `x`; `clipboard set` gets
+   the loop's 7 ms spacing for queued input (the moves of one gesture that a long loop turn missed go out together, each
+   stamped with its recorded time, so a fling's speed does not depend on how slow the replaying screen is), and device
+   commands (`rotate`, `open`, `appearance`, `network`...) run as commands. Characters left out of the recording (password fields, pasted text) are typed as `x`; `clipboard set` gets
    as many `x`; `paste` is not run, its characters being in the journal.
 7. Before each gesture (a first finger down, a key, Back, a command, the first of a run of characters or wheel
    steps) and at the end, the screen is compared with the recording ("Divergence" below). The end is once the
@@ -250,9 +251,11 @@ What makes a replay drift: anything on screen that is real time (a measured dura
 text field's caret caught in the other phase of its blink (only with a window or `-Dapksim.caretBlink=true`: a headless
 instance's caret is steady since 0.86.0, so `scripts/replay-check.py`'s headless sign-in replays no longer meet it; 44 pixels of a 442x960 frame for a Material text field, over
 the default threshold; `scripts/replay-check.py` replays its typed sign-in with `--threshold 300`), flings
-(how far a list flies after a flick varies from run to run even live: one `swipe 400 1400 400 400` on the test app's
-home list ended at Item 67, 65 and 58 in three launches, and a replay that sent the same events within 2 ms of the
-recording's ended elsewhere again), thread timing (a worker's result before or after a frame), state that `onSaveInstanceState` does not keep (a checkpoint keeps
+(how far a list flies after a flick depends on the event times and the frames it is animated in: the same `swipe` now
+sends the same moves at the same times, live and replayed, but on 2026-11-10, when a swipe's moves followed real time,
+one `swipe 400 1400 400 400` on the test app's home list ended at Item 67, 65 and 58 in three launches; flicks with a
+mouse or finger differ as their events do),
+thread timing (a worker's result before or after a frame), state that `onSaveInstanceState` does not keep (a checkpoint keeps
 what process death keeps), and a server whose answers the recording does not have. The test app's network screen shows
 how long each fetch took, so `scripts/replay-check.py` records it with `--feature dev.apksim.testapp.no_timings`, which
 leaves that out (the recording keeps `--feature` flags, so the replay gets it too).
@@ -286,7 +289,9 @@ image (amd64 under Rosetta, a container each): 45-51 s. Warm (the planned launch
 `scripts/network-fixture.py`, stops the fixture, and replays: with `--control` (matched at every point, the app on
 Trips with the renamed trip afterwards and still answering), without (exit 0), as a changed build (exit 3, the first
 divergence at the end and none before it, the difference map written), with `--changed APK` against another build if
-given, and a crash bundle (exit 10, the report naming the command). Then a session with a typed sign-in on
+given, and a crash bundle (exit 10, the report naming the command). A swipe recorded on a slow screen (the process
+stopped for most of the time) and replayed on one must scroll the list as far, with the same moves over the same time
+in the replay's own journal. Then a session with a typed sign-in on
 `apksim://network?signin=1` (a user and a password typed into fields and sent in a POST's body, a GET with an id made at
 run time in its query, a connect to a mapped host nothing listens on): the bundle holds the password nowhere, its
 sign-in entry has the placeholder and the mark, the failed connect is an entry; replayed as it is, the sign-in and the
@@ -379,8 +384,9 @@ ids gets it). When several nodes share the label, `index` says
 which (in `nodes` order). A tap with no labelled node under it keeps its coordinates (`at`). A finger that moved past
 the touch slop is a `swipe` with its end points and duration (coordinates: a scroll is a distance, not an element), and
 `fling` when it was moving faster than the framework's minimum fling velocity (50 dp/s) in its last 50-100 ms before
-lifting; it keeps its path with timings, which journey.py plays back as `touch down|move|up` at the recorded times
-(older journeys: a `swipe` of the recorded duration for a fling, a `drag`, which does not fling, otherwise). A fling step gets no expectations: where a
+lifting; it keeps its path with timings, which journey.py plays back as one `swipe-path`, each point at its recorded
+time on the app's clock (older journeys: a `swipe` of the recorded duration for a fling, a `drag`, which does not fling,
+otherwise). A fling step gets no expectations: where a
 fling ends varies from run to run (above), so what it scrolls into view is not something a test can expect;
 held 500 ms or more, a `longpress` on its node, with how long it was held (`ms`). Taps on the same node (or, with none, the
 same point) that follow one another as a double tap does (each within 300 ms of the last one's lift and 100 dp of the

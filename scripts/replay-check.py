@@ -15,7 +15,9 @@ with the fixture server stopped, so every answer must come from the bundle's HAR
      exit 3, the first divergence at the end (after the rename) and none before it, with the difference map written;
      with --changed APK, also that build (`--apk`, same signer) must diverge;
   4. records a crash (apksim://crash?kind=post, which saves a crash bundle by itself) and replays it: exit 10, and
-     the report says the app crashed;
+     the report says the app crashed; and records a swipe on a slow screen (the process stopped for most of the time,
+     so loop turns run long) and replays it on a slow screen: the list must end where it did while recording, and
+     the replay's own input journal must show the same moves over the same time;
   With --secrets only: passwords kept apart from a recording (apksim rec secrets), with a key file and a home folder of
      its own under OUT: typed again, matched exactly, in no report, log or journey; from a file; off; without the key.
   5. first records a password typed, a checkpoint, the sign-in sent and a 5 s window saved once the typing is older
@@ -130,7 +132,8 @@ def launch(name, args, log, port=None, pre="", detach=True):
         args = args[:at] + ["--control", str(PORT), "--control-bind", "0.0.0.0"] + args[at:]
     quoted = " ".join("'" + x.replace("'", "'\\''") + "'" for x in args)
     script = f"{pre}exec apksim {quoted} > /work/{log} 2>&1"
-    cmd = ["docker", "run", "--name", name, "--platform", a.platform, "-v", f"{a.out}:/work"]
+    # --init: the JVM is not the container's process 1, which a SIGSTOP from inside (slow_screen) cannot stop.
+    cmd = ["docker", "run", "--init", "--name", name, "--platform", a.platform, "-v", f"{a.out}:/work"]
     if port is not None:
         cmd += ["-p", f"127.0.0.1:{PORT}:{PORT}"]
     cmd += ["--entrypoint", "bash", a.image, "-c", script]
@@ -639,6 +642,107 @@ def secrets_checks(fport, stop):
         subprocess.run([apksim, "rec", "secrets", "forget", i], capture_output=True)
 
 
+def scrolled(d, grid):
+    """How far the Home tab's list is scrolled, in px (as scripts/swipe-check.py reads it): its rows are evenly spaced."""
+    rows = [(int(y), int(n)) for y, n in re.findall(r'\[\d+,(-?\d+),\d+,\d+\] text="Item (\d+)"', d("nodes"))]
+    if not grid:
+        grid.extend((rows[0][0], rows[1][0] - rows[0][0]))  # read at the top: where Item 1 starts, the rows' spacing
+    return grid[0] + grid[1] * (rows[0][1] - 1) - rows[0][0]
+
+
+def slow_screen(name, d):
+    """Makes the launch's loop turns long: its process stopped (SIGSTOP) for 60 ms of every ~65, until the returned
+    function is called (or about a minute on)."""
+    pid = re.search(r"pid=(\d+)", d("stats")).group(1)
+    flag = os.path.join(a.out, name + ".fast")
+    loop = (f"for _ in $(seq 900); do [ -e '{wpath(flag)}' ] && break; "
+            f"kill -STOP {pid}; sleep 0.06; kill -CONT {pid}; sleep 0.005; done")
+    p = subprocess.Popen((["docker", "exec", name] if a.image else []) + ["bash", "-c", loop])
+
+    def fast():
+        open(flag, "w").close()
+        p.wait(timeout=120)
+
+    return fast
+
+
+def journal_swipe(bundle):
+    """(moves, ms from down to up) of the one gesture in a bundle's input journal."""
+    with zipfile.ZipFile(bundle) as z:
+        journal = [json.loads(line) for line in z.read("input.jsonl").splitlines()]
+    at = {e.get("ev"): e["t"] for e in journal}
+    return sum(e.get("ev") == "move" for e in journal), at["up"] - at["down"]
+
+
+def save(d, bundle):
+    s = d("rec save 60 " + wpath(bundle))
+    check(s.startswith("saving"), f"saved: {s}")
+    for _ in range(100):
+        if "KB in" in d("rec"):
+            break
+        time.sleep(0.2)
+
+
+def slow_swipe_checks():
+    print("== a swipe recorded on a slow screen")
+    p, port = launch("replaycheck-swipe-rec", ["--headless", "--fresh", "--rec", "all", "--rec-checkpoint", "0", wpath(a.apk)],
+                     "swipe-rec.log", port=True)
+    d = Drive(port, os.path.join(a.out, "swipe-rec.log"))
+    d("settle 20000")
+    grid = []
+    check(scrolled(d, grid) == 0, "the Home list is at its top")
+    for _ in range(20):
+        cp = d("rec checkpoint now")
+        if cp.startswith("checkpoint #"):
+            break
+        time.sleep(0.5)
+    check(cp.startswith("checkpoint #"), f"checkpoint: {cp}")
+    time.sleep(3)  # so the replay, too, has slowed its screen before the swipe is due
+    fast = slow_screen("replaycheck-swipe-rec", d)
+    try:
+        r = d("swipe 411 1300 411 800 300")
+        time.sleep(1.5)  # its 300 ms of the app's clock, lifted
+    finally:
+        fast()
+    check(r == "ok", f"swipe: {r}")
+    d("settle 15000")
+    recorded = scrolled(d, grid)
+    check(recorded > 500, f"the swipe flung the list: {recorded} px")
+    bundle = os.path.join(a.out, "swipe.apkrec")
+    save(d, bundle)
+    d("quit")
+    finish(p, 60)
+    if a.image:
+        subprocess.run(["docker", "rm", "-f", "replaycheck-swipe-rec"], capture_output=True)  # its port, for the replay
+    print("== replayed on a slow screen")
+    p, port = launch("replaycheck-swipe", ["replay", "--out", wpath(os.path.join(a.out, "swipe")), "--headless", "--rec", "all",
+                                           wpath(bundle)], "swipe.log", port=True)
+    d = Drive(port, os.path.join(a.out, "swipe.log"))
+    for _ in range(600):
+        if not d("replay").startswith("replay: starting"):
+            break
+        time.sleep(0.1)
+    fast = slow_screen("replaycheck-swipe", d)
+    try:
+        for _ in range(300):
+            status = d("replay")
+            if re.match(r"replay: (matched|diverged|crashed)", status):
+                break
+            time.sleep(0.2)
+    finally:
+        fast()
+    d("settle 15000")
+    replayed = scrolled(d, grid)
+    check(abs(replayed - recorded) <= 2, f"the replayed swipe scrolled {replayed} px, the recorded one {recorded} px")
+    again = os.path.join(a.out, "swipe-replayed.apkrec")
+    save(d, again)
+    d("quit")
+    finish(p, 60)
+    (moves, ms), (moves2, ms2) = journal_swipe(bundle), journal_swipe(again)
+    check(moves2 == moves and abs(ms2 - ms) <= 16, f"replayed {moves2} moves over {ms2} ms, recorded {moves} over {ms} ms")
+    print(f"  ..    points {show(report('swipe'))}")
+
+
 def signin_checks(fport, stop):
     late_checkpoint(fport)
     bundle, entries = record_signin(fport)
@@ -792,6 +896,9 @@ def main():
                   f"the report says it crashed after the open command: {rd.get('notes')}")
         if a.image:
             subprocess.run(["docker", "rm", "-f", "replaycheck-rec"], capture_output=True)  # its port, for the next recording
+        slow_swipe_checks()
+        if a.image:
+            subprocess.run(["docker", "rm", "-f", "replaycheck-swipe"], capture_output=True)  # its port, as above
         fixture2 = None
         try:
             if not a.image:
@@ -818,7 +925,7 @@ def main():
                 p.kill()
         if a.image:
             for n in ["rec", "replay-a", "takeover", "quiet", "zero", "past-end", "no-input", "undated",
-                      "replay-b", "replay-c", "replay-d", "crash", "replay-crash", "rec2", "signin-a", "signin-b", "signin-c", "signin-d"]:
+                      "replay-b", "replay-c", "replay-d", "crash", "replay-crash", "swipe-rec", "swipe", "rec2", "signin-a", "signin-b", "signin-c", "signin-d"]:
                 subprocess.run(["docker", "rm", "-f", f"replaycheck-{n}"], capture_output=True)
     done()
 

@@ -269,20 +269,10 @@ def run_step(c, step, timeout, by_coordinates=False):
         else:
             r = c(f"tap {at[0]} {at[1]}")
     elif d == "swipe" and step.get("path"):
-        # The recorded path, touch by touch at its recorded times: the release speed, so whether and how far it flings,
-        # is the recording's.
-        path = step["path"]
-        t0 = time.time()
-        r = c("touch down {} {}".format(path[0][1], path[0][2]))
-        for ms, x, y in path[1:-1]:
-            delay = t0 + ms / 1000 - time.time()
-            if delay > 0:
-                time.sleep(delay)
-            r = c(f"touch move {x} {y}")
-        delay = t0 + path[-1][0] / 1000 - time.time()
-        if delay > 0:
-            time.sleep(delay)
-        r = c("touch up {} {}".format(path[-1][1], path[-1][2])) if not r.startswith("error") else r
+        # The recorded path, sent whole: the Host plays each point at its recorded time on the app's clock, so the release
+        # speed, and whether and how far it flings, is the recording's however long its loop's turns take. The settle
+        # below waits for it ("input queued").
+        r = c("swipe-path " + " ".join(f"{ms},{x},{y}" for ms, x, y in step["path"]))
     elif d == "swipe":
         # An older journey (no path): a fling (its speed at lifting, as recorded; older journeys: under 250 ms) as a
         # `swipe` of its duration, which lifts at speed; else a `drag`, which holds its end point and does not fling.
