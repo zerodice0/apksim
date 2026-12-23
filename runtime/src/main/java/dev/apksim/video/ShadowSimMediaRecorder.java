@@ -146,8 +146,9 @@ public class ShadowSimMediaRecorder extends ShadowMediaRecorder {
     if (pixels == null || pixels.length != b.getByteCount()) pixels = new byte[b.getByteCount()];
     b.copyPixelsToBuffer(ByteBuffer.wrap(pixels));
     byte[] unit = encoder.encode(pixels, b.getRowBytes(), us, pictures.count == 0);
-    // A real-time encoder can drop a frame under load. As in FrameStream,
-    // recover at a keyframe so later pictures never depend on the missing one.
+    // Dropped by the rate control: later pictures follow the last one written, so the encoder goes on.
+    if (unit != null && unit.length == 0) return;
+    // A failed encode: as in FrameStream, a new encoder and a keyframe, so later pictures never depend on a missing one.
     if (unit == null) {
       encoder.close();
       encoder = openEncoder();
