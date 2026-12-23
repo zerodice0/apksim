@@ -1,6 +1,6 @@
 # Visual diffs of a pull request against the default branch (docs/visual-diff.md): the test app's screens in the Linux
-# image on the default branch (the baseline, recorded in the job, never committed) and on the pull request, with the
-# same spec: same screens, devices, locales, font scales and appearances, a fixed clock and time zone, `--snapshot`'s
+# image on the default branch (the baseline, recorded in the job and cached for that commit, never committed) and on the
+# pull request, with the same spec: same screens, devices, locales, font scales and appearances, a fixed clock and time zone, `--snapshot`'s
 # deterministic drawing. The report (baseline, candidate and difference pictures of every capture that changed) is the
 # `visual-diff` artifact and the job summary. It only reports unless the repository variable VISUAL_DIFF_THRESHOLD
 # (a number of captures; 0 fails on any change) is set. Goldens committed under VISUAL_DIFF_GOLDENS change only in a
@@ -41,10 +41,25 @@ jobs:
       - id: branch
         run: |
           name="${{ github.event.repository.default_branch }}"
-          echo "name=${name:-$(python3 scripts/visual-diff.py default-branch)}" >> "$GITHUB_OUTPUT"
+          name="${name:-$(python3 scripts/visual-diff.py default-branch)}"
+          sha="$(git rev-parse "origin/$name")"
+          # The week, as the image's apt packages (Mesa) move by it.
+          printf 'name=%s\nsha=%s\nweek=%s\n' "$name" "$sha" "$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+      # The baseline of this default-branch commit, drawn by this spec and this workflow, as an earlier run left it.
+      # The key is made before the default branch is checked out: the files are the pull request's.
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            base/goldens
+            base/available.txt
+            base/branch.txt
+          key: visual-baseline-v1-${{ steps.branch.outputs.week }}-${{ steps.branch.outputs.sha }}-${{ hashFiles(env.SPEC, '.github/workflows/visual-diff.yml') }}
       - name: Check out the default branch
+        if: steps.cache.outputs.cache-hit != 'true'
         run: git checkout --detach "origin/${{ steps.branch.outputs.name }}"
       - id: record
+        if: steps.cache.outputs.cache-hit != 'true'
         run: |
           # The pull request's spec draws both revisions, so a change to the spec itself is not read as a regression.
           git checkout "$GITHUB_SHA" -- "$SPEC" 2>/dev/null || true
@@ -54,6 +69,8 @@ jobs:
           else echo available=false >> "$GITHUB_OUTPUT"; echo false > base/available.txt; echo "::notice::the default branch has no $SPEC: every capture will be reported as having no baseline"; fi
       - uses: ./.github/actions/linux-build
         if: steps.record.outputs.available == 'true'
+        with:
+          flatten: 'false'  # the runtime only goes into the image
       - uses: docker/setup-buildx-action@v3
         if: steps.record.outputs.available == 'true'
         with:
@@ -98,6 +115,8 @@ jobs:
           git diff --no-renames --name-only "$BASE...$HEAD_SHA" > "$RUNNER_TEMP/changed.txt"
           python3 scripts/visual-diff.py guard --changed "$RUNNER_TEMP/changed.txt" --goldens "${{ vars.VISUAL_DIFF_GOLDENS || env.GOLDENS_DIR }}" --labels "$LABELS"
       - uses: ./.github/actions/linux-build
+        with:
+          flatten: 'false'
       - uses: docker/setup-buildx-action@v3
         with:
           driver-opts: network=host
