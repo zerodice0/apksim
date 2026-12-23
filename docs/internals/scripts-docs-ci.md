@@ -151,7 +151,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   back, the saved bundle, a crash bundle), `replay-check.py` (ci-smoke replay leg, the test app with the
   fixture stopped, including comparisons at quiet and mid-touch cutoffs, a live tap after cancellation,
   the checkpoint boundary, invalid offsets, conflicting input mode and missing timestamps; a failed replay's difference
-  maps are copied beside its folder, so CI's smoke artifact holds them as `replay-NAME-NN-*-diff.png`),
+  maps are copied beside its folder, so CI's smoke artifact holds them as `replay-NAME-NN-diff.png`),
   `takeover-check.py` (ci-smoke serve leg, token, inspector and cutoff refusals, a saved session replayed into
   Trips and a live rename in all three network modes. It runs inside the second server's container with
   `--state /opt/apksim/work` to check cleanup, an APK mismatch, refused checkpoint sizes and journal commands.

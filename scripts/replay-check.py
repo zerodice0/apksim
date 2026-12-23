@@ -157,7 +157,10 @@ def keep_diffs(name):
     points = os.path.join(a.out, name, "points")
     for f in os.listdir(points) if os.path.isdir(points) else []:
         if f.endswith("-diff.png"):
-            shutil.copy(os.path.join(points, f), os.path.join(os.path.dirname(os.path.abspath(a.out)), f"replay-{name}-{f}"))
+            try:
+                shutil.copy(os.path.join(points, f), os.path.join(os.path.dirname(os.path.abspath(a.out)), f"replay-{name}-{f}"))
+            except OSError as e:
+                print(f"replay-check: could not keep {f}: {e}", flush=True)
 
 
 def show(r):
