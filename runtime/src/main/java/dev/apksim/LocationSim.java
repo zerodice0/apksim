@@ -18,7 +18,8 @@ import org.robolectric.shadows.ShadowLocationManager;
 /**
  * The device's location, as the iOS Simulator's Features > Location sets it: a fixed point, a moving route (run,
  * bicycle ride, freeway drive, or a GPX track), or none. Fixes go to the GPS, network and fused providers once a
- * second while moving. Apps that use Play Services' FusedLocationProviderClient are not covered (no Play Services).
+ * second while moving. Play services' FusedLocationProviderClient reads the fused provider's with
+ * --play-services sim (dev.apksim.gms.location), and nothing of it without.
  */
 final class LocationSim {
   /** Apple Park, as the Simulator's default custom location; routes loop around it. */

@@ -256,9 +256,66 @@ standby that served a `sim` launch gives an `off` one nothing of it, and the rev
 
 ## Location
 
-Not implemented yet: the location bind is refused. Observed with location 21.2.0: the client asks for
-`location_updates_with_callback`, `get_last_location_with_request` and `get_current_location` among its features, and
-with them offered sends 90 (last location), 92 (current location) and 88 (register), each two-way.
+`location.LocationService` answers `FusedLocationProviderClient` (serviceId 23,
+`com.google.android.gms.location.internal.IGoogleLocationManagerService`). The fixes are the framework's `fused`
+provider's, so `location LAT LNG`, the routes, `location none` and `--location` apply unchanged; they reach the client
+with provider `fused` and the app's wall clock (`clock`). Its `features()` are `location_updates_with_callback` 1,
+`get_last_location_with_request` 1 and `get_current_location` 2: with them a 21.x client uses only the codes below.
+Wire formats were read from location 21.2.0 with `javap`.
+
+| code | call (arguments after the token) | answer |
+|---|---|---|
+| 90 | last location: LastLocationRequest, LocationReceiver | the receiver's `ILocationStatusCallback` (1: Status, Location): the last fix, or null |
+| 92 | current location: CurrentLocationRequest, LocationReceiver; returns an `ICancelToken` binder (2: cancel) | the same callback, once: a fix no older than the request allows at once, else the next one, else null after its duration (30 s when it names none) |
+| 88 | register: LocationReceiver, LocationRequest, `IStatusCallback` | status, then fixes |
+| 89 | unregister: LocationReceiver, `IStatusCallback` | status; no fix after it |
+| 91 | availability: a request, LocationReceiver | `ILocationAvailabilityStatusCallback` (1: Status, LocationAvailability) |
+| 67 | flush: `IFusedLocationProviderCallback` | its `onFusedLocationProviderResult` (1: FusedLocationProviderResult) at once |
+
+A parameter is `writeInt(1)` and the object, or `writeInt(0)`. Callbacks are one-way, each object the same way:
+
+| receiver type | callback |
+|---|---|
+| 1 `LocationListener` | `com.google.android.gms.location.ILocationListener` 1: Location |
+| 2 `LocationCallback` | `com.google.android.gms.location.ILocationCallback` 1: LocationResult, 2: LocationAvailability |
+| 3 PendingIntent | `send` with the extra `com.google.android.gms.location.EXTRA_LOCATION_RESULT_BYTES` (the marshalled LocationResult) |
+| 4 one call's answer | `ILocationStatusCallback` (above) |
+
+| SafeParcelable | fields by number; every other is skipped or left out |
+|---|---|
+| LocationReceiver (`internal.location.zzee`) | 1 type, 2 binder of the listener it replaces, 3 the listener's or callback's binder, 4 PendingIntent, 6 listener ID (unused) |
+| LocationRequest (read) | 2 interval (long ms), 3 minimum interval (long), 6 maximum updates (int), 7 minimum distance (float m), 10 duration (long), 11 maximum age of the first fix (long) |
+| LastLocationRequest (read) | 1 maximum age (long) |
+| CurrentLocationRequest (read) | 1 maximum age (long), 4 duration (long) |
+| LocationResult (written) | 1 list of framework `Location` |
+| LocationAvailability (written) | 1, 2 deprecated cell and Wi-Fi status (1), 3 time (0), 4 status (0 available, 1000 not), 6 available (boolean) |
+| FusedLocationProviderResult (written) | 1 Status |
+
+**Delivery.** One framework listener, on the main looper, only while a request waits (the log says `framework updates
+stopped` when the last one goes). Each request's fixes are at least its interval apart by the fixes' own times (a
+passive request's: its minimum interval) and at least its minimum distance apart; it ends after its maximum updates or
+its duration (app uptime). Registering with a fix already there sends it at once, if no older than the request allows.
+A device's location moves once a second (`LocationSim`), so shorter intervals get one a second.
+`onLocationAvailability` says false while there is no fix (none set, or `location none`) and true with the next one.
+Unbinding drops the connection's requests; the next test or launch drops all of them.
+
+**Permission.** Every call but unregister and flush needs ACCESS_FINE_LOCATION or ACCESS_COARSE_LOCATION, checked at
+the call: without both the client's Task fails with `SecurityException`. With COARSE alone the coordinates are the
+exact ones (a device coarsens them).
+
+**The first `--location` fix** comes about a second after the start, on the app's clock (`LocationSim.tick`): an app
+that asks sooner gets null from `getLastLocation` and waits in the other two, as before the first fix.
+
+**Not simulated:** geofences, activity recognition and sleep, device orientation, the settings check and its
+confirmation dialog (`SettingsClient.checkLocationSettings`, code 63: its Task fails with
+`UnsupportedOperationException`, so an app that starts updates only when the check succeeds does not), mock mode and
+mock locations (12, 13, 84, 85), the location-enabled and accuracy queries, and clients older than 20 (codes 7, 34,
+59). Each unknown code is logged once and counted in `gms`. A PendingIntent gets results but no availability.
+
+**Checked** by `scripts/gms_checks/location.py`: a known fix, `location none`, no fix then `location` changes while
+subscribed, the 30 s of `getCurrentLocation`, a closed screen, and a denied permission. The listener and PendingIntent
+forms, maximum updates, duration, interval, availability and flush were tried once with a changed copy of the fixture.
+The exact status and message of a denied permission were not compared with a device's.
 
 ## FCM
 
