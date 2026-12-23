@@ -80,17 +80,23 @@ def token(ctx, app, button, item):
 
 
 def verdicts(ctx, payload, device=(DEVICE,), app="PLAY_RECOGNIZED", licensing="LICENSED", optional=None,
-             environment=None):
-    """The payload beside its requestDetails: optional = deviceIntegrity's opted-in fields."""
+             environment=None, activity=None, testing=False):
+    """The payload beside its requestDetails: optional = deviceIntegrity's opted-in fields, activity = the account
+    activity level, testing = testingDetails is there."""
     integrity = {"appRecognitionVerdict": app}
     if app != "UNEVALUATED":  # the running APK's, recognized or not
         integrity.update(packageName=PACKAGE, versionCode="1", certificateSha256Digest=ctx.digests)
+    account = {"appLicensingVerdict": licensing}
+    if activity:
+        account["accountActivity"] = {"activityLevel": activity}
     # A device that meets no label has no deviceRecognitionVerdict at all.
     want = {"appIntegrity": integrity,
             "deviceIntegrity": {**({"deviceRecognitionVerdict": list(device)} if device else {}), **(optional or {})},
-            "accountDetails": {"appLicensingVerdict": licensing}}
+            "accountDetails": account}
     if environment is not None:
         want["environmentDetails"] = environment
+    if testing:
+        want["testingDetails"] = {"isTestingResponse": True}
     got = {key: value for key, value in payload.items() if key != "requestDetails"}
     ctx.expect(got == want, f"the token's verdicts are {want}: {got}")
 
@@ -162,6 +168,7 @@ def sim(ctx):
     app = open_screen(ctx, ["--no-network"])
     requests(ctx, app)
     optional(ctx, app)
+    rules(ctx, app)
     dialogs(ctx, app)
     errors(ctx, app)
     expiry(ctx, app)
@@ -200,41 +207,62 @@ def requests(ctx, app):
 def optional(ctx, app):
     """The optional verdicts, each only in tokens once opted in."""
     values = (f"device={STRONG},{BASIC},{DEVICE} sdk=33 recent=LEVEL_3 recall=101 "
-              "access=UNKNOWN_CAPTURING,KNOWN_INSTALLED protect=MEDIUM_RISK")
+              "access=UNKNOWN_CAPTURING,KNOWN_INSTALLED protect=MEDIUM_RISK "
+              "location=HIGH_RISK_NETWORK,MEDIUM_RISK_DEVICE account=UNUSUAL")
     answer = command(ctx, app, "gms integrity verdict " + values)
-    ctx.expect("not opted in, so not in tokens: access,attributes,labels,protect,recall,recent" in answer,
-               "the answer names what is not opted in: " + answer)
+    ctx.expect("not opted in, so not in tokens: access,account,attributes,labels,location,protect,recall,recent"
+               in answer, "the answer names what is not opted in: " + answer)
     verdicts(ctx, classic(ctx, app))  # BASIC and STRONG are optional labels, too
 
-    command(ctx, app, "gms integrity optin all=on", "ok: optin access,attributes,labels,protect,recall,recent")
+    command(ctx, app, "gms integrity optin all=on",
+            "ok: optin access,account,attributes,labels,location,protect,recall,recent,testing")
     month = int(time.strftime("%Y%m", time.gmtime()))
     attributes = {"deviceAttributes": {"sdkVersion": 33}, "recentDeviceActivity": {"deviceActivityLevel": "LEVEL_3"},
                   "deviceRecall": {"values": {"bitFirst": True, "bitSecond": False, "bitThird": True},
                                    "writeDates": {"yyyymmFirst": month, "yyyymmThird": month}}}
-    detected = {"appsDetected": ["KNOWN_INSTALLED", "UNKNOWN_CAPTURING"]}
-    verdicts(ctx, classic(ctx, app), device=(BASIC, DEVICE, STRONG), optional=attributes,
-             environment={"appAccessRiskVerdict": detected, "playProtectVerdict": "MEDIUM_RISK"})
+    environment = {"appAccessRiskVerdict": {"appsDetected": ["KNOWN_INSTALLED", "UNKNOWN_CAPTURING"]},
+                   "playProtectVerdict": "MEDIUM_RISK",
+                   "locationSpoofingRiskVerdict": ["MEDIUM_RISK_DEVICE", "HIGH_RISK_NETWORK"]}
+    verdicts(ctx, classic(ctx, app), device=(BASIC, DEVICE, STRONG), optional=attributes, environment=environment,
+             activity="UNUSUAL", testing=True)
     # A standard request may opt out of app access risk, which is then unevaluated.
     verdicts(ctx, token(ctx, app, "Opt-out token", "integrity.optout"), device=(BASIC, DEVICE, STRONG),
-             optional=attributes, environment={"appAccessRiskVerdict": {}, "playProtectVerdict": "MEDIUM_RISK"})
+             optional=attributes, environment={**environment, "appAccessRiskVerdict": {}}, activity="UNUSUAL",
+             testing=True)
 
     command(ctx, app, "gms integrity verdict device=none app=UNEVALUATED sdk=none recent=UNEVALUATED recall=none "
-                      "access=none protect=UNEVALUATED")
+                      "access=none protect=UNEVALUATED location=none account=UNEVALUATED")
     verdicts(ctx, classic(ctx, app), device=(), app="UNEVALUATED",
              optional={"deviceAttributes": {}, "recentDeviceActivity": {"deviceActivityLevel": "UNEVALUATED"},
                        "deviceRecall": {"values": {}, "writeDates": {}}},
-             environment={"appAccessRiskVerdict": {}, "playProtectVerdict": "UNEVALUATED"})
+             environment={"appAccessRiskVerdict": {}, "playProtectVerdict": "UNEVALUATED"}, activity="UNEVALUATED",
+             testing=True)
     command(ctx, app, "gms integrity verdict sdk=current app=PLAY_RECOGNIZED")
     payload = classic(ctx, app)
     sdk = payload.get("deviceIntegrity", {}).get("deviceAttributes", {}).get("sdkVersion")
     ctx.expect(isinstance(sdk, int) and sdk >= 26, f"sdk=current is the running SDK: {sdk}")
 
-    command(ctx, app, "gms integrity optin attributes=off recent=off recall=off protect=off", "ok: optin access,labels")
+    command(ctx, app, "gms integrity optin attributes=off recent=off recall=off protect=off location=off account=off "
+                      "testing=off", "ok: optin access,labels")
     verdicts(ctx, classic(ctx, app), device=(), environment={"appAccessRiskVerdict": {}})
     command(ctx, app, "gms integrity optin all=off", "ok: optin none")
     command(ctx, app, "gms integrity optin everything=on", "error: usage")
     command(ctx, app, f"gms integrity verdict device={DEVICE} protect=NO_ISSUES access=KNOWN_INSTALLED")
     verdicts(ctx, classic(ctx, app))
+
+
+def rules(ctx, app):
+    """The rules Google documents between the verdicts, for Android 13 and higher and below."""
+    command(ctx, app, "gms integrity optin labels=on")
+    for settings, device, licensing in (
+            (f"device={STRONG} sdk=33", (DEVICE, STRONG), "LICENSED"),  # STRONG requires DEVICE
+            ("licensing=UNLICENSED", (DEVICE,), "UNLICENSED"),  # no STRONG for an unlicensed app
+            (f"device={BASIC}", (), "UNLICENSED"),  # nor BASIC: no label remains
+            (f"device={BASIC},{STRONG} sdk=32", (BASIC, STRONG), "UNLICENSED")):  # neither rule below Android 13
+        command(ctx, app, "gms integrity verdict " + settings)
+        verdicts(ctx, classic(ctx, app), device=device, licensing=licensing)
+    command(ctx, app, f"gms integrity verdict device={DEVICE} sdk=current licensing=LICENSED")
+    command(ctx, app, "gms integrity optin all=off")
 
 
 def dialogs(ctx, app):
@@ -282,24 +310,32 @@ def dialogs(ctx, app):
             ("Unknown access dialog", ["KNOWN_INSTALLED", "KNOWN_CAPTURING", "UNKNOWN_INSTALLED"], (), "UNLICENSED",
              "HIGH_RISK"),
             ("All access dialog", ["KNOWN_INSTALLED", "UNKNOWN_INSTALLED"], (), "UNLICENSED", "HIGH_RISK"),
-            ("Strong dialog", ["KNOWN_INSTALLED", "UNKNOWN_INSTALLED"], (BASIC, DEVICE, STRONG), "LICENSED",
-             "NO_ISSUES")):
+            ("Strong dialog", ["KNOWN_INSTALLED", "UNKNOWN_INSTALLED"], (DEVICE, STRONG), "LICENSED", "NO_ISSUES")):
         classic(ctx, app)
         command(ctx, app, "gms integrity next dialog successful")
         press(ctx, app, button, "integrity.dialog", "ok code=3")
         verdicts(ctx, classic(ctx, app), device=device, licensing=licensing,
                  environment={"appAccessRiskVerdict": {"appsDetected": apps}, "playProtectVerdict": protect})
     answer = app.command("gms integrity")
-    ctx.expect("verdict device=" + f"{BASIC},{DEVICE},{STRONG} " in answer, "the verdict the dialogs left: " + answer)
+    ctx.expect(f"verdict device={DEVICE},{STRONG} " in answer, "the verdict the dialogs left: " + answer)
     command(ctx, app, f"gms integrity verdict device={DEVICE} access=KNOWN_INSTALLED")
     command(ctx, app, "gms integrity optin all=off")
 
+    # A standard provider keeps the verdicts it was prepared with; a classic request and a new provider have the new.
     command(ctx, app, "gms integrity verdict licensing=UNLICENSED")
     press(ctx, app, "Prepare", "integrity.prepare", "integrity.prepare ok")
     verdicts(ctx, standard(ctx, app), licensing="UNLICENSED")
     command(ctx, app, "gms integrity next dialog successful")
     press(ctx, app, "Standard dialog", "integrity.dialog", "ok code=3")
+    verdicts(ctx, standard(ctx, app), licensing="UNLICENSED")
+    verdicts(ctx, classic(ctx, app))
+    verdicts(ctx, standard(ctx, app), licensing="UNLICENSED")
+    press(ctx, app, "Prepare", "integrity.prepare", "integrity.prepare ok")
     verdicts(ctx, standard(ctx, app))
+    # What a command sets reaches every provider.
+    command(ctx, app, "gms integrity verdict licensing=UNLICENSED")
+    verdicts(ctx, standard(ctx, app), licensing="UNLICENSED")
+    command(ctx, app, "gms integrity verdict licensing=LICENSED")
 
 
 def errors(ctx, app):

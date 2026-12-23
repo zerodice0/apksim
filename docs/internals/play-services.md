@@ -1201,26 +1201,57 @@ rotation recreates the wrapper, which then waits for a result it will not get: t
 instance, posted, since a window added during the resume sits under the activity's own. A test run starts the wrapper
 too (`GmsActivities.libraryActivity`).
 
-Before sending a success, `Verdict.remediate` changes the verdicts as the remediation guide describes each type. The
-library itself shows one dialog per token or exception (a second call answers 0 without asking), and asks about an
-exception only for types 4 and 5 and a remediable one.
+Before sending a success, `Verdict.remediate` changes the verdicts as the
+[remediation guide](https://developer.android.com/google/play/integrity/remediation) describes each type. `GET_INTEGRITY`
+adds `DEVICE` and `GET_STRONG_INTEGRITY` `DEVICE` and `STRONG`; the guide names no `BASIC`, so none is added. Closing
+access risk removes the source's `CAPTURING` and `CONTROLLING`, leaving its `INSTALLED` (closing is not uninstalling,
+and an app that ran is installed by the values' definitions), so that the list does not become `{}`, which means not
+evaluated. The library itself shows one dialog per token or exception (a second call answers 0 without asking), and asks
+about an exception only for types 4 and 5 and a remediable one.
 
-The verdicts change for every provider at once. On a device the standard API caches its attestation at the prepare, and
-Google tells apps to prepare again after a dialog: an app that does not passes here.
+A successful dialog leaves standard providers prepared before it with the earlier verdicts
+(`State.dialogClosed` keeps a snapshot per provider); classic requests and new providers have the new ones. The
+[remediation guide](https://developer.android.com/google/play/integrity/remediation): "If you make standard requests, you
+need to warm up the token provider again to obtain a fresh verdict", and the
+[standard request guide](https://developer.android.com/google/play/integrity/standard) says the prepare lets Play cache
+attestation information. `gms integrity verdict` drops the snapshots: the command's verdicts are what the next token has.
+Not compared with a device, including whether every verdict or only some are cached.
 
 The stand-in dialog has not been compared with a device: which types the Play Store answers `DIALOG_UNAVAILABLE` or
 `DIALOG_FAILED` for, and what each leaves in the next verdict, come from the guide alone.
 
 ### Verdicts (`Verdict`)
 
-The payload's fields and values are those of the `TokenPayloadExternal` schema (playintegrity.googleapis.com's discovery
-document) and the verdicts guide. `appIntegrity` has `packageName`, `versionCode` (a string) and
-`certificateSha256Digest` unless `UNEVALUATED` (also with `UNRECOGNIZED_VERSION`, as the schema says), from the running
-APK's `PackageInfo` (`getApkContentsSigners`, as `ShadowSimPackageManager` reads them). The digest's padding (none, here)
-has not been compared with a real payload. Optional verdicts are opted in by `gms integrity optin`, all off at first, as
-Play Console's "Change responses". `MEETS_VIRTUAL_INTEGRITY` is not optional: Play Games for PC apps get it without
-opting in. Not in the public guides and left out: `environmentDetails.locationSpoofingRiskVerdict`,
-`accountDetails.accountActivity` (restricted access) and `testingDetails` (Play Console's test responses).
+The payload's fields and values are those of the `TokenPayloadExternal` schema in
+[the API's discovery document](https://playintegrity.googleapis.com/$discovery/rest?version=v1) and the
+[verdicts guide](https://developer.android.com/google/play/integrity/verdicts). `appIntegrity` has `packageName`,
+`versionCode` (a string) and `certificateSha256Digest` unless `UNEVALUATED` (also with `UNRECOGNIZED_VERSION`: the schema
+says "Set iff app_recognition_verdict != UNEVALUATED"), from the running APK's `PackageInfo` (`getApkContentsSigners`, as
+`ShadowSimPackageManager` reads them). The digest's padding (none, here) has not been compared with a real payload.
+
+Optional verdicts are opted in by `gms integrity optin`, all off at first, as Play Console's "Change responses"
+([setup](https://developer.android.com/google/play/integrity/setup)). `MEETS_VIRTUAL_INTEGRITY` is not optional: Play
+Games for PC apps get it without opting in. Three fields are in the schema but not in the verdicts or setup guides, and
+are opted in the same way: `environmentDetails.locationSpoofingRiskVerdict`, `accountDetails.accountActivity` (the
+schema: "Restricted Access") and `testingDetails`
+([test responses](https://developer.android.com/google/play/integrity/additional-tools)). The schema gives their names
+and values only: their defaults, and leaving an empty spoofing list out, are ours.
+
+The rules between verdicts that `Verdict.payload` applies, and where Google states each:
+
+| Rule | Source |
+|---|---|
+| Android 13+: `MEETS_STRONG_INTEGRITY` requires `MEETS_DEVICE_INTEGRITY` (we add `DEVICE`) | [verdicts, optional labels](https://developer.android.com/google/play/integrity/verdicts) |
+| Android 13+: `BASIC` and `STRONG` only for a licensed app; other labels stay; no label, no field | [verdicts, note under the labels](https://developer.android.com/google/play/integrity/verdicts) |
+| App access risk requires Android 6 | [verdicts, app access risk](https://developer.android.com/google/play/integrity/verdicts) |
+| `packageName`, `versionCode`, the digest only unless `UNEVALUATED` | [verdicts, application integrity](https://developer.android.com/google/play/integrity/verdicts) |
+| A verdict opt-out leaves app access risk unevaluated | [verdicts, app access risk](https://developer.android.com/google/play/integrity/verdicts) |
+
+Not applied, because Google states no condition under which it must happen: `DEVICE` or `STRONG` bringing `BASIC` (the
+guides say a device has every label whose criteria it meets, not that one label's criteria include another's); the
+"could happen" reasons for `UNEVALUATED` or empty values (an untrusted device, an unknown version, no license for recent
+activity, app access risk and Play Protect; the setup guide limits the license one for app access risk to games); and
+`recentDeviceActivity` following the number of requests, which `recent` sets.
 
 ### Standard providers
 

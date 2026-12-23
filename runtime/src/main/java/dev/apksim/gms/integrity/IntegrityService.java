@@ -94,7 +94,7 @@ public final class IntegrityService implements GmsService {
     String encoded = Base64.getUrlEncoder().encodeToString(nonce);
     String described = "classic nonce=" + encoded
         + (request.containsKey("cloud.prj") ? " cloudProjectNumber=" + request.getLong("cloud.prj") : "");
-    Bundle out = error != 0 ? error(error) : token(gms, state, request, "nonce", encoded);
+    Bundle out = error != 0 ? error(error) : token(gms, state, request, "nonce", encoded, null);
     state.asked(described, error);
     answer(gms, callback, "IIntegrityServiceCallback", 2, out);
   }
@@ -119,7 +119,8 @@ public final class IntegrityService implements GmsService {
     int error = state.takeError();
     if (error == 0 && state.expired(request.getLong("warm.up.sid"))) error = INTEGRITY_TOKEN_PROVIDER_INVALID;
     if (error == 0 && hash != null && hash.getBytes(StandardCharsets.UTF_8).length >= 500) error = REQUEST_HASH_TOO_LONG;
-    Bundle out = error != 0 ? error(error) : token(gms, state, request, "requestHash", hash);
+    Bundle out = error != 0 ? error(error)
+        : token(gms, state, request, "requestHash", hash, state.kept(request.getLong("warm.up.sid")));
     state.asked("standard requestHash=" + (hash == null ? "none" : hash.replaceAll("\\p{Cntrl}", "?")), error);
     answer(gms, callback, "IExpressIntegrityServiceCallback", 3, out);
   }
@@ -159,9 +160,9 @@ public final class IntegrityService implements GmsService {
   /**
    * A token answer. The token's JSON has the shape of the payload Google's decodeIntegrityToken returns, so a test
    * server can read it the same way after the prefix (Verdict.payload). {@code key} names what binds it to the request:
-   * "nonce" (classic) or "requestHash", left out when null.
+   * "nonce" (classic) or "requestHash", left out when null. {@code kept}: the standard provider's verdicts, or null.
    */
-  private static Bundle token(Gms gms, State state, Bundle request, String key, String value) {
+  private static Bundle token(Gms gms, State state, Bundle request, String key, String value, Map<String, String> kept) {
     // StandardIntegrityVerdictOptOut.APP_ACCESS_RISK = 1, of a standard request.
     List<Integer> optOut = request.getIntegerArrayList("request.verdict.opt.out");
     String json;
@@ -169,7 +170,7 @@ public final class IntegrityService implements GmsService {
       JSONObject details = new JSONObject().put("requestPackageName", request.getString("package.name"))
           .putOpt(key, value).put("timestampMillis", Long.toString(SimClock.currentTimeMillis()));
       synchronized (state) {
-        json = state.verdict.payload(details, gms.app(), optOut != null && optOut.contains(1)).toString();
+        json = state.verdict.payload(details, gms.app(), kept, optOut != null && optOut.contains(1)).toString();
       }
     } catch (JSONException e) {
       throw new IllegalStateException(e);  // only strings, numbers, booleans and arrays of them
@@ -203,8 +204,8 @@ public final class IntegrityService implements GmsService {
     private String nextDialog;
     private String last = "none";
     private long sessions;
-    /** When each standard token provider was prepared (its warm.up.sid), on the app's clock. */
-    private final Map<Long, Long> prepared = new HashMap<>();
+    /** The standard token providers this Application prepared, by warm.up.sid. */
+    private final Map<Long, Provider> providers = new HashMap<>();
     /** Providers up to this session are expired (`expire`). */
     private long expiredThrough;
 
@@ -212,9 +213,10 @@ public final class IntegrityService implements GmsService {
       return gms.state(State.class, State::new);
     }
 
-    /** The verdict after the assignments, or null when one is not known. */
+    /** The verdict after the assignments, or null when one is not known. Every provider has what a command set. */
     synchronized String verdict(String[] assignments) {
       if (!verdict.set(assignments)) return null;
+      providers.values().forEach(p -> p.kept = null);
       List<String> hidden = verdict.hidden(assignments);
       return verdict.describe()
           + (hidden.isEmpty() ? "" : " (not opted in, so not in tokens: " + String.join(",", hidden) + ")");
@@ -240,15 +242,31 @@ public final class IntegrityService implements GmsService {
       return outcome;
     }
 
+    /**
+     * A successful dialog changes the verdicts for the next classic request and for providers prepared from now on:
+     * as on a device, one prepared before it keeps the verdicts it was warmed up with.
+     */
     synchronized void dialogClosed(int type, String outcome) {
-      if (outcome.equals("successful")) verdict.remediate(type);
+      if (outcome.equals("successful")) {
+        Map<String, String> before = verdict.snapshot();
+        for (Provider p : providers.values()) {
+          if (p.kept == null) p.kept = before;
+        }
+        verdict.remediate(type);
+      }
       last = "dialog " + DialogActivity.NAMES[type - 1] + " -> " + outcome;
     }
 
     private synchronized long prepared() {
       long session = ++sessions;
-      prepared.put(session, SimClock.currentTimeMillis());
+      providers.put(session, new Provider(SimClock.currentTimeMillis()));
       return session;
+    }
+
+    /** The verdicts the provider kept from before a dialog, or null. */
+    private synchronized Map<String, String> kept(long session) {
+      Provider p = providers.get(session);
+      return p == null ? null : p.kept;
     }
 
     /**
@@ -256,8 +274,9 @@ public final class IntegrityService implements GmsService {
      * has no time to count from, so only `expire` ends it.
      */
     private synchronized boolean expired(long session) {
-      Long at = prepared.get(session);
-      return session <= expiredThrough || at != null && SimClock.currentTimeMillis() - at >= PROVIDER_LIFETIME_MS;
+      Provider p = providers.get(session);
+      return session <= expiredThrough
+          || p != null && SimClock.currentTimeMillis() - p.preparedAt >= PROVIDER_LIFETIME_MS;
     }
 
     synchronized void expire() {
@@ -282,6 +301,17 @@ public final class IntegrityService implements GmsService {
       return "simulated Play Integrity (test tokens; Google rejects them); verdict " + verdict.describe()
           + "; optin: " + verdict.optedIn() + "; next: " + (next == 0 ? "ok" : "error " + next)
           + (nextDialog == null ? "" : ", dialog " + nextDialog) + "; last request: " + last;
+    }
+
+    private static final class Provider {
+      /** On the app's clock. */
+      final long preparedAt;
+      /** The verdicts from before a dialog, or null for the current ones. */
+      Map<String, String> kept;
+
+      Provider(long preparedAt) {
+        this.preparedAt = preparedAt;
+      }
     }
   }
 }

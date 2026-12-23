@@ -24,8 +24,8 @@ import org.json.JSONObject;
 
 /**
  * What the test tokens say besides their requestDetails: the verdicts `gms integrity verdict` sets, which optional ones
- * are opted in (Play Console's "Change responses"), and what a remediation dialog changes. The fields and values are
- * those of decodeIntegrityToken's TokenPayloadExternal. Guarded by its State.
+ * are opted in, the rules Google documents between them, and what a remediation dialog changes. The fields and values
+ * are those of decodeIntegrityToken's TokenPayloadExternal. Guarded by its State.
  */
 final class Verdict {
   private static final String BASIC = "MEETS_BASIC_INTEGRITY";
@@ -34,8 +34,13 @@ final class Verdict {
   private static final List<String> LABELS = List.of(BASIC, DEVICE, STRONG, "MEETS_VIRTUAL_INTEGRITY");
   private static final List<String> APPS = List.of("KNOWN_INSTALLED", "KNOWN_CAPTURING", "KNOWN_CONTROLLING",
       "KNOWN_OVERLAYS", "UNKNOWN_INSTALLED", "UNKNOWN_CAPTURING", "UNKNOWN_CONTROLLING", "UNKNOWN_OVERLAYS");
+  private static final List<String> SPOOFING = List.of("LOW_RISK_DEVICE", "LOW_RISK_NETWORK", "MEDIUM_RISK_DEVICE",
+      "MEDIUM_RISK_NETWORK", "HIGH_RISK_DEVICE", "HIGH_RISK_NETWORK");
+  /** The values that are lists, with the order theirs are kept in. */
+  private static final Map<String, List<String>> LISTS = Map.of("device", LABELS, "access", APPS, "location", SPOOFING);
   /** The optional verdicts an app is opted in to, all off at first as in Play Console. */
-  private static final List<String> OPTIONAL = List.of("labels", "attributes", "recent", "recall", "access", "protect");
+  private static final List<String> OPTIONAL =
+      List.of("labels", "attributes", "recent", "recall", "access", "protect", "location", "account", "testing");
   private static final Map<String, Pattern> KEYS = new LinkedHashMap<>();
 
   static {
@@ -47,6 +52,8 @@ final class Verdict {
     key("access", "none|" + list(APPS));
     key("protect", "NO_ISSUES|NO_DATA|POSSIBLE_RISK|MEDIUM_RISK|HIGH_RISK|UNEVALUATED");
     key("recall", "none|[01]{3}");
+    key("location", "none|" + list(SPOOFING));
+    key("account", "UNEVALUATED|UNUSUAL|UNKNOWN|TYPICAL_BASIC|TYPICAL_STRONG");
   }
 
   private static void key(String name, String values) {
@@ -73,6 +80,13 @@ final class Verdict {
     values.put("access", "KNOWN_INSTALLED");
     values.put("protect", "NO_ISSUES");
     values.put("recall", "000");
+    values.put("location", "LOW_RISK_DEVICE,LOW_RISK_NETWORK");
+    values.put("account", "TYPICAL_BASIC");
+  }
+
+  /** The verdicts as they are now, for a standard token provider that keeps them. */
+  Map<String, String> snapshot() {
+    return new LinkedHashMap<>(values);
   }
 
   /** Sets every KEY=VALUE, or none when one is not known. */
@@ -85,8 +99,7 @@ final class Verdict {
     for (String assignment : assignments) {
       String key = assignment.substring(0, assignment.indexOf('='));
       String value = assignment.substring(key.length() + 1);
-      if (!value.equals("none") && key.equals("device")) value = ordered(LABELS, value);
-      if (!value.equals("none") && key.equals("access")) value = ordered(APPS, value);
+      if (!value.equals("none") && LISTS.containsKey(key)) value = ordered(LISTS.get(key), value);
       values.put(key, value);
       if (key.equals("recall") && !value.equals("none")) {
         OffsetDateTime now = OffsetDateTime.ofInstant(java.time.Instant.ofEpochMilli(SimClock.currentTimeMillis()),
@@ -129,6 +142,8 @@ final class Verdict {
         case "recall" -> "recall";
         case "access" -> "access";
         case "protect" -> "protect";
+        case "location" -> "location";
+        case "account" -> "account";
         default -> null;
       };
       if (name != null && !optedIn.contains(name)) hidden.add(name);
@@ -160,11 +175,11 @@ final class Verdict {
       }
       case 4 -> {  // GET_INTEGRITY
         license();
-        meet(BASIC, DEVICE);
+        meet(DEVICE);
       }
       case 5 -> {  // GET_STRONG_INTEGRITY
         license();
-        meet(BASIC, DEVICE, STRONG);
+        meet(DEVICE, STRONG);
         values.put("protect", "NO_ISSUES");
       }
       default -> throw new IllegalArgumentException("dialog type " + type);
@@ -194,56 +209,72 @@ final class Verdict {
 
   /**
    * The payload: {@code requestDetails} as given, appIntegrity with the running APK's package, version code and
-   * certificate, deviceIntegrity, accountDetails, and environmentDetails when one of its verdicts is opted in.
-   * {@code noAccessRisk}: the request opted out of the app access risk verdict, which is then unevaluated.
+   * certificate, deviceIntegrity, accountDetails, and the environmentDetails and testingDetails that are opted in.
+   * {@code kept}: the verdicts a standard token provider still has from before a dialog (snapshot), or null for the
+   * current ones. {@code noAccessRisk}: the request opted out of the app access risk verdict, which is then unevaluated.
    */
-  JSONObject payload(JSONObject requestDetails, Application app, boolean noAccessRisk) throws JSONException {
+  JSONObject payload(JSONObject requestDetails, Application app, Map<String, String> kept, boolean noAccessRisk)
+      throws JSONException {
+    Map<String, String> values = kept == null ? this.values : kept;
+    String sdk = values.get("sdk");
+    // The device's SDK version, which Google's rules depend on; not evaluated (none) does not change it.
+    int deviceSdk = sdk.equals("current") || sdk.equals("none") ? Build.VERSION.SDK_INT : Integer.parseInt(sdk);
     JSONObject appIntegrity = new JSONObject().put("appRecognitionVerdict", values.get("app"));
     // Google sets the package, version and certificate whenever the app was evaluated, recognized or not.
     if (!values.get("app").equals("UNEVALUATED")) identify(appIntegrity, app);
 
     JSONObject deviceIntegrity = new JSONObject();
     List<String> labels = new ArrayList<>();
-    if (!values.get("device").equals("none")) {
-      for (String label : values.get("device").split(",")) {
-        if (optedIn.contains("labels") || !label.equals(BASIC) && !label.equals(STRONG)) labels.add(label);
-      }
+    if (!values.get("device").equals("none")) labels.addAll(Arrays.asList(values.get("device").split(",")));
+    // On Android 13 and higher STRONG requires DEVICE, and BASIC and STRONG are given only to a licensed app.
+    if (deviceSdk >= 33 && labels.contains(STRONG) && !labels.contains(DEVICE)) {
+      labels.add(labels.indexOf(STRONG), DEVICE);
+    }
+    if (!optedIn.contains("labels") || deviceSdk >= 33 && !values.get("licensing").equals("LICENSED")) {
+      labels.removeAll(List.of(BASIC, STRONG));
     }
     // For a device that meets no label Google leaves the field out, rather than giving an empty array.
     if (!labels.isEmpty()) deviceIntegrity.put("deviceRecognitionVerdict", new JSONArray(labels));
     if (optedIn.contains("attributes")) {
-      String sdk = values.get("sdk");
       JSONObject attributes = new JSONObject();
-      if (!sdk.equals("none")) {
-        attributes.put("sdkVersion", sdk.equals("current") ? Build.VERSION.SDK_INT : Integer.parseInt(sdk));
-      }
+      if (!sdk.equals("none")) attributes.put("sdkVersion", deviceSdk);
       deviceIntegrity.put("deviceAttributes", attributes);
     }
     if (optedIn.contains("recent")) {
       deviceIntegrity.put("recentDeviceActivity", new JSONObject().put("deviceActivityLevel", values.get("recent")));
     }
-    if (optedIn.contains("recall")) deviceIntegrity.put("deviceRecall", recall());
+    if (optedIn.contains("recall")) deviceIntegrity.put("deviceRecall", recall(values.get("recall")));
 
+    JSONObject account = new JSONObject().put("appLicensingVerdict", values.get("licensing"));
+    if (optedIn.contains("account")) {
+      account.put("accountActivity", new JSONObject().put("activityLevel", values.get("account")));
+    }
     JSONObject payload = new JSONObject().put("requestDetails", requestDetails).put("appIntegrity", appIntegrity)
-        .put("deviceIntegrity", deviceIntegrity)
-        .put("accountDetails", new JSONObject().put("appLicensingVerdict", values.get("licensing")));
+        .put("deviceIntegrity", deviceIntegrity).put("accountDetails", account);
 
     JSONObject environment = new JSONObject();
     if (optedIn.contains("access")) {
       String access = values.get("access");
       JSONObject risk = new JSONObject();
-      if (!noAccessRisk && !access.equals("none")) risk.put("appsDetected", new JSONArray(Arrays.asList(access.split(","))));
+      // App access risk requires Android 6.
+      if (!noAccessRisk && !access.equals("none") && deviceSdk >= 23) {
+        risk.put("appsDetected", new JSONArray(Arrays.asList(access.split(","))));
+      }
       environment.put("appAccessRiskVerdict", risk);
     }
     if (optedIn.contains("protect")) environment.put("playProtectVerdict", values.get("protect"));
+    if (optedIn.contains("location") && !values.get("location").equals("none")) {
+      environment.put("locationSpoofingRiskVerdict",
+          new JSONArray(Arrays.asList(values.get("location").split(","))));
+    }
     if (environment.length() > 0) payload.put("environmentDetails", environment);
+    if (optedIn.contains("testing")) payload.put("testingDetails", new JSONObject().put("isTestingResponse", true));
     return payload;
   }
 
-  private JSONObject recall() throws JSONException {
+  private JSONObject recall(String recall) throws JSONException {
     JSONObject bits = new JSONObject();
     JSONObject dates = new JSONObject();
-    String recall = values.get("recall");
     if (!recall.equals("none")) {  // none: not available, both empty
       String[] names = {"First", "Second", "Third"};
       for (int i = 0; i < 3; i++) {
