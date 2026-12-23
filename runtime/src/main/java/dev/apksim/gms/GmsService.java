@@ -17,6 +17,9 @@ public interface GmsService {
     return Feature.NONE;
   }
 
-  /** The connection was unbound: drop its listeners. Called with the call each connect of the binding got. */
+  /**
+   * The connection was unbound: drop its listeners. Called with the call each connect of the binding got; right after
+   * that connect if the unbind came while it ran.
+   */
   default void disconnected(GmsCall call) {}
 }

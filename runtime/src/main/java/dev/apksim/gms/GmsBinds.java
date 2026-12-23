@@ -20,14 +20,27 @@ import java.util.concurrent.Executor;
 public final class GmsBinds {
   private final Map<ServiceConnection, Map<String, Binding>> bindings = new HashMap<>();
 
-  /** One connection bound to one service; {@code calls}: what the service's connect was given. */
-  private static final class Binding {
-    final GmsTable.Service row;
-    final List<GmsCall> calls = new ArrayList<>();
-    volatile boolean unbound;
+  /** One connection bound to one service, with what the service's connects were given. */
+  static final class Binding {
+    private final GmsTable.Service row;
+    private final List<GmsCall> calls = new ArrayList<>();
+    private volatile boolean unbound;
 
-    Binding(GmsTable.Service row) {
+    private Binding(GmsTable.Service row) {
       this.row = row;
+    }
+
+    /** False if the binding was unbound while the service connected: the caller disconnects the call itself. */
+    synchronized boolean add(GmsCall call) {
+      if (unbound) return false;
+      calls.add(call);
+      return true;
+    }
+
+    /** The calls to disconnect; none is added from here on. */
+    private synchronized List<GmsCall> unbind() {
+      unbound = true;
+      return new ArrayList<>(calls);
     }
   }
 
@@ -69,20 +82,20 @@ public final class GmsBinds {
     IBinder binder;
     if (row.serviceId() == GmsTable.DIRECT) {
       GmsCall call = new GmsCall(gms, gms.app().getPackageName(), 0, null, new String[0], null, Feature.NONE);
+      boolean served = false;
       try {
-        binder = gms.instance(row.impl(), GmsService.class).connect(call);
+        GmsService service = gms.instance(row.impl(), GmsService.class);
+        binder = service.connect(call);
+        served = true;
+        if (!binding.add(call)) service.disconnected(call);
       } catch (GmsFailure e) {
         gms.log(row.key(), "bind refused (" + e.code() + "): " + e.getMessage());
-        synchronized (bindings) {
-          Map<String, Binding> mine = bindings.get(connection);
-          mine.remove(row.key());
-          if (mine.isEmpty()) bindings.remove(connection);
-        }
         return false;
+      } finally {
+        if (!served) forget(connection, binding);  // a RuntimeException too: the next bind asks the service again
       }
-      binding.calls.add(call);
     } else {
-      binder = new GmsBroker(gms, row, binding.calls);
+      binder = new GmsBroker(gms, row, binding);
     }
     gms.bound(row.key());
     ComponentName name = new ComponentName(row.pkg(), row.component());
@@ -92,6 +105,13 @@ public final class GmsBinds {
     if (executor != null) executor.execute(connected);
     else gms.onMain(connected);
     return true;
+  }
+
+  private void forget(ServiceConnection connection, Binding binding) {
+    synchronized (bindings) {
+      Map<String, Binding> mine = bindings.get(connection);
+      if (mine != null && mine.remove(binding.row.key(), binding) && mine.isEmpty()) bindings.remove(connection);
+    }
   }
 
   /** Unbinds a connection bound here (no callback, as on a device) and returns true; false if it is not one. */
@@ -105,11 +125,7 @@ public final class GmsBinds {
     }
     if (mine == null) return false;
     for (Binding binding : mine.values()) {
-      binding.unbound = true;
-      List<GmsCall> calls;
-      synchronized (binding.calls) {
-        calls = new ArrayList<>(binding.calls);
-      }
+      List<GmsCall> calls = binding.unbind();
       if (calls.isEmpty()) continue;
       GmsService service = gms.instance(binding.row.impl(), GmsService.class);
       for (GmsCall call : calls) service.disconnected(call);

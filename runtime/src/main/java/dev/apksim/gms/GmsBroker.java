@@ -4,7 +4,6 @@ import android.accounts.Account;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Parcel;
-import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -22,13 +21,13 @@ final class GmsBroker extends GmsBinder {
 
   private final Gms gms;
   private final GmsTable.Service row;
-  private final List<GmsCall> calls;
+  private final GmsBinds.Binding binding;
 
-  GmsBroker(Gms gms, GmsTable.Service row, List<GmsCall> calls) {
+  GmsBroker(Gms gms, GmsTable.Service row, GmsBinds.Binding binding) {
     super("com.google.android.gms.common.internal.IGmsServiceBroker");
     this.gms = gms;
     this.row = row;
-    this.calls = calls;
+    this.binding = binding;
   }
 
   @Override
@@ -82,9 +81,7 @@ final class GmsBroker extends GmsBinder {
         GmsService service = gms.instance(row.impl(), GmsService.class);
         binder = service.connect(call);
         offered = service.features();
-        synchronized (calls) {
-          calls.add(call);
-        }
+        if (!binding.add(call)) service.disconnected(call);
       } catch (GmsFailure e) {
         status = e.code();
         gms.log(row.key(), "refused (" + status + "): " + e.getMessage());

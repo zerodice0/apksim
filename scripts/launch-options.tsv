@@ -8,7 +8,7 @@ option	value	cli	serve	beam	mcp	note
 --avd	value	yes	no: writes outside the state folder (an AVD's shim does)	no: opens a port	no: opens a port	the AVD of apksim avd (implies --adb emulator)
 --avd-path	value	yes	no: writes outside the state folder (an AVD's shim does)	no: opens a port	no: opens a port	the AVD's folder, as its NAME.ini names it
 --avd-wipe	value	yes	no: writes outside the state folder (an AVD's shim does)	no: opens a port	no: opens a port	the AVD's last Wipe Data: erases the app's data once per id
---billing	value	yes	no: reads a host file; `gms billing product add` adds a product	no: reads a host file; `gms billing product add` adds a product	no: reads a host file; `gms billing product add` adds a product	
+--billing	value	yes	no: reads a host file; a tab cannot send `gms` commands, so no products are added	no: reads a host file; a tab cannot send `gms` commands, so no products are added	no: reads a host file; `gms billing product add` adds a product	
 --biometrics	value	yes	yes	yes	yes	
 --ble	value	yes	no: reads a host file	no: reads a host file	no: reads a host file	
 --bluetooth	value	yes	yes	yes	yes	
@@ -34,7 +34,7 @@ option	value	cli	serve	beam	mcp	note
 --device-profile	value	yes	no: reads a host file	no: reads a host file	no: reads a host file	
 --engine	value	yes	no: a session's streaming and controls are apksim's own	no: a session's streaming, sandbox and controls are apksim's own	no: its tools use commands only apksim answers	the user's own Android CLI (docs/droidsim-engine.md)
 --exit-after-first-frame	flag	yes	no: a one-shot script mode	no: a one-shot script mode	no: a one-shot script mode	
---fcm	value	yes	no: real keeps a connection to Google's push servers with device credentials in the slot; `gms fcm mode local` turns local on	no: the beam sandbox has no network; `gms fcm mode local` turns local on	no: real opens a connection to Google's push servers; `gms fcm mode local` turns local on	
+--fcm	value	yes	no: real keeps a connection to Google's push servers with device credentials in the slot; a tab cannot send `gms` commands, so local is not supported either	no: the beam sandbox has no network; a tab cannot send `gms` commands, so local is not supported either	no: real opens a connection to Google's push servers; `gms fcm mode local` turns local on	
 --feature	value	yes	yes	yes	yes	
 --float-on-top	flag	yes	no: places the Mac window	no: places the Mac window	no: places the Mac window	
 --fold	value	yes	yes	yes	no: undecided	

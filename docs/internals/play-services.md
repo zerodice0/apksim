@@ -20,8 +20,9 @@ Nothing here reaches Google, and no result is a real one: there is no real accou
 The launcher refuses the last three without `--play-services sim`, and `--fcm real` with `--instrument`,
 `--network replay` or `--no-network`. All four `-D` names are in the launcher's warm list; **read them only after the
 hand-off** (never in a `static final` or `StandbyWarmup`). serve, beam and mcp take `--play-services` and
-`--google-account`, not `--fcm` or `--billing` (launch-options.tsv); their sessions use `gms fcm mode local` and
-`gms billing product add`.
+`--google-account`, not `--fcm` or `--billing` (launch-options.tsv). An mcp session and the control port use
+`gms fcm mode local` and `gms billing product add` instead. serve and beam tabs do not support `gms` commands (they are
+not in the tabs' allow list): no FCM and no added Billing products there.
 
 `dev.apksim.GmsGate` (JDK types only) is the one symbol code that runs for every app may touch:
 `GmsGate.on()`, `GmsGate.fcm()` (`"off"`, `"local"`, `"real"`; off unless on), `GmsGate.GMS`, `GmsGate.VENDING`. Call
@@ -49,7 +50,9 @@ The Maps SDK's lookup of the two packages is still reported as a gap (`KnownGaps
 either way.
 
 `--instrument` test runs install the packages and serve binds, but start no screens: `GmsActivities` is reached from a
-running instance's activity stack (`Host.updateActivityStack`) only.
+running instance's activity stack (`Host.updateActivityStack`) only. `gms` works there as a test's shell command
+(`UiAutomation.executeShellCommand("apksim gms …")`, `AdbShell.testRunControl`), run on the main thread; each test
+starts with an empty simulation.
 
 ## The packages (`GmsPackages`)
 
@@ -82,7 +85,17 @@ action, serviceId or new row edits `GmsTable`.
 | system service | | | `credential` | | `signin.CredentialService` |
 | command | | | `gms fcm` / `signin` / `billing` | | `fcm.FcmCommand`, `signin.SignInCommand`, `billing.BillingCommand` |
 
-Every class needs a public no-argument constructor. One instance per `Gms`.
+Every class needs a public no-argument constructor. One instance per `Gms` is kept.
+
+**Locks and construction.** `Gms` holds no lock of its own while a module's code runs, so a module's constructor, and
+`state`'s `make`, **may call `getSystemService`**. The price: two threads asking for the same instance or state for the
+first time at once each make one, and one is dropped. A constructor or `make` therefore only builds the object: no
+thread, connection or file write, and whatever it registers (`onClose`, a listener) does no harm on a dropped copy.
+Start things at first use (`connect`, `run`, `binder`).
+
+A `GmsSystemService` is made, and its `binder` runs, inside ServiceManager's lock (the app's `getSystemService` asked):
+it must not wait for another thread, nor for a lock of the module's that a thread may hold while calling
+`getSystemService`.
 
 ## Contracts
 
@@ -93,7 +106,7 @@ static void install(Application app, Path deviceDir);   // closes the last one, 
 static Gms current();                                    // or null
 Application app();
 Path dir();                       // <slot>.device/gms (0700, made at first use); null in a test run
-<T> T state(Class<T> key, Supplier<T> make);             // per Application; a Flushable one is flushed with the slot
+<T> T state(Class<T> key, Supplier<T> make);             // one kept per Application; a Flushable one is flushed with the slot
 void onMain(Runnable r);
 void reply(Runnable call);        // the one apksim-gms-binder thread, in order: for calls to client callbacks
 void onClose(Runnable r);         // a new Application replaces this one (the next test)
@@ -118,7 +131,7 @@ protobuf class.
 interface GmsService {
   IBinder connect(GmsCall call) throws GmsFailure;   // broker: per getService; direct: per binding, in bindService
   default Feature[] features();                      // ConnectionInfo's: decides which transactions a client sends
-  default void disconnected(GmsCall call);           // unbound: drop its listeners
+  default void disconnected(GmsCall call);           // unbound (even while connect ran): drop its listeners
 }
 record Feature(String name, long version);
 record GmsCall(Gms gms, String callingPackage, int clientLibraryVersion, Bundle extras, String[] scopes,
@@ -208,6 +221,15 @@ answered, which is what an app sees with the switch off). `Gms.install` removes 
 the lookup misses into `onMiss`. The service's `binder` may be a `GmsBinder` for
 `android.credentials.ICredentialManager`, or a `Binder` with a Java implementation of it attached (`attachInterface`),
 which `ICredentialManager.Stub.asInterface` returns as is, with no Parcel.
+
+## Not done
+
+- Signatures without asking: `getPackageInfo` and `getInstalledPackages` give the two packages' `signatures` and
+  `signingInfo` whatever the flags. A device fills them only with `GET_SIGNATURES` / `GET_SIGNING_CERTIFICATES`, so an
+  app's signature check that forgets the flag fails there and passes here.
+- Replay does not restore the switches: the checkpoint records neither `--play-services` nor the options above, so
+  `apksim replay x.apkrec` of a simulated run answers the recorded `gms` commands with "is off". Pass
+  `--play-services sim` (and the others) to `replay`.
 
 ## Checks
 
