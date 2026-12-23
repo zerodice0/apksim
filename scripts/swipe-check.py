@@ -4,7 +4,7 @@
 Usage: swipe-check.py PORT
 Drives a running instance of the test app (phone device, Home tab: a list of evenly spaced "Item N" rows, whose spacing it reads off the list) over its
 --control port. A 500 px swipe over 300 ms, and one with no duration (300 ms by default), must scroll further than the
-drag (a fling); over 1000 ms about the drag distance; `drag` (which holds before lifting)
+drag (a fling) and as far as each other (the same moves at the same times); over 1000 ms about the drag distance; `drag` (which holds before lifting)
 the drag distance and no more; `swipe X Y X Y 1500` must not scroll.
 The app is restarted before each swipe and left on a fresh Home tab. Exit 0 when it passes, 1 otherwise.
 """
@@ -53,18 +53,22 @@ def main():
 
     drag = 500 - 16  # the drag less the 8 dp touch slop
     failed = []
+    distances = []
     for name, args, ms, ok in (
-            # Margins are wide: in a slow image a loop turn can run long, and the last move then reads as a slower swipe.
-            # Nothing faster than 300 ms: a 100 ms swipe there is the finger down, one move and up (400 px, no fling).
             ("500 px in 300 ms", "swipe 411 1300 411 800 300", 300, lambda d: d > drag + 40),
             ("500 px, no duration", "swipe 411 1300 411 800", 300, lambda d: d > drag + 40),
             ("500 px in 1000 ms", "swipe 411 1300 411 800 1000", 1000, lambda d: drag - 16 <= d < drag + 150),
             ("a 500 px drag in 300 ms", "drag 411 1300 411 800 300", 420, lambda d: drag - 16 <= d <= drag + 16),
             ("a 1500 ms press", "swipe 411 900 411 900 1500", 1500, lambda d: d == 0)):
         d = swipe(args, ms)
+        distances.append(d)
         print(f"{name}: scrolled {d} px")
         if not ok(d):
             failed.append(name)
+    # The first two are one gesture. A swipe whose speed hangs on how long the loop's turns took lands apart (746 and
+    # 764 px, or no fling at all); 2 px covers the fling's rounding.
+    if abs(distances[0] - distances[1]) > 2:
+        failed.append(f"the same 300 ms swipe twice scrolled {distances[0]} and {distances[1]} px")
     ctl("restart")
     ctl("settle 10000")
     if failed:

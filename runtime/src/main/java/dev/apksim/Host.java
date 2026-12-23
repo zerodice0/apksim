@@ -304,11 +304,11 @@ public class Host {
         SimWindow.Event replayed = replay != null ? replay.next(!firstFrame, replaySide) : null;
         if (replayed != null || start - lastInput >= (OFF_VSYNC_FRAMES ? 8_000_000L : drag != null ? 4_000_000L : 7_000_000L)) {
           boolean scripted = replayed != null || drag != null || !pendingScript.isEmpty();
-          SimWindow.Event e = replayed != null ? replayed : nextInput(start);
+          long uptime = SystemClock.uptimeMillis();
+          Drag of = drag;  // whose event this is: nextInput clears drag with its UP, and sets it with its DOWN
+          SimWindow.Event e = replayed != null ? replayed : nextInput(uptime);
+          if (replayed == null && of == null) of = drag;
           if (e != null) {
-            // A swipe lifts with its final MOVE. Another turn can take >40 ms and make
-            // VelocityTracker see a stationary finger (#948). A drag holds on purpose.
-            boolean lift = replayed == null && drag != null && !drag.hold && drag.atEnd != 0;
             lastInput = start;
             if (scripted && cursorOn()) SimWindow.cursor(e);
             if (e.type() == SimWindow.COMMAND) {
@@ -321,11 +321,14 @@ public class Host {
               // presses it too.
               FlightRecorder.input(e, SystemClock.uptimeMillis());
             } else if (!controls.hidden()) {
-              closed = dispatch(e);
-              if (lift && !closed) {
-                SimWindow.Event up = nextInput(start);
-                if (cursorOn()) SimWindow.cursor(up);
-                closed = dispatch(up);
+              closed = dispatch(e, of != null ? of.at : uptime);
+              // A swipe sends every move due by now, each at its own time, as a device delivers the samples a long turn
+              // missed, and lifts with its last one: a lift on a later turn can come >40 ms after it, which
+              // VelocityTracker reads as a finger that stopped (#948).
+              while (!closed && of != null && e.type() == SimWindow.MOVE && of.due(uptime)) {
+                e = nextInput(uptime);
+                if (cursorOn()) SimWindow.cursor(e);
+                closed = dispatch(e, of.at);
               }
             } else if (e.type() == SimWindow.UP) {
               controls.show();  // a click on the home or lock screen brings the app back
@@ -1317,7 +1320,7 @@ public class Host {
   /** In pendingScript: the next of {@link #drags} starts here. */
   private static final int DRAG = 100;
   /** How long a `drag` stays still at its end before lifting, so it does not fling. */
-  private static final long HOLD_NANOS = 120_000_000L;
+  private static final long HOLD_MS = 120;
   /**
    * And at least this many moves at the end point: Robolectric's VelocityTracker (ShadowVelocityTracker) takes its
    * velocity from its last 20 samples within 200 ms, not a device's 100 ms, so a 120 ms hold of 15-16 moves (one per
@@ -1327,20 +1330,24 @@ public class Host {
    */
   private static final int HOLD_MOVES = 24;
   /** Or this long still, whichever comes first: past the tracker's 200 ms, its window holds no moving sample either. */
-  private static final long HOLD_MAX_NANOS = 250_000_000L;
+  private static final long HOLD_MAX_MS = 250;
+  /** The time between a swipe's moves: about a touch screen's sampling at 120 Hz. */
+  private static final long SWIPE_SAMPLE_MS = 8;
   private final ArrayDeque<Drag> drags = new ArrayDeque<>();
   /** The timed drag in progress, or null. Scripted and window input wait for it to end. */
   private Drag drag;
 
   /**
    * `swipe X1 Y1 X2 Y2 [MS]` (and adb's `input swipe`) and `drag X1 Y1 X2 Y2 [MS]`: one finger down, moving from the
-   * first point to the second, then up. A swipe moves over MS of real time, as InputShellCommand's swipe follows the
-   * clock, and lifts at the end point with no still tail, as a device's, so the velocity tracker reads its speed and a
-   * list flings in proportion (issue 346: it held 120 ms first, and never flung). A drag scrolls by the same distance
-   * every time: its moves are a fixed series of points, one per 8.3 ms of MS, one per loop turn (so on a screen slower
-   * than 120 fps its moving part takes longer than MS: a 300 ms drag at 20 fps ~1.8 s; skipping points would bring the
-   * variance back), then it stays still at the end for {@link #HOLD_NANOS} and until either {@link #HOLD_MOVES} moves or
-   * {@link #HOLD_MAX_NANOS} have passed, so it does not fling. The hold is not a fixed number of events alone: input
+   * first point to the second, then up. Both run on the simulated clock, which event times and the velocity tracker
+   * read. A swipe's moves are a fixed series of points over MS, one every {@link #SWIPE_SAMPLE_MS}, each stamped with its
+   * own time, and it lifts at the end point with no still tail, so a list flings in proportion to its speed (issue
+   * 346: it held 120 ms first, and never flung) and by the same distance however long the loop's turns take. When the
+   * positions followed real time and the event times the simulated clock, a long turn left the last moves more than
+   * 40 ms apart (no fling at all) or bunched a jump into one step (a fling twice as far). A drag sends one move a turn,
+   * one per 8.3 ms of MS (so on a screen slower than 120 fps its moving part takes longer than MS: a 300 ms drag at 20
+   * fps ~1.8 s), then stays still at the end for {@link #HOLD_MS} and until either {@link #HOLD_MOVES} moves or
+   * {@link #HOLD_MAX_MS} have passed, so it does not fling. The hold is not a fixed number of events alone: input
    * goes out at most once a loop turn, and a turn takes as long as a frame.
    */
   private static final class Drag {
@@ -1348,48 +1355,64 @@ public class Host {
     final float y1;
     final float x2;
     final float y2;
-    final long nanos;
-    /** Stay at the end point for {@link #HOLD_NANOS} before lifting (`drag`). */
+    final long ms;
+    /** Stay at the end point for {@link #HOLD_MS} before lifting (`drag`). */
     final boolean hold;
+    /** When the finger went down (uptime). */
     long start;
+    /** The time of the event {@link #next} returned last (uptime). */
+    long at;
     /** When the move to the end point went out (0 before): the hold counts from there, not from the deadline. */
     long atEnd;
     /** Moves sent at the end point so far (see HOLD_MOVES). */
     int heldMoves;
+    /** Moves sent along the way so far (a `drag`'s steps). */
+    int steps;
 
     Drag(float x1, float y1, float x2, float y2, long ms, boolean hold) {
       this.x1 = x1;
       this.y1 = y1;
       this.x2 = x2;
       this.y2 = y2;
-      this.nanos = Math.max(0, ms) * 1_000_000L;
+      this.ms = Math.max(0, ms);
       this.hold = hold;
     }
 
-    /** Moves sent along the way so far (a `drag`'s steps). */
-    int steps;
+    /** Whether a swipe has an event due at {@code now}: its next move, or its lift once at the end. */
+    boolean due(long now) {
+      return !hold && (atEnd != 0 || nextSample() <= now);
+    }
+
+    private long nextSample() {
+      return Math.min(at + SWIPE_SAMPLE_MS, start + ms);
+    }
 
     /**
-     * The event due at {@code now}: a move along the way, one at the end, then the lift (null once done). A swipe's
-     * moves are where the finger is at that time, as a device samples it. A drag's are the next of a fixed series of
-     * points, one per 8.3 ms of its duration, whenever its turn comes: a list starts scrolling from the first sample
-     * past the touch slop (RecyclerView intercepting a touch that began on an item), and a sample read off the clock
-     * crossed it anywhere within one step, so the same drag scrolled up to a step's length (10-20 px) less or more.
+     * The event due at {@code now}: a move along the way, one at the end, then the lift; null while a swipe's next move
+     * is not due. A drag's moves are a fixed series of points too, one per turn: a list starts scrolling from the first
+     * sample past the touch slop (RecyclerView intercepting a touch that began on an item), and a sample read off the
+     * clock crossed it anywhere within one step, so the same drag scrolled up to a step's length (10-20 px) less or more.
      */
     SimWindow.Event next(long now) {
       if (hold) {
-        int n = (int) Math.max(1, Math.round(nanos / 8_333_333.0));
+        at = now;
+        int n = (int) Math.max(1, Math.round(ms / 8.333333));
         if (steps < n - 1) {
           float f = (float) ++steps / n;
           return new SimWindow.Event(SimWindow.MOVE, x1 + (x2 - x1) * f, y1 + (y2 - y1) * f, 0);
         }
-      } else if (now - start < nanos) {
-        float f = (float) (now - start) / nanos;
-        return new SimWindow.Event(SimWindow.MOVE, x1 + (x2 - x1) * f, y1 + (y2 - y1) * f, 0);
+      } else if (atEnd == 0) {
+        long t = nextSample();
+        if (t > now) return null;
+        at = t;
+        if (at < start + ms) {
+          float f = (float) (at - start) / ms;
+          return new SimWindow.Event(SimWindow.MOVE, x1 + (x2 - x1) * f, y1 + (y2 - y1) * f, 0);
+        }
       }
       boolean first = atEnd == 0;
       if (first) atEnd = now;
-      if (first || hold && (now - atEnd < HOLD_NANOS || heldMoves < HOLD_MOVES && now - atEnd < HOLD_MAX_NANOS)) {
+      if (first || hold && (now - atEnd < HOLD_MS || heldMoves < HOLD_MOVES && now - atEnd < HOLD_MAX_MS)) {
         heldMoves++;
         return new SimWindow.Event(SimWindow.MOVE, x2, y2, 0);
       }
@@ -1432,14 +1455,14 @@ public class Host {
   private SimWindow.Event nextInput(long now) {
     if (drag != null) {
       SimWindow.Event e = drag.next(now);
-      if (e.type() == SimWindow.UP) drag = null;
+      if (e != null && e.type() == SimWindow.UP) drag = null;
       return e;
     }
     SimWindow.Event e = pendingScript.isEmpty() ? SimWindow.poll() : pendingScript.poll();
     if (e != null) e = mergeQueued(e);
     if (e == null || e.type() != DRAG) return e;
     drag = drags.poll();
-    drag.start = now;
+    drag.start = drag.at = now;
     return new SimWindow.Event(SimWindow.DOWN, drag.x1, drag.y1, 0);
   }
 
@@ -2034,8 +2057,12 @@ public class Host {
   }
 
   private boolean dispatch(SimWindow.Event e) {
+    return dispatch(e, SystemClock.uptimeMillis());
+  }
+
+  /** {@code now}: the event's time, now or earlier (a swipe's move that fell due during a long turn). */
+  private boolean dispatch(SimWindow.Event e, long now) {
     settledTreeFrame = -1;
-    long now = SystemClock.uptimeMillis();
     FlightRecorder.input(e, now);
     switch (e.type()) {
       case SimWindow.DOWN, SimWindow.MOVE, SimWindow.UP, SimWindow.CANCEL -> {
