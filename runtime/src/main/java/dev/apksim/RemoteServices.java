@@ -35,6 +35,8 @@ final class RemoteServices {
 
   /** The client's bind flags, in the intent the system hands the service's app. */
   static final String FLAGS_EXTRA = "dev.apksim.system.bindFlags";
+  /** The client's process state as it binds (ProcessStates), beside the flags. */
+  static final String STATE_EXTRA = "dev.apksim.system.clientState";
   /** The component a provider's binder is asked for by, with the authority in {@link #AUTHORITY_EXTRA}. */
   static final String PROVIDER = "dev.apksim.system.ContentProvider";
   static final String AUTHORITY_EXTRA = "dev.apksim.system.authority";
@@ -64,6 +66,7 @@ final class RemoteServices {
   private static int nextId = 1;
   /** The service's side: the binds made here for other apps, by token. */
   private static final Map<Integer, ServiceConnection> served = new HashMap<>();
+  private static final Map<ServiceConnection, Integer> clientStates = new java.util.concurrent.ConcurrentHashMap<>();
   private static final Handler main = new Handler(Looper.getMainLooper());
 
   // ---------------------------------------------------------------- the client's side
@@ -83,7 +86,8 @@ final class RemoteServices {
       b = new Binding(nextId++, connection, executor, c);
       bindings.put(b.id, b);
     }
-    Intent out = new Intent(intent).setComponent(c).putExtra(FLAGS_EXTRA, flags);
+    Intent out = new Intent(intent).setComponent(c).putExtra(FLAGS_EXTRA, flags)
+        .putExtra(STATE_EXTRA, ProcessStates.main(RuntimeEnvironment.getApplication()));
     SystemLink.send("bind " + b.id + " " + SystemLink.encode(out) + " " + SystemLink.apkOf(c.getPackageName()));
     return true;
   }
@@ -212,6 +216,11 @@ final class RemoteServices {
 
   // ---------------------------------------------------------------- the service's side
 
+  /** For a connection made here for another app: that app's process state as it bound. Null for the app's own. */
+  static Integer clientState(ServiceConnection connection) {
+    return clientStates.get(connection);
+  }
+
   /** `system bind TOKEN INTENT`: another app binds one of this app's services. */
   static String serve(Application app, int token, Intent intent) {
     ComponentName c = intent.getComponent();
@@ -219,9 +228,12 @@ final class RemoteServices {
       return RemoteProviders.serve(app, token, intent.getStringExtra(AUTHORITY_EXTRA));
     }
     int flags = Context.BIND_AUTO_CREATE;
+    int state = android.app.ActivityManager.PROCESS_STATE_TOP;
     try {
       flags = intent.getIntExtra(FLAGS_EXTRA, flags);
+      state = intent.getIntExtra(STATE_EXTRA, state);
       intent.removeExtra(FLAGS_EXTRA);
+      intent.removeExtra(STATE_EXTRA);
     } catch (RuntimeException e) {
       // Extras of a class this app lacks: the bind goes ahead with the default, and onBind sees what a device would.
     }
@@ -260,6 +272,7 @@ final class RemoteServices {
     synchronized (served) {
       served.put(token, conn);
     }
+    clientStates.put(conn, state);
     Context ctx = RuntimeEnvironment.getApplication();
     if (!ctx.bindService(intent, conn, flags)) {
       synchronized (served) {
@@ -279,6 +292,7 @@ final class RemoteServices {
     }
     if (conn == null) return "no binding " + token;
     RuntimeEnvironment.getApplication().unbindService(conn);
+    clientStates.remove(conn);
     return "ok";
   }
 }

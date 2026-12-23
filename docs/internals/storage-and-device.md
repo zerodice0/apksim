@@ -194,28 +194,46 @@ it; both also pass on an API 37 emulator (but for the shadow-only tests, skipped
   216 MB, never `lowMemory`), on every `--device`, not the host's memory: an app on a 64 GB Mac would size its caches for it. The
   `memory` command sends trim callbacks and does not change these figures. `getDeviceConfigurationInfo`: touch screen, keyboard and navigation from
   the system's Configuration (`Device.configuration`; a TV's follow), GLES 3.0, the newest a context here has (`ShadowSimGLES30`; nothing of GLES loads for the question).
-  `getRunningAppProcesses` and `getMyMemoryState` give the app's one process with the importance of the state it is in at
-  the call, mapped from the process state a device's OomAdjuster would give it (`procStateToImportanceForTargetSdk`, so
-  a targetSdk below 26 reads the old values): 100 with the app in front (also before its first activity); behind
-  `home`, or with its last activity finished or none asked for (`--no-activity`), 125 while a service has called
-  startForeground, 300 while a started service runs, else 400; behind `lock` with an activity, 325 (or 125/300 with those
-  services). A test run is 100 with an activity started and 125 without, as under instrumentation on a device. After
-  `home`, `onPause` still reads 100; then `onTrimMemory(UI_HIDDEN)` and `onStop` read the new value. Behind `lock` the
-  new value is there from `onPause` on. With a foreground service neither sends the trim (`DeviceControls.hide`). Before there is an
-  Application to look at (its constructor) the answer is 100, and nothing here makes one: the names and targetSdk are
-  the bind's (`ActivityThread.mBoundApplication`). Robolectric left it at 100, so Firebase Messaging
+  `getRunningAppProcesses` and `getMyMemoryState` give the app's process with the importance of the state it is in at
+  the call (`ProcessStates`), mapped from the process state a device's OomAdjuster would give it
+  (`procStateToImportanceForTargetSdk`, so a targetSdk below 26 reads the old values): 100 with the app in front (also
+  before its first activity). Off screen, the most important of: 125 while a service has called startForeground, 300
+  while a started service or a receiver runs, 230 while a job runs (200 a user-initiated one), 325 behind `lock` with an
+  activity, else 400. A test run is 100 with an activity started and 125 without, as under instrumentation on a device.
+  Before there is an Application to look at (its constructor) the answer is 100, and nothing here makes one: the names
+  and targetSdk are the bind's (`ActivityThread.mBoundApplication`). Robolectric left it at 100, so Firebase Messaging
   (`DisplayNotification.isAppForeground`) posted no notification for a message to an app sent home.
-  `scripts/process-state-check.py` (the test app's `apksim://process`; in ci-smoke's app leg), `ProcessImportanceTest`
-  and `manifest-fixture-check.sh` (the early calls) check it. The values and the callback order behind `home` and `lock`
-  were compared on two devices with that screen (Android 16, SM-A245N and SM-A256N): `home`, alone and with a started or
-  foreground service, on both; the screen going off on the A256N only (the A245N has a PIN, so its lock was not tried),
-  and there without a started service. The other values come from AOSP's mapping and OomAdjuster. On a device the
-  activity's own `onTrimMemory` is called too; here only the Application's, and so its registered callbacks. Not done:
-  `stopService` does not stop a started service here, so it counts until it stops
-  itself, and a device stops an app's background service about a minute after it leaves the screen, which apksim does
-  not; a running job or receiver and another app's binding raise nothing; a component's `android:process` is not a
-  second entry; `lastTrimLevel` stays 0; `getUidImportance`, `getPackageImportance` and `getRunningServices` are
-  Robolectric's, and `lock` changes neither `KeyguardManager` nor `PowerManager`.
+  - **`android:process`.** A service or receiver with a process of its own (and a job in one) counts for that process,
+    not the main one, and `getRunningAppProcesses` lists it once one of its components has run (400 afterwards), with a
+    pid no host process has: everything runs in this JVM, so code in that component asking `getMyMemoryState` hears the
+    main process's answer. A binding from the main process hands the other one the main one's state (BOUND_TOP, 100,
+    while in front). An activity counts for the main process wherever the manifest puts it. Providers in another process
+    are not run at all.
+  - **Another app's binding** (`apksim os`) hands this app's process the client's state as it was when it bound, by the
+    bind's flags (`BIND_WAIVE_PRIORITY`, `BIND_NOT_FOREGROUND`); a later change of the client's state does not follow.
+    A binding within the app's main process raises nothing, as on a device.
+  - `getUidImportance` and `getPackageImportance` (both hidden from the SDK) answer for the app's uid and package: the
+    most important of its processes. `getRunningServices` lists the app's started and bound services and running jobs
+    (what a test set through `ShadowActivityManager` wins, for these as for the uid's importance).
+    `RunningAppProcessInfo.lastTrimLevel` is the level `memory` last sent; `onTrimMemory(UI_HIDDEN)` leaves it 0, as
+    AOSP does without memory pressure.
+  - **`UsageStatsManager`** (`ShadowSimUsageStatsManager`, running instances): `queryEvents` and `queryEventsForSelf`
+    give the app's activities resumed, paused and stopped, its started services entering and leaving the foreground, and
+    under `lock` the screen's and keyguard's events (`queryEvents` only, as they are the system's). `queryUsageStats`,
+    standby buckets and `isAppInactive` stay Robolectric's.
+  - **`home` and `lock`** (`DeviceControls.hide`) call the app in a device's order: after `home`, onPause, the window's
+    focus lost, `onTrimMemory(UI_HIDDEN)` (the Application's, the activities', the services'), onStop,
+    onSaveInstanceState; after `lock`, onPause, the trim, onStop, onSaveInstanceState, the focus lost and
+    `ACTION_SCREEN_OFF`. onPause still reads 100; what follows reads the new importance. With a foreground service
+    neither sends the trim. `lock` turns `KeyguardManager.isKeyguardLocked` and `isDeviceLocked` true and
+    `PowerManager.isInteractive` false before onPause; `unlock` sends `ACTION_SCREEN_ON` while the app is still stopped,
+    unlocks, restarts and resumes it, sends `ACTION_USER_PRESENT` and then gives the focus back. The device here has no
+    PIN, but `isDeviceLocked` answers true while locked, where one without a PIN answers false.
+  - `scripts/process-state-check.py` (the test app's `apksim://process`; in ci-smoke's app leg), `ProcessImportanceTest`
+    and `manifest-fixture-check.sh` (the early calls) check it. The importance and the callback order behind `home` and
+    `lock` are those read on an Android 16 device (SM-A256N; `home` also on an SM-A245N, whose PIN kept its lock from
+    being tried). The rest comes from AOSP's OomAdjuster, JobServiceContext and ActiveServices and was not compared with
+    a device. On a device the activity's own focus change reads no particular importance that was checked.
 - `AppTasks`: the app's one task, id 1 in `Activity.getTaskId()`, `getAppTasks()` and `dumpsys activity` (`Host` keeps one stack). Its info is read from
   the activities alive at the call, the one whose onCreate is running included (`appTasks[0].setExcludeFromRecents(true)` is called there).
   `finishAndRemoveTask` finishes them all after the call returns, without the app's own `finish()`, as the system does: a running

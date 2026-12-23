@@ -65,7 +65,8 @@ click at a point of the window's content, in points from its top left, sent thro
 which view takes it), `skin [NAME|off]` (`Skinning`: a stored skin around the screen; alone, where it falls), `window close` (as the close button: while a stream viewer is attached, apksim beam's
 tab, or in canvas mode, it only hides the window),
 `animscale 10|1|0|toggle`, `memory [moderate|low|critical]`, `home`/`resume`, `lock`/`unlock` (a click on the window
-also returns), `open URL` (deep link into the app), `clipboard [set TEXT]`, `record start [file.mov|file.mp4]|stop|toggle` (Mac
+also returns; the callbacks' order, the keyguard and the screen broadcasts: storage-and-device.md
+`ShadowSimActivityManager`), `open URL` (deep link into the app), `clipboard [set TEXT]`, `record start [file.mov|file.mp4]|stop|toggle` (Mac
 window only; a `.mp4` name gets MP4, else QuickTime; the last picture is held to the stop time, so the file lasts as long as the recording), `reveal`, `pinch CX CY FROM TO [ms]` (two fingers), `rotate left|right|portrait|landscape`,
 `zoom actual|fit|in|out` (window size only), `permission [allow|deny|grant NAME|revoke NAME|reset]`,
 `notifications [open N|KEY|last|clear|watch|shell|action KEY N|dismiss KEY]` (`Notifications`; for the system
@@ -104,8 +105,13 @@ activity's setResult when it finishes; OPEN_DOCUMENT/GET_CONTENT/PICK/PICK_IMAGE
 headless: `pick`) and return `content://dev.apksim.files/N/NAME` (`PickedFiles`: name, size, stream); anything else
 leaving the app answers RESULT_CANCELED. The launcher sandbox blocks ~/Documents and ~/Desktop, so pick from
 Downloads. ACTION_SEND (and choosers) go to the Mac share menu and the log.
-Background work (`BackgroundWork`): started services run (and stop on stopSelf), JobScheduler jobs run once their
-delay passes (charging/idle ones wait for `jobs run ID`; WorkManager rides on this), alarms fire on the simulated clock
+Background work (`BackgroundWork`): started services run (and stop on stopSelf and stopService; once the app has been
+in the background for 60 s of its own clock, as a device's idle uid, they are stopped, unless a foreground service runs,
+the app targets below API 26 or is exempt from battery optimizations; `settings put global activity_manager_constants
+background_settle_time=MILLIS` sets the time, as on a device; a start made while idle, which a device refuses, is run),
+JobScheduler jobs run once their
+delay passes (charging/idle ones wait for `jobs run ID`; a cancelled running one gets onStopJob; WorkManager rides on
+this), alarms fire on the simulated clock
 (Robolectric's auto-schedule) and reach manifest receivers. `jobs [run ID]`, `services`, `alarms` list them.
 Bound services (`BoundServices`, from `TestActivities.ShadowSimInstrumentation`'s bindService/unbindService, so in
 test runs and running instances alike): Robolectric never runs a service on bind and calls onServiceConnected with a

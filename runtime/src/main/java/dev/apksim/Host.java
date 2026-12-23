@@ -161,10 +161,10 @@ public class Host {
     return h != null && h.lastFinished != null;
   }
 
-  /** The process state the running instance's started services give the app (BackgroundWork.processState). Any thread. */
-  static int startedServiceState() {
+  /** The running instance's services and jobs, or null without a Host or before any. Any thread. */
+  static BackgroundWork backgroundWork() {
     Host h = current;
-    return h == null || h.controls == null ? android.app.ActivityManager.PROCESS_STATE_CACHED_EMPTY : h.controls.startedServiceState();
+    return h == null || h.controls == null ? null : h.controls.backgroundWork();
   }
 
   /** The running instance's activities, bottom first (empty without a Host). Any thread: a copy taken while the loop changes the stack may miss that change. */
@@ -1717,15 +1717,21 @@ public class Host {
     arrange(topFirst, backgrounded, false);
   }
 
+  /** As {@link #arrange}, running {@code beforeFocus} (null: nothing) once the activities are up, before the focus moves. */
+  static void arrange(List<? extends ActivityController<?>> topFirst, boolean backgrounded, Runnable beforeFocus) {
+    Crashes.app(() -> arrangeNow(topFirst, backgrounded, false, beforeFocus));
+  }
+
   /**
    * {@code onlyUp}: activities are only brought up (stopped to paused or resumed, paused to resumed), never down:
    * what a finish needs in a test run, whose activities a test may have launched side by side with ActivityScenario.
    */
   static void arrange(List<? extends ActivityController<?>> topFirst, boolean backgrounded, boolean onlyUp) {
-    Crashes.app(() -> arrangeNow(topFirst, backgrounded, onlyUp));
+    Crashes.app(() -> arrangeNow(topFirst, backgrounded, onlyUp, null));
   }
 
-  private static void arrangeNow(List<? extends ActivityController<?>> topFirst, boolean backgrounded, boolean onlyUp) {
+  private static void arrangeNow(List<? extends ActivityController<?>> topFirst, boolean backgrounded, boolean onlyUp,
+      Runnable beforeFocus) {
     boolean shown = !backgrounded;
     boolean first = true;
     List<Activity> order = new ArrayList<>();
@@ -1750,6 +1756,7 @@ public class Host {
         setWindowVisible(a, false);
       }
     }
+    if (beforeFocus != null) beforeFocus.run();
     windowsInOrder(order);
   }
 

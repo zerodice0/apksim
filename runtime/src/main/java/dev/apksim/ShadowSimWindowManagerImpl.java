@@ -75,6 +75,20 @@ public class ShadowSimWindowManagerImpl extends ShadowWindowManagerImpl {
   }
 
   /**
+   * No window of the app has the focus: it is off the screen. Told now, not at the handler's next turn: a traversal
+   * the callback before asked for would hold that message back, past the callbacks a device runs after the focus.
+   */
+  static void blur() {
+    for (View v : roots()) {
+      if (!hasFocus(v)) continue;
+      changed(v, false);
+      ViewRootImpl vri = rootImplOf(v);
+      // The message callWindowFocusChanged posted then finds no change left to tell.
+      if (vri != null) ReflectionHelpers.callInstanceMethod(vri, "handleWindowFocusChanged");
+    }
+  }
+
+  /**
    * Puts the windows back in an order (the activity stack's, after windows were added again for recreated
    * activities): a stable sort by {@code rank}, of WindowManagerGlobal's views, roots and params together, which is
    * the order windows are drawn, touched and found in. A window {@code rank} gives -1 keeps its place after the window

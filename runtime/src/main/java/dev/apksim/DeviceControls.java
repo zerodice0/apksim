@@ -4,6 +4,8 @@ import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.Application;
+import android.app.KeyguardManager;
+import android.app.usage.UsageEvents;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ComponentCallbacks2;
@@ -16,6 +18,7 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
+import android.os.PowerManager;
 import android.provider.Settings;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -28,6 +31,7 @@ import java.util.List;
 import java.util.Locale;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.android.controller.ActivityController;
+import org.robolectric.shadows.ShadowLooper;
 
 /**
  * What a simulator's hardware menu does: appearance, locale, text size, animation speed, memory warnings, the Home
@@ -123,6 +127,22 @@ public final class DeviceControls {
     this.keyboard = new SoftKeyboard(app);
     if (System.getProperty("apksim.location") != null) location();  // --location: the fix is there before the first activity reads it
     running = this;
+    app.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
+      // UsageStatsManager's events of the app's activities (ShadowSimUsageStatsManager).
+      @Override public void onActivityResumed(Activity a) {
+        ShadowSimUsageStatsManager.record(UsageEvents.Event.ACTIVITY_RESUMED, a.getClass().getName());
+      }
+      @Override public void onActivityPaused(Activity a) {
+        ShadowSimUsageStatsManager.record(UsageEvents.Event.ACTIVITY_PAUSED, a.getClass().getName());
+      }
+      @Override public void onActivityStopped(Activity a) {
+        ShadowSimUsageStatsManager.record(UsageEvents.Event.ACTIVITY_STOPPED, a.getClass().getName());
+      }
+      @Override public void onActivityCreated(Activity a, android.os.Bundle state) {}
+      @Override public void onActivityStarted(Activity a) {}
+      @Override public void onActivitySaveInstanceState(Activity a, android.os.Bundle out) {}
+      @Override public void onActivityDestroyed(Activity a) {}
+    });
   }
 
   /** The `gms` command (main thread), here and in a test run (AdbShell.testRunControl). */
@@ -162,10 +182,9 @@ public final class DeviceControls {
     return hiddenBy;
   }
 
-  /** The process state the app's started services give it (BackgroundWork.processState). Any thread. */
-  int startedServiceState() {
-    BackgroundWork work = background;  // not background(): a query from another thread must not make one
-    return work == null ? android.app.ActivityManager.PROCESS_STATE_CACHED_EMPTY : work.processState();
+  /** The services and jobs that run here, or null before there have been any. Any thread. */
+  BackgroundWork backgroundWork() {
+    return background;  // not background(): a query from another thread must not make one
   }
 
   private static final String PUSH_USAGE = "usage: push [--priority high|normal] [--delivered-priority high|normal]"
@@ -467,8 +486,7 @@ public final class DeviceControls {
     slowTickNanos = now;
     if (location != null) location.tick();
     if (notifications != null || LazySystemServices.isLoaded("notification")) notifications().tick();
-    if (background != null || LazySystemServices.isLoaded("jobscheduler")
-        || org.robolectric.Shadows.shadowOf(app).peekNextStartedService() != null) {
+    if (background != null || LazySystemServices.isLoaded("jobscheduler") || !BackgroundWork.requests.isEmpty()) {
       background().tick();
     }
     if (SimWindow.isHeadless()) return;
@@ -613,9 +631,9 @@ public final class DeviceControls {
           case "low" -> ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW;
           default -> ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL;
         };
+        ProcessStates.trimLevel = trim;
         Crashes.app(() -> {
-          app.onTrimMemory(trim);
-          for (ActivityController<? extends Activity> c : stack) c.get().onTrimMemory(trim);
+          trim(trim);
           if (trim == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
             app.onLowMemory();
             for (ActivityController<? extends Activity> c : stack) c.get().onLowMemory();
@@ -1059,29 +1077,48 @@ public final class DeviceControls {
     return hide(why, true);
   }
 
+  /**
+   * The app off the screen, its callbacks in a device's order (Android 16). `home`: onPause, the window's focus lost,
+   * onTrimMemory(UI_HIDDEN), onStop, onSaveInstanceState. `lock`, the screen going off: onPause,
+   * onTrimMemory(UI_HIDDEN), onStop, onSaveInstanceState, the focus lost, ACTION_SCREEN_OFF. ActivityManager's answers
+   * change after onPause, which still reads IMPORTANCE_FOREGROUND.
+   */
   private String hide(String why, boolean leaving) {
     if (hiddenBy != null) return "already " + hiddenBy;
     ActivityController<? extends Activity> top = stack.peek();
     if (top == null) return "no activity";
-    // hiddenBy is what the process state is read from (ShadowSimActivityManager). A device's has changed by onPause when
-    // the screen goes off, and only after onPause when the app goes home.
-    if (why.equals("lock")) hiddenBy = why;
+    boolean lock = why.equals("lock");
+    if (lock) screen(false);  // the keyguard is up and the device not interactive by onPause
     Crashes.app(() -> {
-      if (why.equals("home") && leaving) top.userLeaving();
+      if (!lock && leaving) top.userLeaving();
       if (top.get().isResumed()) top.pause();
     });
+    // What the process state is read from (ProcessStates).
     hiddenBy = why;
-    // As on a device: onTrimMemory(UI_HIDDEN) before onStop, and none while a foreground service keeps the process
-    // (ActivityManager sends it only to one no more important than PROCESS_STATE_IMPORTANT_BACKGROUND).
+    if (!lock) Crashes.app(ShadowSimWindowManagerImpl::blur);
+    // No onTrimMemory(UI_HIDDEN) while a foreground service keeps the process (ActivityManager sends it only to one no
+    // more important than PROCESS_STATE_IMPORTANT_BACKGROUND).
     Crashes.app(() -> {
       ActivityManager.RunningAppProcessInfo now = new ActivityManager.RunningAppProcessInfo();
       ActivityManager.getMyMemoryState(now);
       if (now.processState >= ActivityManager.PROCESS_STATE_IMPORTANT_BACKGROUND) {
-        app.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN);
+        trim(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN);
       }
     });
-    // Every visible one stopped and hidden.
-    Crashes.app(() -> Host.arrange(new java.util.ArrayList<>(stack), true));
+    // Every visible one stopped, saving its state as ActivityThread does (after onStop from API 28; before it below).
+    for (ActivityController<? extends Activity> c : new java.util.ArrayList<>(stack)) {
+      Activity a = c.get();
+      if (a.isFinishing() || a.isDestroyed() || Host.isStopped(a)) continue;
+      Crashes.app(() -> {
+        boolean saveFirst = app.getApplicationInfo().targetSdkVersion < 28;
+        if (saveFirst) c.saveInstanceState(new android.os.Bundle());
+        Host.moveTo(c, 0);
+        if (!saveFirst) c.saveInstanceState(new android.os.Bundle());
+      });
+    }
+    if (lock) Crashes.app(ShadowSimWindowManagerImpl::blur);
+    Crashes.app(() -> Host.arrange(new java.util.ArrayList<>(stack), true));  // their windows hidden
+    if (lock) screenBroadcast(Intent.ACTION_SCREEN_OFF);
     AgentEvents.note("screen", why);
     ByteBuffer screen = placeholder(why);
     // A tab that has the bars' Home button sees where it went (a touch there brings the app back, as in the window).
@@ -1100,14 +1137,53 @@ public final class DeviceControls {
     else show();
   }
 
-  /** Brings the app back from the home or lock screen. */
+  /** The screen off or on, the keyguard with it: what KeyguardManager and PowerManager answer. */
+  private void screen(boolean on) {
+    org.robolectric.shadows.ShadowKeyguardManager keyguard =
+        org.robolectric.Shadows.shadowOf(app.getSystemService(KeyguardManager.class));
+    keyguard.setKeyguardLocked(!on);
+    keyguard.setIsDeviceLocked(!on);
+    org.robolectric.Shadows.shadowOf(app.getSystemService(PowerManager.class)).setIsInteractive(on);
+    ShadowSimUsageStatsManager.record(on ? UsageEvents.Event.SCREEN_INTERACTIVE : UsageEvents.Event.SCREEN_NON_INTERACTIVE, null);
+    ShadowSimUsageStatsManager.record(on ? UsageEvents.Event.KEYGUARD_HIDDEN : UsageEvents.Event.KEYGUARD_SHOWN, null);
+  }
+
+  /** SCREEN_OFF, SCREEN_ON or USER_PRESENT, to registered receivers, as the system sends them. */
+  private void screenBroadcast(String action) {
+    Intent intent = new Intent(action).addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY | Intent.FLAG_RECEIVER_FOREGROUND);
+    RemoteBroadcasts.locally(() -> app.sendBroadcast(intent));  // under `apksim os` each app has its own lock
+  }
+
+  /** onTrimMemory to all that ActivityThread tells: the Application, the activities, the services. */
+  private void trim(int level) {
+    app.onTrimMemory(level);
+    for (ActivityController<? extends Activity> c : stack) c.get().onTrimMemory(level);
+    if (background != null) background.trim(level);
+    BoundServices.of(app).trim(level);
+  }
+
+  /**
+   * Brings the app back from the home or lock screen. From a locked one, as a device unlocks: ACTION_SCREEN_ON with the
+   * app still stopped, onRestart, onStart, onResume, ACTION_USER_PRESENT, then the window's focus.
+   */
   String show() {
     if (hiddenBy == null) return "not hidden";
+    boolean locked = hiddenBy.equals("lock");
+    if (locked) {
+      // Received before the keyguard is gone and the activities are back.
+      org.robolectric.Shadows.shadowOf(app.getSystemService(PowerManager.class)).setIsInteractive(true);
+      screenBroadcast(Intent.ACTION_SCREEN_ON);
+      Crashes.app(() -> ShadowLooper.idleMainLooper());
+      screen(true);
+    }
     hiddenBy = null;
     AgentEvents.note("screen", "resume");
     ActivityController<? extends Activity> top = stack.peek();
     if (top != null) {
-      Host.arrange(new java.util.ArrayList<>(stack), false);
+      Host.arrange(new java.util.ArrayList<>(stack), false, !locked ? null : () -> {
+        screenBroadcast(Intent.ACTION_USER_PRESENT);
+        ShadowLooper.idleMainLooper();
+      });
       top.get().getWindow().getDecorView().invalidate();
     }
     return "ok";
