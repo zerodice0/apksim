@@ -25,6 +25,7 @@ import com.android.billingclient.api.SkuDetails;
 import com.android.billingclient.api.SkuDetailsParams;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * On launch: connects and asks for the SKU details, the purchase history and the purchases, the way a library before 6
@@ -39,7 +40,8 @@ public class LegacyBillingActivity extends Activity {
   private static final String DESCRIPTOR = "com.android.vending.billing.IInAppBillingService";
 
   private BillingClient client;
-  private final List<SkuDetails> details = new ArrayList<>();
+  /** Filled by two queries' callbacks, each on a thread of the library's. */
+  private final List<SkuDetails> details = new CopyOnWriteArrayList<>();
   private IBinder service;
 
   private static void line(String item, String result) {

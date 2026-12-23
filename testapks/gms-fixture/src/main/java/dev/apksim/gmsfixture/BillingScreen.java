@@ -23,6 +23,7 @@ import java.security.KeyFactory;
 import java.security.PublicKey;
 import java.security.Signature;
 import java.security.spec.X509EncodedKeySpec;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
 
@@ -36,10 +37,12 @@ final class BillingScreen extends Screen {
   private static final String PRODUCT = "gms_fixture_fake_product";
   private static final String SUB_BASIC = "gms_fixture_fake_sub_basic";
   private static final String SUB_PRO = "gms_fixture_fake_sub_pro";
+  private static final String EXTRA = "gms_fixture_fake_extra";
 
   private BillingClient client;
   private ProductDetails product;
   private String publicKey;
+  private boolean leftForStore;
 
   BillingScreen(MainActivity activity) {
     super(activity);
@@ -66,6 +69,13 @@ final class BillingScreen extends Screen {
     activity.button("getBillingConfig", this::billingConfig);
     activity.button("listFeatures", this::listFeatures);
     activity.button("alternativeAndMessages", this::alternativeAndMessages);
+    activity.button("buyTwo", () -> buyTogether(BillingClient.ProductType.INAPP, null, PRODUCT, EXTRA));
+    activity.button("subscribeAddOn", () -> buyTogether(BillingClient.ProductType.SUBS, null, SUB_BASIC, SUB_PRO));
+    activity.button("dropAddOn", this::dropAddOn);
+    activity.button("buyMixed", this::buyMixed);
+    activity.button("subscriptionCenter", () -> openStore("https://play.google.com/store/account/subscriptions", null));
+    activity.button("manageSubscription", () -> openStore("https://play.google.com/store/account/subscriptions?sku="
+        + SUB_BASIC + "&package=" + activity.getPackageName(), "com.android.vending"));
     try {
       client = BillingClient.newBuilder(activity)
           .setListener((result, purchases) -> {
@@ -220,6 +230,83 @@ final class BillingScreen extends Screen {
             Report.line("billing.subscriptions", describe(result) + " purchases=" + describe(purchases)));
   }
 
+  /**
+   * One flow of several products, one-time ones or a subscription with an add-on, in place of the purchase with
+   * {@code replacedToken} if any.
+   */
+  private void buyTogether(String type, String replacedToken, String... ids) {
+    List<QueryProductDetailsParams.Product> wanted = new ArrayList<>();
+    for (String id : ids) {
+      wanted.add(QueryProductDetailsParams.Product.newBuilder().setProductId(id).setProductType(type).build());
+    }
+    client.queryProductDetailsAsync(QueryProductDetailsParams.newBuilder().setProductList(wanted).build(),
+        (result, details) -> activity.runOnUiThread(() -> flow(details.getProductDetailsList(), replacedToken)));
+  }
+
+  private void flow(List<ProductDetails> products, String replacedToken) {
+    if (products.isEmpty()) {
+      Report.line("billing.flow", "skipped no-product-details");
+      return;
+    }
+    List<BillingFlowParams.ProductDetailsParams> items = new ArrayList<>();
+    for (ProductDetails each : products) {
+      BillingFlowParams.ProductDetailsParams.Builder item =
+          BillingFlowParams.ProductDetailsParams.newBuilder().setProductDetails(each);
+      if (each.getSubscriptionOfferDetails() != null) {
+        item.setOfferToken(each.getSubscriptionOfferDetails().get(0).getOfferToken());
+      }
+      items.add(item.build());
+    }
+    try {
+      BillingFlowParams.Builder flow = BillingFlowParams.newBuilder().setProductDetailsParamsList(items);
+      if (replacedToken != null) {
+        flow.setSubscriptionUpdateParams(
+            BillingFlowParams.SubscriptionUpdateParams.newBuilder().setOldPurchaseToken(replacedToken).build());
+      }
+      Report.line("billing.flow", describe(client.launchBillingFlow(activity, flow.build())));
+    } catch (RuntimeException e) {
+      Report.failure("billing.flow", e);
+    }
+  }
+
+  /** A subscription change that keeps only the basic subscription. */
+  private void dropAddOn() {
+    client.queryPurchasesAsync(
+        QueryPurchasesParams.newBuilder().setProductType(BillingClient.ProductType.SUBS).build(),
+        (result, purchases) -> activity.runOnUiThread(() -> buyTogether(BillingClient.ProductType.SUBS,
+            purchases.isEmpty() ? "no-such-token" : purchases.get(0).getPurchaseToken(), SUB_BASIC)));
+  }
+
+  /** A one-time product and a subscription in one flow, which the store does not sell together. */
+  private void buyMixed() {
+    client.queryProductDetailsAsync(QueryProductDetailsParams.newBuilder()
+        .setProductList(List.of(QueryProductDetailsParams.Product.newBuilder()
+            .setProductId(SUB_BASIC).setProductType(BillingClient.ProductType.SUBS).build()))
+        .build(), (result, details) -> activity.runOnUiThread(() -> {
+          List<ProductDetails> both = new ArrayList<>(details.getProductDetailsList());
+          if (product != null) both.add(0, product);
+          flow(both, null);
+        }));
+  }
+
+  /** The Play Store's subscription center, as an app links to it. */
+  private void openStore(String url, String store) {
+    Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url)).setPackage(store);
+    Report.line("billing.store", "resolves=" + (intent.resolveActivity(activity.getPackageManager()) != null));
+    leftForStore = true;
+    activity.startActivity(intent);
+  }
+
+  @Override
+  void resumed() {
+    if (!leftForStore) return;
+    leftForStore = false;
+    client.queryPurchasesAsync(
+        QueryPurchasesParams.newBuilder().setProductType(BillingClient.ProductType.SUBS).build(),
+        (result, purchases) ->
+            Report.line("billing.resumed", describe(result) + " purchases=" + describe(purchases)));
+  }
+
   private void querySuspended() {
     client.queryPurchasesAsync(
         QueryPurchasesParams.newBuilder().setProductType(BillingClient.ProductType.SUBS)
@@ -329,6 +416,8 @@ final class BillingScreen extends Screen {
       Purchase.PendingPurchaseUpdate update = each.getPendingPurchaseUpdate();
       if (update != null) s.append(" update=").append(String.join("+", update.getProducts()));
       if (each.isSuspended()) s.append(" suspended");
+      // Only a subscription renews: a cancelled one no longer does.
+      if (each.getOriginalJson().contains("\"autoRenewing\":false")) s.append(" cancelled");
     }
     return s.append(']').toString();
   }

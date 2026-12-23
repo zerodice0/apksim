@@ -60,6 +60,12 @@ public class MainActivity extends Activity {
   }
 
   @Override
+  protected void onResume() {
+    super.onResume();
+    if (screen != null) screen.resumed();
+  }
+
+  @Override
   protected void onDestroy() {
     if (screen != null) screen.close();
     Report.screen = null;

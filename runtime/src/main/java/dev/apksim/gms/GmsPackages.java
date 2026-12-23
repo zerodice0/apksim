@@ -3,6 +3,7 @@ package dev.apksim.gms;
 import static org.robolectric.Shadows.shadowOf;
 
 import android.content.ComponentName;
+import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
@@ -10,6 +11,7 @@ import android.content.pm.PackageManager;
 import android.content.pm.Signature;
 import android.content.pm.SigningDetails;
 import android.content.pm.SigningInfo;
+import android.os.PatternMatcher;
 import android.os.Process;
 import dev.apksim.GmsGate;
 import java.util.Base64;
@@ -112,12 +114,26 @@ final class GmsPackages {
     return pi;
   }
 
-  /** The services that are served now: FCM's and Billing's clients decide by queryIntentServices. */
+  /**
+   * The services that are served now (FCM's and Billing's clients decide by queryIntentServices), and the Play Store's
+   * activity for its links, which an app may look for (resolveActivity) before it opens one.
+   */
   static void components(Gms gms) {
     PackageManager manager = gms.app().getPackageManager();
     ShadowPackageManager pm = shadowOf(manager);
     Listed listed = gms.state(Listed.class, Listed::new);
     boolean runs = Availability.runs(gms);
+    if (listed.add("store-links")) {
+      ComponentName name = new ComponentName(GmsGate.VENDING, "com.google.android.finsky.activities.MainActivity");
+      pm.addActivityIfNotPresent(name).exported = true;
+      IntentFilter links = new IntentFilter(Intent.ACTION_VIEW);
+      links.addCategory(Intent.CATEGORY_DEFAULT);
+      links.addCategory(Intent.CATEGORY_BROWSABLE);
+      links.addDataScheme("https");
+      links.addDataAuthority("play.google.com", null);
+      links.addDataPath("/store/account/subscriptions", PatternMatcher.PATTERN_LITERAL);
+      pm.addIntentFilterForActivity(name, links);
+    }
     for (GmsTable.Service row : GmsTable.SERVICES) {
       if (!row.served() || !runs && row.pkg().equals(GmsGate.GMS) || !listed.add(row.key())) continue;
       ComponentName name = new ComponentName(row.pkg(), row.component());

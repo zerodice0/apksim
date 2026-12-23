@@ -2,10 +2,15 @@ package dev.apksim.gms;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.net.Uri;
+import dev.apksim.GmsGate;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
 
-/** For-result starts that leave the app for Play services or the Play Store (ActivityResults.outside). */
+/**
+ * Starts that leave the app for Play services or the Play Store: those for a result (ActivityResults.outside), and the
+ * link to the Play Store's subscription center.
+ */
 public final class GmsActivities {
   private GmsActivities() {}
 
@@ -25,6 +30,20 @@ public final class GmsActivities {
         || className.equals("com.google.android.play.core.common.PlayCoreDialogWrapperActivity")
         || className.equals("com.google.android.gms.common.api.GoogleApiActivity")
         || className.equals(SCREEN_ACTIVITY);
+  }
+
+  /**
+   * Whether {@code intent} opens the Play Store's subscription center, as an app links to it (ACTION_VIEW of
+   * https://play.google.com/store/account/subscriptions, the Play Store's package or none): a screen here too, also when
+   * it is not started for a result.
+   */
+  public static boolean storeLink(Intent intent) {
+    Uri uri = intent.getData();
+    String pkg = intent.getPackage();
+    if (pkg == null && intent.getComponent() != null) pkg = intent.getComponent().getPackageName();
+    return Intent.ACTION_VIEW.equals(intent.getAction()) && uri != null && (pkg == null || pkg.equals(GmsGate.VENDING))
+        && ("https".equals(uri.getScheme()) || "http".equals(uri.getScheme())) && "play.google.com".equals(uri.getHost())
+        && "/store/account/subscriptions".equals(uri.getPath());
   }
 
   /**

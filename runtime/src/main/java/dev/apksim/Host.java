@@ -1913,6 +1913,10 @@ public class Host {
       // Delivered by the system for another app (SystemLink): the token its result goes back under.
       int token = next.getIntExtra(SystemLink.TOKEN_EXTRA, 0);
       if (token != 0) next.removeExtra(SystemLink.TOKEN_EXTRA);
+      // --play-services sim: the Play Store's subscription center is the stand-in's (a for-result start gets there
+      // through ActivityResults.outside), not a browser's.
+      if (GmsGate.on() && !forResult && requester != null && dev.apksim.gms.GmsActivities.storeLink(next)
+          && dev.apksim.gms.GmsActivities.start(requester, next, (code, data) -> {})) continue;
       if (c == null) {
         android.content.pm.ResolveInfo r = app.getPackageManager().resolveActivity(next, 0);
         if (r != null && r.activityInfo != null) c = new ComponentName(r.activityInfo.packageName, r.activityInfo.name);

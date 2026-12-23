@@ -99,6 +99,11 @@ final class GmsTable {
     String pkg = intent.getPackage();
     if (pkg == null && intent.getComponent() != null) pkg = intent.getComponent().getPackageName();
     String action = intent.getAction();
+    // The subscription center, linked to by its web address: the Play Store's dialogs answer it.
+    if (GmsActivities.storeLink(intent)) {
+      pkg = GmsGate.VENDING;
+      action = "dev.apksim.gms.billing.SCREEN";
+    }
     for (Screen s : SCREENS) if (s.pkg().equals(pkg) && s.action().equals(action)) return s;
     Uri data = intent.getData();
     if (data == null) return null;
