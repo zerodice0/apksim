@@ -1,6 +1,7 @@
 package dev.apksim.gms.billing;
 
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.os.Bundle;
 import dev.apksim.gms.Gms;
 import dev.apksim.gms.GmsCommand;
@@ -83,25 +84,28 @@ public final class BillingCommand implements GmsCommand {
 
   /** A pending purchase is paid: the Play Store tells the app with a PURCHASES_UPDATED broadcast. */
   private static String complete(Gms gms, Purchases owned, String token) {
-    Purchases.Purchase pending = owned.byToken(token);
-    if (pending == null || !pending.pending()) return "error: no pending purchase " + token;
-    Purchases.Purchase paid = pending.withState(false, false);
-    owned.update(paid);
+    Purchases.Purchase paid = owned.complete(token);
+    if (paid == null) return "error: no pending purchase " + token;
     String packageName = gms.app().getPackageName();
     Bundle extras = BillingService.result(BillingService.OK);
     try {
-      extras.putStringArrayList("INAPP_PURCHASE_DATA_LIST", new ArrayList<>(List.of(paid.data(packageName))));
+      extras.putStringArrayList("INAPP_PURCHASE_DATA_LIST", new ArrayList<>(List.of(paid.data(packageName, null))));
     } catch (JSONException e) {
       throw new IllegalStateException(e);
     }
     extras.putStringArrayList("INAPP_DATA_SIGNATURE_LIST", new ArrayList<>(List.of("")));
     // From API 21 the library's receiver asks its sender for the Play Store's permission. The sender here is the app's
-    // own process, so it holds the permission for this one send (receivers are chosen as it is sent).
+    // own process, so it holds the permission for this one send (receivers are chosen as it is sent), and keeps it only
+    // if it had it already.
     ShadowApplication app = Shadows.shadowOf(gms.app());
-    app.grantPermissions(PLAY_BROADCAST);
-    gms.app().sendBroadcast(new Intent("com.android.vending.billing.PURCHASES_UPDATED")
-        .setPackage(packageName).putExtras(extras));
-    app.denyPermissions(PLAY_BROADCAST);
+    boolean held = gms.app().checkSelfPermission(PLAY_BROADCAST) == PackageManager.PERMISSION_GRANTED;
+    if (!held) app.grantPermissions(PLAY_BROADCAST);
+    try {
+      gms.app().sendBroadcast(new Intent("com.android.vending.billing.PURCHASES_UPDATED")
+          .setPackage(packageName).putExtras(extras));
+    } finally {
+      if (!held) app.denyPermissions(PLAY_BROADCAST);
+    }
     return "ok: completed " + token;
   }
 }

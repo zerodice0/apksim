@@ -35,7 +35,7 @@ public final class BuyActivity implements GmsActivity {
     Purchases.Purchase purchase = owned.buy(productId, intent.getStringExtra("type"), outcome.equals("pending"),
         intent.getStringExtra("accountId"), intent.getStringExtra("profileId"), intent.getStringExtra("replaced"));
     try {
-      result.putExtra("INAPP_PURCHASE_DATA", purchase.data(gms.app().getPackageName()));
+      result.putExtra("INAPP_PURCHASE_DATA", purchase.data(gms.app().getPackageName(), null));
     } catch (JSONException e) {
       throw new IllegalStateException(e);
     }

@@ -6,6 +6,8 @@ import com.android.billingclient.api.BillingClientStateListener;
 import com.android.billingclient.api.BillingFlowParams;
 import com.android.billingclient.api.BillingResult;
 import com.android.billingclient.api.ConsumeParams;
+import com.android.billingclient.api.GetBillingConfigParams;
+import com.android.billingclient.api.InAppMessageParams;
 import com.android.billingclient.api.PendingPurchasesParams;
 import com.android.billingclient.api.ProductDetails;
 import com.android.billingclient.api.Purchase;
@@ -16,11 +18,13 @@ import java.util.List;
 import java.util.function.Consumer;
 
 /**
- * Connects, then asks for a one-time product (a fake ID) and the purchases; the flow, and acknowledging or consuming
- * what it bought, start from buttons.
+ * Connects, then asks for a one-time product (a fake ID) and the purchases; the flow, acknowledging or consuming what
+ * it bought, two subscriptions and a change between them, and calls a test store may not support start from buttons.
  */
 final class BillingScreen extends Screen {
   private static final String PRODUCT = "gms_fixture_fake_product";
+  private static final String SUB_BASIC = "gms_fixture_fake_sub_basic";
+  private static final String SUB_PRO = "gms_fixture_fake_sub_pro";
 
   private BillingClient client;
   private ProductDetails product;
@@ -37,6 +41,10 @@ final class BillingScreen extends Screen {
     activity.button("queryPurchases", this::queryPurchases);
     activity.button("acknowledgePurchase", this::acknowledge);
     activity.button("consumeAsync", this::consume);
+    activity.button("subscribeBasic", () -> subscribe(SUB_BASIC, null));
+    activity.button("upgradeToPro", this::upgrade);
+    activity.button("querySubscriptions", this::querySubscriptions);
+    activity.button("unsupportedCalls", this::unsupportedCalls);
     try {
       client = BillingClient.newBuilder(activity)
           .setListener((result, purchases) ->
@@ -144,6 +152,70 @@ final class BillingScreen extends Screen {
         (result, consumed) -> Report.line("billing.consume", describe(result))));
   }
 
+  private void subscribe(String id, String replacedToken) {
+    try {
+      QueryProductDetailsParams params = QueryProductDetailsParams.newBuilder()
+          .setProductList(List.of(QueryProductDetailsParams.Product.newBuilder()
+              .setProductId(id)
+              .setProductType(BillingClient.ProductType.SUBS)
+              .build()))
+          .build();
+      client.queryProductDetailsAsync(params, (result, details) -> activity.runOnUiThread(() -> {
+        if (details.getProductDetailsList().isEmpty()) {
+          Report.line("billing.flow", "skipped no-product-details");
+          return;
+        }
+        ProductDetails subscription = details.getProductDetailsList().get(0);
+        BillingFlowParams.Builder flow = BillingFlowParams.newBuilder().setProductDetailsParamsList(List.of(
+            BillingFlowParams.ProductDetailsParams.newBuilder()
+                .setProductDetails(subscription)
+                .setOfferToken(subscription.getSubscriptionOfferDetails().get(0).getOfferToken())
+                .build()));
+        if (replacedToken != null) {
+          flow.setSubscriptionUpdateParams(
+              BillingFlowParams.SubscriptionUpdateParams.newBuilder().setOldPurchaseToken(replacedToken).build());
+        }
+        Report.line("billing.flow", describe(client.launchBillingFlow(activity, flow.build())));
+      }));
+    } catch (RuntimeException e) {
+      Report.failure("billing.flow", e);
+    }
+  }
+
+  private void upgrade() {
+    client.queryPurchasesAsync(
+        QueryPurchasesParams.newBuilder().setProductType(BillingClient.ProductType.SUBS).build(),
+        (result, purchases) -> activity.runOnUiThread(() -> subscribe(SUB_PRO,
+            purchases.isEmpty() ? "no-such-token" : purchases.get(0).getPurchaseToken())));
+  }
+
+  private void querySubscriptions() {
+    client.queryPurchasesAsync(
+        QueryPurchasesParams.newBuilder().setProductType(BillingClient.ProductType.SUBS).build(),
+        (result, purchases) ->
+            Report.line("billing.subscriptions", describe(result) + " purchases=" + describe(purchases)));
+  }
+
+  private void unsupportedCalls() {
+    try {
+      StringBuilder features = new StringBuilder();
+      for (String feature : List.of(BillingClient.FeatureType.SUBSCRIPTIONS, BillingClient.FeatureType.BILLING_CONFIG,
+          BillingClient.FeatureType.IN_APP_MESSAGING, BillingClient.FeatureType.ALTERNATIVE_BILLING_ONLY,
+          BillingClient.FeatureType.EXTERNAL_OFFER)) {
+        features.append(feature).append('=').append(client.isFeatureSupported(feature).getResponseCode()).append(' ');
+      }
+      Report.line("billing.features", features.toString().trim());
+      client.getBillingConfigAsync(GetBillingConfigParams.newBuilder().build(),
+          (result, config) -> Report.line("billing.config", describe(result)));
+      client.isAlternativeBillingOnlyAvailableAsync(result -> Report.line("billing.alternative", describe(result)));
+      client.showInAppMessages(activity,
+          InAppMessageParams.newBuilder().addAllInAppMessageCategoriesToShow().build(),
+          result -> Report.line("billing.message", "code=" + result.getResponseCode()));
+    } catch (RuntimeException e) {
+      Report.failure("billing.features", e);
+    }
+  }
+
   /** The first purchase's token, or one no purchase has when nothing is owned. */
   private void withFirstPurchase(String item, Consumer<String> then) {
     try {
@@ -166,6 +238,8 @@ final class BillingScreen extends Screen {
     for (Purchase each : purchases) {
       if (s.length() > 1) s.append(',');
       s.append(String.join("+", each.getProducts())).append(":state=").append(each.getPurchaseState());
+      Purchase.PendingPurchaseUpdate update = each.getPendingPurchaseUpdate();
+      if (update != null) s.append(" update=").append(String.join("+", update.getProducts()));
     }
     return s.append(']').toString();
   }
