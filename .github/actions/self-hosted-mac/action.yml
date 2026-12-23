@@ -12,8 +12,10 @@ runs:
         tools="$RUNNER_TOOL_CACHE/apksim"
         mkdir -p "$RUNNER_TEMP/home" "$tools"
         {
-          # apksim's saved options and state, training's folders, gh's and git's configuration; Cocoa's preferences.
-          # (The JVM's user.home stays the account's.)
+          # apksim's saved options and state, training's folders, gh's and git's configuration; Cocoa's preferences,
+          # and with CFFIXED_USER_HOME the JVM's user.home. The app sandbox's rules follow HOME, so the launcher is
+          # told the account's home too, to keep refusing an app what is there.
+          echo "APKSIM_REAL_HOME=$HOME"
           echo "HOME=$RUNNER_TEMP/home"
           echo "CFFIXED_USER_HOME=$RUNNER_TEMP/home"
           # Gradle's cache, kept between jobs and apart from the user's; no daemon left behind.

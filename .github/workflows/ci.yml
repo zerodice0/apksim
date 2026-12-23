@@ -993,8 +993,9 @@ jobs:
     # repository's own branches; a fork's pull request gets GitHub's runner. That is only routing: a fork can rewrite
     # this file, so what keeps its code off the Mac is the runner's own job-started hook
     # (scripts/runner-job-started.sh). Delete the variable when that Mac is off, or the jobs wait for it
-    # (docs/startup-gate.md, "A self-hosted Mac").
-    runs-on: ${{ fromJSON((vars.MAC_RUNNER && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && vars.MAC_RUNNER || '"macos-15"') }}
+    # (docs/startup-gate.md, "A self-hosted Mac"). STARTUP_GATE_RUNNER, the variable's former name, still sends this job
+    # alone while MAC_RUNNER is unset.
+    runs-on: ${{ fromJSON((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (vars.MAC_RUNNER || vars.STARTUP_GATE_RUNNER) || '"macos-15"') }}
     timeout-minutes: 60
     env:
       GH_TOKEN: ${{ github.token }}

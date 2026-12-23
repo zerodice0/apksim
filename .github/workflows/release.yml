@@ -307,7 +307,9 @@ jobs:
           # The release runs on macOS 15 wherever it was built (clang targets the building Mac's version by default).
           for f in "$D"/work/runtime/*.dylib "$D/work/runtime/apksim-client" "$D/work/runtime/apksim-shell"; do
             min="$(otool -l "$f" | awk '$1 == "minos" { print $2; exit }')"
-            [[ "${min%%.*}" -le 15 ]] || { echo "$f needs macOS $min"; exit 1; }
+            IFS=. read -r major minor _ <<< "$min"
+            [[ -n "$min" ]] && (( major < 15 || major == 15 && ${minor:-0} == 0 )) ||
+              { echo "$f needs macOS ${min:-unknown (no minos)}"; exit 1; }
           done
           # The test app is not in the bundle: training downloads it and checks it against work/testapp.sha256.
           [[ ! -e "$D/work/testapp.apk" && -s "$D/work/testapp.sha256" ]]
