@@ -127,8 +127,15 @@ client's. If the client is killed (Ctrl-C, closed terminal, `kill`), the instanc
 then three rounds of a framework-only activity (views, text, a RenderNode drawn through `GpuCanvas`, HWUI frames
 through `HwRenderer` on a 128×160 surface so Robolectric's native `HostBufferQueue` stays ~80 KB and 1:1 bitmaps avoid
 initializing Metal/`GpuBitmaps` in every standby, touches), so call sites Robolectric links through invokedynamic and
-framework classes are done, plus the codec list, networks, XML parser, runtime hash and the natives' class cache
-(`TestActivities.ShadowSimInstrumentation.initJniConstants before providers and Application.onCreate`, issue 945); Robolectric then resets as
+framework classes are done, plus the codec list, networks, XML parser, runtime hash, the natives' class cache
+(`TestActivities.ShadowSimInstrumentation.initJniConstants before providers and Application.onCreate`, issue 945) and
+the one-time work a launch otherwise did on its main thread (`StandbyWarmup.services` and `tls`): the Binder proxies of
+the connectivity, wifi, job, alarm and notification services (androidx.work's content provider starts them all),
+`NetworkInterface`'s static state, `android.R.styleable`, and the JDK's trust store and TLS context (an app's first
+OkHttp client). Warm first frame, interleaved, 12 launches each, headless, a 10-core Mac at load ~24 (2026-12-23):
+test app 428 -> 418 ms (`framework-ready` 212 -> 167), a large R8 app 668 -> 522, a Hilt app 564 -> 514, for 49 -> 54 MB
+in a waiting standby and ~3 MB in an instance. A TLS engine as well took another 4 MB of standby memory; a set of
+common views inflated and drawn, or parsing classes and the PermissionManager, gained nothing. Robolectric then resets as
 between tests. No app code runs before the launch. It then waits for the JIT queue to drain, replaces class-path
 `JarLoader`s with `MappedClassPath` (below), drains finalizers, collects, and gives the heap's unused pages back
 (`HeapTrim`): ~1.5 s from start to ready, ~44 MB while it waits on macOS (PR 830, 0.92.0; ~100 MB in 0.91.0 after Track
@@ -435,8 +442,8 @@ before the hand-off and after the first frame (`jcmd` cannot attach inside the s
   launch and standby boot, holding dyld's lock, so the framework's native runtime waited behind it. `scripts/build.sh`
   unpacks it once into `work/runtime` (renamed over, never rewritten in place, and left alone when unchanged), and
   apksim's copy of `org.conscrypt.NativeCryptoJni`, ahead of the jar on the class path, loads that file (else it loads
-  as Conscrypt does). Cold first frame under load (10 rounds each, 2026-12-23): test app 1256 -> 1076 ms, a large R8
-  app 1458 -> 1310 ms. Re-copy the class at a Conscrypt upgrade.
+  as Conscrypt does). Cold first frame (12 interleaved launches each, 2026-12-23): test app 1036 -> 952 ms, a large R8
+  app 1246 -> 1146 ms, a Hilt app 1082 -> 970 ms. Re-copy the class at a Conscrypt upgrade.
   Host's runner is built ahead on `apksim-init-runner`, and Robolectric reads the app's manifest while it builds it
   (`getChildren`): one that got there before `AppInfo.load` named the APK kept the standby warm-up's empty manifest,
   and the app ran with Robolectric's default Application, theme and data folder and none of its own resources ("No
