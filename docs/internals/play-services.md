@@ -40,8 +40,9 @@ serve and beam take `--play-services`, `--google-account`, `--fcm` and `--billin
   is checked as the app is added, by the instance's own rules (`dev.apksim.BillingSpec`, JDK only: serve has no
   framework): a bad one found only at launch would end every session of the app.
 
-A tab cannot send `push` (it is not in `Session.check`), so `--fcm local` there reaches the token only; beam's full adb
-shell has it.
+A tab's `push` passes `Session.check` too (one line, control characters made spaces; `DeviceControls.push` parses it),
+with or without the stand-in, so `--fcm local` can be tried there in full. It is in `SIMULATOR_ONLY`, and a view-only
+link sends nothing (`Viewers` refuses every message but acknowledgements, keyframe asks and clock).
 
 A tab's `gms` commands pass `Session.check`, which lists each form (as mcp.py's `DEVICE` does): **a new `gms`
 subcommand is refused in a tab until it is added there.** `fcm mode real`, `fcm connect` and `fcm disconnect` are not

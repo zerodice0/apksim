@@ -731,6 +731,14 @@ def play_services_check(url, token, apk, a):
         reply = answer(f"gms signin password add tab-check {secret} more")
         check(reply.startswith("r refused: gms signin") and secret not in reply,
               f"a malformed `gms signin password add` is refused without the password ({reply!r})")
+        # A message for the session's own app: the instance answers, whatever receiver the app has.
+        for command in ['push --priority high k=1', 'push {"notification":{"title":"t"},\n"data":{"k":"2"}}']:
+            n = len(s.texts)
+            s.ws.send(command)
+            s.pump(15, until=lambda: any(t.startswith(("r push: ", "r refused")) for t in s.texts[n:]))
+            reply = next((t for t in s.texts[n:] if t.startswith(("r push: ", "r refused"))), "")
+            check(reply.startswith("r push: ") and ("pushed through" in reply or "no FCM receiver" in reply),
+                  f"a tab's `push` reaches the instance ({reply!r})")
     s.ws.s.close()
 
 

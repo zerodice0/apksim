@@ -563,9 +563,8 @@ does not run again). An instrumented test runs `apksim gms …` before it starts
   `gms activity …` commands above. `gms fcm mode real`, `connect` and `disconnect` are refused, a view-only link sends
   nothing, and a session on a real device has no stand-in.
 
-  A tab cannot send `push`, so there `--fcm local` can be tried only as far as the token. The exception is a beam
-  session with the full adb shell (`apksim beam config allow-adb on`, and a session that asked for adb): `apksim push …`
-  works there.
+  A tab can also send `push …` (answered `r push: …`), with or without the stand-in, so `--fcm local` can be tried there
+  in full. A view-only link sends nothing, and a session on a real device refuses it.
 - **MCP** sessions accept `--play-services` and `--google-account`, and run `gms` commands with the `device` tool
   (`gms fcm mode local`, `gms billing product add …`).
 - **Replays** restore the options: a recording made with `--play-services sim` keeps it, the `--fcm` mode,

@@ -3258,7 +3258,7 @@ final class Session {
   /** What only a simulated device has (issue 626): refused in a device session, with a word on why. */
   static final java.util.Set<String> SIMULATOR_ONLY = java.util.Set.of("device", "viewport", "window", "camera", "sensor", "sysfs",
       "fold", "inspect", "rec", "keep", "appearance", "locale", "fontscale", "animscale", "permission", "audio", "video",
-      "rotary", "ambient", "detach", "handoff", "gms");
+      "rotary", "ambient", "detach", "handoff", "gms", "push");
 
   /** The bridge's command line: this JVM's java and class path, which have DeviceBridge. */
   private List<String> deviceCommand(Path apk) throws IOException {
@@ -3478,6 +3478,12 @@ final class Session {
           + "| next (ok|error -[0-9]{1,3}|dialog (successful|cancelled|failed|unavailable))| expire)?"
           + "| activity( (STILL|WALKING|RUNNING|ON_BICYCLE|IN_VEHICLE|ON_FOOT|TILTING|UNKNOWN)( (100|[0-9]{1,2}))?)?)?")
           ? s : null;
+    }
+    // An FCM message for the session's own app (DeviceControls.push parses it): data and notification extras, inside
+    // the instance. One line: a JSON payload's line breaks are spaces.
+    if (t.startsWith("push ")) {
+      String s = t.substring(5).replaceAll("\\p{Cntrl}+", " ").strip();
+      return s.isEmpty() ? null : "push " + s;
     }
     if (t.matches("open [a-zA-Z][a-zA-Z0-9+.-]*:[^\\s\\p{Cntrl}]{1,2000}")) return t;
     // A sign-in the tab hands over (a saved account), found by the fields' labels (Autofill.given), and where it is.
