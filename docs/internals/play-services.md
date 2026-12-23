@@ -347,9 +347,10 @@ the next finds no activity left.
 runtime without the simulation, `--record-baseline`), no `dev.apksim.gms` class loads, no `apksim-gms-` thread, and a
 standby that served a `sim` launch gives an `off` one nothing of it, and the reverse.
 
-In CI only `gms-fcm-loopback-check.py` runs (`quick-checks`): no workflow builds the fixture yet, so `ci-smoke.sh`'s
-leg for `gms-check.py` is skipped there. Run it by hand, or through `ci-smoke.sh` after building the fixture
-(scripts-docs-ci.md).
+In CI, `gms-fcm-loopback-check.py` runs in `quick-checks`, and ci.yml's x86_64 `device-replay` leg builds the fixture
+and runs `gms-check.py` through `ci-smoke.sh` (`SMOKE_GMS=required`); the arm64 legs skip it (scripts-docs-ci.md).
+Actions are off on this fork, so that leg has not run yet: run the check by hand, or through `ci-smoke.sh` after
+building the fixture.
 
 ## Cost (measured 2026-12-23)
 

@@ -714,7 +714,7 @@ while [[ -z "${SERVE:-}" && $# -gt 1 ]]; do
       done < "$PFILE"
       if [[ -n "$PSIZE" && -n "$PDPI" ]]; then PROFILE_ARGS+=(--device "${PSIZE}px@${PDPI}dpi")
       elif [[ -n "$PSIZE$PDPI" ]]; then echo "--device-profile: display.size and display.density go together" >&2; exit 2; fi
-      shift 2; set -- "${PROFILE_ARGS[@]}" "$@" ;;
+      shift 2; set -- "${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"}" "$@" ;;
     --appearance) EXTRA+=("-Dapksim.appearance=$2"); shift 2 ;;
     --locale) EXTRA+=("-Dapksim.locale=$2"); shift 2 ;;
     --timezone) EXTRA+=("-Dapksim.timezone=$2"); shift 2 ;;
@@ -1146,7 +1146,7 @@ fi
 # What the warm-launch client keeps for a cold fallback (it is alive, and in `ps`, as long as the app runs): the
 # arguments with each --header pair taken out and the headers file named once instead.
 CLIENT_ARGS=(); PREV=""
-for a in "${ORIG[@]}"; do
+for a in ${ORIG[@]+"${ORIG[@]}"}; do
   if [[ "$a" == --header || "$a" == --header-file ]]; then PREV="$a"; continue; fi
   if [[ "$PREV" == --header || "$PREV" == --header-file ]]; then PREV=""; continue; fi
   CLIENT_ARGS+=("$a"); PREV="$a"
@@ -1157,14 +1157,14 @@ done
 # private key file it names (repro.sh says so in a comment: Bundles.repro).
 if [[ -n "${BUNDLES:-}" ]]; then
   REDACTED=(); PREV=""
-  for a in "${ORIG[@]}"; do
+  for a in ${ORIG[@]+"${ORIG[@]}"}; do
     if [[ "$a" == --billing-key || "$PREV" == --billing-key ]]; then :
     elif [[ "$PREV" == --header ]]; then REDACTED+=("${a%%:*}: REDACTED")
     elif [[ "$PREV" == --header-file ]]; then REDACTED+=("REDACTED")
     else REDACTED+=("$a"); fi
     PREV="$a"
   done
-  IFS_SAVED="$IFS"; IFS=$'\x1f'; ARGV="${REDACTED[*]}"; IFS="$IFS_SAVED"
+  IFS_SAVED="$IFS"; IFS=$'\x1f'; ARGV="${REDACTED[*]-}"; IFS="$IFS_SAVED"
   EXTRA+=("-Dapksim.argv=$ARGV" "-Dapksim.cwd=$PWD" "-Dapksim.launcherScript=$ROOT/apksim")
 fi
 # Always passed: a standby keeps the properties it booted with, and this launch's must replace them.
@@ -1313,9 +1313,9 @@ if [[ -n "${REPLAY:-}" ]]; then
   if [[ -n "$TYPED" ]]; then
     exec 9< <(printf '%s' "$TYPED" | base64 -d)
     TYPED=""
-    exec "$ROOT/apksim" --replay-secrets 9 "${ARGS[@]}"
+    exec "$ROOT/apksim" --replay-secrets 9 "${ARGS[@]+"${ARGS[@]}"}"
   fi
-  exec "$ROOT/apksim" "${ARGS[@]}"
+  exec "$ROOT/apksim" "${ARGS[@]+"${ARGS[@]}"}"
 fi
 if [[ -n "${RECSECRETS:-}" ]]; then
   exec "$JAVA" -XX:+UseSerialGC -Xmx256m -XX:TieredStopAtLevel=1 -Dapksim.state="$STATE" -Dapksim.secrets.dir="$HOME/.apksim-secrets" \
@@ -1383,7 +1383,7 @@ if [[ "$AOT_ROOT" != "$ROOT" && -z "$STANDBY_SOCK" && "${APKSIM_STANDBY:-}" != c
   start_training
 fi
 if [[ -n "$WARM_OK" && "${APKSIM_STANDBY:-}" != cold ]]; then
-  exec "$CLIENT" launch "$ROOT/apksim" "$KEY" "$FLAGS" -- "${EXTRA[@]+"${EXTRA[@]}"}" "$APK" -- "${CLIENT_ARGS[@]}"
+  exec "$CLIENT" launch "$ROOT/apksim" "$KEY" "$FLAGS" -- "${EXTRA[@]+"${EXTRA[@]}"}" "$APK" -- "${CLIENT_ARGS[@]+"${CLIENT_ARGS[@]}"}"
 fi
 # (The JVM below is the instance: what an app's restart handed this launch is its -Dapksim.restart now, and nothing it
 # starts, a standby or its own restart, takes it from the environment.)
