@@ -31,6 +31,8 @@ public class ShadowSimMediaRecorder extends ShadowMediaRecorder {
   private H264Encoder encoder;
   private Input surface;
   private byte[] pixels;
+  /** The time of the newest picture, still in {@link #pixels}, when the rate control dropped it; else -1. */
+  private long droppedUs = -1;
   private IOException failure;
 
   protected boolean hasAudio() { return sound; }
@@ -146,15 +148,27 @@ public class ShadowSimMediaRecorder extends ShadowMediaRecorder {
     if (pixels == null || pixels.length != b.getByteCount()) pixels = new byte[b.getByteCount()];
     b.copyPixelsToBuffer(ByteBuffer.wrap(pixels));
     byte[] unit = encoder.encode(pixels, b.getRowBytes(), us, pictures.count == 0);
-    // Dropped by the rate control: later pictures follow the last one written, so the encoder goes on.
-    if (unit != null && unit.length == 0) return;
-    // A failed encode: as in FrameStream, a new encoder and a keyframe, so later pictures never depend on a missing one.
-    if (unit == null) {
-      encoder.close();
-      encoder = openEncoder();
-      if (encoder != null) unit = encoder.encode(pixels, b.getRowBytes(), us, true);
+    // Dropped by the rate control: later pictures follow the last one written, so the encoder goes on. stop writes
+    // this one after all if none follows.
+    if (unit != null && unit.length == 0) {
+      droppedUs = us;
+      return;
     }
+    // A failed encode: as in FrameStream, a new encoder and a keyframe, so later pictures never depend on a missing one.
+    if (unit == null) unit = encodeAfresh(b.getRowBytes(), us);
+    write(unit, us);
+  }
+
+  /** The picture in {@link #pixels} as the keyframe of a new encoder, whose first frame the rate control cannot drop. */
+  private byte[] encodeAfresh(int stride, long us) {
+    encoder.close();
+    encoder = openEncoder();
+    return encoder == null ? null : encoder.encode(pixels, stride, us, true);
+  }
+
+  private void write(byte[] unit, long us) {
     if (unit == null || unit.length < 2) { failure = new IOException("H.264 encode failed"); return; }
+    droppedUs = -1;
     byte[] data = Arrays.copyOfRange(unit, 1, unit.length);
     if (pictures.count == 0) pictures.csd = new byte[][]{data};
     try {
@@ -168,6 +182,8 @@ public class ShadowSimMediaRecorder extends ShadowMediaRecorder {
   protected synchronized void stop() {
     if (getState() != STATE_RECORDING) throw new IllegalStateException("not recording");
     try {
+      // The movie ends on the screen the app drew last: a picture the rate control dropped with none after it goes in.
+      if (failure == null && droppedUs >= 0) write(encodeAfresh(pixels.length / pictures.height, droppedUs), droppedUs);
       if (failure != null) throw failure;
       long us = Math.max(1, timeUs());
       if (pictures != null) {
@@ -202,6 +218,7 @@ public class ShadowSimMediaRecorder extends ShadowMediaRecorder {
     writer = null;
     pictures = audio = null;
     pixels = null;
+    droppedUs = -1;
     fd = null;
     path = null;
     failure = null;

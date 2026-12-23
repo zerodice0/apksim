@@ -2,7 +2,8 @@
 // is a presented frame's BGRA pixels; output one access unit in Annex B (start codes), with the SPS and PPS in front of
 // every keyframe, as WebCodecs takes H.264 without a description. Low latency: real time, no frame reordering, and
 // each frame waited for before the call returns. The low-latency rate control drops a frame it cannot fit in the bit
-// rate: that is not a failure (the session and the stream go on without it), and gives an empty array.
+// rate: after a session's first frame that is not a failure (the session and the stream go on without it), and gives
+// an empty array.
 #import <CoreMedia/CoreMedia.h>
 #import <VideoToolbox/VideoToolbox.h>
 #include <jni.h>
@@ -195,7 +196,8 @@ JNIEXPORT void JNICALL Java_dev_apksim_video_H264Encoder_nativeClose(JNIEnv *env
 
 /**
  * Encodes one frame (rows of stride bytes, the encoder's width and height of them; BGRA unless bgra is false) and
- * returns [keyframe flag] + Annex B, an empty array for a frame the rate control dropped, or null.
+ * returns [keyframe flag] + Annex B, an empty array for a frame the rate control dropped from a session that has given
+ * one before, or null.
  */
 JNIEXPORT jbyteArray JNICALL Java_dev_apksim_video_H264Encoder_nativeEncode(JNIEnv *env, jclass c, jlong h, jbyteArray pixels,
                                                                             jint stride, jboolean bgra, jlong micros,
@@ -239,16 +241,19 @@ JNIEXPORT jbyteArray JNICALL Java_dev_apksim_video_H264Encoder_nativeEncode(JNIE
   int ok = encodeFrame(e, buf, micros, key);
   // In a macOS VM (seen with macOS 15 and 26 guests on a macOS 26 host) the paravirtualized encoder opens a low-latency
   // session and then fails each frame (-12908); an ordinary session encodes there. So the first frame decides, and
-  // is encoded again: the new session's first frame is a keyframe whatever was asked for.
-  if (!ok && !e->dropped && e->lowLatency && !e->delivered) {
+  // is encoded again: the new session's first frame is a keyframe whatever was asked for. A first frame the rate
+  // control drops goes to an ordinary session too (a session that has given nothing has nothing to go on without),
+  // but says nothing against the next low-latency one.
+  if (!ok && e->lowLatency && !e->delivered) {
+    int failed = !e->dropped;
     closeSession(e);
     if (openSession(e, 0) == noErr) {
       ok = encodeFrame(e, buf, micros, 1);
-      if (ok) lowLatencyFails = 1;
+      if (ok && failed) lowLatencyFails = 1;
     }
   }
   CVPixelBufferRelease(buf);
-  if (!ok) return e->dropped ? (*env)->NewByteArray(env, 0) : NULL;
+  if (!ok) return e->dropped && e->delivered ? (*env)->NewByteArray(env, 0) : NULL;
   jbyteArray out = (*env)->NewByteArray(env, (jsize)e->outLen);
   if (out) (*env)->SetByteArrayRegion(env, out, 0, (jsize)e->outLen, (const jbyte *)e->out);
   return out;
