@@ -73,7 +73,8 @@ try:
     run(str(LAUNCHER), "--spawn-standby", "", "1")
     wait_for("standby", lambda: os.path.exists(sock), 240)
     with LOG.open("w") as stream:
-        instance = subprocess.Popen([str(LAUNCHER), "--headless", "--control", "auto", str(APK)], env=env,
+        # --fresh: the test app keeps what ran in SharedPreferences, which an earlier run's STATE would still show.
+        instance = subprocess.Popen([str(LAUNCHER), "--headless", "--fresh", "--control", "auto", str(APK)], env=env,
                                     stdout=stream, stderr=stream)
 
     def started():
@@ -105,11 +106,18 @@ try:
     expect("wifi callback: available", "the host's interface is not there as Wi-Fi")
 
     # A display tall enough for the whole Settings tab: tap-text finds what shows.
-    drive("back", "wait 500", "size 500x2000", "open apksim://composeapp/settings", "wait 2000")
-    tapped = drive("tap-text Background")
-    if "-> tapped" not in tapped:
-        fail(f"cannot tap Background: {tapped.strip()}")
-    # The button sets an exact alarm 1.5 s ahead, schedules a job and starts a service.
+    drive("back", "wait 500", "size 500x2000", "open apksim://composeapp/settings")
+    idle = "background: job -, alarm -, service -"
+    expect(idle, "the Settings tab does not show with nothing run yet")
+    # The button sets an exact alarm 1.5 s ahead, schedules a job and starts a service. A tap during the tab's first
+    # composition can be lost, so it is retried while nothing has run: the service starts at once on a tap that landed,
+    # so a dropped alarm or job is never tapped again.
+    for _ in range(3):
+        tapped = drive("settle", "tap-text Background")
+        if "-> tapped" not in tapped:
+            fail(f"cannot tap Background: {tapped.strip()}")
+        if "-> ok" in drive(f"wait until text={idle} absent timeout=5000"):
+            break
     expect("background: job ran, alarm ran, service ran", "a warm launch dropped background work")
     print(f"warm-state-check: ok ({next(l for l in LOG.read_text().splitlines() if 'first-frame' in l).split(']', 1)[1].strip()})")
 finally:

@@ -305,7 +305,11 @@ jobs:
           python3 "$D/scripts/throughput.py" --machine
           du -h "dist/apksim-$VERSION-macos-arm64.tar.gz"
           # The release runs on macOS 15 wherever it was built (clang targets the building Mac's version by default).
+          # Not Conscrypt's library: upstream built it (minos 26.0), and build.sh only unpacks it from their jar, the same
+          # file main loads out of that jar. On macOS 15, if loading it fails, NativeCryptoJni goes on to Conscrypt's own
+          # loader.
           for f in "$D"/work/runtime/*.dylib "$D/work/runtime/apksim-client" "$D/work/runtime/apksim-shell"; do
+            [[ "${f##*/}" == libconscrypt_openjdk_jni-osx-aarch_64.dylib ]] && continue
             min="$(otool -l "$f" | awk '$1 == "minos" { print $2; exit }')"
             IFS=. read -r major minor _ <<< "$min"
             [[ -n "$min" ]] && (( major < 15 || major == 15 && ${minor:-0} == 0 )) ||
