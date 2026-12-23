@@ -10,6 +10,15 @@ public final class GmsActivities {
   private GmsActivities() {}
 
   /**
+   * Whether {@code className} is a client library's own activity between the app and a screen here: the old
+   * GoogleSignIn's hub, or the billing library's purchase proxy. A test run, which starts no activity, starts these.
+   */
+  public static boolean libraryActivity(String className) {
+    return className.equals("com.google.android.gms.auth.api.signin.internal.SignInHubActivity")
+        || className.equals("com.android.billingclient.api.ProxyBillingActivity");
+  }
+
+  /**
    * Answers {@code intent} if the table has its screen: then true, and {@code deliver} gets the result on the main
    * thread once the screen finishes. False leaves it to the caller.
    */

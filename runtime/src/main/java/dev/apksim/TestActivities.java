@@ -7,6 +7,7 @@ import android.app.Instrumentation;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.Intent;
+import android.content.IntentSender;
 import android.content.pm.ActivityInfo;
 import android.os.Bundle;
 import android.os.Handler;
@@ -598,12 +599,38 @@ public final class TestActivities {
       post(() -> permissionsResult(a, requestCode, permissions, results, deviceId));
     }
 
+    /** Names the activity an IntentSender is started for: the PendingIntent's own start carries none. */
+    @Implementation
+    @Override
+    public void startIntentSenderForResult(IntentSender intent, int requestCode, Intent fillInIntent, int flagsMask,
+        int flagsValues, int extraFlags, Bundle options) throws IntentSender.SendIntentException {
+      Activity outer = sendingFor;
+      sendingFor = realActivity;
+      try {
+        super.startIntentSenderForResult(intent, requestCode, fillInIntent, flagsMask, flagsValues, extraFlags, options);
+      } finally {
+        sendingFor = outer;
+      }
+    }
+
     @org.robolectric.util.reflector.ForType(Activity.class)
     interface ActivityReflector {
       @org.robolectric.util.reflector.Direct
       void onBackPressed();
     }
   }
+
+  /** The activity inside startIntentSenderForResult (main thread). */
+  private static Activity sendingFor;
+
+  /** --play-services sim in a test run: what the client libraries' activities started here owe their requesters. */
+  private static ActivityResults libraryResults;
+
+  /** While a library's activity is set up: the screens asked for meanwhile, answered once it is up. */
+  private static List<Runnable> heldScreens;
+
+  /** While the activities a test left open are being finished, when no library activity is started any more. */
+  private static boolean finishingLeftOpen;
 
   private static boolean recreating;
   private static final java.util.ArrayDeque<Runnable> DEFERRED_RECREATES = new java.util.ArrayDeque<>();
@@ -647,6 +674,7 @@ public final class TestActivities {
     if (a.isResumed()) c.pause();
     if (!(boolean) ReflectionHelpers.getField(a, "mStopped")) c.stop();
     c.destroy();
+    if (libraryResults != null) libraryResults.finished(a);  // before the requester resumes, as on a device
     // The new top is resumed, and what a see-through chain from it shows is paused and visible again (stopped ones
     // with their windows shown, Host.arrange); nothing is stopped here.
     if (shown) Host.arrange(controllers(withWindows()), false, true);
@@ -787,11 +815,14 @@ public final class TestActivities {
    */
   static void finishLeftOpen() {
     if (!FINISH_LEFT_OPEN || !canRunMainQueue() || RuntimeEnvironment.getApplication() == null) return;
+    finishingLeftOpen = true;
     try {
       finishLeftOpenNow();
     } catch (Throwable e) {  // app code the teardown ran (a posted task): logged, the test's outcome stands
       System.err.println("[apksim] after finishing the activities the test left open: " + e);
       e.printStackTrace();
+    } finally {
+      finishingLeftOpen = false;
     }
   }
 
@@ -923,6 +954,7 @@ public final class TestActivities {
     // Until the next test publishes its own (SimRunner.useTestApkContext, after its Application starts), calls fall
     // back to the current instrumentation rather than a context over the previous test's Application.
     testApkContext = null;
+    libraryResults = null;
     try {
       REGISTERED_BEFORE_RESET.addAll(registeredReceivers());
     } catch (RuntimeException e) {
@@ -1550,6 +1582,10 @@ public final class TestActivities {
       }
       Instrumentation.ActivityResult r = super.execStartActivity(who, contextThread, token, target, intent, requestCode, options);
       Restarts.started(intent);  // running instances: a start just before an exit is the app restarting (issue 658)
+      if (testRun() && GmsGate.on()
+          && playServicesStart(target != null ? target : sendingFor, intent, requestCode)) {
+        return r;
+      }
       if (testRun() && requestCode < 0) {
         Intent copy = new Intent(intent);
         post(() -> deliverToRunning(copy));
@@ -1564,6 +1600,8 @@ public final class TestActivities {
         String target, Intent intent, int requestCode, Bundle options) {
       Instrumentation.ActivityResult r = super.execStartActivity(who, contextThread, token, target, intent, requestCode, options);
       Restarts.started(intent);
+      // A platform fragment's start: `who` is its activity.
+      if (testRun() && GmsGate.on() && who instanceof Activity a) playServicesStart(a, intent, requestCode);
       return r;
     }
 
@@ -1573,9 +1611,11 @@ public final class TestActivities {
    * below stopped (unless it is finishing, which finish() already ends). Robolectric only records such a start
    * (getNextStartedActivity), so a suite whose flow goes through a second activity (it starts one, and that one does the
    * next step) waited for a step that never came. Off by default: suites written for Robolectric check the recorded
-   * start instead.
+   * start instead. The client libraries' activities on the way to a Play services screen are started this way without
+   * the option (playServicesStart).
    */
-  private static void launch(Intent intent, ActivityInfo info, List<Activity> running) {
+  private static void launch(Intent intent, ActivityInfo info, List<Activity> running,
+      java.util.function.Consumer<ActivityController<? extends Activity>> beforeSetup) {
     Context app = RuntimeEnvironment.getApplication();
     try {
       // An activity-alias's name is the alias; the class to make is its targetActivity (the intent keeps the alias).
@@ -1586,7 +1626,9 @@ public final class TestActivities {
       if (below != null && top.isResumed()) below.pause();
       Intent start = new Intent(intent);
       if (start.getComponent() == null) start.setComponent(new android.content.ComponentName(info.packageName, info.name));
-      org.robolectric.Robolectric.buildActivity(cls, start).setup();
+      ActivityController<? extends Activity> started = org.robolectric.Robolectric.buildActivity(cls, start);
+      beforeSetup.accept(started);
+      started.setup();
       // Those below are stopped and hidden, as ActivityThread hides a stopped activity's window (UiAutomator found the
       // views of every activity below, and screenshots and failure bundles drew them under the top one), unless the
       // new one is see-through (a dialog-themed activity): then they stay visible, paused.
@@ -1600,12 +1642,59 @@ public final class TestActivities {
   }
 
   /**
+   * --play-services sim in a test run, where a start is only recorded: the old GoogleSignIn screen and the purchase
+   * screen never came up, so their flows gave no result. The client libraries' own activities on the way to them are
+   * started as --start-activities starts one, their results going back when they finish, and a for-result start of a
+   * screen the stand-in has is answered: what a running instance does, at the main queue's next turn. True when the
+   * start is taken care of here.
+   */
+  private static boolean playServicesStart(Activity requester, Intent intent, int requestCode) {
+    boolean forResult = requester != null && requestCode >= 0;
+    android.content.ComponentName c = intent.getComponent();
+    Context app = RuntimeEnvironment.getApplication();
+    if (c != null && c.getPackageName().equals(app.getPackageName())
+        && dev.apksim.gms.GmsActivities.libraryActivity(c.getClassName())) {
+      post(() -> {
+        // Asked for by a test that has ended since: started now, it would be in no list of activities to destroy.
+        if (finishingLeftOpen) return;
+        android.content.pm.ResolveInfo ri = app.getPackageManager().resolveActivity(intent, 0);
+        if (ri == null) return;  // not in the app's manifest: nothing to start, as recorded
+        // setup() runs the main queue between its lifecycle calls: a screen answered there would give the activity its
+        // result before it is up, and it could finish before anyone waits for its own.
+        List<Runnable> outer = heldScreens;
+        List<Runnable> held = new ArrayList<>();
+        heldScreens = held;
+        try {
+          launch(intent, ri.activityInfo, withWindows(), started -> {
+            if (!forResult) return;
+            if (libraryResults == null) libraryResults = new ActivityResults();
+            libraryResults.started(started, requester, intent);
+          });
+        } finally {
+          heldScreens = outer;
+        }
+        held.forEach(TestActivities::post);
+      });
+      return true;
+    }
+    if (forResult) {
+      Runnable answer = () -> dev.apksim.gms.GmsActivities.start(requester, intent, (code, data) -> {
+        org.robolectric.shadows.ShadowActivity shadow = Shadow.extract(requester);
+        if (!requester.isDestroyed()) shadow.receiveResult(intent, code, data);
+      });
+      if (heldScreens != null) heldScreens.add(answer);
+      else post(answer);
+    }
+    return false;
+  }
+
+  /**
    * NEW_TASK | CLEAR_TASK, as an app restarts itself (a profile switch): on a device the task's activities are
    * finished and a new instance of the target comes up, whatever its launch mode, so its onCreate runs again. Here: the
    * new one is launched over the top one (paused), then every earlier one is finished and stopped and destroyed.
    */
   private static void clearTaskAndLaunch(Intent intent, ActivityInfo info, List<Activity> running) {
-    launch(intent, info, running);
+    launch(intent, info, running, started -> {});
     for (int i = running.size() - 1; i >= 0; i--) {
       Activity old = running.get(i);
       ActivityController<?> c = controller(old);
@@ -1641,7 +1730,7 @@ public final class TestActivities {
           || info.launchMode == ActivityInfo.LAUNCH_SINGLE_INSTANCE
           || ((info.launchMode == ActivityInfo.LAUNCH_SINGLE_TOP || (intent.getFlags() & Intent.FLAG_ACTIVITY_SINGLE_TOP) != 0) && onTop));
       if (!reuse) {
-        if (Boolean.getBoolean("apksim.startActivities")) launch(intent, info, running);
+        if (Boolean.getBoolean("apksim.startActivities")) launch(intent, info, running, started -> {});
         return;
       }
       ActivityController<?> c = controller(existing);

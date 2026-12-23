@@ -615,7 +615,9 @@ singleTask/singleTop activity is delivered to its onNewIntent. More of a device'
   window again with the focus (`ShadowSimInstrumentation.callActivityOnResume`), so `moveToState(RESUMED)` after one
   of apksim's stops brings the screen back.
   Not yet: a start for a result (startActivityForResult, ActivityResultContracts) is still only recorded, so a flow
-  that waits for the started activity's result needs the test to supply it, as with Robolectric.
+  that waits for the started activity's result needs the test to supply it, as with Robolectric. The exception is
+  `--play-services sim`'s sign-in and purchases, which get their results without this option, so a test that supplies
+  one of those gets both (play-services.md "Where it hooks").
 - Mockito (`MockMakers`, `--mock-maker MODE`, `-Dapksim.mockMaker`): a test APK's
   `mockito-extensions/org.mockito.plugins.MockMaker` names a maker for ART (mockito-android's, dexmaker's), whose first
   mock threw "Plugins.registry is null" here; `AppClasses` serves that resource through MockMakers. `auto` (default)
