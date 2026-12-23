@@ -3,7 +3,8 @@
 # fast, image-free checks (the DEX translator on R8 and D8 fixtures, call sites, pacing...). After `build`,
 # seven `linux` legs that load that image and run, side by side, the test app headless in it (scripts/ci-smoke.sh, split
 # by SMOKE_PARTS: app, serve, device+replay, crawl), test-impact selection and balanced shards (scripts/affected-check.py),
-# and its androidTest suite with --instrument (JUnit XML in the artifacts). `linux-smoke`, the required check, passes
+# and its androidTest suite with --instrument (JUnit XML in the artifacts). The device+replay leg also builds the Play
+# services fixture (testapks/gms-fixture, cached) for ci-smoke.sh's gms-check.py. `linux-smoke`, the required check, passes
 # when all of them did, and holds the privacy check's result.
 # `test-cpu-gate` compares the CPU-seconds of a slice of that suite with an anchor release's image (advisory:
 # docs/test-cpu-gate.md).
@@ -264,7 +265,7 @@ jobs:
   # The checks that need the image, in seven balanced legs (~3-5 min each):
   # app: one instance driven over the control channel, the adb device, --activity, the camera, crashes, exits.
   # serve: apksim serve, audio, compare, kept, share, standby limits, read-only cache.
-  # device-replay: network record/replay, data slots, APK cache, standbys, cross-app; replay, bisect, journeys, coverage, scenes, snapshots.
+  # device-replay: network record/replay, data slots, APK cache, standbys, cross-app, Play services; replay, bisect, journeys, coverage, scenes, snapshots.
   # crawl: the crawler, pr-evidence, skins.
   # affected: test impact (affected-check, which rebuilds the test app).
   # tests: normal androidTest suite, sharded suite, process-death suite.
@@ -291,6 +292,22 @@ jobs:
       - name: Load the image
         shell: bash  # -o pipefail: a failed save or a truncated download must fail here
         run: zstd -dc "$RUNNER_TEMP/image.tar.zst" | docker load && rm "$RUNNER_TEMP/image.tar.zst"
+      # The Play services fixture's APKs (testapks/gms-fixture; not committed) for the device leg's gms-check.py, cached
+      # by the fixture's files and the Gradle wrapper that builds them.
+      - name: Cache the Play services fixture's APKs
+        id: gms-apks
+        if: matrix.leg == 'device-replay'
+        uses: actions/cache@v4
+        with:
+          path: testapks/gms-fixture/build/outputs/apk
+          key: gms-apks-${{ hashFiles('testapks/gms-fixture/**', 'testapks/composeapp/gradlew', 'testapks/composeapp/gradle/wrapper/**') }}
+      - uses: gradle/actions/setup-gradle@v4
+        if: matrix.leg == 'device-replay' && steps.gms-apks.outputs.cache-hit != 'true'
+      - name: Build the Play services fixture
+        if: matrix.leg == 'device-replay' && steps.gms-apks.outputs.cache-hit != 'true'
+        env:
+          JAVA_HOME: ${{ env.JAVA_HOME_17_X64 }}
+        run: testapks/gms-fixture/build.sh
       - name: Smoke test (${{ matrix.leg }})
         if: matrix.leg == 'app' || matrix.leg == 'serve' || matrix.leg == 'device-replay' || matrix.leg == 'crawl'
         env:
@@ -298,6 +315,7 @@ jobs:
           SMOKE_MINIFIED: required  # the app leg's ui-inspect-check --minified: the build job's :app:assembleMinified
           GAPS_CHECK: strict  # the app leg: a framework native nobody answers, neither in the baseline nor a known open gap
           SMOKE_WEBRTC: required  # the app leg's webrtc-check.py: linux-build's :webrtc:assembleDebug
+          SMOKE_GMS: required  # the device leg's gms-check.py: the fixture built above
         run: |
           # The runner's Android SDK has adb, for the adb device check (adb-check.py).
           export PATH="$ANDROID_HOME/platform-tools:$PATH"

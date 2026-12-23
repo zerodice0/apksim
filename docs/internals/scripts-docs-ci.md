@@ -15,8 +15,10 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   cold and then warm on a Mac (cold only on Linux), with its checks in `scripts/gms_checks/` (play-services.md
   "Checks"). `ci-smoke.sh`'s device part runs it in the image when the fixture's APK was built
   (`testapks/gms-fixture/build.sh`, which needs an Android SDK) and skips it otherwise; `SMOKE_GMS=required` makes a
-  missing APK fail. **CI does not run it: no workflow builds the fixture yet**, which is a follow-up (cached, as
-  `flutter-apks` builds the Flutter fixture). It took 138 s in the arm64 image on an M1 Max (217 checks, limit 900 s).
+  missing APK fail. ci.yml's x86_64 `device-replay` leg builds the fixture and sets it (the APKs cached by the fixture's
+  files and the Gradle wrapper); the arm64 legs skip it (Google's build tools exist for x86_64 Linux only, and no job
+  passes them the APKs). Actions are off on this fork (the owner's choice), so the workflow steps have not run. It took
+  138 s in the arm64 image on an M1 Max (217 checks, limit 900 s).
 - `scripts/gms-fcm-loopback-check.py` (`quick-checks`; a few seconds, after `build.sh`; needs only the JDK) checks the
   `--fcm real` protocol code (`dev.apksim.gms.fcm`) against TLS servers of its own on the loopback: TLS isolation from
   the app's settings, checkin, register3 and its refusals, MCS delivery, port fallback, offline, login errors, damaged
