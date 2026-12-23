@@ -67,6 +67,7 @@ public final class Gms {
       java.util.Map<String, ?> services = ReflectionHelpers.getStaticField(ShadowServiceManager.class, "binderServices");
       services.remove("credential");
     }
+    if ("real".equals(dev.apksim.GmsGate.fcm())) dev.apksim.gms.fcm.RealFcm.resume(gms);
     // Last: these are the app's callbacks, and one that binds again at once must find the new instance.
     if (last != null) GmsBinds.disconnect(last, gms);
   }

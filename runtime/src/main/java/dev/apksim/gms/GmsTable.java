@@ -15,9 +15,9 @@ final class GmsTable {
 
   /** component: the class name the service has in the simulated package (queryIntentServices answers it). */
   record Service(String key, String pkg, String action, String component, int serviceId, String impl) {
-    /** Listed in the package and bindable: its class is here, and FCM's only with --fcm on. */
+    /** Listed in the package and bindable: its class is here. */
     boolean served() {
-      return present(impl) && !(key.equals("iid") && GmsGate.fcm().equals("off"));
+      return present(impl);
     }
   }
 
