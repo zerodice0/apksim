@@ -13,7 +13,8 @@ import java.util.List;
 
 /**
  * The screen of the old GoogleSignIn API (action GOOGLE_SIGN_IN, started by the library's SignInHubActivity), answered
- * without a chooser. The hub reads a SignInAccount Parcelable, one of the app's own classes: it is made from
+ * without a chooser, or with --google-account oauth by a sign-in in the browser, which needs the server client ID that
+ * requestIdToken gives. The hub reads a SignInAccount Parcelable, one of the app's own classes: it is made from
  * SafeParcel bytes by the class's CREATOR, whose class name and field R8 keeps (SignInAccount implements
  * ReflectedParcelable, and play-services-basement's consumer rules keep those names and every CREATOR). A failure is
  * an int extra, errorCode, from which the hub makes the Status itself.
@@ -51,14 +52,34 @@ public final class SignInActivity implements GmsActivity {
       asked += " serverClientId=" + options.serverClientId + " idToken=" + options.idToken
           + (options.account == null ? "" : " account=" + options.account.name)
           + (options.hostedDomain == null ? "" : " hostedDomain=" + options.hostedDomain);
+      if (outcome.kind() == Accounts.Kind.CANCEL || outcome.kind() == Accounts.Kind.ERROR) {
+        finish(request, accounts, asked, loader, outcome, options);
+      } else if (accounts.oauth() && !options.idToken) {
+        accounts.answered(asked, "no account (--google-account oauth signs in only with requestIdToken's client ID)");
+        fail(request, SIGN_IN_CANCELLED);
+      } else {
+        String said = asked;
+        accounts.google(outcome, new GoogleOAuth.Ask(options.serverClientId, null, options.hostedDomain,
+                options.account == null ? null : options.account.name),
+            signedIn -> finish(request, accounts, said, loader, signedIn, options));
+      }
+    } catch (RuntimeException | LinkageError e) {
+      accounts.answered(asked, "failed: " + e);
+      fail(request, INTERNAL_ERROR);
+    }
+  }
+
+  private static void finish(GmsActivityRequest request, Accounts accounts, String asked, ClassLoader loader,
+      Accounts.Outcome outcome, Options options) {
+    try {
       switch (outcome.kind()) {
         case OK, NO_ACCOUNT -> answer(request, accounts, asked, loader, outcome.account(), options);
         case CANCEL -> {
-          accounts.answered(asked, "canceled");
+          accounts.answered(asked, "canceled" + (outcome.why() == null ? "" : " (" + outcome.why() + ")"));
           fail(request, SIGN_IN_CANCELLED);
         }
         case ERROR -> {
-          accounts.answered(asked, "error " + outcome.code());
+          accounts.answered(asked, "error " + outcome.code() + (outcome.why() == null ? "" : ": " + outcome.why()));
           fail(request, outcome.code());
         }
       }
@@ -86,7 +107,7 @@ public final class SignInActivity implements GmsActivity {
     }
     Intent result = new Intent().putExtra("signInAccount", account(loader, account, options));
     accounts.authorize(account);
-    accounts.answered(asked, "ok " + account.email() + (options.idToken ? IdToken.MARK : ""));
+    accounts.answered(asked, "ok " + account.email() + (options.idToken ? IdToken.mark(account) : ""));
     request.finish(Activity.RESULT_OK, result);
   }
 

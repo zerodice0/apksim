@@ -40,7 +40,8 @@ import org.json.JSONObject;
 
 /**
  * Google sign-in both ways: Credential Manager, and the old GoogleSignIn intent and its client's calls. The server
- * client ID is fake. gmsfixture://signin/keys has Credential Manager's passwords and passkeys instead.
+ * client ID is fake unless the link names one (gmsfixture://signin?serverClientId=..., for a real sign-in with
+ * --google-account oauth). gmsfixture://signin/keys has Credential Manager's passwords and passkeys instead.
  */
 final class SignInScreen extends Screen {
   private static final String CLIENT_ID = "000000000000-gmsfixture-fake.apps.googleusercontent.com";
@@ -55,6 +56,7 @@ final class SignInScreen extends Screen {
   private static final String SIGN_IN_CHALLENGE = "gms-fixture-sign-in";
 
   private final CancellationSignal cancel = new CancellationSignal();
+  private String clientId = CLIENT_ID;
   /** The credential ID of the passkey last made on this screen. */
   private String passkey = "bm9uZQ";
 
@@ -69,14 +71,16 @@ final class SignInScreen extends Screen {
       keys();
       return;
     }
+    String given = link == null ? null : link.getQueryParameter("serverClientId");
+    if (given != null) clientId = given;
     activity.button("Credential Manager", () -> credential("signin.credential", googleId(false, null)));
     activity.button("Authorized accounts", () -> credential("signin.authorized", googleId(true, null)));
     activity.button("Nonce", () -> credential("signin.nonce", googleId(false, NONCE)));
     activity.button("Sign in with Google", () -> credential("signin.button",
-        new GetSignInWithGoogleOption.Builder(CLIENT_ID).setNonce(NONCE).setHostedDomainFilter(DOMAIN).build()));
+        new GetSignInWithGoogleOption.Builder(clientId).setNonce(NONCE).setHostedDomainFilter(DOMAIN).build()));
     activity.button("Hosted domain", () -> credential("signin.domain", new GetGoogleIdOption.Builder()
         .setFilterByAuthorizedAccounts(false)
-        .setServerClientId(CLIENT_ID)
+        .setServerClientId(clientId)
         .setHostedDomainFilter(DOMAIN)
         .build()));
     activity.button("GoogleSignIn", () -> legacy(options()));
@@ -185,18 +189,18 @@ final class SignInScreen extends Screen {
     return Base64.encodeToString(bytes, Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
   }
 
-  private static GetGoogleIdOption googleId(boolean onlyAuthorized, String nonce) {
+  private GetGoogleIdOption googleId(boolean onlyAuthorized, String nonce) {
     GetGoogleIdOption.Builder builder = new GetGoogleIdOption.Builder()
         .setFilterByAuthorizedAccounts(onlyAuthorized)
-        .setServerClientId(CLIENT_ID);
+        .setServerClientId(clientId);
     if (nonce != null) builder.setNonce(nonce);
     return builder.build();
   }
 
-  private static GoogleSignInOptions.Builder options() {
+  private GoogleSignInOptions.Builder options() {
     return new GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
         .requestEmail()
-        .requestIdToken(CLIENT_ID);
+        .requestIdToken(clientId);
   }
 
   private GoogleSignInClient client() {
