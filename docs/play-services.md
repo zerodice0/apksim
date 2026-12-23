@@ -681,7 +681,8 @@ To move off SafetyNet, see [Play Integrity](#play-integrity).
   in full. A view-only link sends nothing, and a session on a real device refuses it.
 
   The page of a session with the stand-in on has a **Play services** panel for these commands: the account and the next
-  sign-in, the products, the next purchase and refunds, the token, push messages, the Integrity verdict and the activity
+  sign-in, the products (and adding one), the next purchase, completing and refunding purchases, the token, push messages,
+  the Integrity verdict and the activity
   (docs/serve.md "Play services panel").
 - **MCP** sessions accept `--play-services`, `--google-account`, `--fcm` and `--billing`, the last two narrowed as for
   serve (`off` or `local`; the products as JSON, never a file), not `--billing-key`, and run `gms` commands with the

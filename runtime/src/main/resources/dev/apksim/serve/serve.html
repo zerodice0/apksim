@@ -108,7 +108,9 @@ dd { font-weight: 550; margin: 0; text-align: right; }
 .gms input[type=number] { flex: 0 1 76px; }
 .gms .row button { flex: 0 1 auto; }
 .gms ul { list-style: none; padding: 0; margin-bottom: 0; }
-.gms li { display: flex; gap: 8px; align-items: center; justify-content: space-between; overflow-wrap: anywhere; padding: 2px 0; }
+.gms li span { margin-right: auto; min-width: 0; }
+.gms li button { flex-shrink: 0; }
+.gms li { display: flex; gap: 8px; align-items: center; justify-content: flex-end; overflow-wrap: anywhere; padding: 2px 0; }
 .gmsNow, #gmsSaid { overflow-wrap: anywhere; }
 #gmsSaid:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 #getMacClose { align-self: flex-start; border: 0; background: none; padding: 0; min-height: 0; color: var(--muted); text-decoration: underline; }
@@ -274,6 +276,14 @@ apksim beam install</pre>
         <summary>Purchases</summary>
         <div class="gmsNow" id="gmsBillingNow"></div>
         <ul id="gmsProducts" aria-label="Products"></ul>
+        <form id="gmsProductForm">
+          <div class="row"><input id="gmsProductId" type="text" required pattern="[A-Za-z0-9_.]{1,150}" placeholder="Product ID" aria-label="Product ID" autocapitalize="off" autocomplete="off" spellcheck="false">
+            <select id="gmsProductType" aria-label="Product type"><option value="inapp">One-time</option><option value="subs">Subscription</option></select></div>
+          <div class="row"><input id="gmsProductPrice" type="text" inputmode="decimal" required pattern="[0-9]{1,9}(\.[0-9]{1,6})?" placeholder="Price, e.g. 0.99" aria-label="Price" autocomplete="off">
+            <input id="gmsProductCurrency" type="text" required pattern="[A-Z]{3}" maxlength="3" value="USD" aria-label="Currency code" autocapitalize="characters" autocomplete="off" spellcheck="false"></div>
+          <div class="row"><input id="gmsProductTitle" type="text" maxlength="80" placeholder="Title (optional)" aria-label="Product title" autocomplete="off"></div>
+          <div class="row"><button>Add product</button></div>
+        </form>
         <form id="gmsBillingForm" class="row">
           <select id="gmsBillingNext" aria-label="Next purchase"><option value="ok">Next purchase succeeds</option><option value="cancel">Next is cancelled</option><option value="pending">Next is pending</option><option value="error">Next fails</option></select>
           <input id="gmsBillingCode" type="number" min="-999" max="999" value="6" hidden aria-label="Purchase error response code">
@@ -974,11 +984,11 @@ function gmsAnswer(body) {
   return true;
 }
 function gmsRows(list, rows) {
-  list.replaceChildren(...rows.map(([text, label, cmd]) => {
+  list.replaceChildren(...rows.map(([text, ...actions]) => {  // actions: [label, command]
     const li = document.createElement("li"), span = document.createElement("span");
     span.textContent = text;
     li.append(span);
-    if (cmd) {
+    for (const [label, cmd] of actions) {
       const b = document.createElement("button");
       b.type = "button"; b.textContent = label; b.setAttribute("aria-label", label + " " + text);
       b.onclick = () => gmsDo(cmd, "billing");
@@ -987,19 +997,29 @@ function gmsRows(list, rows) {
     return li;
   }));
 }
+// A "next answer" menu shows what the instance has now: an answer is used up by the app's request.
+function gmsNextShown(select, code, next) {
+  const [kind, value] = next.split(" ");
+  $(select).value = kind;
+  if (value) $(code).value = value;
+  $(code).hidden = kind !== "error";
+}
 const gmsShow = {
   async account() {
     const r = await gmsSend("gms signin"), m = r && r.match(/^google account (.*?), next (.*?), last: (.*?); /);
+    if (m) gmsNextShown("gmsSigninNext", "gmsSigninCode", m[2]);
     $("gmsAccountNow").textContent = m ? "Account: " + m[1] + ". Next sign-in: " + m[2] + ". Last request: " + m[3] + "." : r || "";
   },
   async billing() {
     const r = await gmsSend("gms billing"), m = r && r.match(/; products: (.*); next purchase: (.*); purchases: \d+$/);
+    if (m) gmsNextShown("gmsBillingNext", "gmsBillingCode", m[2]);
     $("gmsBillingNow").textContent = m ? "Next purchase: " + m[2] + "." : r || "";
     gmsRows($("gmsProducts"), m ? (m[1] === "none" ? [["No products"]] : m[1].split(", ").map(p => [p])) : []);
     const p = await gmsSend("gms billing purchases");
     gmsRows($("gmsPurchases"), !p || p.startsWith("error") ? [] : p === "no purchases" ? [["No purchases"]] : p.split("; ").map(line => {
       const [token, ...rest] = line.split(" ");
-      return [rest.join(" "), "Refund", "gms billing refund " + token];
+      const complete = rest[rest.length - 1] === "pending" ? [["Complete", "gms billing complete " + token]] : [];
+      return [rest.join(" "), ...complete, ["Refund", "gms billing refund " + token]];
     }));
   },
   async push() { const r = await gmsSend("gms fcm"); $("gmsFcmNow").textContent = r || ""; },
@@ -1044,6 +1064,8 @@ gmsForm("gmsBillingForm", () => {
   const next = $("gmsBillingNext").value;
   gmsDo("gms billing next " + next + (next === "error" ? " " + $("gmsBillingCode").value : ""), "billing");
 });
+gmsForm("gmsProductForm", () => gmsDo(["gms billing product add", $("gmsProductId").value, $("gmsProductType").value,
+  $("gmsProductPrice").value, $("gmsProductCurrency").value, $("gmsProductTitle").value.replace(/\s+/g, " ").trim()].join(" ").trim(), "billing"));
 gmsForm("gmsVerdictForm", () => gmsDo("gms integrity verdict device=" + $("gmsDevice").value + " app=" + $("gmsApp").value + " licensing=" + $("gmsLicensing").value, "integrity"));
 gmsForm("gmsIntegrityForm", () => gmsDo("gms integrity next error " + $("gmsIntegrityCode").value, "integrity"));
 $("gmsIntegrityOk").onclick = () => gmsDo("gms integrity next ok", "integrity");
