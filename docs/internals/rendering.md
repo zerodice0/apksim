@@ -200,9 +200,22 @@ everything again. A binary carries the source it was first translated to, which 
 - `scripts/shadercache-check.sh` (in `native-loader-check.sh`, so ci.yml's `mac-native`) calls the two callbacks
   directly: store and load, the size alone for a small buffer, another key, a damaged file, a library copied elsewhere or
   rebuilt, a folder that cannot be opened. Not checked there: that ANGLE is given them.
-- Not done: a program not in the cache is compiled as before (an app's first launch: about 4 s of `glLinkProgram` for the
-  fixture's 67 programs; ANGLE's Metal backend links one at a time); Linux (Mesa has a shader cache of its own, not
-  checked); compiled shaders (`glCompileShader`'s translation, 50-100 ms of the fixture's launch, still runs).
+- Not done: Linux (Mesa has a shader cache of its own, not checked); compiled shaders (`glCompileShader`'s translation,
+  50-100 ms of the fixture's launch, still runs).
+
+**A link does not wait for Metal** (Mac; `native/metaldefer.c`): ANGLE's Metal backend compiles a program's two MSL
+sources inside `glLinkProgram` with `-[MTLDevice newLibraryWithSource:options:error:]`, one program at a time, and Flutter's
+Impeller links 67 programs before its first frame: about 4 s of a first launch. That method is replaced on the device's
+class at `eglInitialize`; while a thread is in `glLinkProgram` it answers with a stand-in library and hands the source to
+Metal's asynchronous compile (10 at a time on an M1 Max), and the first message to the stand-in (ANGLE asks for the
+function at the program's first draw) waits for that compile. A program loaded from the cache above goes the same way.
+- One difference from a device: a source Metal refuses (a fault in ANGLE's translator, after the GLSL compiler accepted
+  the shader) has `GL_LINK_STATUS` true, and its draws get `GL_INVALID_OPERATION` with Metal's error printed (checked by
+  handing Metal a broken source: no crash, the other programs draw). Without the stand-in the link itself failed.
+- `glProgramBinary` is not deferred, nor is a library ANGLE would compile outside `glLinkProgram`. The specialised
+  functions and pipeline states ANGLE makes at a first draw are compiled there, as before.
+- Checked: `scripts/flutter-fixture-check.py` (release) and `GlesTest` (9, from an empty `cache/shaders`). Times:
+  flutter.md "The first screen: shader programs".
 
 ## SurfaceViews' frames (native producers)
 A Surface that ELF code asks `ANativeWindow_fromSurface` for gets a window (`native/nativewindow.c`) with a queue of three

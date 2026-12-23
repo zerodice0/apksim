@@ -964,6 +964,18 @@ whose 1-minute load was 28-85 (other work ran), before against after; "1st" afte
 
 Into a standby (the default), the fixture's first frame went from 3664 ms to 297 ms (medians of 6, load 30-70).
 
+The first launch ("1st" above) followed: a link no longer waits for Metal to compile (rendering.md "GLES", "A link does
+not wait for Metal"), so the programs' shaders compile ten at a time and only a draw waits for its own. Medians of
+interleaved launches from an empty `cache/shaders`, before against after, same machine:
+
+| Launch | before | after | runs, load |
+|---|---|---|---|
+| fixture release, `APKSIM_STANDBY=0` | 4357 ms | 1165 ms | 6, 36-39 |
+| localsend, `APKSIM_STANDBY=0` | 4353 ms | 1257 ms | 5, 28-33 |
+| fixture release, into a standby | 3730 ms | 507 ms | 5, 14-55 |
+
+With the programs cached the fixture took 969 ms before and 983 ms after (7 runs, `APKSIM_STANDBY=0`, load 27-28).
+
 ## Order and estimates
 
 A, B and C's release half start at once. With one session per track: the diagnostic profile build draws its home

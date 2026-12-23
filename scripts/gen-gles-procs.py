@@ -383,6 +383,8 @@ def wrapper(name, ret, params):
     lookup = (f"  static void *volatile fn;\n  {ret} (*f)({types}) = ({ret} (*)({types}))fn;\n"
               f"  if (!f) fn = (void *)(f = ({ret} (*)({types}))egl_angle_real(\"{name}\"));\n")
     void = ret == "void"
+    if name == "glLinkProgram":
+        return head + lookup + "  if (f) egl_angle_link_program(f, a0);\n}\n"
     if name == "glGetString":
         return (head + lookup + "  const unsigned char *s = NULL;\n"
                 "  // Not under the lock: it reads strings the library made with the context.\n"
