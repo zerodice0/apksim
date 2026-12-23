@@ -59,6 +59,7 @@ final class GmsTable {
       case "signin" -> "dev.apksim.gms.signin.SignInCommand";
       case "billing" -> "dev.apksim.gms.billing.BillingCommand";
       case "integrity" -> "dev.apksim.gms.integrity.IntegrityCommand";
+      case "activity" -> "dev.apksim.gms.location.ActivityCommand";
       default -> null;
     };
   }

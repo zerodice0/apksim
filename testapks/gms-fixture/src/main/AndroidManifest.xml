@@ -3,6 +3,8 @@
   <uses-permission android:name="android.permission.INTERNET" />
   <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
   <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+  <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+  <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
   <application
@@ -25,6 +27,9 @@
         <data android:scheme="gmsfixture" />
       </intent-filter>
     </activity>
+    <receiver
+        android:name=".FenceReceiver"
+        android:exported="false" />
     <service
         android:name=".MessagingService"
         android:exported="false">

@@ -129,7 +129,7 @@ instance startService runs, and an `android:process` service gets its local bind
 `push key=value...` or `push {"data":{..},"notification":{..}}` delivers an FCM message as Play Services would: the
 c2dm RECEIVE broadcast to the app's FCM receiver, with the messaging service pre-bound (Robolectric connects a binding
 only to a registered binder). Checked with the owner's app: its messaging service posts the alert.
-`gms [fcm|signin|billing|integrity ...]` and `--play-services off|sim` (`dev.apksim.gms`, play-services.md): the stand-in for
+`gms [fcm|signin|billing|integrity|activity ...]` and `--play-services off|sim` (`dev.apksim.gms`, play-services.md): the stand-in for
 Google Play services and the Play Store, off unless asked. `gms` alone reports the FCM mode, binds per service, the
 binds it refused and the transaction codes it does not know; off, every `gms` command says so.
 `gms integrity` shows Play Integrity's verdict, next answer and last request; `gms integrity verdict

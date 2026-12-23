@@ -15,6 +15,9 @@ public class MainActivity extends Activity {
   private LinearLayout lines;
   private TextView title;
   private Screen screen;
+  /** Buttons to a row; a screen with more than fit one under another raises it. */
+  int columns = 1;
+  private LinearLayout row;
 
   @Override
   protected void onCreate(Bundle state) {
@@ -59,6 +62,8 @@ public class MainActivity extends Activity {
     if (screen != null) screen.close();
     screen = null;
     buttons.removeAllViews();
+    columns = 1;
+    row = null;
     title.setText(name == null ? "GMS fixture" : name);
     if (name != null) {
       switch (name) {
@@ -85,7 +90,15 @@ public class MainActivity extends Activity {
     button.setText(text);
     button.setAllCaps(false);
     button.setOnClickListener(v -> pressed.run());
-    buttons.addView(button);
+    if (columns == 1) {
+      buttons.addView(button);
+      return;
+    }
+    if (row == null || row.getChildCount() == columns) {
+      row = new LinearLayout(this);
+      buttons.addView(row);
+    }
+    row.addView(button, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
   }
 
   private void show(String line) {

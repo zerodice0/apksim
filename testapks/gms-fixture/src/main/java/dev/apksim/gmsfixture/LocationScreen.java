@@ -8,8 +8,24 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.location.Location;
+import android.location.LocationManager;
 import android.os.Looper;
+import android.os.SystemClock;
+import com.google.android.gms.location.ActivityRecognition;
+import com.google.android.gms.location.ActivityRecognitionClient;
+import com.google.android.gms.location.ActivityRecognitionResult;
+import com.google.android.gms.location.ActivityTransition;
+import com.google.android.gms.location.ActivityTransitionEvent;
+import com.google.android.gms.location.ActivityTransitionRequest;
+import com.google.android.gms.location.ActivityTransitionResult;
+import com.google.android.gms.location.CurrentLocationRequest;
+import com.google.android.gms.location.DetectedActivity;
 import com.google.android.gms.location.FusedLocationProviderClient;
+import com.google.android.gms.location.Geofence;
+import com.google.android.gms.location.GeofencingClient;
+import com.google.android.gms.location.GeofencingEvent;
+import com.google.android.gms.location.GeofencingRequest;
+import com.google.android.gms.location.Granularity;
 import com.google.android.gms.location.LocationCallback;
 import com.google.android.gms.location.LocationListener;
 import com.google.android.gms.location.LocationRequest;
@@ -24,15 +40,21 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Asks for the permission if it is missing, then calls the three reads whatever the answer. The settings check and the
- * other forms of the API are buttons of their own.
+ * Asks for the permission if it is missing, then calls the three reads whatever the answer. The settings check, the
+ * other forms of the API, geofences, activity recognition and mock mode are buttons of their own.
  */
 final class LocationScreen extends Screen {
   private static final int PERMISSION = 1;
   private static final int UPDATES = 2;
   private static final String PENDING = "dev.apksim.gmsfixture.LOCATION";
+  private static final String FENCE = "dev.apksim.gmsfixture.GEOFENCE";
+  private static final String ACTIVITY = "dev.apksim.gmsfixture.ACTIVITY";
+  private static final String TRANSITION = "dev.apksim.gmsfixture.TRANSITION";
 
   private final FusedLocationProviderClient client;
+  private final GeofencingClient geofencing;
+  private final ActivityRecognitionClient recognition;
+  private final List<BroadcastReceiver> events = new ArrayList<>();
   private final CancellationTokenSource cancel = new CancellationTokenSource();
   private LocationCallback callback;
   private final LocationListener listener = counted("location.listener");
@@ -45,10 +67,13 @@ final class LocationScreen extends Screen {
   LocationScreen(MainActivity activity) {
     super(activity);
     client = LocationServices.getFusedLocationProviderClient(activity);
+    geofencing = LocationServices.getGeofencingClient(activity);
+    recognition = ActivityRecognition.getClient(activity);
   }
 
   @Override
   void open() {
+    activity.columns = 2;
     activity.button("run location", this::run);
     activity.button("request permission", this::request);
     activity.button("check settings", this::checkSettings);
@@ -58,6 +83,18 @@ final class LocationScreen extends Screen {
     activity.button("flush", this::flush);
     activity.button("pending intent", this::startPending);
     activity.button("remove pending", this::stopPending);
+    activity.button("geofence", this::addGeofences);
+    activity.button("remove fence ids", () -> report("location.geofence removed",
+        geofencing.removeGeofences(List.of("home"))));
+    activity.button("remove fences", () -> report("location.geofence removed",
+        geofencing.removeGeofences(broadcast(FENCE, 3))));
+    activity.button("activity updates", this::activityUpdates);
+    activity.button("activity transitions", this::activityTransitions);
+    activity.button("remove activity", this::removeActivity);
+    activity.button("mock", this::mock);
+    activity.button("mock off", this::mockOff);
+    activity.button("granularity", this::granularity);
+    activity.button("lasting geofence", this::addLastingGeofence);
     if (granted()) run();
     else request();
   }
@@ -181,6 +218,218 @@ final class LocationScreen extends Screen {
         .addOnFailureListener(e -> Report.failure("location.flush", e));
   }
 
+  private PendingIntent broadcast(String action, int code) {
+    return PendingIntent.getBroadcast(activity.getApplicationContext(), code,
+        new Intent(action).setPackage(activity.getPackageName()),
+        PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+  }
+
+  private void on(String action, java.util.function.Consumer<Intent> received) {
+    BroadcastReceiver each = new BroadcastReceiver() {
+      @Override
+      public void onReceive(Context context, Intent intent) {
+        received.accept(intent);
+      }
+    };
+    events.add(each);
+    activity.registerReceiver(each, new IntentFilter(action), Context.RECEIVER_NOT_EXPORTED);
+  }
+
+  private static <T> void report(String line, com.google.android.gms.tasks.Task<T> task) {
+    String item = line.substring(0, line.indexOf(' '));
+    task.addOnSuccessListener(v -> Report.line(item, line.substring(item.length() + 1)))
+        .addOnFailureListener(e -> Report.failure(item, e));
+  }
+
+  private boolean fenceReceiver;
+
+  private static Geofence.Builder fence(String id) {
+    return new Geofence.Builder().setRequestId(id).setCircularRegion(37.5665, 126.9780, 200);
+  }
+
+  /** "home" for good, and "brief" for 1.5 s, at the same place. */
+  private void addGeofences() {
+    if (!fenceReceiver) {
+      fenceReceiver = true;
+      on(FENCE, intent -> {
+        GeofencingEvent event = GeofencingEvent.fromIntent(intent);
+        if (event == null || event.hasError()) {
+          Report.line("location.fence", "error " + (event == null ? "no event" : event.getErrorCode()));
+          return;
+        }
+        int transition = event.getGeofenceTransition();
+        StringBuilder ids = new StringBuilder();
+        for (Geofence each : event.getTriggeringGeofences()) {
+          if (ids.length() > 0) ids.append(',');
+          ids.append(each.getRequestId());
+        }
+        Report.line("location.fence", (transition == Geofence.GEOFENCE_TRANSITION_ENTER ? "ENTER "
+            : transition == Geofence.GEOFENCE_TRANSITION_EXIT ? "EXIT "
+            : transition == Geofence.GEOFENCE_TRANSITION_DWELL ? "DWELL " : transition + " ")
+            + ids + " " + describe(event.getTriggeringLocation()));
+      });
+    }
+    GeofencingRequest request = new GeofencingRequest.Builder()
+        .setInitialTrigger(GeofencingRequest.INITIAL_TRIGGER_ENTER)
+        .addGeofence(fence("home")
+            .setExpirationDuration(Geofence.NEVER_EXPIRE)
+            .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_ENTER | Geofence.GEOFENCE_TRANSITION_EXIT
+                | Geofence.GEOFENCE_TRANSITION_DWELL)
+            .setLoiteringDelay(2000)
+            .build())
+        .addGeofence(fence("brief")
+            .setExpirationDuration(1500)
+            .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_ENTER)
+            .build())
+        .build();
+    try {
+      report("location.geofence added", geofencing.addGeofences(request, broadcast(FENCE, 3)));
+    } catch (RuntimeException e) {
+      Report.failure("location.geofence", e);
+    }
+  }
+
+  /** To a manifest receiver, and kept when the screen closes: entering it is its one event. */
+  private void addLastingGeofence() {
+    GeofencingRequest request = new GeofencingRequest.Builder()
+        .addGeofence(fence("lasting")
+            .setExpirationDuration(Geofence.NEVER_EXPIRE)
+            .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_ENTER)
+            .build())
+        .build();
+    PendingIntent to = PendingIntent.getBroadcast(activity.getApplicationContext(), 6,
+        new Intent(activity.getApplicationContext(), FenceReceiver.class),
+        PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+    try {
+      report("location.lasting added", geofencing.addGeofences(request, to));
+    } catch (RuntimeException e) {
+      Report.failure("location.lasting", e);
+    }
+  }
+
+  private static String activityName(int type) {
+    switch (type) {
+      case DetectedActivity.IN_VEHICLE: return "IN_VEHICLE";
+      case DetectedActivity.ON_BICYCLE: return "ON_BICYCLE";
+      case DetectedActivity.ON_FOOT: return "ON_FOOT";
+      case DetectedActivity.STILL: return "STILL";
+      case DetectedActivity.TILTING: return "TILTING";
+      case DetectedActivity.WALKING: return "WALKING";
+      case DetectedActivity.RUNNING: return "RUNNING";
+      default: return "UNKNOWN";
+    }
+  }
+
+  private boolean activityReceiver;
+
+  private void activityUpdates() {
+    if (!activityReceiver) {
+      activityReceiver = true;
+      on(ACTIVITY, intent -> {
+        ActivityRecognitionResult result = ActivityRecognitionResult.extractResult(intent);
+        if (result == null) {
+          Report.line("activity.update", "no result");
+          return;
+        }
+        DetectedActivity most = result.getMostProbableActivity();
+        Report.line("activity.update", activityName(most.getType()) + " " + most.getConfidence());
+      });
+    }
+    try {
+      report("activity.updates requested", recognition.requestActivityUpdates(1000, broadcast(ACTIVITY, 4)));
+    } catch (RuntimeException e) {
+      Report.failure("activity.updates", e);
+    }
+  }
+
+  private boolean transitionReceiver;
+
+  private void activityTransitions() {
+    if (!transitionReceiver) {
+      transitionReceiver = true;
+      on(TRANSITION, intent -> {
+        ActivityTransitionResult result = ActivityTransitionResult.extractResult(intent);
+        if (result == null) {
+          Report.line("activity.transition", "no result");
+          return;
+        }
+        StringBuilder line = new StringBuilder();
+        for (ActivityTransitionEvent each : result.getTransitionEvents()) {
+          if (line.length() > 0) line.append(' ');
+          line.append(activityName(each.getActivityType())).append(
+              each.getTransitionType() == ActivityTransition.ACTIVITY_TRANSITION_ENTER ? ":ENTER" : ":EXIT");
+        }
+        Report.line("activity.transition", line.toString());
+      });
+    }
+    List<ActivityTransition> wanted = new ArrayList<>();
+    for (int type : new int[] {DetectedActivity.STILL, DetectedActivity.WALKING, DetectedActivity.IN_VEHICLE}) {
+      for (int transition : new int[] {
+          ActivityTransition.ACTIVITY_TRANSITION_ENTER, ActivityTransition.ACTIVITY_TRANSITION_EXIT}) {
+        wanted.add(new ActivityTransition.Builder().setActivityType(type).setActivityTransition(transition).build());
+      }
+    }
+    try {
+      report("activity.transitions requested", recognition.requestActivityTransitionUpdates(
+          new ActivityTransitionRequest(wanted), broadcast(TRANSITION, 5)));
+    } catch (RuntimeException e) {
+      Report.failure("activity.transitions", e);
+    }
+  }
+
+  private void removeActivity() {
+    report("activity.removed updates", recognition.removeActivityUpdates(broadcast(ACTIVITY, 4)));
+    report("activity.removed transitions", recognition.removeActivityTransitionUpdates(broadcast(TRANSITION, 5)));
+  }
+
+  /** Mock mode on, one mock location, then what the fused client and the framework's provider each say. */
+  private void mock() {
+    Location there = new Location("mock");
+    there.setLatitude(48.8584);
+    there.setLongitude(2.2945);
+    there.setAccuracy(3);
+    there.setTime(System.currentTimeMillis());
+    there.setElapsedRealtimeNanos(SystemClock.elapsedRealtimeNanos());
+    try {
+      report("location.mock on", client.setMockMode(true));
+      client.setMockLocation(there)
+          .continueWithTask(set -> {
+            if (!set.isSuccessful()) throw set.getException();
+            return client.getLastLocation();
+          })
+          .addOnSuccessListener(location -> {
+            Report.line("location.mocked",
+                describe(location) + " mock=" + (location != null && location.isMock()));
+            Location framework = activity.getSystemService(LocationManager.class)
+                .getLastKnownLocation(LocationManager.GPS_PROVIDER);
+            Report.line("location.framework", describe(framework));
+          })
+          .addOnFailureListener(e -> Report.failure("location.mocked", e));
+    } catch (RuntimeException e) {
+      Report.failure("location.mock", e);
+    }
+  }
+
+  /** Mock mode off, after which a mock location is refused. */
+  private void mockOff() {
+    report("location.mock off", client.setMockMode(false));
+    report("location.mockAfter set", client.setMockLocation(new Location("mock")));
+  }
+
+  /** getCurrentLocation at each granularity, with the accuracy it reports. */
+  private void granularity() {
+    String[] names = {"level", "coarse", "fine"};
+    int[] values = {Granularity.GRANULARITY_PERMISSION_LEVEL, Granularity.GRANULARITY_COARSE,
+        Granularity.GRANULARITY_FINE};
+    for (int i = 0; i < names.length; i++) {
+      String item = "location.granularity." + names[i];
+      client.getCurrentLocation(new CurrentLocationRequest.Builder().setGranularity(values[i]).build(), null)
+          .addOnSuccessListener(location -> Report.line(item, describe(location)
+              + (location == null ? "" : " accuracy=" + Math.round(location.getAccuracy()))))
+          .addOnFailureListener(e -> Report.failure(item, e));
+    }
+  }
+
   private PendingIntent pendingIntent() {
     return PendingIntent.getBroadcast(activity.getApplicationContext(), 1,
         new Intent(PENDING).setPackage(activity.getPackageName()),
@@ -234,5 +483,11 @@ final class LocationScreen extends Screen {
       activity.unregisterReceiver(receiver);
       receiver = null;
     }
+    if (fenceReceiver) geofencing.removeGeofences(broadcast(FENCE, 3));
+    if (activityReceiver) recognition.removeActivityUpdates(broadcast(ACTIVITY, 4));
+    if (transitionReceiver) recognition.removeActivityTransitionUpdates(broadcast(TRANSITION, 5));
+    fenceReceiver = activityReceiver = transitionReceiver = false;
+    for (BroadcastReceiver each : events) activity.unregisterReceiver(each);
+    events.clear();
   }
 }

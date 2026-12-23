@@ -33,7 +33,7 @@ LINE = re.compile(r"gms-fixture: (.*)$")
 class App:
     """One launched instance. wait_line and lines look at what was logged since the last open() (or the launch)."""
 
-    def __init__(self, ctx, options, fresh, name, bundle=None):
+    def __init__(self, ctx, options, fresh, name, apk, bundle=None):
         self.ctx = ctx
         self.output = []
         self.port = None
@@ -46,7 +46,7 @@ class App:
         else:
             standby_ready("n" if "--no-network" in options else "")
         command = [str(ROOT / "apksim"), *(["replay"] if bundle else []), "--headless", "--control", "0",
-                   *(["--fresh"] if fresh else []), *options, str(bundle or ctx.apk)]
+                   *(["--fresh"] if fresh else []), *options, str(bundle or apk)]
         self.log_file = OUT / (name + ".log")
         self.process = subprocess.Popen(command, cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                         stderr=subprocess.STDOUT, text=True, errors="replace")
@@ -177,9 +177,9 @@ class Context:
         self.failures = 0
         self.launches = 0
 
-    def launch(self, options=(), fresh=True, mode=None, bundle=None):
-        """An instance of the fixture, with --play-services sim in the sim mode (mode= overrides ctx.mode). With bundle=,
-        `apksim replay` of that recording with these options alone."""
+    def launch(self, options=(), fresh=True, mode=None, bundle=None, apk=None):
+        """An instance of the fixture (or apk=), with --play-services sim in the sim mode (mode= overrides ctx.mode). With
+        bundle=, `apksim replay` of that recording with these options alone."""
         options = list(options)
         if bundle:
             fresh = False  # it would erase the data the checkpoint restored
@@ -187,7 +187,7 @@ class Context:
             options = ["--play-services", "sim", *options]
         self.launches += 1
         way = "cold" if self.cold else "warm"
-        app = App(self, options, fresh, f"{self.name}-{self.mode}-{way}-{self.launches}", bundle)
+        app = App(self, options, fresh, f"{self.name}-{self.mode}-{way}-{self.launches}", apk or self.apk, bundle)
         self.apps.append(app)
         return app
 

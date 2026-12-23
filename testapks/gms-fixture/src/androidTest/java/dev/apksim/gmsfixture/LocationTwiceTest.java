@@ -6,6 +6,8 @@ import android.content.Intent;
 import android.util.Log;
 import androidx.test.platform.app.InstrumentationRegistry;
 import com.google.android.gms.location.FusedLocationProviderClient;
+import com.google.android.gms.location.Geofence;
+import com.google.android.gms.location.GeofencingRequest;
 import com.google.android.gms.location.LocationRequest;
 import com.google.android.gms.location.LocationServices;
 import com.google.android.gms.tasks.Task;
@@ -41,6 +43,18 @@ public class LocationTwiceTest {
         new Intent("dev.apksim.gmsfixture.TEST_LOCATION").setPackage(context.getPackageName()),
         PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     await(client.requestLocationUpdates(new LocationRequest.Builder(1000).build(), intent));
+    // A geofence of this test's own ID: the second test's would be the second one, had the first one's stayed.
+    GeofencingRequest fence = new GeofencingRequest.Builder()
+        .addGeofence(new Geofence.Builder()
+            .setRequestId(test)
+            .setCircularRegion(37.5665, 126.9780, 200)
+            .setExpirationDuration(Geofence.NEVER_EXPIRE)
+            .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_ENTER)
+            .build())
+        .build();
+    await(LocationServices.getGeofencingClient(context).addGeofences(fence, PendingIntent.getBroadcast(context, 3,
+        new Intent("dev.apksim.gmsfixture.TEST_FENCE").setPackage(context.getPackageName()),
+        PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_UPDATE_CURRENT)));
     Log.i("gms-fixture", "location.test " + test + " answered");
   }
 

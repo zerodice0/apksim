@@ -15,3 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "gms-fixture"
+include(":legacy")

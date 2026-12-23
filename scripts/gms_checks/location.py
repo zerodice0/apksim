@@ -1,8 +1,11 @@
 """Location (gms/location, docs/internals/play-services.md "Location") on the fixture's location screen: a known fix, no
 fix and then fixes set by `location`, the settings check, a denied permission, that nothing stays subscribed after
 removeLocationUpdates or a screen that closed, the LocationListener form with a moving route, availability, flush, the
-limits of a request, a PendingIntent's updates in the background after the client unbound, and two instrumentation tests
-that share the client libraries' connection. With the switch off, availability.py's baseline covers the screen."""
+limits of a request, a PendingIntent's updates in the background after the client unbound, geofences (ENTER, DWELL,
+EXIT, the initial trigger, expiry, removal, the background permission), activity recognition and its transitions, mock
+mode, coarse coordinates, a geofence across process-death, and two instrumentation tests that share the client
+libraries' connection. Then fixtures with location libraries from before 21.1 (build.sh builds them too): their reads,
+updates, a geofence and mock mode. With the switch off, availability.py's baseline covers the screen."""
 import re
 import subprocess
 import time
@@ -124,6 +127,11 @@ def denied(ctx):
         line(ctx, app, item + " failure java.lang.SecurityException: Client must have ACCESS_COARSE_LOCATION")
     app.command("wait 2500")
     ctx.expect(not any(each.startswith("location.update ") for each in app.lines()), "denied: no update")
+    for button, item in (("geofence", "location.geofence"), ("activity updates", "activity.updates"),
+                         ("activity transitions", "activity.transitions")):
+        app.mark()
+        tap(ctx, app, button)
+        line(ctx, app, item + " failure java.lang.SecurityException: ")
     settings_satisfied(ctx, app)  # needs no permission
     ctx.expect(app.process.poll() is None, "the app is still running")
     app.quit()
@@ -204,6 +212,228 @@ def pending_intent_in_background(ctx):
     app.quit()
 
 
+def said(ctx, app, want, timeout=30):
+    """Expects some fixture line since the mark that starts with `want`."""
+    got = app.wait_line(want, timeout)
+    ctx.expect(got is not None, f"a line {want!r} (got {app.lines()[-5:]})")
+
+
+def fence_lines(app):
+    return [each for each in app.lines() if each.startswith("location.fence ")]
+
+
+def geofences(ctx):
+    inside, outside = "location 37.5665 126.9780", "location 35.1796 129.0756"
+    here = "ok lat=37.566500 lng=126.978000"
+    app = ctx.launch([*OPTIONS, "--location", "35.1796,129.0756"])
+    app.open("gmsfixture://location")
+    line(ctx, app, "location.update 2 ")
+    app.mark()
+    tap(ctx, app, "geofence")
+    said(ctx, app, "location.geofence added")
+    app.command("wait 2500")  # "brief" expires after 1.5 s
+    ctx.expect(not fence_lines(app), f"outside, with the enter trigger alone: no event: {fence_lines(app)}")
+    app.mark()
+    app.command(inside)
+    said(ctx, app, "location.fence ENTER home " + here)  # not "home,brief"
+    said(ctx, app, "location.fence DWELL home " + here)
+    app.command(outside)
+    said(ctx, app, "location.fence EXIT home ok lat=35.179600 lng=129.075600")
+    ctx.expect(len(fence_lines(app)) == 3, f"each transition once: {fence_lines(app)}")
+
+    app.command(inside)
+    app.mark()
+    tap(ctx, app, "remove fences")
+    said(ctx, app, "location.geofence removed")
+    app.mark()
+    tap(ctx, app, "geofence")  # inside: the initial trigger
+    said(ctx, app, "location.fence ENTER home,brief " + here)
+    app.mark()
+    tap(ctx, app, "remove fence ids")  # "home"
+    said(ctx, app, "location.geofence removed")
+    app.command(outside)
+    app.command("wait 2500")
+    ctx.expect(not fence_lines(app), f"removed by ID: no event: {fence_lines(app)}")
+
+    app.command("permission revoke android.permission.ACCESS_BACKGROUND_LOCATION")
+    app.mark()
+    tap(ctx, app, "geofence")
+    said(ctx, app, "location.geofence failure com.google.android.gms.common.api.ApiException code=1004")
+    app.quit()
+
+
+def activity(ctx):
+    app = ctx.launch(OPTIONS)
+    app.open("gmsfixture://location")
+    line(ctx, app, "location.updates requested")
+    app.mark()
+    tap(ctx, app, "activity transitions")
+    said(ctx, app, "activity.transitions requested")
+    tap(ctx, app, "activity updates")
+    said(ctx, app, "activity.updates requested")
+    ctx.expect(until(lambda: app.lines().count("activity.update STILL 100") >= 2),
+               "STILL at once and then every interval")
+    ctx.expect(app.command("gms activity WALKING 80") == "ok", "gms activity WALKING 80")
+    said(ctx, app, "activity.update WALKING 80")
+    said(ctx, app, "activity.transition STILL:EXIT WALKING:ENTER")
+    app.mark()
+    app.command("gms activity TILTING")
+    said(ctx, app, "activity.update TILTING 100")
+    app.command("gms activity IN_VEHICLE")
+    said(ctx, app, "activity.transition WALKING:EXIT IN_VEHICLE:ENTER")
+    moves = [each for each in app.lines() if each.startswith("activity.transition ")]
+    ctx.expect(len(moves) == 1, f"TILTING is no transition: {moves}")
+    ctx.expect(app.command("gms activity").startswith("activity IN_VEHICLE 100; 1 update"), "gms activity reports it")
+    ctx.expect(app.command("gms activity SWIMMING").startswith("error:"), "an unknown activity is refused")
+    app.mark()
+    tap(ctx, app, "remove activity")
+    said(ctx, app, "activity.removed updates")
+    said(ctx, app, "activity.removed transitions")
+    app.mark()
+    app.command("gms activity STILL")
+    app.command("wait 2500")
+    ctx.expect(not any(each.startswith(("activity.update ", "activity.transition ")) for each in app.lines()),
+               f"nothing after removal: {app.lines()}")
+    app.quit()
+
+
+def mock_mode(ctx):
+    app = ctx.launch([*OPTIONS, "--location", "51.5007,-0.1246"])
+    app.open("gmsfixture://location")
+    line(ctx, app, "location.update 2 ")
+    tap(ctx, app, "listen")
+    app.mark()
+    tap(ctx, app, "mock")
+    said(ctx, app, "location.mock on")
+    said(ctx, app, "location.mocked ok lat=48.858400 lng=2.294500 provider=fused mock=true")
+    said(ctx, app, "location.framework ok lat=51.500700 lng=-0.124600")  # LocationManager is not mocked
+    there = "lat=48.858400 lng=2.294500"
+    ctx.expect(until(lambda: any(at == there for _, at in of(app, "location.listener"))),
+               f"a listener gets the mock location: {of(app, 'location.listener')}")
+    app.mark()
+    app.command("wait 2500")
+    ctx.expect(all(at == there for _, at in of(app, "location.listener")),
+               f"no real fix in mock mode: {of(app, 'location.listener')}")
+    app.mark()
+    tap(ctx, app, "mock off")
+    said(ctx, app, "location.mock off")
+    said(ctx, app, "location.mockAfter failure com.google.android.gms.common.api.ApiException code=13")
+    ctx.expect(until(lambda: any(at == "lat=51.500700 lng=-0.124600" for _, at in of(app, "location.listener"))),
+               f"real fixes again: {of(app, 'location.listener')}")
+    app.quit()
+
+
+def coordinates(line_):
+    """(lat, lng) of a fixture line with "lat=... lng=...", or None."""
+    found = re.search(r"lat=(\S+) lng=(\S+)", line_ or "")
+    return (float(found[1]), float(found[2])) if found else None
+
+
+def coarse(ctx):
+    exact = (37.5665, 126.978)
+    options = ["--no-network", "--location", "37.5665,126.9780", "--clock", "2026-01-01T00:00:00Z"]
+
+    def is_coarse(at):
+        # About 2 km of grid and a random offset of 500 m a standard deviation.
+        return at is not None and at != exact and abs(at[0] - exact[0]) < 0.05 and abs(at[1] - exact[1]) < 0.05
+
+    seen = []
+    for _ in range(2):
+        app = ctx.launch([*options, "--permissions", "deny"])
+        app.command("permission grant android.permission.ACCESS_COARSE_LOCATION")
+        app.open("gmsfixture://location")
+        last = app.wait_line("location.last ")
+        current = app.wait_line("location.current ")
+        update = app.wait_line("location.update 1 ")
+        ctx.expect(is_coarse(coordinates(last)), f"coarse permission: a coarse last location: {last!r}")
+        ctx.expect(coordinates(current) == coordinates(last) == coordinates(update),
+                   f"and the same one for current and updates: {current!r} {update!r}")
+        seen.append(coordinates(last))
+        app.mark()
+        tap(ctx, app, "granularity")
+        for name in ("level", "coarse"):
+            got = app.wait_line(f"location.granularity.{name} ")
+            ctx.expect(coordinates(got) == coordinates(last) and got.endswith(" accuracy=2000"),
+                       f"granularity {name}: {got!r}")
+        said(ctx, app, "location.granularity.fine failure java.lang.SecurityException")
+        app.quit()
+    ctx.expect(seen[0] == seen[1], f"the same slot and clock give the same offset: {seen}")
+
+    app = ctx.launch([*options, "--permissions", "grant"])
+    app.open("gmsfixture://location")
+    line(ctx, app, "location.last " + fix(*exact))
+    app.mark()
+    tap(ctx, app, "granularity")
+    for name in ("level", "fine"):
+        said(ctx, app, f"location.granularity.{name} " + fix(*exact))
+    got = app.wait_line("location.granularity.coarse ")
+    ctx.expect(coordinates(got) == seen[0], f"fine permission, coarse granularity: {got!r}")
+    app.quit()
+
+
+def old_library(ctx, apk):
+    """testapks/gms-fixture/legacy with one of its location libraries: the reads, updates, a geofence and mock mode."""
+    app = ctx.launch([*OPTIONS, "--location", "51.5007,-0.1246"], apk=apk)
+    here = fix(51.5007, -0.1246)
+    for want in ("legacy.last " + here, "legacy.current " + here, "legacy.availability true",
+                 "legacy.callbackRequested ok", "legacy.callback 2 " + here, "legacy.callbackRemoved ok",
+                 "legacy.intentRequested ok", "legacy.intent " + here, "legacy.api.last " + here,
+                 "legacy.api.requested true", "legacy.api.update 2 " + here):
+        said(ctx, app, want)
+    app.command("location 37.5665 126.9780")
+    app.mark()
+    said(ctx, app, "legacy.intent " + fix(37.5665, 126.9780))
+    app.command("location 35.1796 129.0756")
+    app.mark()
+    tap(ctx, app, "geofence")
+    said(ctx, app, "legacy.geofence added")
+    app.command("location 37.5665 126.9780")
+    said(ctx, app, "legacy.fence ENTER home")
+    app.command("location 35.1796 129.0756")
+    said(ctx, app, "legacy.fence EXIT home")
+    app.mark()
+    tap(ctx, app, "remove geofence")
+    said(ctx, app, "legacy.geofence removed")
+    app.mark()
+    tap(ctx, app, "mock")
+    said(ctx, app, "legacy.mock on")
+    said(ctx, app, "legacy.mocked " + fix(48.8584, 2.2945))
+    said(ctx, app, "legacy.intent " + fix(48.8584, 2.2945))
+    app.quit()
+
+
+def old_libraries(ctx):
+    """Location 19.0.1, 20.0.0 and 21.0.1, built by the fixture's build.sh; its --release builds them with R8, and those
+    are checked when they are there."""
+    folder = ctx.apk.parents[1] / "legacy"
+    for version in ("19", "20", "21"):
+        apk = folder / f"gms-fixture-legacy-{version}.apk"
+        if ctx.expect(apk.is_file(), f"the old library's APK is built: {apk}"):
+            old_library(ctx, apk)
+        release = folder / f"gms-fixture-legacy-{version}-release.apk"
+        if release.is_file():
+            old_library(ctx, release)
+        else:
+            print(f"     location: no R8 build to check ({release.name}: testapks/gms-fixture/build.sh --release)")
+
+
+def lasting_geofence(ctx):
+    """A registration outlives the activities' death and rebuilding (process-death keeps the Application)."""
+    app = ctx.launch([*OPTIONS, "--location", "35.1796,129.0756"])
+    app.open("gmsfixture://location")
+    line(ctx, app, "location.update 2 ")
+    app.mark()
+    tap(ctx, app, "lasting geofence")
+    said(ctx, app, "location.lasting added")
+    answer = app.command("process-death")
+    ctx.expect(answer.startswith("ok"), f"process-death: {answer}")
+    app.command("wait 1000")
+    app.mark()
+    app.command("location 37.5665 126.9780")
+    said(ctx, app, "location.lasting ENTER lasting")
+    app.quit()
+
+
 def two_tests(ctx):
     """LocationTwiceTest (the fixture's androidTest, built by its build.sh): the second test's calls are answered by the
     new test's simulation, and nothing of the first test's request stays."""
@@ -218,9 +448,11 @@ def two_tests(ctx):
     log = ROOT / "work/gms-check/location-instrument.log"
     log.write_text(text)
     ctx.expect(out.returncode == 0 and "OK (2 tests)" in text, f"both tests' location calls are answered ({log})")
-    # Each test leaves a PendingIntent's request registered.
+    # Each test leaves a PendingIntent's request and a geofence registered.
     ctx.expect(STOPPED in text and "gms: location: updates requested (2 subscribed)" not in text,
                "the second test does not inherit the first one's request")
+    ctx.expect("gms: location: geofences added (1 geofences)" in text and "(2 geofences)" not in text,
+               "nor its geofence")
 
 
 def run(ctx):
@@ -232,5 +464,11 @@ def run(ctx):
     denied(ctx)
     other_forms(ctx)
     pending_intent_in_background(ctx)
+    geofences(ctx)
+    activity(ctx)
+    mock_mode(ctx)
+    coarse(ctx)
+    lasting_geofence(ctx)
+    old_libraries(ctx)
     if ctx.cold:  # a test run boots its own JVM either way
         two_tests(ctx)
