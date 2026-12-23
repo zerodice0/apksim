@@ -2923,8 +2923,10 @@ final class Session {
       try { cur = Float.parseFloat(options.getOrDefault("animscale", "1")); } catch (NumberFormatException e) { /* normal */ }
       cmd = cur > 1f ? "animscale 1" : "animscale 10";
     }
-    // The tab's pace and its visibility, and a read of the failure count, are not someone using it.
-    if (!cmd.startsWith("vsync ") && !cmd.startsWith("maxfps ") && !cmd.equals("network failures")) lastInput = System.currentTimeMillis();
+    // The tab's pace and its visibility, and a read (the failure count, the Play services stand-in's state), are not
+    // someone using it.
+    if (!cmd.startsWith("vsync ") && !cmd.startsWith("maxfps ") && !cmd.equals("network failures")
+        && !cmd.matches("gms( (fcm|signin|billing))?|gms billing purchases")) lastInput = System.currentTimeMillis();
     if (cmd.startsWith("touch ")) lastTouch = cmd.startsWith("touch down ") || cmd.startsWith("touch move ") ? cmd : null;
     trackSetting(cmd);
     if (viewers != null && cmd.startsWith("maxfps ")) {
@@ -3250,7 +3252,7 @@ final class Session {
   /** What only a simulated device has (issue 626): refused in a device session, with a word on why. */
   static final java.util.Set<String> SIMULATOR_ONLY = java.util.Set.of("device", "viewport", "window", "camera", "sensor", "sysfs",
       "fold", "inspect", "rec", "keep", "appearance", "locale", "fontscale", "animscale", "permission", "audio", "video",
-      "rotary", "ambient", "detach", "handoff");
+      "rotary", "ambient", "detach", "handoff", "gms");
 
   /** The bridge's command line: this JVM's java and class path, which have DeviceBridge. */
   private List<String> deviceCommand(Path apk) throws IOException {
@@ -3452,6 +3454,16 @@ final class Session {
     // The count of the app's failed requests (NetFailures), whether or not the inspector runs: read only, so no `clear`
     // (the count is the instance's, which crawl.py and the control channel read too). Answered as `r network: N failed: ...`.
     if (t.equals("network failures")) return t;
+    // The Play services stand-in (--play-services sim): its account, products and next outcomes, all inside the instance.
+    // Never real FCM: no `fcm mode real`, and no `fcm connect` or `disconnect`, which act on real FCM's connection.
+    if (t.equals("gms") || t.startsWith("gms ")) {
+      String s = t.replaceAll("[\\p{Cntrl}\\s]+", " ");  // one line, split on spaces (a name or a title has them)
+      return s.matches("gms( fcm( mode (off|local))?"
+          + "| signin( account (none|[^ @,]+@[^ @,]+( .{1,80})?)| next (ok|cancel|error [0-9]{1,5}))?"
+          + "| billing( product (add [A-Za-z0-9_.]{1,150} (inapp|subs) [0-9]{1,9}(\\.[0-9]{1,6})? [A-Z]{3}( .{1,80})?"
+          + "|remove [A-Za-z0-9_.]{1,150})| next (ok|cancel|pending|error -?[0-9]{1,3})| purchases"
+          + "| (complete|refund) [A-Za-z0-9_.-]{1,200}| clear)?)?") ? s : null;
+    }
     if (t.matches("open [a-zA-Z][a-zA-Z0-9+.-]*:[^\\s\\p{Cntrl}]{1,2000}")) return t;
     // A sign-in the tab hands over (a saved account), found by the fields' labels (Autofill.given), and where it is.
     // Only URL-encoded characters: no space, so it stays one argument. The instance logs its length, never its text.

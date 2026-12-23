@@ -24,12 +24,31 @@ either, except with
 
 The launcher refuses the last four without `--play-services sim`, and `--fcm real` with `--instrument`,
 `--network replay` or `--no-network`. All five `-D` names are in the launcher's warm list; **read them only after the
-hand-off** (never in a `static final` or `StandbyWarmup`). serve, beam and mcp take `--play-services` and
-`--google-account`, not `--fcm`, `--billing` or `--billing-key` (launch-options.tsv: the last two read a file of the
-host). An mcp session and the control port use
-`gms fcm mode local` and `gms billing product add` instead. serve and beam tabs do not support `gms` commands (they are
-not in the tabs' allow list): no FCM and no added Billing products there. The exception is beam's full adb shell
-(`apksim beam config allow-adb on` and a session that asked for adb, docs/beam.md), whose `apksim CMD` reaches them.
+hand-off** (never in a `static final` or `StandbyWarmup`).
+
+serve and beam take `--play-services`, `--google-account`, `--fcm` and `--billing` as an app's launch options
+(`Catalog.launchOptions`), not `--billing-key` (it reads a private key file of the host), the last two narrowed:
+
+- `--fcm off|local` only. `real` on a shared server would register a new device with Google for every session (each has
+  its own data slot) and hold a connection to `mtalk.google.com` for it.
+- `--billing` as inline JSON only, never a file (a path would name one of the server's): an array or
+  `{"products": [...]}` on one line, at most 16 KB, counted in the same argument budget as the file seeds. Each product
+  is checked as the app is added, by the instance's own rules (`dev.apksim.BillingSpec`, JDK only: serve has no
+  framework): a bad one found only at launch would end every session of the app.
+
+A tab cannot send `push` (it is not in `Session.check`), so `--fcm local` there reaches the token only; beam's full adb
+shell has it.
+
+A tab's `gms` commands pass `Session.check`, which lists each form (as mcp.py's `DEVICE` does): **a new `gms`
+subcommand is refused in a tab until it is added there.** `fcm mode real`, `fcm connect` and `fcm disconnect` are not
+listed (only real FCM has a connection). The queries (`gms`, `gms fcm|signin|billing`, `gms billing purchases`) are not
+input for `--idle`. The same check admits them all in a recording's "Go live from here" journal. A
+session on a real device refuses `gms` (`Session.SIMULATOR_ONLY`), and viewers send no commands. Not done: a control for
+them in the page (serve.html), and keeping what a tab set through an app's restart, which starts from the launch options
+again.
+
+mcp takes `--play-services` and `--google-account`, not `--fcm`, `--billing` or `--billing-key` (launch-options.tsv): an
+mcp session and the control port use `gms fcm mode local` and `gms billing product add` instead.
 
 `dev.apksim.GmsGate` (JDK types only) is the one symbol code that runs for every app may touch:
 `GmsGate.on()`, `GmsGate.fcm()` (`"off"`, `"local"`, `"real"`; off unless on), `GmsGate.GMS`, `GmsGate.VENDING`. Call
