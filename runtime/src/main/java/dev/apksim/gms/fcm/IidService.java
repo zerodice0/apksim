@@ -38,14 +38,28 @@ public final class IidService implements GmsService {
     String mode = GmsGate.fcm();
     if (mode.equals("off")) return messenger(gms, Looper.getMainLooper()).getBinder();  // nothing that can block
     if (mode.equals("real")) RealFcm.resume(gms);
-    if (messenger == null) {
-      HandlerThread thread = new HandlerThread("apksim-gms-iid");
-      thread.setDaemon(true);
-      thread.start();
-      gms.onClose(thread::quit);
-      messenger = messenger(gms, thread.getLooper());
-    }
+    if (messenger == null) messenger = messenger(gms, worker(gms));
     return messenger.getBinder();
+  }
+
+  /** The looper of {@code apksim-gms-iid}, started at its first use: requests that may block are answered on it. */
+  static Looper worker(Gms gms) {
+    return gms.state(Worker.class, Worker::new).looper(gms);
+  }
+
+  private static final class Worker {
+    private Looper looper;
+
+    synchronized Looper looper(Gms gms) {
+      if (looper == null) {
+        HandlerThread thread = new HandlerThread("apksim-gms-iid");
+        thread.setDaemon(true);
+        thread.start();
+        gms.onClose(thread::quit);
+        looper = thread.getLooper();
+      }
+      return looper;
+    }
   }
 
   private static Messenger messenger(Gms gms, Looper looper) {
@@ -57,8 +71,8 @@ public final class IidService implements GmsService {
 
   /**
    * The reply: the request's what and arg1, and in its data {@code ack} for a one-way request (2 message received, 3
-   * message handled, 4 proxy retention: nothing to do for any), {@code data} for a two-way one (none for 5: no
-   * notification is ever proxied), or {@code unsupported}.
+   * message handled: nothing to do; 4 proxy retention: kept), {@code data} for a two-way one (for 5 a proxied message
+   * the app has not read, if any: NotificationProxy), or {@code unsupported}.
    */
   private static void answer(Gms gms, Message request) {
     Bundle envelope = request.getData();
@@ -66,9 +80,13 @@ public final class IidService implements GmsService {
     int what = request.what;
     if (envelope.getBoolean("oneWay")) {
       answer.putBoolean(what >= MESSAGE_RECEIVED && what <= PROXY_RETENTION ? "ack" : "unsupported", true);
+      Bundle data = envelope.getBundle("data");
+      if (what == PROXY_RETENTION && data != null) NotificationProxy.retain(gms, data.getBoolean("proxy_retention"));
     } else if (what == REGISTER) {
       answer.putBundle("data", register(gms, envelope.getBundle("data")));
-    } else if (what != PROXIED_NOTIFICATION) {
+    } else if (what == PROXIED_NOTIFICATION) {
+      answer.putBundle("data", NotificationProxy.next(gms));
+    } else {
       answer.putBoolean("unsupported", true);
     }
     Message reply = Message.obtain();
@@ -83,7 +101,7 @@ public final class IidService implements GmsService {
   }
 
   /** A token request, a deletion ({@code delete}) or, from older clients, a topic subscription ({@code gcm.topic}). */
-  private static Bundle register(Gms gms, Bundle request) {
+  static Bundle register(Gms gms, Bundle request) {
     if (request.getString("sender") == null) return result("error", "INVALID_PARAMETERS");
     return switch (GmsGate.fcm()) {
       case "local" -> LocalTokens.of(gms).answer(request);

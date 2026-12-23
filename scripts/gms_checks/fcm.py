@@ -1,8 +1,10 @@
 """FCM in the Play services simulation: --fcm off keeps what a device without it logs and starts nothing, --fcm local
 (and `gms fcm mode local` in a session) gives a token made on this machine, the same again for the same install, and `push` reaches the
-messaging service in the foreground and the background. With --fcm local apksim also answers the app's Firebase
-Installations requests where their server cannot be reached or refuses them, and never otherwise. Nothing here reaches
-Google (--no-network, and the server's answers come from one on the loopback); real FCM is
+messaging service in the foreground and the background, with the priority it is given. A notification message is proxied
+as Play services would (setNotificationDelegationEnabled, `push --proxy`), and the client libraries from before the
+REGISTER binding (the fixture's legacyfcm module) get tokens and messages too. With --fcm local apksim also answers the
+app's Firebase Installations requests where their server cannot be reached or refuses them, and never otherwise. Nothing
+here reaches Google (--no-network, and the server's answers come from one on the loopback); real FCM is
 scripts/gms-fcm-real-check.py's."""
 import contextlib
 import gzip
@@ -191,6 +193,127 @@ def answered(ctx):
     app.quit()
 
 
+def notified(app):
+    """The titles of the notifications posted and not dismissed."""
+    answer = app.command("notifications")
+    return [] if answer == "none" else [entry.split(": ", 1)[1].split(" —")[0] for entry in answer.split(" ; ")]
+
+
+def proxied(ctx, app, options, title, what):
+    """`push` of a notification message that Play services posts itself: the app is not given it."""
+    app.mark()
+    answer = app.command(f'push {options} {{"notification":{{"title":"{title}","body":"b"}}}}')
+    ctx.expect(answer.startswith("proxied by Play services"), f"{what}: proxied ({answer})")
+    app.command("wait 1000")
+    given = [line for line in app.lines() if line.startswith("fcm.message ")]
+    ctx.expect(not given and title in notified(app), f"{what}: posted for the app, not given to it {given} {notified(app)}")
+
+
+def delivered(ctx, app, options, title, what, priority=None):
+    """`push` of a notification message the app is given."""
+    app.mark()
+    answer = app.command(f'push {options} {{"notification":{{"title":"{title}"}}}}')
+    line = app.wait_line("fcm.message ")
+    ctx.expect(line is not None and f"title={title} " in line and (priority is None or line.endswith(priority)),
+               f"{what}: the app is given it {priority or ''}: {line or answer}")
+
+
+def delegation(ctx):
+    """Notification delegation: firebase-messaging delegates to Play services at its first launch, which then posts
+    the notification messages it proxies; the app turns it off and on, and reads what was proxied."""
+    app = ctx.launch([*OPTIONS, "--fcm", "local"])
+    token_line(app)
+    enabled = pressed(app, "delegation", "fcm.delegation")
+    ctx.expect(enabled == "fcm.delegation enabled=true", "delegation is on after the library's first launch: " + enabled)
+    proxied(ctx, app, "--proxy allow", "Allowed", "proxy allow")
+    proxied(ctx, app, "--priority high --delivered-priority normal", "Lowered", "a lowered priority")
+    delivered(ctx, app, "", "Normal", "normal priority", " priority=2 original=2")
+    delivered(ctx, app, "--priority high", "High", "high priority", " priority=1 original=1")
+    delivered(ctx, app, "--priority high --delivered-priority normal --proxy deny", "Denied", "proxy deny",
+              " priority=2 original=1")
+    app.mark()
+    app.command("push --proxy allow data=1")
+    line = app.wait_line("fcm.message ")
+    ctx.expect(line is not None and "data={data=1}" in line, f"a data message is never proxied: {line}")
+    usage = app.command("push --priority urgent a=1")
+    ctx.expect(usage.startswith("usage: push"), "an unknown priority is refused: " + usage)
+
+    off = pressed(app, "delegation off", "fcm.delegate")
+    ctx.expect(off == "fcm.delegate enabled=false", "the app turns delegation off: " + off)
+    delivered(ctx, app, "--proxy allow", "Off", "without delegation")
+    on = pressed(app, "delegation on", "fcm.delegate")
+    ctx.expect(on == "fcm.delegate enabled=true", "and on again: " + on)
+
+    ctx.expect(pressed(app, "retain proxied", "fcm.retain") == "fcm.retain ok", "the app asks to read proxied messages")
+    proxied(ctx, app, "--proxy allow", "Kept", "with retention")
+    data = pressed(app, "proxied data", "fcm.proxied")
+    ctx.expect(data.endswith("title=Kept"), "the proxied message is read: " + data)
+    data = pressed(app, "proxied data", "fcm.proxied")
+    ctx.expect(data == "fcm.proxied none", "and only once: " + data)
+    proxied(ctx, app, "--proxy allow", "Later", "with retention")
+    app.quit()
+
+    # The delegate and what waits to be read are the slot's: a later launch has them before the app asks.
+    app = ctx.launch([*OPTIONS, "--fcm", "local"], fresh=False)
+    token_line(app)
+    ctx.expect(pressed(app, "delegation", "fcm.delegation") == "fcm.delegation enabled=true",
+               "delegation stays for the next launch")
+    data = pressed(app, "proxied data", "fcm.proxied")
+    ctx.expect(data.endswith("title=Later"), "and so does a proxied message not read yet: " + data)
+    proxied(ctx, app, "--proxy allow", "Again", "after a relaunch")
+    opened = app.command("notifications open last")
+    ctx.expect(opened == "opened: Again", "a tap on a proxied notification opens the app: " + opened)
+    app.quit()
+
+
+def old_libraries(ctx):
+    """firebase-messaging 11.4.2 (a com.google.iid.TOKEN_REQUEST broadcast) and 21.1.0 (cloud-messaging 16.0.0's
+    binding), built by the fixture's build.sh."""
+    folder = ctx.apk.parents[1] / "legacyfcm"
+    for version in ("11", "21"):
+        apk = folder / f"gms-fixture-legacyfcm-{version}.apk"
+        if ctx.expect(apk.is_file(), f"the old library's APK is built: {apk}"):
+            old_library(ctx, apk, version)
+
+
+def old_library(ctx, apk, version):
+    options = ["--no-network", "--data-slots", "gmscheck"]
+    app = ctx.launch(options, apk=apk)
+    line = app.wait_line("oldfcm.token ") or ""
+    ctx.expect(line == "oldfcm.token failure java.io.IOException: MISSING_INSTANCEID_SERVICE",
+               f"{version}: without --fcm: {line}")
+    app.quit()
+    if ctx.mode == "off":
+        return
+    app = ctx.launch([*options, "--fcm", "local"], apk=apk)
+    first = app.wait_line("oldfcm.token ") or ""
+    if not ctx.expect(first.startswith("oldfcm.token ok "), f"{version}: a token: {first}"):
+        return
+    written = ROOT / "work/cache/data/dev.apksim.gmsfixture.oldfcm/gmscheck-0/files/fcm-token.txt"
+    first_token = written.read_text()
+    asked = any("com.google.iid.TOKEN_REQUEST" in each for each in app.output)
+    ctx.expect(asked == (version == "11"), f"{version}: asked {'by broadcast' if asked else 'over the binding'}")
+    app.mark()
+    app.command("push n=1")
+    line = app.wait_line("oldfcm.message ")
+    ctx.expect(line == "oldfcm.message data={n=1}", f"{version}: a message reaches the messaging service: {line}")
+    app.command("home")
+    app.mark()
+    app.command('push {"notification":{"title":"hi"}}')
+    app.command("wait 1000")
+    ctx.expect("hi" in notified(app), f"{version}: its own library posts a notification in the background")
+    app.command("resume")
+    app.mark()
+    app.command("tap-text delete token")
+    ctx.expect(app.wait_line("oldfcm.delete ") == "oldfcm.delete ok", f"{version}: the token is deleted")
+    app.mark()
+    app.command("tap-text get token")
+    again = app.wait_line("oldfcm.token ") or ""
+    ctx.expect(again.startswith("oldfcm.token ok ") and written.read_text() != first_token,
+               f"{version}: and the next is another: {again}")
+    app.quit()
+
+
 def run(ctx):
     # A recording launches cold, and the server's certificate needs openssl.
     served = ctx.cold and shutil.which("openssl") is not None
@@ -199,11 +322,14 @@ def run(ctx):
         line = token_line(app)
         ctx.expect(line == NO_TOKEN, "no token without the simulation: " + line)
         app.quit()
+        old_libraries(ctx)
         if served:
             left_alone(ctx, "without the simulation")
         return
     session(ctx)
     local(ctx)
+    delegation(ctx)
+    old_libraries(ctx)
     if served:
         left_alone(ctx, "--fcm off")
         refused(ctx)
@@ -217,7 +343,8 @@ def session(ctx):
     ctx.expect(line == NO_TOKEN, "--fcm off fails as without the simulation: " + line)
     ctx.expect(app.command("gms fcm") == "fcm off", "`gms fcm` says off")
     ctx.expect("apksim-gms-" not in app.threads(), "--fcm off starts no thread")
-    ctx.expect(not STATE.exists(), "--fcm off writes nothing to the slot")
+    ctx.expect(not (STATE / "fcm-local.properties").exists() and not (STATE / "private").exists(),
+               "--fcm off writes nothing to the slot but the notification delegate")
     answer = app.command("gms fcm mode local")
     ctx.expect(answer == "fcm local", "`gms fcm mode local`: " + answer)
     token(ctx, app, "a token after the mode command")

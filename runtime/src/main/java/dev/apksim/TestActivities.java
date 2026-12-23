@@ -994,6 +994,8 @@ public final class TestActivities {
     @Implementation
     @Override
     protected void sendBroadcast(Intent intent) {
+      // Old FCM libraries ask Play services for their token with a broadcast (--play-services sim).
+      if (GmsGate.on() && dev.apksim.gms.fcm.TokenRequests.take(intent)) return;
       super.sendBroadcast(intent);
       RemoteBroadcasts.sent(self, intent, null);
     }

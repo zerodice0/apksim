@@ -31,13 +31,19 @@ import javax.net.ssl.TrustManagerFactory;
  * the GET of the keys a real sign-in's ID token is checked with. The app runs in this JVM, while Play services is a
  * process of its own, so nothing the app can set for its HTTPS may apply here: each connection has its own context from
  * the JDK's own provider and trust store, the server's name is always checked, and the request is written on the socket,
- * past HttpsURLConnection's default factory and verifier, cookies, authenticator and proxy selector. The app's network
- * tap and conditions do apply ({@link OwnConnection}): the tap gets a copy of each exchange with its secrets blanked, not
- * the bytes sent.
+ * past HttpsURLConnection's default factory and verifier, cookies, authenticator and proxy selector. Real FCM's
+ * connections use a proxy the JVM was given at launch ({@link #google}, {@link JvmProxy}); the keys' GET goes direct.
+ * The app's network tap and conditions do apply ({@link OwnConnection}): the tap gets a copy of each exchange with its
+ * secrets blanked, not the bytes sent.
  */
 public final class Https {
   /** Google's servers: their names' addresses in the system's DNS (not --network-host's), the JDK's trust store. */
   public static final Https GOOGLE = new Https(null, Net::ownAddress);
+
+  /** {@link #GOOGLE}, through the proxy the JVM has now. */
+  static Https google() {
+    return new Https(null, Net::ownAddress, JvmProxy.fromSystem());
+  }
 
   private static final int PORT = 443;
   private static final int TIMEOUT_MILLIS = 30_000;
@@ -46,16 +52,34 @@ public final class Https {
 
   private final KeyStore trust;
   private final BiFunction<String, Integer, InetSocketAddress> resolve;
+  private final JvmProxy.Selector proxies;
 
   /** For a check against a server of its own: what to trust (null: the JDK's) and where a name and port lead. */
   Https(KeyStore trust, BiFunction<String, Integer, InetSocketAddress> resolve) {
-    this.trust = trust;
-    this.resolve = resolve;
+    this(trust, resolve, JvmProxy.NONE);
   }
 
-  /** Where to connect for HOST and PORT. */
-  InetSocketAddress address(String host, int port) {
-    return resolve.apply(host, port);
+  Https(KeyStore trust, BiFunction<String, Integer, InetSocketAddress> resolve, JvmProxy.Selector proxies) {
+    this.trust = trust;
+    this.resolve = resolve;
+    this.proxies = proxies;
+  }
+
+  /**
+   * Connects TCP, which then carries bytes to HOST and PORT: directly, or through a tunnel of the JVM's proxy, whose
+   * name the proxy looks up.
+   */
+  void connect(Socket tcp, String host, int port, int timeoutMillis) throws IOException {
+    JvmProxy proxy = proxies.to(host);
+    if (proxy == null) {
+      Net.connectOwn(tcp, resolve.apply(host, port), host, timeoutMillis);
+      return;
+    }
+    Net.connectOwnViaProxy(tcp, Net.ownAddress(proxy.host(), proxy.port()), proxy.host(), timeoutMillis);
+    int before = tcp.getSoTimeout();
+    tcp.setSoTimeout(timeoutMillis);
+    proxy.tunnel(tcp, host, port);
+    tcp.setSoTimeout(before);
   }
 
   /** An unconnected socket that goes direct: a plain one would ask the app's ProxySelector for a SOCKS proxy. */
@@ -99,7 +123,7 @@ public final class Https {
   Response post(String host, String path, Map<String, String> headers, byte[] body, Shown shown) throws IOException {
     try (Socket tcp = socket()) {
       long t0 = System.nanoTime();
-      Net.connectOwn(tcp, address(host, PORT), host, TIMEOUT_MILLIS);
+      connect(tcp, host, PORT, TIMEOUT_MILLIS);
       long connectMs = (System.nanoTime() - t0) / 1_000_000;
       SSLSocket ssl = wrap(tcp, host, PORT);
       ssl.setSoTimeout(TIMEOUT_MILLIS);
@@ -142,7 +166,7 @@ public final class Https {
   public byte[] get(String host, String path) throws IOException {
     try (Socket tcp = socket()) {
       long t0 = System.nanoTime();
-      Net.connectOwn(tcp, address(host, PORT), host, TIMEOUT_MILLIS);
+      connect(tcp, host, PORT, TIMEOUT_MILLIS);
       long connectMs = (System.nanoTime() - t0) / 1_000_000;
       SSLSocket ssl = wrap(tcp, host, PORT);
       ssl.setSoTimeout(TIMEOUT_MILLIS);

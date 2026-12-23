@@ -916,9 +916,22 @@ public final class Net {
    * done to it, and a proxy the app set is not used.
    */
   public static void connectOwn(Socket s, InetSocketAddress to, String host, int timeout) throws IOException {
+    connectOwn(s, to, host, timeout, false);
+  }
+
+  /**
+   * {@link #connectOwn} to a proxy that carries the connection on. The conditions apply though the proxy may be on
+   * this machine, since what is behind it is not.
+   */
+  public static void connectOwnViaProxy(Socket s, InetSocketAddress to, String host, int timeout) throws IOException {
+    connectOwn(s, to, host, timeout, true);
+  }
+
+  private static void connectOwn(Socket s, InetSocketAddress to, String host, int timeout, boolean proxy)
+      throws IOException {
     // Never to the engine without an address: it would look the name up as it does the app's.
     if (to.isUnresolved()) throw new UnknownHostException(conditions.offline() ? host + ": the network is offline" : host);
-    if (bypass(to)) {
+    if (bypass(to) && !proxy) {
       s.connect(to, timeout);
       return;
     }

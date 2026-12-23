@@ -35,6 +35,8 @@ dependencies {
   // 21.x, not 22: the old GoogleSignIn API that apps still ship is here.
   implementation("com.google.android.gms:play-services-auth:21.6.0")
   implementation("com.google.firebase:firebase-messaging:25.1.3")
+  // Its Rpc, which the FCM screen calls as firebase-messaging does for proxied notifications.
+  implementation("com.google.android.gms:play-services-cloud-messaging:17.4.0")
   implementation("com.google.firebase:firebase-installations:19.1.1")
   implementation("androidx.credentials:credentials:1.6.0")
   implementation("androidx.credentials:credentials-play-services-auth:1.6.0")

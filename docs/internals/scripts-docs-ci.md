@@ -23,8 +23,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   138 s in the arm64 image on an M1 Max (217 checks, limit 900 s).
 - `scripts/gms-fcm-loopback-check.py` (`quick-checks`; a few seconds, after `build.sh`; needs only the JDK) checks the
   `--fcm real` protocol code (`dev.apksim.gms.fcm`) against TLS servers of its own on the loopback: TLS isolation from
-  the app's settings, checkin, register3 and its refusals, MCS delivery, port fallback, offline, login errors, damaged
-  files.
+  the app's settings, checkin, register3 and its refusals, MCS delivery, port fallback, offline, login errors, the priority
+  extras, an HTTP or SOCKS proxy set for the JVM, damaged files.
 - `scripts/gms-fcm-real-check.py [pixel|robolectric]` (by hand, never in CI: every run registers an anonymous Android
   device with Google) checks the same code and then the fixture under `--fcm real` against Google's servers.
 - `scripts/`: `setup.sh` (one-time; fetches Temurin 24 with `fetch-jdk.sh` and the released test app with
