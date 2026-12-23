@@ -302,7 +302,9 @@ passive request's: its minimum interval) and at least its minimum distance apart
 its duration (app uptime). Registering with a fix already there sends it at once, if no older than the request allows.
 A device's location moves once a second (`LocationSim`), so shorter intervals get one a second.
 `onLocationAvailability` says false while there is no fix (none set, or `location none`) and true with the next one.
-Unbinding drops the connection's requests; the next test or launch drops all of them.
+Unbinding drops the connection's listeners, callbacks and pending one-time requests, **not a PendingIntent's updates**:
+an idle client unbinds soon after registering one (15 s in the background), and they go on until
+`removeLocationUpdates`, their own limits, or the app ends. The next test or launch drops all of them.
 
 **Settings check.** `SettingsClient.checkLocationSettings` succeeds whatever the request asks for, with no dialog and no
 permission, with no fix too (`location none` is a device with location on and no position): apps that start updates
@@ -315,13 +317,15 @@ alone the coordinates are the exact ones (a device coarsens them).
 **Not simulated:** geofences, activity recognition and sleep, device orientation, location switched off (the settings
 check never fails and there is no confirmation dialog), mock mode and mock locations (12, 13, 84, 85), the
 location-enabled and accuracy queries, and clients older than 20 (codes 7, 34, 59). Each unknown code is logged once
-and counted in `gms`. A PendingIntent gets results but no availability.
+and counted in `gms`. A PendingIntent gets results but no availability: its extra
+(`EXTRA_LOCATION_AVAILABILITY`) is a Parcelable of the client library's own class, which the simulation names nowhere
+(R8 may rename it), so `LocationAvailability.hasLocationAvailability` is false.
 
 **Checked** by `scripts/gms_checks/location.py`: a known fix, `location none`, no fix then `location` changes while
-subscribed, the 30 s of `getCurrentLocation`, a closed screen, a denied permission, and the settings check (the
-fixture's `check settings` button). The listener and PendingIntent forms, maximum updates, duration, interval,
-availability and flush were tried once with a changed copy of the fixture.
-The exact status and message of a denied permission were not compared with a device's.
+subscribed, the 30 s of `getCurrentLocation`, a closed screen, a denied permission, the settings check, a
+`LocationListener` on a moving route, availability, flush, maximum updates, duration and interval, and a
+PendingIntent's updates in the background after the client unbound (the fixture's buttons). The exact status and
+message of a denied permission were not compared with a device's.
 
 ## FCM
 

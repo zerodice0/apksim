@@ -148,14 +148,18 @@ final class Fixes implements LocationListener {
     });
   }
 
-  /** The connection of {@code owner} was unbound. */
+  /**
+   * The connection of {@code owner} was unbound. A PendingIntent's updates stay, as on a device: an idle client unbinds
+   * soon after registering one (15 s in the background), which is what that form is for.
+   */
   void drop(GmsCall owner) {
     for (Subscription s : new ArrayList<>(subscriptions)) {
-      if (s.owner == owner) remove(s, "updates dropped on unbind");
+      if (s.owner == owner && s.receiver.type() != Parcels.Receiver.PENDING_INTENT) remove(s, "updates dropped on unbind");
     }
     for (Pending p : new ArrayList<>(pending)) {
       if (p.owner == owner) finish(p);
     }
+    log("client unbound");
   }
 
   /** The next test or launch: nothing of this Application stays registered. */
@@ -235,7 +239,10 @@ final class Fixes implements LocationListener {
     }
   }
 
-  /** onLocationAvailability; only a LocationCallback has it. */
+  /**
+   * onLocationAvailability, to a LocationCallback. A PendingIntent's availability extra is a Parcelable of the client's
+   * own class, which the simulation does not name, and is not sent.
+   */
   private void sendAvailability(Subscription s) {
     if (s.receiver.type() != Parcels.Receiver.CALLBACK) return;
     boolean available = s.available;
