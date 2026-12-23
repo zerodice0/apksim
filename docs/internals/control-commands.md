@@ -78,8 +78,8 @@ not ongoing and sends its deleteIntent; docs/multi-app.md), `backgesture start X
 `target=home|activity|app animated=0|1`, where Back would go, and an app whose Back takes the swipe gets its progress:
 an OnBackAnimationCallback on top of the window's dispatcher, else an androidx OnBackPressedDispatcher with an enabled
 callback through its dispatchOnBack* methods (by reflection: an R8 app's renamed ones get a plain Back); commit is the
-Back; the shell's predictive back, docs/multi-app.md), `location LAT LNG|run|bike|drive|gpx FILE|none|off|on`
-(`off` turns the location setting off, `none` leaves it on with no position),
+Back; the shell's predictive back, docs/multi-app.md), `location LAT LNG|run|bike|drive|gpx FILE|none|off|on|accuracy [on|off]`
+(`off` turns the location setting off, `none` leaves it on with no position, `accuracy` is Google Location Accuracy),
 `network [online|offline|3g|lossy|latency MS|bandwidth KBPS|unmatched [clear]|failures [clear]|save|reconnect]` (see "Network";
 `failures`: the app's failed requests since launch, counted with or without a `--network` option, `NetFailures`),
 `network wifi [on|off|toggle|signal DBM|signal level N]` and `network cellular [on|off|toggle]` (`Radios`: Wi-Fi and

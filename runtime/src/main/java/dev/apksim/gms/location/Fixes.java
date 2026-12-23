@@ -15,6 +15,7 @@ import android.os.Parcel;
 import android.os.Parcelable;
 import android.os.SystemClock;
 import android.provider.Settings;
+import dev.apksim.LocationSim;
 import dev.apksim.SimClock;
 import dev.apksim.gms.Gms;
 import dev.apksim.gms.GmsCall;
@@ -29,7 +30,8 @@ import java.util.function.IntConsumer;
  * listener while anything waits, none otherwise. Each request's interval, distance, count and duration are applied
  * here, and the registered geofences are checked against each fix. In mock mode the fixes are the app's mock locations
  * instead. With the device's location setting off there are no fixes, mock ones neither, and subscriptions are told
- * that location is unavailable. A client without the fine location, or asking for coarse fixes, gets them coarsened
+ * that location is unavailable. With Google Location Accuracy off there is no network location: balanced and low power
+ * requests get only the fixes GPS finds for a high accuracy one. Either switch off ends the geofences. A client without the fine location, or asking for coarse fixes, gets them coarsened
  * ({@link Fudger}).
  * Everything runs on the main looper, but for mock mode and the reads a client may block for ({@link #last},
  * {@link #lastSeen}, {@link #available}); durations are the app's clock. Client callbacks go through {@link Gms#reply}.
@@ -126,23 +128,58 @@ final class Fixes implements LocationListener {
     };
     gms.app().getContentResolver().registerContentObserver(
         Settings.Secure.getUriFor(Settings.Secure.LOCATION_MODE), false, locationSwitch);
+    gms.app().getContentResolver().registerContentObserver(
+        Settings.Secure.getUriFor(LocationSim.ACCURACY_SETTING), false, locationSwitch);
   }
 
-  /** The device's location setting changed. */
+  /** The device's location setting or Google Location Accuracy changed. */
   private void locationSwitched() {
-    if (manager.isLocationEnabled()) {
-      Location fix = cached(Long.MAX_VALUE);
-      if (fix != null) deliver(fix);
+    boolean on = manager.isLocationEnabled();
+    if (!on || !accuracy()) {
+      geofences.unavailable();
+      stopIfIdle();
+    }
+    if (!on) {
+      for (Pending p : new ArrayList<>(pending)) {
+        finish(p);
+        answer(p.callback, null);
+      }
+      for (Subscription s : new ArrayList<>(subscriptions)) {
+        s.sent = null;
+        unavailable(s);
+      }
       return;
     }
-    for (Pending p : new ArrayList<>(pending)) {
-      finish(p);
-      answer(p.callback, null);
-    }
+    boolean gps = gpsInUse();
     for (Subscription s : new ArrayList<>(subscriptions)) {
-      s.sent = null;
-      unavailable(s);
+      if (!served(s.request.priority(), gps)) unavailable(s);
     }
+    Location fix = cached(Long.MAX_VALUE);
+    if (fix != null) deliver(fix);
+  }
+
+  private boolean accuracy() {
+    return LocationSim.accuracy(gms.app().getContentResolver());
+  }
+
+  /** Whether a waiting request has GPS on. */
+  private boolean gpsInUse() {
+    for (Subscription s : subscriptions) {
+      if (s.request.priority() == Parcels.PRIORITY_HIGH_ACCURACY) return true;
+    }
+    for (Pending p : pending) {
+      if (p.request.priority() == Parcels.PRIORITY_HIGH_ACCURACY) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Whether a request of this priority gets fixes: a balanced or low power one relies on network location, and without
+   * it sees only what GPS finds for another request.
+   */
+  private boolean served(int priority, boolean gps) {
+    return priority != Parcels.PRIORITY_BALANCED && priority != Parcels.PRIORITY_LOW_POWER || gps || mocking
+        || accuracy();
   }
 
   /** On the caller's thread, as {@link #mockLocation}: a read right after one sees it. */
@@ -162,7 +199,8 @@ final class Fixes implements LocationListener {
 
   void current(Pending wanted) {
     if (wanted.done) return;  // cancelled before it got here
-    Location cached = cached(wanted.request.maxAgeMs());
+    Location cached =
+        served(wanted.request.priority(), gpsInUse()) ? cached(wanted.request.maxAgeMs()) : null;
     long duration = wanted.request.durationMs();
     if (cached != null || duration == 0 || !manager.isLocationEnabled()) {
       wanted.done = true;
@@ -203,12 +241,12 @@ final class Fixes implements LocationListener {
       };
       main.postDelayed(subscription.expiry, delay(request.durationMs()));
     }
-    Location cached = cached(Long.MAX_VALUE);
+    Location cached = served(request.priority(), gpsInUse()) ? cached(Long.MAX_VALUE) : null;
     subscription.available = cached != null;
     boolean now = cached != null && age(cached) <= request.maxAgeMs();
     // A PendingIntent's availability comes with its fix when there is one at once.
     if (!now || receiver.type() != Parcels.Receiver.PENDING_INTENT) sendAvailability(subscription);
-    if (now) offer(subscription, cached);
+    if (now) offer(subscription, cached, gpsInUse());
   }
 
   void unregister(Parcels.Receiver receiver, Runnable removed) {
@@ -231,6 +269,10 @@ final class Fixes implements LocationListener {
   }
 
   void addGeofences(Parcels.Fencing request, PendingIntent intent, IntConsumer result) {
+    if (!manager.isLocationEnabled() || !accuracy()) {
+      result.accept(Geofences.NOT_AVAILABLE);
+      return;
+    }
     result.accept(geofences.add(request, intent));
     if (geofences.isEmpty()) {
       stopIfIdle();  // the request replaced the last ones with expired ones
@@ -307,11 +349,13 @@ final class Fixes implements LocationListener {
 
   private void deliver(Location fix) {
     if (!manager.isLocationEnabled()) return;  // a mock location with the setting off
+    boolean gps = gpsInUse();
     for (Pending p : new ArrayList<>(pending)) {
+      if (!served(p.request.priority(), gps)) continue;
       finish(p);
       answer(p.callback, seen(fix, p.request.granularity()));
     }
-    for (Subscription s : new ArrayList<>(subscriptions)) offer(s, fix);
+    for (Subscription s : new ArrayList<>(subscriptions)) offer(s, fix, gps);
     geofences.evaluate(fix);
   }
 
@@ -331,7 +375,11 @@ final class Fixes implements LocationListener {
     sendAvailability(s);
   }
 
-  private void offer(Subscription s, Location raw) {
+  private void offer(Subscription s, Location raw, boolean gps) {
+    if (!served(s.request.priority(), gps)) {
+      unavailable(s);
+      return;
+    }
     Location fix = seen(raw, s.request.granularity());
     // By the fixes' own times: when the looper delivers them is not part of the interval.
     if (s.sent != null && ((fix.getElapsedRealtimeNanos() - s.sent.getElapsedRealtimeNanos()) / 1_000_000

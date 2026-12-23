@@ -39,7 +39,7 @@ yet, the verdict, the activity and `gms fcm mode`.
 |---|---|---|
 | `GoogleApiAvailability` | Play services are available, unless you say they are missing, out of date, disabled or invalid | `gms availability` |
 | Fused location, geofences, mock mode | Fixes from the simulated location | `--location`, `location` |
-| Location settings check | Met with location on; with it off, the dialog that turns it on | `location off`, `gms location` |
+| Location settings check | Met with the switches on; with one off, the dialog that turns it on | `location off`, `location accuracy off`, `gms location` |
 | Activity recognition and the Sleep API | The activity and the sleep events you name | `gms activity`, `gms sleep` |
 | Fused device orientation | The pose of the simulated sensors | `sensor`, `rotate` |
 | Firebase Cloud Messaging | A registration token (`--fcm`), messages you send, proxied notifications | `gms fcm`, `push` |
@@ -97,12 +97,28 @@ With the setting off:
   `LocationCallback` and in a `PendingIntent`'s `LocationAvailability` extra alike.
 - `SettingsClient.checkLocationSettings` fails with a `ResolvableApiException` (`RESOLUTION_REQUIRED`), and
   `isGoogleLocationAccuracyEnabled` is false.
-- `startResolutionForResult` answers without showing a dialog: location is turned on and the result is `RESULT_OK`.
-  After `gms location next cancel`, the next one leaves it off and answers `RESULT_CANCELED`. The result's
-  `LocationSettingsStates` say what is usable.
+- `startResolutionForResult` answers without showing a dialog: what the request needs is turned on and the result is
+  `RESULT_OK`. After `gms location next cancel`, the next one leaves the switches as they are and answers
+  `RESULT_CANCELED`. The result's `LocationSettingsStates` say what is usable.
 
-With location on, the settings check succeeds, whatever the request asks for. A `PendingIntent` gets the
+With the switches on, the settings check succeeds, whatever the request asks for. A `PendingIntent` gets the
 `LocationAvailability` extra with each fix, and alone when location becomes unavailable.
+
+**Google Location Accuracy.** `location accuracy off` turns off the network location a device's second switch gives,
+and `location accuracy on` back on; `location accuracy` says which it is. `--setting secure:apksim_location_accuracy=0`
+starts with it off (a setting of apksim's own, kept like the location setting; a device has no such key). With it off
+and location on:
+
+- `isGoogleLocationAccuracyEnabled` is false, and `LocationManager`'s network provider is disabled.
+- The settings check fails with `RESOLUTION_REQUIRED` for a request above `PRIORITY_PASSIVE`, its
+  `isNetworkLocationUsable` false; a request of passive ones alone succeeds.
+- `PRIORITY_HIGH_ACCURACY` requests go on, on GPS. `PRIORITY_BALANCED_POWER_ACCURACY` and `PRIORITY_LOW_POWER` rely on
+  network location: they get no fix and are told location is unavailable, unless a high accuracy request is waiting,
+  whose GPS fixes they see too. Last location still answers. The accuracy of the fixes does not change.
+
+**Geofences and the switches.** Turning location or Location Accuracy off ends every geofence: each `PendingIntent`
+gets a `GeofencingEvent` with the error `GEOFENCE_NOT_AVAILABLE` (1000), and `addGeofences` fails with that code while
+either is off. Turning it back on restores nothing: add the geofences again, as Google's guide says to after that error.
 
 **Sleep.** Nothing is detected: `gms sleep classify CONFIDENCE [MOTION [LIGHT]]` sends a `SleepClassifyEvent`, and
 `gms sleep segment MINUTES [SUCCESSFUL|MISSING_DATA|NOT_DETECTED]` a `SleepSegmentEvent` of that length which ends now,
@@ -133,8 +149,7 @@ device's developer options would ask.
 
 Location libraries from 17 on work, the `GoogleApiClient` form of the API included.
 
-**Not the same as on a device:** adding a geofence with location off succeeds, and turning location off sends
-geofences no error: they just see no location. Nothing here was compared with a device.
+None of the behaviour with a switch off has been compared with a device.
 
 ## Push messages (FCM)
 

@@ -534,8 +534,8 @@ before it sends a sleep request or the accuracy query (older ones: "Old clients"
 | 89 | unregister: LocationReceiver, `IStatusCallback` | status; no fix after it |
 | 91 | availability: a request, LocationReceiver | `ILocationAvailabilityStatusCallback` (1: Status, LocationAvailability) |
 | 67 | flush: `IFusedLocationProviderCallback` | its `onFusedLocationProviderResult` (1: FusedLocationProviderResult) at once |
-| 63 | settings check: LocationSettingsRequest, `ISettingsCallbacks`, a String | its `onLocationSettingsResult` (1: LocationSettingsResult): success with every state true, or with location off RESOLUTION_REQUIRED (6) with the dialog's PendingIntent, the usable states false |
-| 95 | Google Location Accuracy: `IBooleanStatusCallback` | its method 1: Status, boolean (the location setting) |
+| 63 | settings check: LocationSettingsRequest, `ISettingsCallbacks`, a String | its `onLocationSettingsResult` (1: LocationSettingsResult): success, or RESOLUTION_REQUIRED (6) with the dialog's PendingIntent when location is off, or accuracy is and a request is not passive |
+| 95 | Google Location Accuracy: `IBooleanStatusCallback` | its method 1: Status, boolean (location on and accuracy on) |
 | 97 | add geofences: GeofencingRequest, PendingIntent, `IStatusCallback` | status, then transitions |
 | 98 | remove geofences: RemoveGeofencingRequest, `IStatusCallback` | status |
 | 70 | activity updates: ActivityRecognitionRequest, PendingIntent, `IStatusCallback` | status, then results |
@@ -562,15 +562,15 @@ A parameter is `writeInt(1)` and the object, or `writeInt(0)`. Callbacks are one
 | SafeParcelable | fields by number; every other is skipped or left out |
 |---|---|
 | LocationReceiver (`internal.location.zzee`) | 1 type, 2 binder of the listener it replaces, 3 the listener's or callback's binder, 4 PendingIntent, 6 listener ID (unused) |
-| LocationRequest (read) | 2 interval (long ms), 3 minimum interval (long), 6 maximum updates (int), 7 minimum distance (float m), 10 duration (long), 11 maximum age of the first fix (long) |
+| LocationRequest (read) | 1 priority (int: 100, 102, 104, 105), 2 interval (long ms), 3 minimum interval (long), 6 maximum updates (int), 7 minimum distance (float m), 10 duration (long), 11 maximum age of the first fix (long) |
 | LastLocationRequest (read) | 1 maximum age (long) |
-| CurrentLocationRequest (read) | 1 maximum age (long), 4 duration (long) |
+| CurrentLocationRequest (read) | 1 maximum age (long), 3 priority (int), 4 duration (long) |
 | LocationResult (written) | 1 list of framework `Location` |
 | LocationAvailability (written) | 1, 2 deprecated cell and Wi-Fi status (1), 3 time (0), 4 status (0 available, 1000 not), 6 available (boolean) |
 | FusedLocationProviderResult (written) | 1 Status |
 | LocationSettingsResult (written) | 1 Status, 2 LocationSettingsStates |
-| LocationSettingsStates (written) | 1 to 3 GPS, network, BLE usable (the location setting), 4 to 6 the same present: true |
-| LocationSettingsRequest | not read |
+| LocationSettingsStates (written) | 1 GPS and 3 BLE usable (the location setting), 2 network usable (with accuracy too), 4 to 6 present: true |
+| LocationSettingsRequest (read) | 1 list of LocationRequest (their priorities) |
 | GeofencingRequest (read) | 1 list of ParcelableGeofence, 2 initial trigger (int) |
 | ParcelableGeofence (read and written) | 1 request ID, 2 expiration (long, elapsed realtime; -1 never), 3 type (short), 4, 5 latitude, longitude (double), 6 radius (float), 7 transitions, 8 responsiveness, 9 loitering delay (int) |
 | RemoveGeofencingRequest (read) | 1 request IDs (string list), 2 PendingIntent |
@@ -617,11 +617,23 @@ fixes too) and tells subscriptions they are unavailable. Before this, `LocationS
 each fix. `LocationSim` exists from the first `location` command or `--location`: without it a change disables no
 provider entry, though `isProviderEnabled` is false anyway while the setting is off.
 
-**Settings check.** With location on it succeeds whatever the request asks for, with no permission and with no fix
-(`location none` is a device with location on and no position): apps that start updates only after it succeeds do start
-them. With it off the Status is RESOLUTION_REQUIRED with a PendingIntent for `SettingsDialog`, a screen with no window,
-reached like the billing purchase screen (`startIntentSenderForResult`, in test runs too): it turns the setting on and
-answers RESULT_OK, or after `gms location next cancel`, once, RESULT_CANCELED.
+**Google Location Accuracy** (`LocationSim.ACCURACY_SETTING`, `secure/apksim_location_accuracy`, on when unset). A
+device keeps the switch inside Play services; apksim's is a secure setting of its own so that it is saved, observed and
+set like the location setting. `location accuracy on|off` sets it. Off: `ShadowSimLocationManager` answers false for
+`isProviderEnabled(network)` and no last known network location (Google's reference: the switch is required for the
+platform NETWORK_PROVIDER when Play services is it), `LocationSim` disables that provider, and `Fixes` treats balanced
+and low power requests as served only while a high accuracy request or pending read waits (GPS is on then) or in mock
+mode. The same reference says the switch is required for the fused provider's network locations; that such requests get
+nothing without it is an inference from that, not measured, and so is that they see another request's GPS fixes. Passive
+requests are served as before, and the fixes' accuracy is not changed.
+
+**Settings check.** It needs the location setting on, and accuracy too when any LocationRequest of it is not passive,
+with no permission and with no fix (`location none` is a device with location on and no position): apps that start
+updates only after it succeeds do start them. When not met the Status is RESOLUTION_REQUIRED with a PendingIntent for
+`SettingsDialog`, a screen with no window, reached like the billing purchase screen (`startIntentSenderForResult`, in
+test runs too): it turns on the location setting, and accuracy when the request needed it, and answers RESULT_OK, or
+after `gms location next cancel`, once, RESULT_CANCELED. Which requests need accuracy on a device (and `needBle`,
+`alwaysShow`) was not measured.
 
 **PendingIntent availability.** A fix's Intent carries the availability too; a change to unavailable (location off,
 `location none`, no fix at registration) sends an Intent with the availability alone. Updates removed on a cancelled
@@ -645,6 +657,12 @@ would get is compared with them: inside is within the radius, whatever the fix's
 crossings. The geofences one fix moves the same way share one event per PendingIntent. DWELL is sent after the
 loitering delay (app uptime) if no fix left the geofence. Expired ones (elapsed realtime) are dropped. `location none`
 changes nothing. Notification responsiveness is ignored: events come with the fix.
+
+Turning the location setting or accuracy off sends each PendingIntent one Intent with `gms_error_code` 1000
+(GEOFENCE_NOT_AVAILABLE, which `GeofencingEvent.fromIntent` reads as `hasError`) and removes every registration; adding
+one while either is off fails with status 1000. GeofenceStatusCodes' reference lists both conditions for the code, and
+Google's geofencing guide ("Re-register geofences only when required") says an app must add its geofences again after
+that alert, so nothing comes back when the switch does. `location none` is not such a condition.
 
 Registrations are in memory only. A device keeps them until it reboots or the app's data goes; here `restart` and
 `process-death` keep them (they keep the Application), and `quit`, the next launch and the next test drop them. No
@@ -716,10 +734,9 @@ location. Geofences: ACCESS_FINE_LOCATION, and from targetSdk 29 ACCESS_BACKGROU
 fails with status 1004 (GEOFENCE_INSUFFICIENT_LOCATION_PERMISSION). Activity recognition:
 `android.permission.ACTIVITY_RECOGNITION` (targetSdk 28 and older: the `com.google.android.gms.permission` one).
 
-**Not simulated:** errors sent to geofences when location is turned off (they just see no fix, and adding one then
-succeeds; a device reports GEOFENCE_NOT_AVAILABLE), the Google Location Accuracy switch apart from the location setting,
-and `needBle`/`alwaysShow` in a settings request. Each unknown code is logged once and counted in `gms`. None of the
-sleep, orientation, location-off and availability-extra behaviour has been compared with a device.
+**Not simulated:** `needBle` and `alwaysShow` in a settings request, and a coarser or slower fix with accuracy off.
+Each unknown code is logged once and counted in `gms`. None of the sleep, orientation, location-off, accuracy and
+availability-extra behaviour has been compared with a device.
 
 **Checked** by `scripts/gms_checks/location.py`: a known fix, `location none`, no fix then `location` changes while
 subscribed, the 30 s of `getCurrentLocation`, a closed screen, a denied permission, the settings check, a
@@ -727,7 +744,8 @@ subscribed, the 30 s of `getCurrentLocation`, a closed screen, a denied permissi
 PendingIntent's updates in the background after the client unbound, geofences (ENTER, DWELL, EXIT, the initial trigger,
 expiry, removal, the background permission, a registration across `process-death`), activity updates and transitions,
 mock mode, coarse coordinates, sleep events, orientation following `sensor`, the location setting off (framework
-and fused answers, a PendingIntent's availability, the dialog cancelled and accepted) (the fixture's buttons), the `legacy` module's 19.0.1, 20.0.0 and 21.0.1 clients (both
+and fused answers, a PendingIntent's availability, the dialog cancelled and accepted), accuracy off (provider,
+balanced requests, settings check and dialog), geofences ended by either switch (the fixture's buttons), the `legacy` module's 19.0.1, 20.0.0 and 21.0.1 clients (both
 forms of the API, a PendingIntent, a geofence, mock mode; with R8 too when `build.sh --release` built them), and two
 `--instrument` tests on the same client connection (the fixture's `androidTest`, which its `build.sh` also
 builds).

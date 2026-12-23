@@ -4,7 +4,8 @@ removeLocationUpdates or a screen that closed, the LocationListener form with a 
 limits of a request, a PendingIntent's updates in the background after the client unbound, geofences (ENTER, DWELL,
 EXIT, the initial trigger, expiry, removal, the background permission), activity recognition and its transitions, mock
 mode, coarse coordinates, a geofence across process-death, the Sleep API, the fused orientation from apksim's sensors,
-the location setting off (nulls, availability, the settings dialog, a PendingIntent's availability), and two
+the location setting off (nulls, availability, the settings dialog, a PendingIntent's availability), Google Location
+Accuracy off (network provider, balanced requests, the settings check), geofences ended by either switch, and two
 instrumentation tests that share the client libraries' connection. Then fixtures with location libraries from before 21.1 (build.sh builds them too): their reads,
 updates, a geofence and mock mode. With the switch off, availability.py's baseline covers the screen."""
 import re
@@ -220,6 +221,12 @@ def said(ctx, app, want, timeout=30):
     ctx.expect(got is not None, f"a line {want!r} (got {app.lines()[-5:]})")
 
 
+def refused(ctx, app, item, code):
+    """A failure with this ApiException status; R8 renames the class in a release build's line."""
+    got = app.wait_line(item + " failure ", 30)
+    ctx.expect(got is not None and f" code={code}" in got, f"{item} failure with code {code}: {got!r}")
+
+
 def fence_lines(app):
     return [each for each in app.lines() if each.startswith("location.fence ")]
 
@@ -260,7 +267,7 @@ def geofences(ctx):
     app.command("permission revoke android.permission.ACCESS_BACKGROUND_LOCATION")
     app.mark()
     tap(ctx, app, "geofence")
-    said(ctx, app, "location.geofence failure com.google.android.gms.common.api.ApiException code=1004")
+    refused(ctx, app, "location.geofence", 1004)
     app.quit()
 
 
@@ -319,7 +326,7 @@ def mock_mode(ctx):
     app.mark()
     tap(ctx, app, "mock off")
     said(ctx, app, "location.mock off")
-    said(ctx, app, "location.mockAfter failure com.google.android.gms.common.api.ApiException code=13")
+    refused(ctx, app, "location.mockAfter", 13)
     ctx.expect(until(lambda: any(at == "lat=51.500700 lng=-0.124600" for _, at in of(app, "location.listener"))),
                f"real fixes again: {of(app, 'location.listener')}")
     app.quit()
@@ -457,7 +464,8 @@ def switched_off(ctx):
     state(ctx, app, True)
     ctx.expect(app.command("location off") == "ok", "location off")
     ctx.expect(app.command("location") == "off", "location reports it")
-    ctx.expect(app.command("gms location") == "location off; next settings dialog ok", "gms location reports it")
+    ctx.expect(app.command("gms location") == "location off, accuracy on; next settings dialog ok",
+               "gms location reports it")
     state(ctx, app, False)
     app.mark()
     tap(ctx, app, "run location")
@@ -505,11 +513,11 @@ def settings_dialog(ctx):
     app.mark()
     tap(ctx, app, "resolve settings")
     said(ctx, app, "location.resolve required code=6")
-    said(ctx, app, "location.resolved canceled location=false gps=false present=true")
+    said(ctx, app, "location.resolved canceled location=false gps=false network=false present=true")
     state(ctx, app, False)
     app.mark()
     tap(ctx, app, "resolve settings")  # the next dialog answers OK again
-    said(ctx, app, "location.resolved ok location=true gps=true present=true")
+    said(ctx, app, "location.resolved ok location=true gps=true network=true present=true")
     state(ctx, app, True)
     app.mark()
     tap(ctx, app, "run location")
@@ -517,6 +525,102 @@ def settings_dialog(ctx):
     app.mark()
     tap(ctx, app, "resolve settings")
     said(ctx, app, "location.resolve not needed")
+    app.quit()
+
+
+def accuracy(ctx):
+    """Google Location Accuracy off: no network location, so no network provider and nothing for balanced requests but
+    what GPS finds for another; the settings check wants it for more than passive requests, and its dialog turns it on."""
+    app = ctx.launch([*OPTIONS, "--location", "51.5007,-0.1246"])
+    app.open("gmsfixture://location")
+    line(ctx, app, "location.update 2 ")
+    ctx.expect(app.command("location accuracy") == "on", "accuracy is on at first")
+    ctx.expect(app.command("location accuracy off") == "ok", "location accuracy off")
+    ctx.expect(app.command("location accuracy") == "off", "location accuracy reports it")
+    ctx.expect(app.command("gms location") == "location on, accuracy off; next settings dialog ok",
+               "gms location reports it")
+    app.mark()
+    tap(ctx, app, "location state")
+    said(ctx, app, "location.state enabled=true gps=true network=false fused=true last=set")
+    said(ctx, app, "location.accuracy false")
+    app.mark()
+    tap(ctx, app, "check settings")
+    said(ctx, app, "location.settings resolvable code=6")
+    app.mark()
+    tap(ctx, app, "check passive")
+    said(ctx, app, "location.passive ok location=true network=false")
+
+    app.mark()
+    tap(ctx, app, "balanced")
+    said(ctx, app, "location.balancedCurrent null")
+    app.command("wait 1500")
+    ctx.expect(not of(app, "location.balanced"), f"balanced alone: no fix without GPS: {app.lines()}")
+    tap(ctx, app, "listen")  # high accuracy: GPS is on, and balanced sees its fixes
+    ctx.expect(until(lambda: of(app, "location.balanced")), "balanced gets what GPS finds for another request")
+    app.open("gmsfixture://availability")
+    app.open("gmsfixture://location")
+    line(ctx, app, "location.update 2 ")
+    app.command("wait 500")
+    app.mark()
+    tap(ctx, app, "balanced")
+    said(ctx, app, "location.balancedCurrent null")
+    ctx.expect(not of(app, "location.balanced"), f"again nothing without GPS: {app.lines()}")
+    app.command("location accuracy on")
+    ctx.expect(until(lambda: of(app, "location.balanced")), "and fixes with accuracy back on")
+
+    app.command("location accuracy off")
+    ctx.expect(app.command("gms location next cancel") == "ok", "gms location next cancel")
+    app.mark()
+    tap(ctx, app, "resolve settings")
+    said(ctx, app, "location.resolve required code=6")
+    said(ctx, app, "location.resolved canceled location=true gps=true network=false present=true")
+    app.mark()
+    tap(ctx, app, "resolve settings")
+    said(ctx, app, "location.resolved ok location=true gps=true network=true present=true")
+    ctx.expect(app.command("location accuracy") == "on", "the dialog turned accuracy on")
+    app.quit()
+
+    app = ctx.launch([*OPTIONS, "--setting", "secure:apksim_location_accuracy=0"])
+    app.open("gmsfixture://location")
+    line(ctx, app, "location.updates requested")
+    app.mark()
+    tap(ctx, app, "location state")
+    said(ctx, app, "location.state enabled=true gps=true network=false")
+    said(ctx, app, "location.accuracy false")
+    app.quit()
+
+
+def geofences_unavailable(ctx):
+    """Turning location or its accuracy off ends the geofences with an error event, and adding one then fails."""
+    inside = "location 37.5665 126.9780"
+    app = ctx.launch([*OPTIONS, "--location", "35.1796,129.0756"])
+    app.open("gmsfixture://location")
+    line(ctx, app, "location.update 2 ")
+    for off, on in (("location off", "location on"), ("location accuracy off", "location accuracy on")):
+        app.command("location 35.1796 129.0756")
+        app.mark()
+        tap(ctx, app, "geofence")
+        said(ctx, app, "location.geofence added")
+        app.command("wait 2000")  # "brief" expires
+        app.mark()
+        app.command(off)
+        said(ctx, app, "location.fence error 1000")
+        app.command("wait 500")
+        ctx.expect(len(fence_lines(app)) == 1, f"one error event: {fence_lines(app)}")
+        app.mark()
+        tap(ctx, app, "geofence")
+        refused(ctx, app, "location.geofence", 1000)
+        app.mark()
+        app.command(on)
+        app.command(inside)
+        app.command("wait 2500")
+        ctx.expect(not fence_lines(app), f"{off}: the geofence is gone after {on}: {fence_lines(app)}")
+        app.mark()
+        tap(ctx, app, "geofence")  # added again, inside: the initial trigger
+        said(ctx, app, "location.fence ENTER home,brief")
+        app.mark()
+        tap(ctx, app, "remove fences")
+        said(ctx, app, "location.geofence removed")
     app.quit()
 
 
@@ -622,6 +726,9 @@ def run(ctx):
     orientation(ctx)
     switched_off(ctx)
     settings_dialog(ctx)
+    accuracy(ctx)
+    geofences_unavailable(ctx)
     old_libraries(ctx)
-    if ctx.cold:  # a test run boots its own JVM either way
+    # A test run boots its own JVM either way; the test APK is built against the debug app.
+    if ctx.cold and not ctx.apk.name.endswith("-release.apk"):
         two_tests(ctx)

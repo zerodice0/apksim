@@ -9,6 +9,7 @@ import dev.apksim.gms.Gms;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -27,6 +28,7 @@ final class Geofences {
   /** Play services' limits for one app, and the GeofenceStatusCodes past them. */
   private static final int MAX_FENCES = 100;
   private static final int MAX_INTENTS = 5;
+  static final int NOT_AVAILABLE = 1000;
   private static final int TOO_MANY_GEOFENCES = 1001;
   private static final int TOO_MANY_PENDING_INTENTS = 1002;
 
@@ -158,6 +160,27 @@ final class Geofences {
       log("geofences dropped: the PendingIntent was cancelled");
       ended.run();
     }
+  }
+
+  /**
+   * Location or Google Location Accuracy was turned off: each PendingIntent gets an error event and every registration
+   * ends, so the app has to add its geofences again.
+   */
+  void unavailable() {
+    Set<PendingIntent> told = new LinkedHashSet<>();
+    for (Fence fence : fences.values()) {
+      told.add(fence.intent);
+      drop(fence);
+    }
+    fences.clear();
+    for (PendingIntent intent : told) {
+      try {
+        intent.send(gms.app(), 0, new Intent().putExtra("gms_error_code", NOT_AVAILABLE));
+      } catch (PendingIntent.CanceledException e) {
+        log("a cancelled PendingIntent was not told");
+      }
+    }
+    if (!told.isEmpty()) log("geofences removed: location is not available");
   }
 
   private void removeFor(PendingIntent intent) {

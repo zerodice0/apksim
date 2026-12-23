@@ -32,10 +32,16 @@ final class Parcels {
    * for a result even when there is no fix.
    */
   record Request(long intervalMs, float minDistance, int maxUpdates, long durationMs, long maxAgeMs, int granularity,
-      boolean legacy, boolean emptyAtExpiry) {}
+      int priority, boolean legacy, boolean emptyAtExpiry) {}
+
+  /** Priority's values. */
+  static final int PRIORITY_HIGH_ACCURACY = 100;
+  static final int PRIORITY_BALANCED = 102;
+  static final int PRIORITY_LOW_POWER = 104;
+  static final int PRIORITY_PASSIVE = 105;
 
   /** LastLocationRequest and CurrentLocationRequest: how old a fix may be, and (current only) how long to wait. */
-  record Single(long maxAgeMs, long durationMs, int granularity) {}
+  record Single(long maxAgeMs, long durationMs, int granularity, int priority) {}
 
   /** A client up to 20's request or removal of updates; {@code done} is an IFusedLocationProviderCallback. */
   record Update(boolean remove, Request request, Receiver receiver, IBinder done) {}
@@ -93,10 +99,11 @@ final class Parcels {
   }
 
   /**
-   * 2 interval, 3 minimum interval, 6 maximum updates, 7 minimum distance, 10 duration, 11 maximum age of the first
-   * fix, 12 granularity. A passive request's interval is Long.MAX_VALUE: its updates come at its minimum interval.
+   * 1 priority, 2 interval, 3 minimum interval, 6 maximum updates, 7 minimum distance, 10 duration, 11 maximum age of
+   * the first fix, 12 granularity. A passive request's interval is Long.MAX_VALUE: its updates come at its minimum interval.
    */
   static Request request(Parcel p) {
+    int priority = PRIORITY_BALANCED;
     long interval = 0;
     long minInterval = 0;
     float minDistance = 0;
@@ -108,6 +115,7 @@ final class Parcels {
     while (p.dataPosition() < end) {
       int h = SafeParcel.header(p);
       switch (SafeParcel.id(h)) {
+        case 1 -> priority = SafeParcel.readInt(p, h);
         case 2 -> interval = SafeParcel.readLong(p, h);
         case 3 -> minInterval = SafeParcel.readLong(p, h);
         case 6 -> maxUpdates = SafeParcel.readInt(p, h);
@@ -119,7 +127,7 @@ final class Parcels {
       }
     }
     return new Request(interval == Long.MAX_VALUE ? minInterval : interval, minDistance, maxUpdates, duration, maxAge,
-        granularity, false, false);
+        granularity, priority, false, false);
   }
 
   /**
@@ -153,7 +161,7 @@ final class Parcels {
   }
 
   /** A client up to 20's LocationRequest, as far as it is acted on; {@code expiresAt} is in elapsed realtime. */
-  private record OldRequest(long intervalMs, float minDistance, int maxUpdates, long expiresAt) {}
+  private record OldRequest(int priority, long intervalMs, float minDistance, int maxUpdates, long expiresAt) {}
 
   /** LocationRequestInternal: 1 LocationRequest, 12 a flag only getCurrentLocation sets, 14 the first fix's maximum age. */
   private static Request requestInternal(Parcel p) {
@@ -172,12 +180,13 @@ final class Parcels {
     }
     long duration = request.expiresAt() == Long.MAX_VALUE ? Long.MAX_VALUE
         : Math.max(0, request.expiresAt() - SystemClock.elapsedRealtime());
-    return new Request(request.intervalMs(), request.minDistance(), request.maxUpdates(), duration, maxAge, 0, true,
-        current);
+    return new Request(request.intervalMs(), request.minDistance(), request.maxUpdates(), duration, maxAge, 0,
+        request.priority(), true, current);
   }
 
-  /** 2 interval, 3 fastest interval, 5 expiration, 6 maximum updates, 7 smallest displacement. */
+  /** 1 priority, 2 interval, 3 fastest interval, 5 expiration, 6 maximum updates, 7 smallest displacement. */
   private static OldRequest oldRequest(Parcel p) {
+    int priority = PRIORITY_BALANCED;
     long interval = 0;
     long fastest = 0;
     float minDistance = 0;
@@ -187,6 +196,7 @@ final class Parcels {
     while (p.dataPosition() < end) {
       int h = SafeParcel.header(p);
       switch (SafeParcel.id(h)) {
+        case 1 -> priority = SafeParcel.readInt(p, h);
         case 2 -> interval = SafeParcel.readLong(p, h);
         case 3 -> fastest = SafeParcel.readLong(p, h);
         case 5 -> expiresAt = SafeParcel.readLong(p, h);
@@ -195,33 +205,54 @@ final class Parcels {
         default -> SafeParcel.skip(p, h);
       }
     }
-    return new OldRequest(interval == Long.MAX_VALUE ? fastest : interval, minDistance, maxUpdates, expiresAt);
+    return new OldRequest(priority, interval == Long.MAX_VALUE ? fastest : interval, minDistance, maxUpdates,
+        expiresAt);
   }
 
   /** LastLocationRequest: 1 maximum age, 2 granularity. */
   static Single lastRequest(Parcel p) {
-    return single(p, 0);
+    return single(p, 0, 0);
   }
 
-  /** CurrentLocationRequest: 1 maximum age, 2 granularity, 4 duration. */
+  /** CurrentLocationRequest: 1 maximum age, 2 granularity, 3 priority, 4 duration. */
   static Single currentRequest(Parcel p) {
-    return single(p, 4);
+    return single(p, 3, 4);
   }
 
-  private static Single single(Parcel p, int durationField) {
+  private static Single single(Parcel p, int priorityField, int durationField) {
     long maxAge = Long.MAX_VALUE;
     long duration = Long.MAX_VALUE;
     int granularity = 0;
+    int priority = PRIORITY_BALANCED;
     int end = SafeParcel.beginRead(p);
     while (p.dataPosition() < end) {
       int h = SafeParcel.header(p);
       int id = SafeParcel.id(h);
       if (id == 1) maxAge = SafeParcel.readLong(p, h);
       else if (id == 2) granularity = SafeParcel.readInt(p, h);
+      else if (id == priorityField) priority = SafeParcel.readInt(p, h);
       else if (id == durationField) duration = SafeParcel.readLong(p, h);
       else SafeParcel.skip(p, h);
     }
-    return new Single(maxAge, duration, granularity);
+    return new Single(maxAge, duration, granularity, priority);
+  }
+
+  /**
+   * LocationSettingsRequest: 1 the LocationRequests. Whether one of them asks for more than passive fixes, which takes
+   * Google Location Accuracy.
+   */
+  static boolean settingsNeedAccuracy(Parcel p) {
+    boolean need = false;
+    int end = SafeParcel.beginRead(p);
+    while (p.dataPosition() < end) {
+      int h = SafeParcel.header(p);
+      if (SafeParcel.id(h) == 1) {
+        for (Request request : SafeParcel.readList(p, h, Parcels::request)) need |= request.priority() != PRIORITY_PASSIVE;
+      } else {
+        SafeParcel.skip(p, h);
+      }
+    }
+    return need;
   }
 
   /** GeofencingRequest: 1 the list of geofences, 2 the initial trigger. */
@@ -502,17 +533,23 @@ final class Parcels {
   }
 
   /** LocationSettingsResult: 1 Status, 2 LocationSettingsStates. */
-  static void writeSettingsResult(Parcel p, Wire.Status status, boolean usable) {
+  static void writeSettingsResult(Parcel p, Wire.Status status, boolean on, boolean network) {
     int start = SafeParcel.beginWrite(p);
     SafeParcel.writeObject(p, 1, status, Wire::writeStatus);
-    SafeParcel.writeObject(p, 2, usable, Parcels::writeSettingsStates);
+    SafeParcel.writeObject(p, 2, network, (out, usable) -> writeSettingsStates(out, on, usable));
     SafeParcel.endWrite(p, start);
   }
 
-  /** LocationSettingsStates: 1 to 3 GPS, network and BLE location usable (all with location on), 4 to 6 present. */
-  static void writeSettingsStates(Parcel p, boolean usable) {
+  /**
+   * LocationSettingsStates: 1 to 3 GPS, network and BLE location usable (GPS and BLE with location on, network with
+   * accuracy too), 4 to 6 present.
+   */
+  static void writeSettingsStates(Parcel p, boolean on, boolean network) {
     int start = SafeParcel.beginWrite(p);
-    for (int field = 1; field <= 6; field++) SafeParcel.writeBoolean(p, field, usable || field > 3);
+    SafeParcel.writeBoolean(p, 1, on);
+    SafeParcel.writeBoolean(p, 2, network);
+    SafeParcel.writeBoolean(p, 3, on);
+    for (int field = 4; field <= 6; field++) SafeParcel.writeBoolean(p, field, true);
     SafeParcel.endWrite(p, start);
   }
 

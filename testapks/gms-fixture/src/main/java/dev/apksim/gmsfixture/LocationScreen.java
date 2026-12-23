@@ -72,6 +72,7 @@ final class LocationScreen extends Screen {
   private final CancellationTokenSource cancel = new CancellationTokenSource();
   private LocationCallback callback;
   private final LocationListener listener = counted("location.listener");
+  private final LocationListener balanced = counted("location.balanced");
   private final LocationListener[] limited = {
     counted("location.max"), counted("location.duration"), counted("location.interval")
   };
@@ -94,7 +95,8 @@ final class LocationScreen extends Screen {
     activity.columns = 3;
     activity.button("run location", this::run);
     activity.button("request permission", this::request);
-    activity.button("check settings", this::checkSettings);
+    activity.button("check settings",
+        () -> checkSettings("location.settings", Priority.PRIORITY_HIGH_ACCURACY));
     activity.button("listen", () -> subscribe(builder(1000).build(), listener));
     activity.button("limited", this::limited);
     activity.button("availability", this::availability);
@@ -121,6 +123,8 @@ final class LocationScreen extends Screen {
         recognition.removeSleepSegmentUpdates(broadcast(SLEEP, 7))));
     activity.button("orientation on", this::startOrientation);
     activity.button("orientation off", this::stopOrientation);
+    activity.button("balanced", this::balanced);
+    activity.button("check passive", () -> checkSettings("location.passive", Priority.PRIORITY_PASSIVE));
     if (granted()) run();
     else request();
   }
@@ -162,15 +166,25 @@ final class LocationScreen extends Screen {
     updates();
   }
 
-  private static LocationSettingsRequest settingsRequest() {
+  private static LocationSettingsRequest settingsRequest(int priority) {
     return new LocationSettingsRequest.Builder()
-        .addLocationRequest(new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1000).build())
+        .addLocationRequest(new LocationRequest.Builder(priority, 1000).build())
         .build();
+  }
+
+  /** Updates and one current location at balanced priority, which rely on network location. */
+  private void balanced() {
+    subscribe(new LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, 1000).build(), balanced);
+    client.getCurrentLocation(new CurrentLocationRequest.Builder()
+            .setPriority(Priority.PRIORITY_BALANCED_POWER_ACCURACY).setDurationMillis(2000).build(), null)
+        .addOnSuccessListener(location -> Report.line("location.balancedCurrent", describe(location)))
+        .addOnFailureListener(e -> Report.failure("location.balancedCurrent", e));
   }
 
   /** The settings check, and with what it offers when it fails, the dialog. */
   private void resolveSettings() {
-    LocationServices.getSettingsClient(activity).checkLocationSettings(settingsRequest())
+    LocationServices.getSettingsClient(activity)
+        .checkLocationSettings(settingsRequest(Priority.PRIORITY_HIGH_ACCURACY))
         .addOnSuccessListener(response -> Report.line("location.resolve", "not needed"))
         .addOnFailureListener(e -> {
           if (!(e instanceof ResolvableApiException)) {
@@ -192,7 +206,7 @@ final class LocationScreen extends Screen {
     LocationSettingsStates states = data == null ? null : LocationSettingsStates.fromIntent(data);
     Report.line("location.resolved", (resultCode == android.app.Activity.RESULT_OK ? "ok" : "canceled")
         + (states == null ? "" : " location=" + states.isLocationUsable() + " gps=" + states.isGpsUsable()
-            + " present=" + states.isLocationPresent()));
+            + " network=" + states.isNetworkLocationUsable() + " present=" + states.isLocationPresent()));
   }
 
   /** What the framework's LocationManager says of the switch, and what Play services says of accuracy. */
@@ -269,24 +283,24 @@ final class LocationScreen extends Screen {
     orientationListener = null;
   }
 
-  private void checkSettings() {
-    LocationSettingsRequest request = settingsRequest();
+  private void checkSettings(String item, int priority) {
+    LocationSettingsRequest request = settingsRequest(priority);
     try {
       LocationServices.getSettingsClient(activity).checkLocationSettings(request)
           .addOnSuccessListener(response -> {
             LocationSettingsStates states = response.getLocationSettingsStates();
-            Report.line("location.settings", "ok location=" + states.isLocationUsable()
+            Report.line(item, "ok location=" + states.isLocationUsable()
                 + " network=" + states.isNetworkLocationUsable());
           })
           .addOnFailureListener(e -> {
             if (e instanceof ResolvableApiException) {  // R8 renames the class: said by the fixture
-              Report.line("location.settings", "resolvable code=" + ((ApiException) e).getStatusCode());
+              Report.line(item, "resolvable code=" + ((ApiException) e).getStatusCode());
             } else {
-              Report.failure("location.settings", e);
+              Report.failure(item, e);
             }
           });
     } catch (RuntimeException e) {
-      Report.failure("location.settings", e);
+      Report.failure(item, e);
     }
   }
 

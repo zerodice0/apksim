@@ -10,6 +10,7 @@ import android.location.LocationManager;
 import android.os.IBinder;
 import android.os.Parcel;
 import dev.apksim.GmsGate;
+import dev.apksim.LocationSim;
 import dev.apksim.gms.Feature;
 import dev.apksim.gms.Gms;
 import dev.apksim.gms.GmsBinder;
@@ -23,8 +24,8 @@ import java.util.function.IntConsumer;
  * IGoogleLocationManagerService, what FusedLocationProviderClient, FusedOrientationProviderClient, SettingsClient,
  * GeofencingClient and ActivityRecognitionClient talk to (docs/internals/play-services.md "Location"). The fixes are
  * the framework's {@code fused} provider's, so `location`, `--location` and routes apply, unless the app turned mock
- * mode on. With the device's location setting off there are none, and the settings check offers the dialog that turns
- * it on. Clients before 21.1 send their own codes for some or all of these: which, depends on the version.
+ * mode on. With the device's location setting or Google Location Accuracy off the settings check offers the dialog that
+ * turns it on. Clients before 21.1 send their own codes for some or all of these: which, depends on the version.
  */
 public final class LocationService implements GmsService {
   private static final String DESCRIPTOR = "com.google.android.gms.location.internal.IGoogleLocationManagerService";
@@ -203,17 +204,16 @@ public final class LocationService implements GmsService {
           reply.writeNoException();
         }
         case CHECK_SETTINGS -> {
-          // What the request asks for does not matter: with location on the settings have it, with it off they do not.
-          // No permission needed.
-          Parcels.argument(data, Parcels::skipObject);
+          // Met with location on, and accuracy too unless every request is passive. No permission needed.
+          boolean needsAccuracy = Parcels.argument(data, Parcels::settingsNeedAccuracy);
           IBinder callback = data.readStrongBinder();
-          gms.onMain(() -> checkSettings(callback));
+          gms.onMain(() -> checkSettings(needsAccuracy, callback));
           reply.writeNoException();
         }
         case ACCURACY_ENABLED -> {
           IBinder callback = data.readStrongBinder();
           gms.onMain(() -> {
-            boolean enabled = locationEnabled();
+            boolean enabled = locationEnabled() && accuracyEnabled();
             gms.reply(() -> {
               Parcel out = Wire.call("com.google.android.gms.location.internal.IBooleanStatusCallback");
               out.writeInt(1);
@@ -394,17 +394,27 @@ public final class LocationService implements GmsService {
       return gms.app().getSystemService(LocationManager.class).isLocationEnabled();
     }
 
-    /** Main looper. With location off, a Status whose resolution is the dialog that turns it on (SettingsDialog). */
-    private void checkSettings(IBinder callback) {
+    private boolean accuracyEnabled() {
+      return LocationSim.accuracy(gms.app().getContentResolver());
+    }
+
+    /**
+     * Main looper. When the switches do not meet the request, a Status whose resolution is the dialog that turns them on
+     * (SettingsDialog).
+     */
+    private void checkSettings(boolean needsAccuracy, IBinder callback) {
       boolean on = locationEnabled();
-      Wire.Status status = on ? Wire.Status.SUCCESS : new Wire.Status(RESOLUTION_REQUIRED, null,
-          PendingIntent.getActivity(gms.app(), 0,
-              new Intent("dev.apksim.gms.location.SETTINGS").setPackage(GmsGate.GMS),
+      boolean network = on && accuracyEnabled();
+      // Request codes apart: the two ask the dialog for different switches.
+      Wire.Status status = (needsAccuracy ? network : on) ? Wire.Status.SUCCESS : new Wire.Status(RESOLUTION_REQUIRED,
+          null, PendingIntent.getActivity(gms.app(), needsAccuracy ? 1 : 0,
+              new Intent("dev.apksim.gms.location.SETTINGS").setPackage(GmsGate.GMS)
+                  .putExtra(SettingsDialog.ACCURACY_EXTRA, needsAccuracy),
               PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
       gms.reply(() -> {
         Parcel out = Wire.call("com.google.android.gms.location.internal.ISettingsCallbacks");
         out.writeInt(1);
-        Parcels.writeSettingsResult(out, status, on);
+        Parcels.writeSettingsResult(out, status, on, network);
         Wire.send(callback, 1, out);
       });
     }

@@ -1,18 +1,23 @@
 package dev.apksim.gms.location;
 
 import android.app.Activity;
+import android.content.ContentResolver;
 import android.content.Intent;
 import android.location.LocationManager;
 import android.provider.Settings;
+import dev.apksim.LocationSim;
 import dev.apksim.gms.Gms;
 import dev.apksim.gms.GmsActivity;
 import dev.apksim.gms.GmsActivityRequest;
 
 /**
- * The dialog that asks to turn location on, which a settings check offers while it is off, answered without one: by
- * default location is turned on and the result is OK; `gms location next cancel` leaves it off, for one dialog.
+ * The dialog that asks to turn location, and for more than passive requests Google Location Accuracy, on, which a
+ * settings check offers while they are off, answered without one: by default they are turned on and the result is OK;
+ * `gms location next cancel` leaves them, for one dialog.
  */
 public final class SettingsDialog implements GmsActivity {
+  /** Whether the request needs Google Location Accuracy, in the dialog's intent. */
+  static final String ACCURACY_EXTRA = "accuracy";
   private static final String STATES_EXTRA = "com.google.android.gms.location.LOCATION_SETTINGS_STATES";
 
   /** The next dialog's answer (`gms location next`). */
@@ -38,13 +43,18 @@ public final class SettingsDialog implements GmsActivity {
     Next next = Next.of(gms);
     boolean cancel = next.cancel();
     next.set(false);
+    ContentResolver resolver = gms.app().getContentResolver();
     if (!cancel) {
-      Settings.Secure.putInt(gms.app().getContentResolver(), Settings.Secure.LOCATION_MODE,
-          Settings.Secure.LOCATION_MODE_HIGH_ACCURACY);
+      Settings.Secure.putInt(resolver, Settings.Secure.LOCATION_MODE, Settings.Secure.LOCATION_MODE_HIGH_ACCURACY);
+      if (request.intent().getBooleanExtra(ACCURACY_EXTRA, false)) {
+        Settings.Secure.putInt(resolver, LocationSim.ACCURACY_SETTING, 1);
+      }
     }
     boolean on = gms.app().getSystemService(LocationManager.class).isLocationEnabled();
-    gms.log("location", "settings dialog: " + (cancel ? "cancelled" : "location turned on"));
-    Intent result = new Intent().putExtra(STATES_EXTRA, Parcels.bytes(p -> Parcels.writeSettingsStates(p, on)));
+    boolean network = on && LocationSim.accuracy(resolver);
+    gms.log("location", "settings dialog: " + (cancel ? "cancelled" : "turned on"));
+    Intent result =
+        new Intent().putExtra(STATES_EXTRA, Parcels.bytes(p -> Parcels.writeSettingsStates(p, on, network)));
     request.finish(cancel ? Activity.RESULT_CANCELED : Activity.RESULT_OK, result);
   }
 }
