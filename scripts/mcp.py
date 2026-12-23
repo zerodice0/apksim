@@ -44,7 +44,8 @@ DEVICE = {"appearance": r"dark|light|toggle", "locale": r"[A-Za-z]{2,3}([-_][A-Z
           # The Play services simulation (launch option --play-services sim): "" reports it. The one setting whose words
           # are free text in places (a name, a title): it goes to the control command as one line.
           "gms": r"|fcm( mode (off|local)| disconnect| connect)?"
-                 r"|signin( account (none|[^ @]+@[^ @]+( [^\r\n]{1,80})?)| next (ok|cancel|error [0-9]{1,5}))?"
+                 r"|signin( account (none|[^ @]+@[^ @]+( [^\r\n]{1,80})?)| next (ok|cancel|error [0-9]{1,5})"
+                 r"| password (add [^ \r\n]{1,100} [^ \r\n]{1,100}|remove [^ \r\n]{1,100}|clear|list)| passkey (list|clear))?"
                  r"|billing( product (add [A-Za-z0-9_.]{1,150} (inapp|subs) [0-9]{1,9}(\.[0-9]{1,6})? [A-Z]{3}( [^\r\n]{1,80})?"
                  r"|remove [A-Za-z0-9_.]{1,150}|clear)| next (ok|cancel|pending|error -?[0-9]{1,3})| purchases"
                  r"| (refund|complete) [A-Za-z0-9_.-]{1,200}| clear)?"}
@@ -849,7 +850,9 @@ class Server:
         if s not in DEVICE or not re.fullmatch(DEVICE[s], v):
             raise Fail("setting/value: " + "; ".join("%s %s" % (k, p) for k, p in DEVICE.items()))
         before = self.prepare(i)
-        return self.answer(i, ("%s %s: " % (s, v)).strip() + self.act(i, (s + " " + v).strip()), before)
+        # The answer does not repeat a password of `gms signin password add`.
+        said = re.sub(r"^(signin password add [^ ]+ )(.+)$", lambda m: m[1] + "*" * len(m[2]), v)
+        return self.answer(i, ("%s %s: " % (s, said)).strip() + self.act(i, (s + " " + v).strip()), before)
 
     def t_nodes(self, a):
         i = self.get(a)
@@ -1098,8 +1101,10 @@ TOOLS = [
     ("device", "Change the device: appearance dark|light, locale fr-FR, fontscale 1.3, rotate left|right|portrait|landscape, "
               "network online|offline|3g|lossy, permission allow|deny|grant NAME|revoke NAME|reset, timezone, animscale, "
               "bluetooth, device phone|tablet|..., lock, unlock, home, resume, recreate, gms (Play services simulation: "
-              "fcm mode local, signin account EMAIL [NAME]|none, signin next ok|cancel|error CODE, billing product "
-              "add ID inapp|subs PRICE CURRENCY [TITLE]|remove ID|clear, billing next ok|cancel|pending|error CODE, billing purchases).", S(
+              "fcm mode local, signin account EMAIL [NAME]|none, signin next ok|cancel|error CODE, signin password add "
+              "ID PASSWORD|remove ID|clear|list, signin passkey list|clear, billing product "
+              "add ID inapp|subs PRICE CURRENCY [TITLE]|remove ID|clear, billing next ok|cancel|pending|error CODE, "
+              "billing purchases).", S(
         {"setting": {"type": "string", "enum": sorted(DEVICE)}, "value": STR}, ["setting"])),
     ("nodes", "The screen as compact lines: ref \"label\" click|field. text filters by substring; selector lists its "
               "matches with #tag, role and actions.", S({"text": STR, "selector": SEL, "bounds": {"type": "boolean"}})),

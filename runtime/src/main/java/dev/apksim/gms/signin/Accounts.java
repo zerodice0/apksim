@@ -15,7 +15,8 @@ import java.util.Properties;
 
 /**
  * The one simulated Google account of an Application's sign-ins, what the next one answers, and which accounts have
- * signed in to this app before (kept in the slot, as Google keeps the app's authorization).
+ * signed in to this app before (kept in the slot, as Google keeps the app's authorization). The account `gms signin
+ * account` chooses is kept in the slot too; --google-account's wins over it.
  */
 final class Accounts {
   /** name is never null: the email's local part when none was given. sub: the account's stable 21-digit ID. */
@@ -48,8 +49,27 @@ final class Accounts {
   /** What a sign-in answers: account with OK only, code with ERROR only. */
   record Outcome(Kind kind, Account account, int code) {}
 
+  /** Why the account is no credential in the hosted domain the app asked for (null: in any), or null. */
+  static String domainRefusal(Account account, String hostedDomain) {
+    if (hostedDomain == null || hostedDomain.isEmpty()) return null;
+    String domain = account.email().substring(account.email().indexOf('@') + 1);
+    // "*" asks for any hosted (Google Workspace) domain, which a consumer address has not.
+    boolean matches = hostedDomain.equals("*")
+        ? !domain.equalsIgnoreCase("gmail.com") && !domain.equalsIgnoreCase("googlemail.com")
+        : domain.equalsIgnoreCase(hostedDomain);
+    return matches ? null : account.email() + " is not in the hosted domain " + hostedDomain;
+  }
+
+  /** What an account's email address is. */
+  static final String EMAIL = "[^@,\\s]+@[^@,\\s]+";
+
+  private static final String AUTHORIZED = "signin.properties";
+  private static final String CHOSEN = "signin-account.properties";
+
   private final Gms gms;
   private Account account;
+  /** Whether {@link #account} holds the choice: else the slot's is still to be read. */
+  private boolean chosen;
   /** `gms signin next`: CANCEL or ERROR for one request, else null. */
   private Kind next;
   private int nextCode;
@@ -63,6 +83,7 @@ final class Accounts {
     if (option != null) {
       int comma = option.indexOf(',');
       account = comma < 0 ? Account.of(option, null) : Account.of(option.substring(0, comma), option.substring(comma + 1));
+      chosen = true;
     }
   }
 
@@ -70,8 +91,28 @@ final class Accounts {
     return gms.state(Accounts.class, () -> new Accounts(gms));
   }
 
+  /** `gms signin account`: kept for the slot's later launches; null: no account. */
   synchronized void set(Account account) {
     this.account = account;
+    chosen = true;
+    Properties saved = null;
+    if (account != null) {
+      saved = new Properties();
+      saved.setProperty("email", account.email());
+      saved.setProperty("name", account.name());
+    }
+    save(CHOSEN, saved, "the account of gms signin account");
+  }
+
+  private Account account() {
+    if (!chosen) {
+      chosen = true;
+      Properties saved = load(CHOSEN);
+      String email = saved.getProperty("email");
+      if (email != null && email.matches(EMAIL)) account = Account.of(email, saved.getProperty("name"));
+      else if (email != null) gms.log("signin", CHOSEN + " ignored: not an email address");
+    }
+    return account;
   }
 
   /** `gms signin next`: what one request answers; OK clears an earlier choice. */
@@ -85,6 +126,7 @@ final class Accounts {
     Kind kind = next;
     next = null;
     if (kind != null) return new Outcome(kind, null, nextCode);
+    Account account = account();
     return account == null ? new Outcome(Kind.NO_ACCOUNT, null, 0) : new Outcome(Kind.OK, account, 0);
   }
 
@@ -95,6 +137,7 @@ final class Accounts {
   }
 
   synchronized String status() {
+    Account account = account();
     String who = account == null ? "none" : account.email() + " (" + account.name() + ")";
     String then = next == null ? "ok" : next == Kind.ERROR ? "error " + nextCode : "cancel";
     return "google account " + who + ", next " + then + ", last: " + last + "; " + IdToken.WARNING;
@@ -106,30 +149,55 @@ final class Accounts {
 
   synchronized void authorize(Account account) {
     if (authorized().put(account.email(), "1") != null) return;
-    Path dir = gms.dir();
-    if (dir == null) return;
-    try {
-      Path temp = dir.resolve("signin.properties.tmp");
-      try (Writer out = Files.newBufferedWriter(temp)) {
-        authorized.store(out, "accounts that have signed in to this app");
-      }
-      Files.move(temp, dir.resolve("signin.properties"), StandardCopyOption.ATOMIC_MOVE);
-    } catch (IOException e) {
-      gms.log("signin", "not saved: " + e);
-    }
+    save(AUTHORIZED, authorized, "accounts that have signed in to this app");
+  }
+
+  /** revokeAccess: no account has signed in to this app any more. False when none had. */
+  synchronized boolean revoke() {
+    if (authorized().isEmpty()) return false;
+    authorized = new Properties();
+    save(AUTHORIZED, null, null);
+    return true;
   }
 
   private Properties authorized() {
-    if (authorized != null) return authorized;
-    authorized = new Properties();
+    if (authorized == null) authorized = load(AUTHORIZED);
+    return authorized;
+  }
+
+  /** The slot's file, empty when there is none (or no slot: a test run keeps all in memory). */
+  private Properties load(String name) {
+    Properties saved = new Properties();
     Path dir = gms.dir();
-    if (dir != null && Files.exists(dir.resolve("signin.properties"))) {
-      try (Reader in = Files.newBufferedReader(dir.resolve("signin.properties"))) {
-        authorized.load(in);
+    if (dir != null && Files.exists(dir.resolve(name))) {
+      try (Reader in = Files.newBufferedReader(dir.resolve(name))) {
+        saved.load(in);
       } catch (IOException e) {
         gms.log("signin", "not read: " + e);
+      } catch (IllegalArgumentException e) {  // a broken unicode escape
+        gms.log("signin", name + " not read: damaged");
+        return new Properties();
       }
     }
-    return authorized;
+    return saved;
+  }
+
+  /** Replaces the slot's file; null removes it. */
+  private void save(String name, Properties properties, String comment) {
+    Path dir = gms.dir();
+    if (dir == null) return;
+    try {
+      if (properties == null) {
+        Files.deleteIfExists(dir.resolve(name));
+        return;
+      }
+      Path temp = dir.resolve(name + ".tmp");
+      try (Writer out = Files.newBufferedWriter(temp)) {
+        properties.store(out, comment);
+      }
+      Files.move(temp, dir.resolve(name), StandardCopyOption.ATOMIC_MOVE);
+    } catch (IOException e) {
+      gms.log("signin", "not saved: " + e);
+    }
   }
 }
