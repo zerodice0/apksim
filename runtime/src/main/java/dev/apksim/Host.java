@@ -375,7 +375,7 @@ public class Host {
               : cmd.args[0].equals("devpush") && cmd.args.length > 1 ? "devpush " + cmd.args[1] + " (" + (cmd.args.length > 2 ? cmd.args[2].length() : 0) + " characters)"
               : cmd.args[0].equals("system") && cmd.args.length > 2 && (cmd.args[1].equals("deliver") || cmd.args[1].equals("result") || cmd.args[1].equals("bind") || cmd.args[1].equals("broadcast"))
                   ? String.join(" ", java.util.Arrays.copyOf(cmd.args, cmd.args.length - 1)) + " (" + cmd.args[cmd.args.length - 1].length() + " characters)"  // an intent's extras
-              : String.join(" ", cmd.args);
+              : String.join(" ", FlightRecorder.withoutPassword(cmd.args));
           if (!(cmd.args[0].equals("touch") && cmd.args.length > 1 && cmd.args[1].equals("move")) && !cmd.args[0].equals("redraw") && !cmd.args[0].equals("vsync")) System.err.printf("[apksim] control %tT %s%n", System.currentTimeMillis(), shown);
           if (cmd.args[0].equals("settle")) {
             // Answered later, from the loop, once the UI is quiet (or it gives up).

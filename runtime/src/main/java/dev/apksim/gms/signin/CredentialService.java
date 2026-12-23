@@ -1,6 +1,8 @@
 package dev.apksim.gms.signin;
 
 import android.credentials.CreateCredentialException;
+import android.credentials.CreateCredentialRequest;
+import android.credentials.CreateCredentialResponse;
 import android.credentials.Credential;
 import android.credentials.CredentialOption;
 import android.credentials.GetCredentialException;
@@ -19,23 +21,48 @@ import dev.apksim.gms.Gms;
 import dev.apksim.gms.GmsSystemService;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Proxy;
+import java.security.GeneralSecurityException;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.StringJoiner;
 
 /**
  * The framework's "credential" service (android.credentials.ICredentialManager), which androidx.credentials asks first
  * on API 34+ and whose provider is Play services on a device. It answers Sign in with Google requests
- * (GetGoogleIdOption, GetSignInWithGoogleOption) from the simulated account; passwords, passkeys and every other
- * option find no credential, and nothing can be created.
+ * (GetGoogleIdOption, GetSignInWithGoogleOption) from the simulated account, and saves and gives back passwords and
+ * passkeys; every other option finds no credential, and nothing else can be created. There is no chooser: the first of
+ * the request's options that has a credential answers.
  */
 public final class CredentialService implements GmsSystemService {
   private static final String DESCRIPTOR = "android.credentials.ICredentialManager";
-  /** googleid's names (com.google.android.libraries.identity.googleid), as the app's library puts them in Bundles. */
+  /** androidx.credentials' names, as the app's library puts them in Bundles and exception types. */
+  private static final String TYPE_PASSWORD = "android.credentials.TYPE_PASSWORD_CREDENTIAL";
+  private static final String TYPE_PASSKEY = "androidx.credentials.TYPE_PUBLIC_KEY_CREDENTIAL";
+  private static final String ANDROIDX_KEY = "androidx.credentials.BUNDLE_KEY_";
+  private static final String CREATE_DOM_ERROR = "androidx.credentials.TYPE_CREATE_PUBLIC_KEY_CREDENTIAL_DOM_EXCEPTION/";
+  private static final String GET_DOM_ERROR = "androidx.credentials.TYPE_GET_PUBLIC_KEY_CREDENTIAL_DOM_EXCEPTION/";
+  /** googleid's names (com.google.android.libraries.identity.googleid). */
   private static final String GOOGLEID = "com.google.android.libraries.identity.googleid.";
   private static final String TYPE_ID_TOKEN = GOOGLEID + "TYPE_GOOGLE_ID_TOKEN_CREDENTIAL";
   private static final String TYPE_SIWG = GOOGLEID + "TYPE_GOOGLE_ID_TOKEN_SIWG_CREDENTIAL";
   private static final String KEY = GOOGLEID + "BUNDLE_KEY_";
   /** GetSignInWithGoogleOption's own keys. */
   private static final String SIWG_KEY = GOOGLEID + "siwg.BUNDLE_KEY_";
+
+  /** What a Sign in with Google option asks for. */
+  private record GoogleRequest(String audience, String nonce, boolean onlyAuthorized, String hostedDomain) {
+    static GoogleRequest of(Bundle data) {
+      return new GoogleRequest(data.getString(KEY + "SERVER_CLIENT_ID", data.getString(SIWG_KEY + "SERVER_CLIENT_ID")),
+          data.getString(KEY + "NONCE", data.getString(SIWG_KEY + "NONCE")),
+          data.getBoolean(KEY + "FILTER_BY_AUTHORIZED_ACCOUNTS", false),
+          data.getString(KEY + "HOSTED_DOMAIN_FILTER", data.getString(SIWG_KEY + "HOSTED_DOMAIN_FILTER")));
+    }
+
+    String described() {
+      return "serverClientId=" + audience + " nonce=" + nonce + " filterByAuthorizedAccounts=" + onlyAuthorized
+          + (hostedDomain == null ? "" : " hostedDomain=" + hostedDomain);
+    }
+  }
 
   @Override
   public IBinder binder(Gms gms) {
@@ -65,9 +92,7 @@ public final class CredentialService implements GmsSystemService {
               "prepareGetCredential is not simulated"));
           return null;
         case "executeCreateCredential":
-          ICreateCredentialCallback create = (ICreateCredentialCallback) args[1];
-          answer(gms, () -> create.onError(CreateCredentialException.TYPE_NO_CREATE_OPTIONS,
-              "apksim saves no passwords or passkeys"));
+          create(gms, (CreateCredentialRequest) args[0], (ICreateCredentialCallback) args[1]);
           return null;
         case "clearCredentialState":
           IClearCredentialStateCallback clear = (IClearCredentialStateCallback) args[1];
@@ -99,58 +124,146 @@ public final class CredentialService implements GmsSystemService {
 
   private void get(Gms gms, GetCredentialRequest request, IGetCredentialCallback callback) {
     Accounts accounts = Accounts.of(gms);
-    Bundle google = null;
+    StringJoiner wanted = new StringJoiner(" + ", "credential-manager ", "");
+    boolean supported = false;
     for (CredentialOption option : request.getCredentialOptions()) {
-      if (option.getType().equals(TYPE_ID_TOKEN) || option.getType().equals(TYPE_SIWG)) {
-        google = option.getCredentialRetrievalData();
-        break;
+      Bundle data = option.getCredentialRetrievalData();
+      switch (option.getType()) {
+        case TYPE_ID_TOKEN, TYPE_SIWG -> wanted.add(GoogleRequest.of(data).described());
+        case TYPE_PASSWORD -> wanted.add("password");
+        case TYPE_PASSKEY -> wanted.add("passkey rpId=" + Passkeys.rpId(data.getString(ANDROIDX_KEY + "REQUEST_JSON", "")));
+        default -> {
+          wanted.add(option.getType());
+          continue;
+        }
       }
+      supported = true;
     }
-    if (google == null) {
-      String types = request.getCredentialOptions().stream().map(CredentialOption::getType).toList().toString();
-      accounts.answered("credential-manager " + types, "no credential (only Sign in with Google is simulated)");
+    String asked = wanted.toString();
+    if (!supported) {
+      accounts.answered(asked, "no credential (not simulated)");
       answer(gms, () -> callback.onError(GetCredentialException.TYPE_NO_CREDENTIAL, "No credentials available"));
       return;
     }
 
-    String audience = google.getString(KEY + "SERVER_CLIENT_ID", google.getString(SIWG_KEY + "SERVER_CLIENT_ID"));
-    String nonce = google.getString(KEY + "NONCE", google.getString(SIWG_KEY + "NONCE"));
-    boolean onlyAuthorized = google.getBoolean(KEY + "FILTER_BY_AUTHORIZED_ACCOUNTS", false);
-    String domain = google.getString(KEY + "HOSTED_DOMAIN_FILTER", google.getString(SIWG_KEY + "HOSTED_DOMAIN_FILTER"));
-    String asked = "credential-manager serverClientId=" + audience + " nonce=" + nonce
-        + " filterByAuthorizedAccounts=" + onlyAuthorized
-        + (domain == null ? "" : " hostedDomain=" + domain + " (ignored)");
-
     Accounts.Outcome outcome = accounts.take();
-    if (outcome.kind() == Accounts.Kind.OK && onlyAuthorized && !accounts.isAuthorized(outcome.account())) {
-      outcome = new Accounts.Outcome(Accounts.Kind.NO_ACCOUNT, null, 0);
+    if (outcome.kind() == Accounts.Kind.CANCEL) {
+      accounts.answered(asked, "canceled");
+      answer(gms, () -> callback.onError(GetCredentialException.TYPE_USER_CANCELED, "The user canceled the sign-in"));
+      return;
     }
-    switch (outcome.kind()) {
-      case OK -> {
-        Accounts.Account account = outcome.account();
-        accounts.authorize(account);
-        Bundle data = new Bundle();
-        data.putString(KEY + "ID", account.email());
-        data.putString(KEY + "ID_TOKEN", IdToken.make(account, audience, nonce, IdToken.now()));
-        data.putString(KEY + "DISPLAY_NAME", account.name());
-        data.putString(KEY + "GIVEN_NAME", account.givenName());
-        data.putString(KEY + "FAMILY_NAME", account.familyName());
-        accounts.answered(asked, "ok " + account.email() + IdToken.MARK);
-        answer(gms, () -> callback.onResponse(new GetCredentialResponse(new Credential(TYPE_ID_TOKEN, data))));
+    if (outcome.kind() == Accounts.Kind.ERROR) {
+      String message = "error " + outcome.code() + " (gms signin next error)";
+      accounts.answered(asked, message);
+      answer(gms, () -> callback.onError(GetCredentialException.TYPE_UNKNOWN, message));
+      return;
+    }
+
+    String why = "";
+    for (CredentialOption option : request.getCredentialOptions()) {
+      Bundle data = option.getCredentialRetrievalData();
+      switch (option.getType()) {
+        case TYPE_ID_TOKEN, TYPE_SIWG -> {
+          Accounts.Account account = outcome.account();
+          if (account == null) continue;
+          GoogleRequest google = GoogleRequest.of(data);
+          String refusal = Accounts.domainRefusal(account, google.hostedDomain());
+          if (refusal == null && google.onlyAuthorized() && !accounts.isAuthorized(account)) {
+            refusal = account.email() + " has not signed in to this app";
+          }
+          if (refusal != null) {
+            why = " (" + refusal + ")";
+            continue;
+          }
+          accounts.authorize(account);
+          accounts.answered(asked, "ok " + account.email() + IdToken.MARK);
+          respond(gms, callback, TYPE_ID_TOKEN, googleData(account, google));
+          return;
+        }
+        case TYPE_PASSWORD -> {
+          ArrayList<String> allowed = data.getStringArrayList(ANDROIDX_KEY + "ALLOWED_USER_IDS");
+          Passwords.Password password = Passwords.of(gms).find(allowed == null ? List.of() : allowed);
+          if (password == null) continue;
+          Bundle saved = new Bundle();
+          saved.putString(ANDROIDX_KEY + "ID", password.id());
+          saved.putString(ANDROIDX_KEY + "PASSWORD", password.password());
+          accounts.answered(asked, "ok password id=" + password.id());
+          respond(gms, callback, TYPE_PASSWORD, saved);
+          return;
+        }
+        case TYPE_PASSKEY -> {
+          try {
+            String json = Passkeys.of(gms).signIn(data.getString(ANDROIDX_KEY + "REQUEST_JSON", ""));
+            if (json == null) continue;
+            Bundle signed = new Bundle();
+            signed.putString(ANDROIDX_KEY + "AUTHENTICATION_RESPONSE_JSON", json);
+            accounts.answered(asked, "ok passkey");
+            respond(gms, callback, TYPE_PASSKEY, signed);
+          } catch (Passkeys.Refused e) {
+            accounts.answered(asked, e.getMessage());
+            answer(gms, () -> callback.onError(GET_DOM_ERROR + e.domError, e.getMessage()));
+          } catch (GeneralSecurityException e) {
+            accounts.answered(asked, "failed: " + e);
+            answer(gms, () -> callback.onError(GetCredentialException.TYPE_UNKNOWN, e.toString()));
+          }
+          return;
+        }
+        default -> {
+          // Not simulated.
+        }
       }
-      case NO_ACCOUNT -> {
-        accounts.answered(asked, "no credential");
-        answer(gms, () -> callback.onError(GetCredentialException.TYPE_NO_CREDENTIAL, "No credentials available"));
+    }
+    accounts.answered(asked, "no credential" + why);
+    answer(gms, () -> callback.onError(GetCredentialException.TYPE_NO_CREDENTIAL, "No credentials available"));
+  }
+
+  private static void respond(Gms gms, IGetCredentialCallback callback, String type, Bundle data) {
+    answer(gms, () -> callback.onResponse(new GetCredentialResponse(new Credential(type, data))));
+  }
+
+  private static Bundle googleData(Accounts.Account account, GoogleRequest request) {
+    Bundle data = new Bundle();
+    data.putString(KEY + "ID", account.email());
+    data.putString(KEY + "ID_TOKEN", IdToken.make(account, request.audience(), request.nonce(), IdToken.now()));
+    data.putString(KEY + "DISPLAY_NAME", account.name());
+    data.putString(KEY + "GIVEN_NAME", account.givenName());
+    data.putString(KEY + "FAMILY_NAME", account.familyName());
+    return data;
+  }
+
+  private void create(Gms gms, CreateCredentialRequest request, ICreateCredentialCallback callback) {
+    Accounts accounts = Accounts.of(gms);
+    Bundle data = request.getCredentialData();
+    switch (request.getType()) {
+      case TYPE_PASSWORD -> {
+        String id = data.getString(ANDROIDX_KEY + "ID");
+        String password = data.getString(ANDROIDX_KEY + "PASSWORD");
+        if (id == null || password == null) {
+          answer(gms, () -> callback.onError(CreateCredentialException.TYPE_UNKNOWN, "no ID or password to save"));
+          return;
+        }
+        Passwords.of(gms).add(id, password);
+        accounts.answered("credential-manager create password", "saved id=" + id);
+        answer(gms, () -> callback.onResponse(new CreateCredentialResponse(new Bundle())));
       }
-      case CANCEL -> {
-        accounts.answered(asked, "canceled");
-        answer(gms, () -> callback.onError(GetCredentialException.TYPE_USER_CANCELED, "The user canceled the sign-in"));
+      case TYPE_PASSKEY -> {
+        String json = data.getString(ANDROIDX_KEY + "REQUEST_JSON", "");
+        String asked = "credential-manager create passkey rpId=" + Passkeys.rpId(json);
+        try {
+          Bundle made = new Bundle();
+          made.putString(ANDROIDX_KEY + "REGISTRATION_RESPONSE_JSON", Passkeys.of(gms).register(json));
+          accounts.answered(asked, "created");
+          answer(gms, () -> callback.onResponse(new CreateCredentialResponse(made)));
+        } catch (Passkeys.Refused e) {
+          accounts.answered(asked, e.getMessage());
+          answer(gms, () -> callback.onError(CREATE_DOM_ERROR + e.domError, e.getMessage()));
+        } catch (GeneralSecurityException e) {
+          accounts.answered(asked, "failed: " + e);
+          answer(gms, () -> callback.onError(CreateCredentialException.TYPE_UNKNOWN, e.toString()));
+        }
       }
-      case ERROR -> {
-        String message = "error " + outcome.code() + " (gms signin next error)";
-        accounts.answered(asked, message);
-        answer(gms, () -> callback.onError(GetCredentialException.TYPE_UNKNOWN, message));
-      }
+      default -> answer(gms, () -> callback.onError(CreateCredentialException.TYPE_NO_CREATE_OPTIONS,
+          "apksim saves only passwords and passkeys"));
     }
   }
 }

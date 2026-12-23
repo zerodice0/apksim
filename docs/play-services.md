@@ -11,8 +11,9 @@ apksim --play-services sim app.apk
 apksim --play-services sim --fcm local --google-account test@example.com --billing products.json --control 7400 app.apk
 ```
 
-**Nothing it answers is real.** There is no real account, signature, purchase or delivery receipt, and nothing is sent to
-Google. The one exception is `--fcm real`, which you ask for separately ([Real push messages](#real-push-messages)).
+**Nothing it answers comes from Google.** There is no real account, Google signature, purchase or delivery receipt, and
+nothing is sent to Google. The one exception is `--fcm real`, which you ask for separately
+([Real push messages](#real-push-messages)).
 
 | Option | Values | Default | What it does |
 |---|---|---|---|
@@ -34,6 +35,7 @@ send it over the [control channel](https://apksim.dev/latest/automation/) (`--co
 | Fused location | Fixes from the simulated location | `--location`, `location` |
 | Firebase Cloud Messaging | A registration token (`--fcm`), messages you send | `gms fcm`, `push` |
 | Google sign-in (Credential Manager and `GoogleSignIn`) | Your test account, a cancel or an error | `--google-account`, `gms signin` |
+| Passwords and passkeys (Credential Manager) | Saved in the data slot and given back; passkeys sign real WebAuthn answers | `gms signin password`, `gms signin passkey` |
 | Play Billing | Your products, and the outcome of each purchase | `--billing`, `--billing-key`, `gms billing` |
 | Google Maps | No map: run the app with [`--engine droidsim`](droidsim-engine.md) | |
 | Play Integrity, SafetyNet, Wearable, ads ID, analytics and other modules | Refused, as on a device whose Play services lacks them | |
@@ -97,26 +99,66 @@ Sign-in is answered without an account chooser, for both Credential Manager (Sig
 
 | Command | The next sign-in answers |
 |---|---|
-| `gms signin account EMAIL [NAME]` | with this account (`none`: no account) |
+| `gms signin account EMAIL [NAME]` | with this account (`none`: no account), also after a restart of the app |
 | `gms signin next cancel` | the user cancelled |
 | `gms signin next error CODE` | an error with this status code |
 | `gms signin next ok` | with the account again |
 
-`gms signin` shows the account and the last request.
+`gms signin` shows the account and the last request. The account of `gms signin account` is kept in the data slot
+until `--fresh`; `--google-account` wins over it.
 
-**Not simulated, or easy to take for a fault:**
+**Easy to take for a fault:**
 
 - A request with `filterByAuthorizedAccounts=true` finds no credential, even with an account set, until the app has
-  signed in with that account once, as on a device.
-- A hosted domain and an account name the app asks for are ignored, and `revokeAccess` fails with `INTERNAL_ERROR`.
-- Passwords and passkeys find no credential.
-- An account set with `gms signin account` lasts until the app quits; `--google-account` gives it at every launch.
+  signed in with that account once, as on a device. `revokeAccess` forgets that it has, and fails with
+  `SIGN_IN_REQUIRED` (4) when no account had signed in.
+- When the app asks for a hosted domain that your account's address is not in, there is no credential:
+  `NoCredentialException` in Credential Manager, `SIGN_IN_CANCELLED` (12501) in `GoogleSignIn` (not compared with a
+  device; the "Sign in with Google" button differs, below). A hosted domain of `*` takes any address but a `gmail.com`
+  one.
+- When the app names another account than yours (`setAccountName`), `GoogleSignIn` fails with `INVALID_ACCOUNT` (5), as
+  on a device.
+
+**Different from a device:**
+
+- apksim cannot check your server client ID, so any one gets a sign-in. A device with a client ID that Google does not
+  know answers `GetGoogleIdOption` with `NoCredentialException`.
+- With no account, or none in the hosted domain the app asks for, a device's "Sign in with Google" button
+  (`GetSignInWithGoogleOption`) opens a screen to choose or add one, and backing out of it is
+  `GetCredentialCancellationException`. A device with accounts does this too. apksim answers `NoCredentialException` at
+  once.
 
 **The ID token is fake.** It carries the account's claims, but anything that checks its signature rejects it: Google's
 token check, Firebase Auth's `signInWithCredential`, your server's Google library. You can test the app's request,
 cancel and error handling and what it shows of the account. To go further, point the app at a test server or the
 Firebase Auth emulator, or answer its server calls with `--network replay`. There is no server auth code, access token,
-photo or One Tap.
+`hd` claim, photo or One Tap.
+
+### Passwords and passkeys
+
+A password the app saves with Credential Manager (`CreatePasswordRequest`) is given back to a `GetPasswordOption`
+request. A passkey the app registers (`CreatePublicKeyCredentialRequest`) signs its later `GetPublicKeyCredentialOption`
+requests. Nothing asks you to confirm: the request's first option that has a credential answers, with the last saved
+password or passkey that the request allows, and `gms signin next cancel|error CODE` applies to these requests too.
+
+| Command | Does |
+|---|---|
+| `gms signin password add ID PASSWORD` | Saves a password (one word), replacing the ID's |
+| `gms signin password remove ID`, `gms signin password clear` | Removes one, or all |
+| `gms signin password list` | Lists the IDs, the passwords masked |
+| `gms signin passkey list`, `gms signin passkey clear` | Lists the passkeys (site, user, credential ID), or removes them |
+
+Both are kept in the data slot, readable by your user alone, until `--fresh`, and are left out of recordings. apksim's
+log and recordings show the password of a `gms signin password` command as `*`; what your app logs itself is not
+changed.
+
+A passkey is a real P-256 key pair, and its answers are WebAuthn's JSON, so a test server can verify them: attestation
+`none`, algorithm ES256, a signature counter of 0, and the origin `android:apk-key-hash:` followed by the base64url
+SHA-256 of your APK's signing certificate. Your server has to accept that origin, as it does for a device; a debug build
+has another one than a release build.
+
+**Not the same as on a device:** the site's Digital Asset Links file is not checked, so an app that is not listed there
+can use passkeys here and cannot on a device. There is no security key or another device's passkey.
 
 ## Purchases (Play Billing)
 
@@ -208,7 +250,8 @@ the call itself (`isAlternativeBillingOnlyAvailableAsync`, `isExternalOfferAvail
 
 - **Determinism.** Apart from `--fcm real`, the account's ID follows from its email, and order IDs and purchase tokens
   from the order of purchases. A local token stays the same only while the install does: `--fresh` or a new data slot
-  gives another. Times follow the app's clock, which is the computer's unless `--clock` sets it.
+  gives another. Passkeys are new keys each time one is registered. Times follow the app's clock, which is the computer's
+  unless `--clock` sets it.
 - **Instrumented tests** (`--instrument`) take the same options, and a test can run `gms` commands through
   `UiAutomation.executeShellCommand("apksim gms …")`. Every test starts with an empty stand-in. Credential Manager is
   answered and products can be queried, but the `GoogleSignIn` screen and purchase flows are not started in a test run.
@@ -220,8 +263,10 @@ the call itself (`isAlternativeBillingOnlyAvailableAsync`, `isExternalOfferAvail
 - **Replays** do not remember the options: pass the same ones to `apksim replay`, except `--fcm real`. A replay answers
   from the recording and refuses it: give `--fcm local` instead, or add `--live-network` (the recording does not carry
   the registration).
+- **Saved passwords and passkeys** are not in a recording. A replay that reads one saved before the recording's start
+  finds no credential. A `gms signin password add` in a recording keeps the ID, not the password.
 
 ## When to use a device
 
-Keep a real device, or an emulator with Google Play, for anything whose answer has to come from Google: a sign-in your
+Keep a real device, or an emulator with Google Play, for anything whose answer has to come from Google: a Google sign-in your
 server verifies, a purchase, Play Integrity, or a map (or run the map with `--engine droidsim`).

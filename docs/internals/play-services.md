@@ -7,8 +7,9 @@ Google's client classes at compile time (R8 renames them in an app): only the wi
 (interface descriptors, transaction codes, SafeParcelable field numbers), and framework types. The one class loaded
 from the app, `SignInAccount`, is by a name R8 keeps ([Google sign-in](#the-old-api-in-an-r8-release-build)).
 
-No result is a real one: there is no real account or purchase, and no signature of Google's (a purchase is signed only
-with the developer's own `--billing-key`). Nothing reaches Google either, except with
+No result is Google's: there is no real account, Google signature or purchase (a purchase is signed only with the
+developer's own `--billing-key`, and a passkey's signature is real, made by apksim's own key). Nothing reaches Google
+either, except with
 `--fcm real` (see "FCM"), which registers with Google's push servers and receives from them.
 
 ## Switches
@@ -232,7 +233,10 @@ interface GmsSystemService { IBinder binder(Gms gms); }               // at the 
 `gms NAME ...` goes to the table's command class (`GmsCommands`); a missing class answers
 `error: gms NAME: no implementation in this build`. Errors start with `error:`. Recordings keep the commands with a
 third word (`gms fcm mode local`, `gms signin next cancel`), not the queries (`gms`, `gms signin`, `gms billing
-purchases`). mcp's `device` tool takes `gms` with the words listed in `DEVICE` (scripts/mcp.py).
+purchases`, `gms signin password|passkey list`). What may be a password of `gms signin password`, in a refused or
+mistyped command too, is as many `*` in a recording (a replay saves that placeholder), in the `[apksim] control` log
+line (`FlightRecorder.withoutPassword`) and in the answer of mcp's `device`: all three go to others. mcp's `device` tool
+takes `gms` with the words listed in `DEVICE` (scripts/mcp.py).
 
 Robolectric registers a do-nothing `credential` binder on API 34+ (a Credential Manager request to it is never
 answered, which is what an app sees with the switch off). `Gms.install` removes it once `CredentialService` exists, so
@@ -247,8 +251,10 @@ which `ICredentialManager.Stub.asInterface` returns as is, with no Parcel.
   app's signature check that forgets the flag fails there and passes here.
 - Replay does not restore the switches: the checkpoint records neither `--play-services` nor the options above, so
   `apksim replay x.apkrec` of a simulated run answers the recorded `gms` commands with "is off". Pass
-  `--play-services sim` (and the others) to `replay`. An account set with `gms signin account` (or a `next`) is in
-  memory: a replay that starts at a later checkpoint does not run that command, so also give it `--google-account`.
+  `--play-services sim` (and the others) to `replay`. A `gms signin next` is in memory, and an account of
+  `--google-account` is nowhere in the slot: a replay that starts at a later checkpoint needs them given again
+  (`gms signin account`'s account is in the slot). Saved passwords and passkeys are in `gms/private`, which no
+  recording has.
 
 ## Checks
 
@@ -510,34 +516,52 @@ app with a real project's values got a token and the next launch of its slot con
 Both of an app's ways to sign in, answered without a screen or an account chooser (`dev.apksim.gms.signin`):
 
 - **Credential Manager** (`CredentialService`, the framework's `credential` service, which androidx.credentials asks
-  first on API 34+): `GetGoogleIdOption` and `GetSignInWithGoogleOption`. Any other option (passwords, passkeys) finds
-  no credential, creating a credential finds no provider, `clearCredentialState` succeeds, and `prepareGetCredential`
-  fails as unknown.
+  first on API 34+): `GetGoogleIdOption`, `GetSignInWithGoogleOption`, and passwords and passkeys (below). Any other
+  option finds no credential, creating anything else finds no provider, `clearCredentialState` succeeds, and
+  `prepareGetCredential` fails as unknown.
 - **The old `GoogleSignIn` intent** (`SignInActivity`, the `GOOGLE_SIGN_IN` screen) and its service (`SignInService`,
   serviceId 91): `signOut` succeeds, `silentSignIn` answers `SIGN_IN_REQUIRED` unless the library still has its saved,
-  unexpired account, `revokeAccess` fails with `INTERNAL_ERROR`.
+  unexpired account, `revokeAccess` forgets which accounts have signed in to the app (all of them: the call does not
+  name one) and succeeds, or answers `SIGN_IN_REQUIRED` when none had.
 
-The account is `--google-account EMAIL[,NAME]`, or `gms signin account EMAIL [NAME...]|none` (this process only). Its ID
-is 21 digits from the email's SHA-256, the same in every run; without a name it has the email's local part.
-`gms signin next ok|cancel|error CODE` sets what one sign-in request answers, after which the account applies again.
-`gms signin` shows the account, that choice and the last request (its server client ID, nonce and filter, and what was
-ignored).
+The account is `--google-account EMAIL[,NAME]`, or else the one `gms signin account EMAIL [NAME...]|none` last chose,
+kept in `<slot>.device/gms/signin-account.properties`. The option wins at each launch, so that a script's launch line
+says who signs in; the command wins from then to the app's end. Its ID is 21 digits from the email's SHA-256, the same
+in every run; without a name it has the email's local part. `gms signin next ok|cancel|error CODE` sets what one
+sign-in request answers, after which the account applies again. `gms signin` shows the account, that choice and the last
+request.
 
-**Not acted on:** a hosted domain (`setHostedDomainFilter`, `setHostedDomain`) and an account the app names
-(`setAccountName`). The simulated account signs in whatever its domain or name, and its token has no `hd` claim.
+**What the app asks for is kept to.** A hosted domain (`setHostedDomainFilter`, `setHostedDomain`) other than the
+email's leaves no credential; a hosted domain of `*` takes any address outside `gmail.com` and `googlemail.com`. An
+account name (`setAccountName`) other than the email, or with no account at all, fails the old API with
+`INVALID_ACCOUNT`, before the domain is looked at. The token has no `hd` claim.
 
 | Case | Credential Manager | GoogleSignIn |
 |---|---|---|
 | account | a `GoogleIdTokenCredential` (ID = email, ID token, names) | `RESULT_OK`; ID token with `requestIdToken`, email with `requestEmail`, names with the `profile` scope |
-| no account | `NoCredentialException` | `RESULT_CANCELED`, 12501 `SIGN_IN_CANCELLED` |
+| no account, or another hosted domain | `NoCredentialException` | `RESULT_CANCELED`, 12501 `SIGN_IN_CANCELLED` |
+| another account name, with or without an account | | `RESULT_CANCELED`, 5 `INVALID_ACCOUNT` |
 | `next cancel` | `GetCredentialCancellationException` | `RESULT_CANCELED`, 12501 |
 | `next error CODE` | `GetCredentialUnknownException` with the code in its message | `RESULT_CANCELED`, status CODE (13 reads as 12501) |
-| `filterByAuthorizedAccounts` and the account never signed in to this app | `NoCredentialException` | |
+| `filterByAuthorizedAccounts` and the account never signed in to this app, or revoked | `NoCredentialException` | |
 | the simulation off | never answered (Robolectric's binder), as without it | fails with 12500, as without it |
 
+**Compared with devices** (2026-12-24, two phones on Android 16): `revokeAccess` with no sign-in is 4, and a
+`GoogleSignIn` request naming an account the phone has not is 5 with no screen (asked with a hosted domain too). Left
+different on purpose:
+
+- `GetGoogleIdOption` with a web client ID that Google does not know is `NoCredentialException` on a phone with accounts
+  (the unregistered ID is the likely cause). apksim cannot check a client ID, so it signs in.
+- With no account, or none in the hosted domain asked for, "Sign in with Google" (`GetSignInWithGoogleOption`) on a
+  phone opens the screen that chooses or adds one, also on phones with accounts, and backing out of it is
+  `GetCredentialCancellationException`. apksim has no screen and answers `NoCredentialException`.
+
+12501 for a hosted domain the account is not in has no evidence from a device (a hosted domain alone was not compared):
+it is what backing out of a screen with no matching account gives.
+
 Which accounts have signed in is kept in `<slot>.device/gms/signin.properties` (`--fresh` empties it; in memory in a
-test run). A recording copies that file, emails included: use a made-up address. `--instrument` runs answer Credential
-Manager, but start no GoogleSignIn screen.
+test run). A recording copies that file and `signin-account.properties`, emails included: use a made-up address.
+`--instrument` runs answer Credential Manager, but start no GoogleSignIn screen.
 
 **The ID token is fake.** It is a JWT of the account's claims (`iss` `https://accounts.google.com`, `aud` the server
 client ID, `sub`, `email`, `name`, `nonce`, `iat`, `exp` an hour on the app's clock) whose signature is fixed bytes.
@@ -547,6 +571,41 @@ account. `gms signin` and the log line of a sign-in that gave one out say it is 
 services is the app's side of the flow: the request, cancel and error handling, what it shows of the account. Past
 that, point the app at a test server or the emulator, or answer its server's calls with `--network replay`. There is no
 `serverAuthCode`, access token or photo, and no One Tap (`beginSignIn`), `AuthorizationClient` or account chooser.
+
+### Passwords and passkeys
+
+Unlike the ID token, these can be real: nothing of Google's has to sign them, so a relying party's test server can check
+a passkey of apksim's as any other. The framework's requests carry androidx.credentials' Bundles (keys
+`androidx.credentials.BUNDLE_KEY_…`, as 1.6.0 writes and reads them):
+
+| Request (`type`) | Read | Answered |
+|---|---|---|
+| create `android.credentials.TYPE_PASSWORD_CREDENTIAL` | `ID`, `PASSWORD` | an empty Bundle |
+| create `androidx.credentials.TYPE_PUBLIC_KEY_CREDENTIAL` | `REQUEST_JSON` | `REGISTRATION_RESPONSE_JSON` |
+| get password | `ALLOWED_USER_IDS` | `ID`, `PASSWORD` |
+| get public key | `REQUEST_JSON` | `AUTHENTICATION_RESPONSE_JSON` |
+
+- `Passwords` keeps one per ID, `Passkeys` one per relying party and user ID, both as JSON in `gms/private` (0600, so
+  recordings leave them out; in memory in a test run).
+- What a hand edit or a bad disk left wrong is as absent and logged, never an exception in the app's call: a file that
+  is not a JSON array is kept as `NAME.corrupt` (its parse error is not logged, as org.json quotes the input, secrets
+  and all), a password entry without a password and a passkey without a usable ID and key are passed over, and so is a
+  `signin-account.properties` without an email address.
+- There is no chooser: the first of the request's options that has a credential answers, with the newest saved. `next
+  cancel|error` applies to any get request with a simulated option, not to a create request.
+- A passkey is an EC P-256 pair (SunEC by name, whatever providers the app adds). Registration: attestation `none`,
+  flags UP|UV|AT, AAGUID 0, a 16-byte credential ID, the COSE key, also as `publicKey`. Sign-in: flags UP|UV,
+  `SHA256withECDSA` over authenticatorData and the clientDataJSON hash. The counter stays 0, which WebAuthn takes as
+  none, so a sign-in writes nothing. The origin is `android:apk-key-hash:` and the base64url SHA-256 of the APK's first
+  signing certificate.
+- `excludeCredentials` naming a saved one fails as `InvalidStateError`, `pubKeyCredParams` without ES256 as
+  `NotSupportedError`, a request without its required members as `DataError` (`CreatePublicKeyCredentialDomException`,
+  `GetPublicKeyCredentialDomException`). `allowCredentials` limits the sign-in; with none saved that fits it is
+  `NoCredentialException`.
+
+**Not done:** Digital Asset Links (the relying party's `assetlinks.json` is not fetched, so any app can use any `rpId`
+here), `authenticatorSelection` and extensions, a privileged browser's `origin` and `clientDataHash`, the backup flags of
+a synced passkey.
 
 ### The old API in an R8 release build
 

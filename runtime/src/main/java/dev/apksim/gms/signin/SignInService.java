@@ -10,7 +10,8 @@ import dev.apksim.gms.Wire;
 
 /**
  * ISignInService, the old GoogleSignIn API's service: signOut succeeds (the library forgets its saved account itself),
- * silentSignIn answers SIGN_IN_REQUIRED (the app is to start the sign-in screen) and revokeAccess fails.
+ * silentSignIn answers SIGN_IN_REQUIRED (the app is to start the sign-in screen) and revokeAccess forgets that any
+ * account has signed in to this app and succeeds, or answers SIGN_IN_REQUIRED when none had.
  */
 public final class SignInService implements GmsService {
   private static final String CALLBACKS = "com.google.android.gms.auth.api.signin.internal.ISignInCallbacks";
@@ -20,7 +21,6 @@ public final class SignInService implements GmsService {
   private static final int REVOKE_ACCESS = 103;
   /** CommonStatusCodes. */
   private static final int SIGN_IN_REQUIRED = 4;
-  private static final int INTERNAL_ERROR = 8;
 
   @Override
   public IBinder connect(GmsCall call) {
@@ -31,11 +31,13 @@ public final class SignInService implements GmsService {
         if (code < SILENT_SIGN_IN || code > REVOKE_ACCESS) return false;
         IBinder callbacks = data.readStrongBinder();
         reply.writeNoException();
-        Wire.Status status = switch (code) {
-          case SILENT_SIGN_IN -> new Wire.Status(SIGN_IN_REQUIRED, null, null);
-          case SIGN_OUT -> Wire.Status.SUCCESS;
-          default -> new Wire.Status(INTERNAL_ERROR, "revokeAccess is not simulated", null);
-        };
+        boolean done = code == SIGN_OUT;
+        if (code == REVOKE_ACCESS) {
+          Accounts accounts = Accounts.of(gms);
+          done = accounts.revoke();
+          accounts.answered("google-sign-in revokeAccess", done ? "ok" : "sign-in required (no account has signed in)");
+        }
+        Wire.Status status = done ? Wire.Status.SUCCESS : new Wire.Status(SIGN_IN_REQUIRED, null, null);
         gms.reply(() -> {
           Parcel result = Wire.call(CALLBACKS);
           if (code == SILENT_SIGN_IN) result.writeInt(0);  // no account

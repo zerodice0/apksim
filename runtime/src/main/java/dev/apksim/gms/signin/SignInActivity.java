@@ -23,6 +23,7 @@ public final class SignInActivity implements GmsActivity {
   /** GoogleSignInStatusCodes. */
   private static final int SIGN_IN_CANCELLED = 12501;
   /** CommonStatusCodes. */
+  private static final int INVALID_ACCOUNT = 5;
   private static final int INTERNAL_ERROR = 8;
 
   /** What the app asked for: GoogleSignInOptions' fields. */
@@ -30,7 +31,7 @@ public final class SignInActivity implements GmsActivity {
     final List<String> scopes = new ArrayList<>();
     boolean idToken;
     String serverClientId;
-    /** Not acted on: the simulated account answers whatever the app asked for. */
+    /** setAccountName's and setHostedDomain's: an account that is not these does not sign in. */
     Account account;
     String hostedDomain;
   }
@@ -48,17 +49,12 @@ public final class SignInActivity implements GmsActivity {
       intent.setExtrasClassLoader(loader);
       Options options = options(intent.getParcelableExtra("config"));
       asked += " serverClientId=" + options.serverClientId + " idToken=" + options.idToken
-          + (options.account == null ? "" : " account=" + options.account.name + " (ignored)")
-          + (options.hostedDomain == null ? "" : " hostedDomain=" + options.hostedDomain + " (ignored)");
+          + (options.account == null ? "" : " account=" + options.account.name)
+          + (options.hostedDomain == null ? "" : " hostedDomain=" + options.hostedDomain);
       switch (outcome.kind()) {
-        case OK -> {
-          Intent result = new Intent().putExtra("signInAccount", account(loader, outcome.account(), options));
-          accounts.authorize(outcome.account());
-          accounts.answered(asked, "ok " + outcome.account().email() + (options.idToken ? IdToken.MARK : ""));
-          request.finish(Activity.RESULT_OK, result);
-        }
-        case NO_ACCOUNT, CANCEL -> {
-          accounts.answered(asked, outcome.kind() == Accounts.Kind.CANCEL ? "canceled" : "no account");
+        case OK, NO_ACCOUNT -> answer(request, accounts, asked, loader, outcome.account(), options);
+        case CANCEL -> {
+          accounts.answered(asked, "canceled");
           fail(request, SIGN_IN_CANCELLED);
         }
         case ERROR -> {
@@ -70,6 +66,28 @@ public final class SignInActivity implements GmsActivity {
       accounts.answered(asked, "failed: " + e);
       fail(request, INTERNAL_ERROR);
     }
+  }
+
+  /** account: the simulated one, or null for none. */
+  private static void answer(GmsActivityRequest request, Accounts accounts, String asked, ClassLoader loader,
+      Accounts.Account account, Options options) throws ReflectiveOperationException {
+    // An account the app names that the device has not: a device answers this with no screen.
+    if (options.account != null && (account == null || !options.account.name.equalsIgnoreCase(account.email()))) {
+      accounts.answered(asked, "invalid account (no account " + options.account.name + ")");
+      fail(request, INVALID_ACCOUNT);
+      return;
+    }
+    String refusal = account == null ? "no account" : Accounts.domainRefusal(account, options.hostedDomain);
+    if (refusal != null) {
+      // A device's screen would offer only matching accounts: with none, backing out of it is what is left.
+      accounts.answered(asked, "no account (" + refusal + ")");
+      fail(request, SIGN_IN_CANCELLED);
+      return;
+    }
+    Intent result = new Intent().putExtra("signInAccount", account(loader, account, options));
+    accounts.authorize(account);
+    accounts.answered(asked, "ok " + account.email() + (options.idToken ? IdToken.MARK : ""));
+    request.finish(Activity.RESULT_OK, result);
   }
 
   private static void fail(GmsActivityRequest request, int code) {

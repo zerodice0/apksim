@@ -4,9 +4,13 @@ import dev.apksim.gms.Gms;
 import dev.apksim.gms.GmsCommand;
 import java.util.Arrays;
 
-/** `gms signin [account EMAIL [NAME]|none] [next ok|cancel|error CODE]`: the simulated account and the next answer. */
+/**
+ * `gms signin [account EMAIL [NAME]|none] [next ok|cancel|error CODE] [password ...] [passkey ...]`: the simulated
+ * account, the next answer, and the saved passwords and passkeys.
+ */
 public final class SignInCommand implements GmsCommand {
-  private static final String USAGE = "error: usage: gms signin [account EMAIL [NAME...]|none | next ok|cancel|error CODE]";
+  private static final String USAGE = "error: usage: gms signin [account EMAIL [NAME...]|none | next ok|cancel|error CODE"
+      + " | password add ID PASSWORD|remove ID|clear|list | passkey list|clear]";
 
   @Override
   public String run(Gms gms, String[] args) {
@@ -19,7 +23,7 @@ public final class SignInCommand implements GmsCommand {
           accounts.set(null);
           return "ok";
         }
-        if (!args[2].matches("[^@,\\s]+@[^@,\\s]+")) return USAGE;
+        if (!args[2].matches(Accounts.EMAIL)) return USAGE;
         accounts.set(Accounts.Account.of(args[2], String.join(" ", Arrays.copyOfRange(args, 3, args.length))));
         return "ok";
       }
@@ -29,6 +33,22 @@ public final class SignInCommand implements GmsCommand {
         else if (args.length == 4 && args[2].equals("error") && args[3].matches("[0-9]{1,5}")) {
           accounts.next(Accounts.Kind.ERROR, Integer.parseInt(args[3]));
         } else return USAGE;
+        return "ok";
+      }
+      case "password" -> {
+        Passwords passwords = Passwords.of(gms);
+        if (args.length == 5 && args[2].equals("add")) passwords.add(args[3], args[4]);
+        else if (args.length == 4 && args[2].equals("remove")) {
+          if (!passwords.remove(args[3])) return "error: no saved password for " + args[3];
+        } else if (args.length == 3 && args[2].equals("clear")) passwords.clear();
+        else if (args.length == 3 && args[2].equals("list")) return passwords.list();
+        else return USAGE;
+        return "ok";
+      }
+      case "passkey" -> {
+        if (args.length == 3 && args[2].equals("list")) return Passkeys.of(gms).list();
+        if (args.length != 3 || !args[2].equals("clear")) return USAGE;
+        Passkeys.of(gms).clear();
         return "ok";
       }
       default -> {
