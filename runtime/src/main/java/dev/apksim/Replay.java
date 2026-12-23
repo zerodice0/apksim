@@ -106,6 +106,8 @@ final class Replay {
   private String result;  // null while running
   private int pointers;
   private SimWindow.Event lastTouch;
+  /** The time of the event {@link #next} or {@link #dueMove} returned last: its recorded offset on this run's clock. */
+  long at;
   private boolean cutoffCompared;
   /** Characters the journal left out (password fields, pasted text), typed here as `x`. */
   private int leftOut;
@@ -396,17 +398,7 @@ final class Replay {
         runCommand(it, host);
         continue;
       }
-      SimWindow.Event e = it.event;
-      if (journey != null) journey.event(e, it.t - cpUptime);
-      if (e.type() == SimWindow.DOWN || e.type() == SimWindow.TOUCH2_DOWN) pointers++;
-      else if (e.type() == SimWindow.UP || e.type() == SimWindow.CANCEL || e.type() == SimWindow.TOUCH2_UP) pointers = Math.max(0, pointers - 1);
-      if (e.type() == SimWindow.DOWN || e.type() == SimWindow.MOVE || e.type() == SimWindow.TOUCH2_DOWN
-          || e.type() == SimWindow.TOUCH2_MOVE) lastTouch = e;
-      dispatched++;
-      // (The journey above has the placeholder.) Into a password field only: a bundle someone else made could otherwise
-      // have the password typed where it is shown or sent.
-      if (it.secret != null && FlightRecorder.passwordFocused(false)) return new SimWindow.Event(e.type(), e.x(), e.y(), it.secret.ch);
-      return e;
+      return take(it);
     }
     // The journal is done: wait for the recording's end (the save), then for the screen to be still (300 ms without a
     // frame, at most 3 s), and compare the last frame.
@@ -423,6 +415,7 @@ final class Replay {
       // Return to the Host to dispatch the cancel before the next turn announces the handoff.
       if (pointers > 0) {
         pointers = 0;
+        at = now;
         notes.add("cancelled the active touch at the replay cutoff");
         return new SimWindow.Event(SimWindow.CANCEL, lastTouch.x(), lastTouch.y(), 0);
       }
@@ -444,6 +437,36 @@ final class Replay {
     if (!compareMode.equals("none")) compare(host, "end", windowTo, now - base);
     finish(host);
     return null;
+  }
+
+  /**
+   * After a MOVE: the finger's next event (a MOVE or its UP) when its recorded time has passed too, else null. A loop
+   * turn longer than the recorded spacing missed them; they go out in it, each at its own time, as a live swipe's do.
+   * One a turn, a swipe recorded every 8 ms took a turn a move on a slow screen and did not fling.
+   */
+  SimWindow.Event dueMove() {
+    if (next == items.size()) return null;
+    Item it = items.get(next);
+    if (it.event == null || it.event.type() != SimWindow.MOVE && it.event.type() != SimWindow.UP
+        || SystemClock.uptimeMillis() - base < it.t - cpUptime) return null;
+    next++;
+    return take(it);
+  }
+
+  /** An input item as the Host dispatches it, at {@link #at}. */
+  private SimWindow.Event take(Item it) {
+    SimWindow.Event e = it.event;
+    at = base + it.t - cpUptime;
+    if (journey != null) journey.event(e, it.t - cpUptime);
+    if (e.type() == SimWindow.DOWN || e.type() == SimWindow.TOUCH2_DOWN) pointers++;
+    else if (e.type() == SimWindow.UP || e.type() == SimWindow.CANCEL || e.type() == SimWindow.TOUCH2_UP) pointers = Math.max(0, pointers - 1);
+    if (e.type() == SimWindow.DOWN || e.type() == SimWindow.MOVE || e.type() == SimWindow.TOUCH2_DOWN
+        || e.type() == SimWindow.TOUCH2_MOVE) lastTouch = e;
+    dispatched++;
+    // (The journey above has the placeholder.) Into a password field only: a bundle someone else made could otherwise
+    // have the password typed where it is shown or sent.
+    if (it.secret != null && FlightRecorder.passwordFocused(false)) return new SimWindow.Event(e.type(), e.x(), e.y(), it.secret.ch);
+    return e;
   }
 
   private void runCommand(Item it, HostSide host) {

@@ -292,8 +292,8 @@ final class Journey {
       double dt = Math.max(1, t - from[0]);
       double speed = Math.hypot(x - from[1], y - from[2]) / dt * 1000;  // px/s
       s.put("fling", speed > 50 * slopPx / 8);
-      // The finger's path with its timing (the lift last): journey.py plays it as touches, so a fling flies as far
-      // as it can and a drag stops where it stopped, whichever it was.
+      // The finger's path with its timing (the lift last): journey.py plays it as a `swipe-path`, so a fling flies as
+      // far as it can and a drag stops where it stopped, whichever it was.
       List<List<Integer>> path = new ArrayList<>(g.path);
       path.add(List.of((int) ms, Math.round(x), Math.round(y)));
       s.put("path", path);

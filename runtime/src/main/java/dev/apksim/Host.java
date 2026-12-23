@@ -295,17 +295,20 @@ public class Host {
         long start = System.nanoTime();
         // About one event per 8 ms: a gesture needs time and looper turns between its events, or the app's
         // gesture detectors see no movement. Real mouse input rarely hits this limit.
-        // A timed drag's move goes out on every turn 4 ms on: while one runs the loop turns at each vsync (pace), and the
-        // move just before the vsync's frame is the one the frame shows, as a device consumes batched touch input in it.
+        // A timed drag's next event is looked at on every turn 4 ms on: while one runs the loop turns at each vsync
+        // (pace), and the move just before the vsync's frame is the one the frame shows, as a device consumes batched
+        // touch input in it. A `drag` sends one move a turn; a `swipe` sends those due by then, none or several.
         // Any other event 7 ms on, not 8: turns at vsyncs come 8.3 ms apart give or take a wakeup's jitter, and at 8 one
         // that came at 7.9 ms skipped its event (a fling's touch phase then missed vsyncs); idle turns are 2 ms polls,
         // which reach 8 ms either way.
-        // A replayed event goes out at its recorded time, ahead of the spacing below (the recording kept its own).
+        // A replayed event goes out at its recorded time, ahead of the spacing below (the recording kept its own), and
+        // the moves a long turn missed with it (Replay.dueMove).
         SimWindow.Event replayed = replay != null ? replay.next(!firstFrame, replaySide) : null;
         if (replayed != null || start - lastInput >= (OFF_VSYNC_FRAMES ? 8_000_000L : drag != null ? 4_000_000L : 7_000_000L)) {
           boolean scripted = replayed != null || drag != null || !pendingScript.isEmpty();
           long uptime = SystemClock.uptimeMillis();
-          Drag of = drag;  // whose event this is: nextInput clears drag with its UP, and sets it with its DOWN
+          // Whose event this is, if not a replay's: nextInput clears drag with its UP, and sets it with its DOWN.
+          Drag of = replayed != null ? null : drag;
           SimWindow.Event e = replayed != null ? replayed : nextInput(uptime);
           if (replayed == null && of == null) of = drag;
           if (e != null) {
@@ -321,14 +324,15 @@ public class Host {
               // presses it too.
               FlightRecorder.input(e, SystemClock.uptimeMillis());
             } else if (!controls.hidden()) {
-              closed = dispatch(e, of != null ? of.at : uptime);
-              // A swipe sends every move due by now, each at its own time, as a device delivers the samples a long turn
-              // missed, and lifts with its last one: a lift on a later turn can come >40 ms after it, which
-              // VelocityTracker reads as a finger that stopped (#948).
-              while (!closed && of != null && e.type() == SimWindow.MOVE && of.due(uptime)) {
-                e = nextInput(uptime);
+              closed = dispatch(e, replayed != null ? replay.at : of != null ? of.at : uptime);
+              // A swipe, live or replayed, sends every move due by now, each at its own time, as a device delivers the
+              // samples a long turn missed, and lifts with its last one: a lift on a later turn can come >40 ms after
+              // it, which VelocityTracker reads as a finger that stopped (#948).
+              while (!closed && e.type() == SimWindow.MOVE) {
+                e = replayed != null ? replay.dueMove() : of != null && of.due(uptime) ? nextInput(uptime) : null;
+                if (e == null) break;
                 if (cursorOn()) SimWindow.cursor(e);
-                closed = dispatch(e, of.at);
+                closed = dispatch(e, replayed != null ? replay.at : of.at);
               }
             } else if (e.type() == SimWindow.UP) {
               controls.show();  // a click on the home or lock screen brings the app back
@@ -349,6 +353,7 @@ public class Host {
           String shown = cmd.args[0].equals("type") ? "type (" + (String.join(" ", cmd.args).length() - 5) + " characters)"
               : cmd.args[0].equals("autofill") && cmd.args.length > 2 && cmd.args[1].equals("fill") ? "autofill fill (" + cmd.args[2].length() + " characters)"
               : cmd.args[0].equals("type64") ? "type64 (" + (cmd.args.length > 1 ? cmd.args[1].length() : 0) + " Base64 characters)"
+              : cmd.args[0].equals("swipe-path") ? "swipe-path (" + (cmd.args.length - 1) + " points)"
               : cmd.args[0].equals("devpush") && cmd.args.length > 1 ? "devpush " + cmd.args[1] + " (" + (cmd.args.length > 2 ? cmd.args[2].length() : 0) + " characters)"
               : cmd.args[0].equals("system") && cmd.args.length > 2 && (cmd.args[1].equals("deliver") || cmd.args[1].equals("result") || cmd.args[1].equals("bind") || cmd.args[1].equals("broadcast"))
                   ? String.join(" ", java.util.Arrays.copyOf(cmd.args, cmd.args.length - 1)) + " (" + cmd.args[cmd.args.length - 1].length() + " characters)"  // an intent's extras
@@ -1348,7 +1353,8 @@ public class Host {
    * one per 8.3 ms of MS (so on a screen slower than 120 fps its moving part takes longer than MS: a 300 ms drag at 20
    * fps ~1.8 s), then stays still at the end for {@link #HOLD_MS} and until either {@link #HOLD_MOVES} moves or
    * {@link #HOLD_MAX_MS} have passed, so it does not fling. The hold is not a fixed number of events alone: input
-   * goes out at most once a loop turn, and a turn takes as long as a frame.
+   * goes out at most once a loop turn, and a turn takes as long as a frame. `swipe-path MS,X,Y ...` (journey.py) is a
+   * swipe whose points are given: down at the first, moves, up at the last, each MS after the down on the same clock.
    */
   private static final class Drag {
     final float x1;
@@ -1358,6 +1364,8 @@ public class Host {
     final long ms;
     /** Stay at the end point for {@link #HOLD_MS} before lifting (`drag`). */
     final boolean hold;
+    /** `swipe-path`'s points, {ms after the down, x, y} each, or null. */
+    float[][] path;
     /** When the finger went down (uptime). */
     long start;
     /** The time of the event {@link #next} returned last (uptime). */
@@ -1366,7 +1374,7 @@ public class Host {
     long atEnd;
     /** Moves sent at the end point so far (see HOLD_MOVES). */
     int heldMoves;
-    /** Moves sent along the way so far (a `drag`'s steps). */
+    /** Moves sent along the way so far (a `drag`'s steps, a path's points). */
     int steps;
 
     Drag(float x1, float y1, float x2, float y2, long ms, boolean hold) {
@@ -1378,13 +1386,18 @@ public class Host {
       this.hold = hold;
     }
 
+    Drag(float[][] path) {
+      this(path[0][1], path[0][2], path[path.length - 1][1], path[path.length - 1][2], (long) path[path.length - 1][0], false);
+      this.path = path;
+    }
+
     /** Whether a swipe has an event due at {@code now}: its next move, or its lift once at the end. */
     boolean due(long now) {
       return !hold && (atEnd != 0 || nextSample() <= now);
     }
 
     private long nextSample() {
-      return Math.min(at + SWIPE_SAMPLE_MS, start + ms);
+      return path != null ? start + (long) path[steps + 1][0] : Math.min(at + SWIPE_SAMPLE_MS, start + ms);
     }
 
     /**
@@ -1394,6 +1407,13 @@ public class Host {
      * clock crossed it anywhere within one step, so the same drag scrolled up to a step's length (10-20 px) less or more.
      */
     SimWindow.Event next(long now) {
+      if (path != null) {
+        long t = nextSample();
+        if (t > now) return null;
+        at = t;
+        float[] p = path[++steps];
+        return new SimWindow.Event(steps < path.length - 1 ? SimWindow.MOVE : SimWindow.UP, p[1], p[2], 0);
+      }
       if (hold) {
         at = now;
         int n = (int) Math.max(1, Math.round(ms / 8.333333));
@@ -3068,13 +3088,26 @@ public class Host {
         pendingScript.add(new SimWindow.Event(SimWindow.UP, x, y, 0));
       }
       case "swipe", "drag" -> {
-        // swipe X1 Y1 X2 Y2 [MS]: a finger moving over that much real time (300 ms by default, as `input swipe`) and
+        // swipe X1 Y1 X2 Y2 [MS]: a finger moving over that much of the app's clock (300 ms by default, as `input swipe`) and
         // lifting at the end point as a device does, so the release velocity flings in proportion. drag: the same,
         // a fixed series of points, then still for 120 ms and 24 moves (or 250 ms) before lifting, so it never flings: a
         // scroll by a fixed distance (Drag).
         long ms = a.length > 5 ? Long.parseLong(a[5]) : 300;
         drags.add(new Drag(Float.parseFloat(a[1]), Float.parseFloat(a[2]), Float.parseFloat(a[3]), Float.parseFloat(a[4]), ms, a[0].equals("drag")));
         pendingScript.add(new SimWindow.Event(DRAG, Float.parseFloat(a[1]), Float.parseFloat(a[2]), 0));
+        return "ok";
+      }
+      case "swipe-path" -> {
+        // swipe-path MS,X,Y MS,X,Y ...: a recorded finger (Drag).
+        float[][] path = new float[a.length - 1][3];
+        for (int i = 0; i < path.length; i++) {
+          String[] p = a[i + 1].split(",");
+          if (p.length != 3) throw new IllegalArgumentException("swipe-path MS,X,Y MS,X,Y ...");
+          for (int j = 0; j < 3; j++) path[i][j] = Float.parseFloat(p[j]);
+        }
+        if (path.length < 2) throw new IllegalArgumentException("swipe-path MS,X,Y MS,X,Y ...");
+        drags.add(new Drag(path));
+        pendingScript.add(new SimWindow.Event(DRAG, path[0][1], path[0][2], 0));
         return "ok";
       }
       case "fast-drag" -> {
