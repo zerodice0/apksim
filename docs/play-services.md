@@ -66,6 +66,23 @@ app asks for before it can be messaged:
 `gms fcm` shows the mode, the connection and the start of the token. `gms fcm mode local` (or `off`) switches a running
 instance that was started without `--fcm`. Use `local` and `push` in tests.
 
+With `local`, apksim can also stand in for Firebase Installations (`firebaseinstallations.googleapis.com`), which an
+app's Firebase library registers with before it asks for a token. The requests go to Google first, and a real Firebase
+project gets its real answers, so Remote Config and the rest keep working. apksim answers only when Google cannot be
+reached (no network, `--no-network`, `network offline`) or refuses the request (400, 401, 403 or 404, as for a made-up
+project). So a token request goes through with made-up values and offline, and `FirebaseInstallations.getId()` and
+`getToken()` work. apksim's auth token is accepted by no server.
+
+- The [network tap](https://apksim.dev/latest/network/) shows both the attempt and apksim's answer, which is marked with
+  an `X-Apksim-Stand-In` header.
+- With `--network replay`, a recorded answer is used; apksim answers only where the recording has none.
+- An inspector rule that answers or forwards these requests comes before both. A rule that only patches an answer is
+  not applied to them.
+- A data slot used with `local` can hold apksim's registration: start it with `--fresh` before using it with `off`,
+  `real` or without the stand-in, where the requests go to Google as the app's other traffic does.
+- Not stood in for: a `apksim beam` session (the requests go out as before), and a client of the app's own, such as
+  OkHttp, that is set to use its own proxy.
+
 ### Real push messages
 
 `--fcm real` is for trying an app by hand and for demos. **Before using it, know what it does:**

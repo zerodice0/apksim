@@ -125,9 +125,10 @@ so a failure on a newer runtime is either the platform's change (look it up in t
 - `testapks/gms-fixture`: an app on the real client libraries (play-services-base, location and auth, firebase-messaging,
   Credential Manager with googleid, Play Billing), for apksim's stand-in for Play services. A screen per
   `gmsfixture://availability|location|fcm|signin|billing` link (or the `screen` string extra); every result is one logcat
-  line `gms-fixture: ITEM RESULT`, also on the screen. The Firebase project is fake, so a token request fails, unless
-  `projectId`, `appId`, `apiKey` and `senderId` come as string extras, as the link's query or in `gms-fixture.properties`
-  (`Config.java`); the whole token goes to `files/fcm-token.txt`, its first 12 characters to the log. Built by its
+  line `gms-fixture: ITEM RESULT`, also on the screen. The Firebase project is fake, so a token request fails (but under
+  `--fcm local`, where apksim stands in), unless `projectId`, `appId`, `apiKey` and `senderId` come as string extras, as
+  the link's query or in `gms-fixture.properties` (`Config.java`); the whole token goes to `files/fcm-token.txt`, its
+  first 12 characters to the log. Built by its
   `build.sh` (Gradle, the test app's wrapper), the APK not committed. `scripts/gms-check.py` drives it, as
   `ci-smoke.sh`'s device part does in the Linux image when the APK was built.
 - `testapks/flutterapp`: a Flutter app (a list, a text field, an animation, a timed animation, two platform views, one route each,

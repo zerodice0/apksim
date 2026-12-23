@@ -61,6 +61,7 @@ loads and no thread starts.
 |---|---|
 | Each launch and test, after the WebView stand-in and before the providers | `InstallState` → `Gms.install(app, SlotDevice.currentDir())` |
 | `bindService`, `unbindService` (running instances and test runs) | `TestActivities.ShadowSimInstrumentation` → `GmsBinds`, after the app's own services |
+| The app's Firebase Installations requests (`--fcm local`) | `Net.standIn` → the network engine → the server, else `fcm.Installations` ([below](#firebase-installations-under---fcm-local)) |
 | For-result starts that leave the app | `ActivityResults.outside` → `GmsActivities.start`; in test runs `TestActivities.playServicesStart` |
 | `startIntentSenderForResult`, in test runs | `TestActivities.ShadowSimActivity` names the activity the result is for |
 | `ServiceManager` lookup of `credential` | `LazyBinderServices.onMiss` → `Gms.systemService` |
@@ -496,9 +497,10 @@ library that looks for Play services before the bind (`Metadata`) logs `Failed t
 falling back` in every mode: the simulated package lists no `com.google.iid.TOKEN_REQUEST` receiver, the path of Android
 7 and older, and the library goes on to the Messenger.
 
-`push` is unchanged in every mode. The app's own Firebase Installations requests go out as its other traffic does (they
-are what a token request waits for first): with `--no-network` or a fake project they fail, firebase-messaging 25.1.3
-logs `Failed to get FIS auth token` and asks all the same, with the installation ID it made itself.
+`push` is unchanged in every mode. The app's own Firebase Installations requests, which a token request waits for first,
+go out as its other traffic does with `off` and `real`: with `--no-network` or a fake project they fail,
+firebase-messaging 25.1.3 logs `Failed to get FIS auth token` and asks all the same, with the installation ID it made
+itself. With `local` apksim answers those that fail so (below).
 
 `gms fcm` (mode, connection, the token's first 12 characters, the last 4 digits of the device ID), `gms fcm mode
 off|local` (a session without `--fcm`; a test run's is put back after the test), `gms fcm disconnect|connect` (`real`),
@@ -510,6 +512,62 @@ The token is `INSTALLATION_ID:APA91b` + base64url(SHA-256(package, sender, insta
 install in the same slot gets the same token, `--fresh` (a new installation ID) another one, and deleting the token
 raises the generation. Generations and topics are in `<slot>.device/gms/fcm-local.properties` (nothing secret); test runs
 keep them in memory.
+
+### Firebase Installations under `--fcm local`
+
+So that a made-up project works, and nothing has to be reached: `FirebaseInstallations.getId()` and `getToken()`, which
+apps and other Firebase libraries call too, fail with such a project or with no network. A real project keeps its real
+registration (Remote Config and the like reject a token no server issued), so apksim is only the fallback.
+
+`Net.standIn(host)` is true for `firebaseinstallations.googleapis.com` under `local` (read at every connect, so
+`gms fcm mode` changes it). Its connections are routed through the network engine as answered ones (`Route.MITM`), with
+no connection to a server when they open. Each request is read whole, then sent on a connection of its own as
+`--network-unmatched fetch:` sends one (`serverOrStandIn`, `fetchFromServer`: the app's TLS factory, `--network-host`,
+`--network-trust`; 5 s to connect, within the library's 10 s):
+
+| The server | The app gets |
+|---|---|
+| cannot be reached: no network, `--no-network`, a DNS or TLS failure, `network offline` | apksim's answer |
+| 400, 401, 403, 404 (a made-up project's values, or a token apksim made) | apksim's answer |
+| anything else, 429 and 5xx too | the server's answer |
+
+apksim's answers are `fcm.Installations`'s, built on the same path as an inspector rule's: shown to the inspector and
+kept by a recording, with `X-Apksim-Stand-In: firebase-installations`. The attempt they replace is shown and kept before
+them, with the server's status or the failure, marked `_apksimSuperseded` so that no replay answers with it. Formats are
+from firebase-installations 19.1.1's `FirebaseInstallationServiceClient` (the fixture's version, read with `javap`): it
+reads `name`, `fid`, `refreshToken` and `authToken{token, expiresIn}`, the lifetime as `[0-9]+s`, and gzips what it
+sends.
+
+| Request (`/v1/projects/P/…`) | Answer |
+|---|---|
+| `POST installations` | the request's `fid`, `name`, `refreshToken`, `authToken` |
+| `POST installations/FID/authTokens:generate` | `token`, `expiresIn` (`3660s`) |
+| `DELETE installations/FID` | `{}` |
+| anything else | 404 |
+
+The `fid` is the client's own, as Google's server keeps it: the library makes a random one for each install and keeps it
+in the app's data. The tokens are `apksim.refresh.` and `apksim.auth.` + base64url(SHA-256(kind, project, fid)), so the
+same install gets the same ones, `--fresh` or a new slot others, and nothing is stored. The `Authorization` header is
+not checked.
+
+**Lifetime.** The library keeps the auth token in the app's data and asks again once under an hour of it is left
+(`Utils.isAuthTokenExpired`), so apksim's lasts `3660s`, not Google's week: a slot used another way soon asks the server
+again. Not an hour or less: such a token is stale as it arrives, and the library's `getToken` Task then completes only if
+the clock's second has not turned meanwhile (`GetAuthTokenListener`). The refresh token and the installation ID stay, so
+a slot used with `local` should start with `--fresh` when it goes to the real server: the server refuses them, and the
+library drops the installation on the first refused call, which fails.
+
+**Order.** An inspector rule that answers or forwards comes first (nothing is asked of the server). Else the server, or
+the one `--network-host` maps the host to; replaying, the recording in its place, and apksim where the recording has no
+answer (with `--network-unmatched fetch:` it is fetched as any other request, with no fallback). A rule's latency applies;
+a patch rule does not, to the server's answer either. `URL.openConnection(proxy)` with the app's own proxy goes to the
+engine too, not to the proxy.
+
+**Not done:** the beam sandbox (`Net.inMemory`), whose `HttpURLConnection`s cannot reach the engine: the requests go out
+as before there. A client that sends `CONNECT` to a proxy of its own (OkHttp's `.proxy(...)`) is not stood in for, and
+one that looks the host up first still needs DNS (the Firebase library uses `HttpURLConnection` through the engine as its
+proxy, which does not). The certificate the app is shown is the recording's, or a placeholder until a server has been
+reached: the server's own TLS is checked when the request is sent.
 
 ### `--fcm real`
 

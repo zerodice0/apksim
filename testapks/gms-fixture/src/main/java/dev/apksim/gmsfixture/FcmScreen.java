@@ -2,10 +2,19 @@ package dev.apksim.gmsfixture;
 
 import android.Manifest;
 import android.content.Context;
+import com.google.android.gms.tasks.Task;
+import com.google.firebase.installations.FirebaseInstallations;
+import com.google.firebase.installations.InstallationTokenResult;
 import com.google.firebase.messaging.FirebaseMessaging;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 final class FcmScreen extends Screen {
   FcmScreen(MainActivity activity) {
@@ -17,8 +26,59 @@ final class FcmScreen extends Screen {
     activity.button("get token", this::getToken);
     activity.button("request notification permission",
         () -> activity.requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, 3));
+    // Firebase Installations, which a token request registers with first.
+    activity.button("installation id", () -> report("fcm.fid",
+        () -> FirebaseInstallations.getInstance().getId(), id -> Report.line("fcm.fid", "ok " + id)));
+    activity.button("auth token", () -> authToken("fcm.fis", false));
+    activity.button("refresh auth", () -> authToken("fcm.fis-refresh", true));
+    activity.button("delete installation", () -> report("fcm.fis-delete",
+        () -> FirebaseInstallations.getInstance().delete(), done -> Report.line("fcm.fis-delete", "ok")));
+    activity.button("fis through a proxy",
+        () -> new Thread(FcmScreen::createThroughProxy, "fixture-fis-proxy").start());
     Config.initFirebase(activity, activity.getIntent());
     getToken();
+  }
+
+  /** Firebase Installations' create, sent by the app itself through a proxy of its own that nothing listens on. */
+  private static void createThroughProxy() {
+    try {
+      URL url = new URL("https://firebaseinstallations.googleapis.com/v1/projects/gms-fixture-fake/installations");
+      HttpURLConnection connection = (HttpURLConnection) url.openConnection(
+          new Proxy(Proxy.Type.HTTP, new InetSocketAddress("127.0.0.1", 9)));
+      connection.setConnectTimeout(10_000);
+      connection.setReadTimeout(10_000);
+      connection.setRequestMethod("POST");
+      connection.setDoOutput(true);
+      try (OutputStream out = connection.getOutputStream()) {
+        out.write("{\"fid\":\"cFixtureThroughAProxy0\"}".getBytes(StandardCharsets.UTF_8));
+      }
+      int status = connection.getResponseCode();
+      Report.line("fcm.fis-proxy",
+          "ok status=" + status + " standIn=" + (connection.getHeaderField("X-Apksim-Stand-In") != null));
+    } catch (IOException e) {
+      Report.failure("fcm.fis-proxy", e);
+    }
+  }
+
+  private void authToken(String item, boolean refresh) {
+    Supplier<Task<InstallationTokenResult>> call = () -> FirebaseInstallations.getInstance().getToken(refresh);
+    report(item, call, result -> {
+      String token = result.getToken();
+      Report.line(item, "ok prefix=" + token.substring(0, Math.min(12, token.length())) + " hash="
+          + Integer.toHexString(token.hashCode()));
+    });
+  }
+
+  private static <T> void report(String item, Supplier<Task<T>> call, Consumer<T> ok) {
+    try {
+      call.get().addOnCompleteListener(task -> {
+        if (task.isSuccessful()) ok.accept(task.getResult());
+        else if (task.getException() != null) Report.failure(item, task.getException());
+        else Report.line(item, "canceled");
+      });
+    } catch (RuntimeException e) {
+      Report.failure(item, e);
+    }
   }
 
   private void getToken() {

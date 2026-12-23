@@ -34,8 +34,9 @@ its certificate). Any option turns it on; without one, the hooks cost one static
   bytes; nothing the tap does can fail or delay a request. Entries also record failures (`_apksimError`), streams
   still open at a save (`_apksimUnfinished`), trailers, WebSocket messages and every connection with its TLS and
   ALPN (`log._apksimConnections`). The engine is for what must stand in the way, per connection (`Net.route`):
-  `MITM` (answered: replay; a host an inspector rule's pattern names, `Inspector.concerns`, every host when it names
-  none; a mapped host while recording), `RELAY` (carried untouched and shaped: conditions, a mapped host; the app's
+  `MITM` (answered: replay; a host apksim may answer itself, `Net.standIn`, play-services.md "Firebase Installations"; a
+  host an inspector rule's pattern names, `Inspector.concerns`, every host when it names none; a mapped host while
+  recording), `RELAY` (carried untouched and shaped: conditions, a mapped host; the app's
   TLS stays end to end and the tap reads it), else `DIRECT`. A rule added or removed closes the connections it
   changes the route of (`Net.rulesChanged`), as conditions do when they begin; `network reconnect` closes all.
   `rec on net` in a running app closes nothing: connections already open stay unread (HPACK needs a connection
