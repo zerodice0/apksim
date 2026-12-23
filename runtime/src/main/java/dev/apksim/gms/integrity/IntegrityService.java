@@ -18,6 +18,7 @@ import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -88,8 +89,9 @@ public final class IntegrityService implements GmsService {
     State state = State.of(gms);
     byte[] nonce = request.getByteArray("nonce");
     int error = state.takeError();
-    // The library only checks that the nonce is base64; its length is the Play Store's to check, in decoded bytes.
-    if (error == 0) error = nonce.length < 16 ? NONCE_TOO_SHORT : nonce.length >= 500 ? NONCE_TOO_LONG : 0;
+    // The library only checks that the nonce is base64; its length is the Play Store's to check: 16 to 500 decoded
+    // bytes, as devices answer, although the library's message says less than 500.
+    if (error == 0) error = nonce.length < 16 ? NONCE_TOO_SHORT : nonce.length > 500 ? NONCE_TOO_LONG : 0;
     // The request's bytes as base64url with padding, as Android's URL_SAFE | NO_WRAP encodes them.
     String encoded = Base64.getUrlEncoder().encodeToString(nonce);
     String described = "classic nonce=" + encoded
@@ -118,7 +120,7 @@ public final class IntegrityService implements GmsService {
     String hash = request.getString("nonce");  // the request hash, or null
     int error = state.takeError();
     if (error == 0 && state.expired(request.getLong("warm.up.sid"))) error = INTEGRITY_TOKEN_PROVIDER_INVALID;
-    if (error == 0 && hash != null && hash.getBytes(StandardCharsets.UTF_8).length >= 500) error = REQUEST_HASH_TOO_LONG;
+    if (error == 0 && hash != null && hash.getBytes(StandardCharsets.UTF_8).length > 500) error = REQUEST_HASH_TOO_LONG;
     Bundle out = error != 0 ? error(error)
         : token(gms, state, request, "requestHash", hash, state.kept(request.getLong("warm.up.sid")));
     state.asked("standard requestHash=" + (hash == null ? "none" : hash.replaceAll("\\p{Cntrl}", "?")), error);
@@ -135,8 +137,9 @@ public final class IntegrityService implements GmsService {
     int type = request.getInt("dialog.intent.type");
     String outcome = state.takeDialog();
     Bundle out = new Bundle();
-    boolean unavailable = type < 1 || type > DialogActivity.NAMES.length || "unavailable".equals(outcome);
-    String name = unavailable && !"unavailable".equals(outcome) ? "type " + type : DialogActivity.NAMES[type - 1];
+    boolean known = type >= 1 && type <= DialogActivity.NAMES.length;
+    String name = known ? DialogActivity.NAMES[type - 1] : "type " + type;
+    boolean unavailable = !known || "unavailable".equals(outcome);
     if (unavailable) {
       gms.log("integrity", "dialog " + name + " is not shown: answered DIALOG_UNAVAILABLE");
     } else {
@@ -197,13 +200,18 @@ public final class IntegrityService implements GmsService {
 
   /** The verdict `gms integrity` sets, the next answers, the providers and the last request, for this Application. */
   static final class State {
+    /**
+     * Numbers the process's providers, tokens and dialogs. Unlike the rest of the state it is not one test's: the app's
+     * statics keep a provider across tests, and its number must be one `expire` has passed and no later provider gets.
+     */
+    private static final AtomicLong SESSIONS = new AtomicLong();
+
     private final Verdict verdict = new Verdict();
     /** The error the next request gets, or 0. */
     private int next;
     /** How the next dialog ends (`next dialog`), or null to show it. */
     private String nextDialog;
     private String last = "none";
-    private long sessions;
     /** The standard token providers this Application prepared, by warm.up.sid. */
     private final Map<Long, Provider> providers = new HashMap<>();
     /** Providers up to this session are expired (`expire`). */
@@ -243,8 +251,8 @@ public final class IntegrityService implements GmsService {
     }
 
     /**
-     * A successful dialog changes the verdicts for the next classic request and for providers prepared from now on:
-     * as on a device, one prepared before it keeps the verdicts it was warmed up with.
+     * A successful dialog changes the verdicts for the next classic request and for providers prepared from now on. One
+     * prepared before it keeps the verdicts it had: Google says to prepare again for a fresh verdict.
      */
     synchronized void dialogClosed(int type, String outcome) {
       if (outcome.equals("successful")) {
@@ -258,7 +266,7 @@ public final class IntegrityService implements GmsService {
     }
 
     private synchronized long prepared() {
-      long session = ++sessions;
+      long session = session();
       providers.put(session, new Provider(SimClock.currentTimeMillis()));
       return session;
     }
@@ -280,7 +288,7 @@ public final class IntegrityService implements GmsService {
     }
 
     synchronized void expire() {
-      expiredThrough = sessions;
+      expiredThrough = SESSIONS.get();
     }
 
     private synchronized int takeError() {
@@ -289,8 +297,8 @@ public final class IntegrityService implements GmsService {
       return error;
     }
 
-    private synchronized long session() {
-      return ++sessions;
+    private long session() {
+      return SESSIONS.incrementAndGet();
     }
 
     private synchronized void asked(String request, int error) {

@@ -513,10 +513,10 @@ result beforehand. A successful dialog changes the verdicts, as Google's remedia
 | `GET_INTEGRITY` | as `GET_LICENSED`, and the device meets `DEVICE` |
 | `GET_STRONG_INTEGRITY` | as `GET_INTEGRITY`, the device also meets `STRONG`, and `protect=NO_ISSUES` |
 
-The next classic request has the new verdicts. A standard token provider prepared before the dialog keeps the old ones,
-as on a device: call `prepareIntegrityToken` again. (`gms integrity verdict` changes every provider's.) As in the
-library, a token or exception shows one dialog, and only `-3`, `-6` and `-15` (`next error`) are remediable, for the two
-`GET_…INTEGRITY` dialogs.
+The next classic request has the new verdicts. Google's guide says to prepare a standard token provider again for a fresh
+verdict, so one prepared before the dialog keeps the old ones (not compared with a device): call `prepareIntegrityToken`
+again. (`gms integrity verdict` changes every provider's.) As in the library, a token or exception shows one dialog, and
+only `-3`, `-6` and `-15` (`next error`) are remediable, for the two `GET_…INTEGRITY` dialogs.
 
 `next error` answers one request: a classic one, a prepare or a standard one, whichever comes first. So to fail a standard
 `request`, give it after the prepare. It takes either API's code and does not check which one the request belongs to, so
@@ -524,8 +524,8 @@ give one the next request's API defines: `-17` is `CLIENT_TRANSIENT_ERROR` in `I
 `REQUEST_HASH_TOO_LONG` in `StandardIntegrityErrorCode`, `-4`, `-10`, `-11` and `-13` are classic only, and `-18` and
 `-19` standard only.
 
-A classic nonce under 16 bytes (`-10`) or of 500 bytes and more (`-11`), counted after base64 decoding, and a request
-hash of 500 bytes (UTF-8) and more (`-17`) fail.
+A classic nonce is 16 to 500 bytes, counted after base64 decoding (`-10` below, `-11` above), and a request hash at most
+500 bytes of UTF-8 (`-17`), both as two Android 16 phones answered. The library's own error messages say "less than 500".
 
 A standard token provider expires 24 hours after its prepare, on the app's clock (`clock`, `--clock`), or with `expire`:
 its requests then fail with `INTEGRITY_TOKEN_PROVIDER_INVALID` (`-19`). Google publishes no lifetime, so the 24 hours are

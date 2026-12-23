@@ -18,9 +18,10 @@ import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 
 /**
- * Play Integrity: a classic token request with a good, a short and a long nonce, the standard API's prepare and requests (one
- * opting out of app access risk), the remediation dialog of each type on the last classic token, one on the last
- * standard token, and one on the last failed request of each API. The cloud project number is fake.
+ * Play Integrity: a classic token request with a good nonce, a short one, the longest and one over it; the standard API's
+ * prepare and requests (the longest request hash and one over it, one opting out of app access risk); the remediation
+ * dialog of each type on the last classic token, one on the last standard token, and one on the last failed request of
+ * each API. The cloud project number is fake.
  */
 final class IntegrityScreen extends Screen {
   private static final long PROJECT = 123456789012L;
@@ -41,6 +42,10 @@ final class IntegrityScreen extends Screen {
     standard = IntegrityManagerFactory.createStandard(activity);
   }
 
+  private static String text(int length, char c) {
+    return new String(new char[length]).replace('\0', c);
+  }
+
   private static String encode(String text) {
     return Base64.encodeToString(text.getBytes(StandardCharsets.UTF_8), Base64.URL_SAFE | Base64.NO_WRAP);
   }
@@ -50,20 +55,20 @@ final class IntegrityScreen extends Screen {
     activity.columns = 2;
     activity.button("Classic token", () -> request("integrity.classic", NONCE));
     activity.button("Short nonce", () -> request("integrity.short", encode("too short")));
-    // 500 bytes: one over the longest nonce.
-    activity.button("Long nonce",
-        () -> request("integrity.nonce", encode(new String(new char[500]).replace('\0', 'n'))));
+    // 500 bytes is the longest nonce, and the longest request hash.
+    activity.button("Max nonce", () -> request("integrity.maxnonce", encode(text(500, 'n'))));
+    activity.button("Long nonce", () -> request("integrity.nonce", encode(text(501, 'n'))));
     activity.button("Prepare", this::prepare);
     activity.button("Standard token", () -> standardRequest("integrity.request", REQUEST_HASH, false));
-    // 500 bytes: one over the longest request hash.
-    activity.button("Long hash",
-        () -> standardRequest("integrity.long", new String(new char[500]).replace('\0', 'x'), false));
+    activity.button("Max hash", () -> standardRequest("integrity.maxhash", text(500, 'x'), false));
+    activity.button("Long hash", () -> standardRequest("integrity.long", text(501, 'x'), false));
     activity.button("Opt-out token", () -> standardRequest("integrity.optout", REQUEST_HASH, true));
     activity.button("Licensed dialog", () -> dialog(IntegrityDialogTypeCode.GET_LICENSED));
     activity.button("Unknown access dialog", () -> dialog(IntegrityDialogTypeCode.CLOSE_UNKNOWN_ACCESS_RISK));
     activity.button("All access dialog", () -> dialog(IntegrityDialogTypeCode.CLOSE_ALL_ACCESS_RISK));
     activity.button("Integrity dialog", () -> dialog(IntegrityDialogTypeCode.GET_INTEGRITY));
     activity.button("Strong dialog", () -> dialog(IntegrityDialogTypeCode.GET_STRONG_INTEGRITY));
+    activity.button("Unknown dialog", () -> dialog(6));  // no IntegrityDialogTypeCode
     activity.button("Standard dialog", this::standardDialog);
     activity.button("Error dialog", this::errorDialog);
     activity.button("Standard error dialog", this::standardErrorDialog);
