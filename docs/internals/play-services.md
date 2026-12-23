@@ -61,7 +61,7 @@ starts with an empty simulation.
 | versionCode | 254730035 | 84731030 |
 | signatures, signingInfo | Google's public release certificate (SHA-1 `38918a453d07199354f8b19af05ec6562ced5788`) | the same |
 | permissions | `com.google.android.c2dm.permission.SEND`, granted | |
-| services | each `GmsTable` service whose class is present (FCM's only with `--fcm local\|real`) | the same |
+| services | each `GmsTable` service whose class is present | the same |
 
 The client libraries compare the certificate's bytes; nothing verifies an APK against it. FCM's newer client path
 (`com.google.android.gms.internal.cloudmessaging`) asks for version 261200000 and falls back to the Messenger protocol
@@ -330,10 +330,99 @@ and message of a denied permission were not compared with a device's.
 
 ## FCM
 
-Not implemented yet. Observed with cloud-messaging 17.4.0 / firebase-messaging 25.1.3 on a direct Messenger binder:
-each `Message`'s data is `{pkg, oneWay, data}`; `what=4` one-way (`proxy_retention`), `what=1` two-way (the token
-request: `sender`, `scope`, `subtype`, `appid`, …), and on a received push `what=2` one-way (`google.message_id`,
-`supports_message_handled`) and `what=3` one-way (`google.message_id`).
+`dev.apksim.gms.fcm`. The client library (cloud-messaging 17.4.0 under firebase-messaging 25.1.3) binds
+`com.google.android.c2dm.intent.REGISTER` and talks to a `Messenger`: the same process, so each `Message` and its Bundle
+arrive as objects. `IidService` answers with the request's `what` and `arg1`:
+
+| `what` | request (`data` = `{pkg, oneWay, data}`) | answer |
+|---|---|---|
+| 1, two-way | a token: `sender`, `scope`, `subtype`, `appid`, `gmp_app_id`, the Installations auth token... | `data`: `registration_id`, or `error` |
+| 1 with `delete` | `deleteToken` | `data`: `unregistered`=the package |
+| 1 with `gcm.topic` | a topic, from older libraries (25.x subscribes over HTTPS itself) | `data`: `registration_id` |
+| 2, 3, one-way | a received message, then handled | `ack` |
+| 4, one-way | proxy retention | `ack` |
+| 5, two-way | proxied notification data | no `data`: none is ever proxied |
+
+| `--fcm` | a token request | messages | what apksim itself connects to |
+|---|---|---|---|
+| `off` | `MISSING_INSTANCEID_SERVICE`, as without the simulation | `push` | nothing |
+| `local` | a token made here | `push` | nothing |
+| `real` | Google's | Google's push server, and `push` | `android.clients.google.com`, `mtalk.google.com` |
+
+With `off` the bind is still taken: a client that sees this new a Play services binds without asking anything first, and
+refusing would say `SERVICE_NOT_AVAILABLE` (which the library retries). `off` starts no thread and writes nothing. A
+library that looks for Play services before the bind (`Metadata`) logs `Failed to resolve IID implementation package,
+falling back` in every mode: the simulated package lists no `com.google.iid.TOKEN_REQUEST` receiver, the path of Android
+7 and older, and the library goes on to the Messenger.
+
+`push` is unchanged in every mode. The app's own Firebase Installations requests go out as its other traffic does (they
+are what a token request waits for first): with `--no-network` or a fake project they fail, firebase-messaging 25.1.3
+logs `Failed to get FIS auth token` and asks all the same, with the installation ID it made itself.
+
+`gms fcm` (mode, connection, the token's first 12 characters, the last 4 digits of the device ID), `gms fcm mode
+off|local` (a session without `--fcm`; a test run's is put back after the test), `gms fcm disconnect|connect` (`real`).
+
+### `--fcm local`
+
+The token is `INSTALLATION_ID:APA91b` + base64url(SHA-256(package, sender, installation ID, generation)): the same
+install in the same slot gets the same token, `--fresh` (a new installation ID) another one, and deleting the token
+raises the generation. Generations and topics are in `<slot>.device/gms/fcm-local.properties` (nothing secret); test runs
+keep them in memory.
+
+### `--fcm real`
+
+For trying an app by hand and for demos. **It is not deterministic** (delivery time, order and Google's answers are
+theirs): tests use `local` and `push`.
+
+The app needs a real Firebase project's values, as on a device: a request for a made-up project is refused
+(`FIS_AUTH_ERROR`). At the app's first token request (`apksim-gms-iid`):
+
+1. **Checkin** (`Checkin`): an anonymous Android device, `Build`'s values as the app sees them, no account. Refreshed
+   when a token is asked for and it is over seven days old. One device per data slot.
+2. **The push connection** (`Mcs`, `apksim-gms-mcs`): TLS to `mtalk.google.com:5228`, else 443; heartbeats and
+   reconnect delays (5 s doubling to 5 min) in real time.
+3. **register3** (`Register`): the client's own request forwarded as `X-` fields, with the package, its signing
+   certificate's SHA-1 and version. `Error=CODE` reaches the app as `CODE`; any other failure as
+   `SERVICE_NOT_AVAILABLE`.
+
+The library keeps its token and asks no more, so a launch of a slot that holds a registration connects at once
+(`Gms.install` → `RealFcm.resume`; a standby's warm-up has not been told `--fcm` yet, and connects nothing). Without one,
+and without a token request, nothing is opened. A message for the app's package becomes the `RECEIVE` broadcast `push`
+sends, with `from`, `google.message_id`, `google.sent_time`, `google.ttl`, `collapse_key`, the data and `rawData`; it is
+acked once posted to the main thread. `quit` ends the connection with the process; `restart`, `process-death` and `home`
+keep it, as Play services' outlives the app's process. When Google refuses the device's credentials three times in a
+row, the slot checks in as a new device and forgets its tokens: the app's cached token receives nothing until the library
+asks again (a new app version, or a week).
+
+**Kept** in `<slot>.device/gms/private/` (0700, files 0600, renamed into place): `checkin.properties` (device ID and
+security token), `fcm-real.properties` (package, sender, time, **the token**), `mcs.properties` (received message IDs not
+yet acked). Recordings leave the folder out; nothing logs the token, the device ID or the security token. `--fresh`
+clears it: the next request is a new device.
+
+**The network switches.** The three connections are Play services', not the app's: they are not tapped, recorded or
+shaped.
+
+| | `--fcm real` |
+|---|---|
+| `--network replay`, `--no-network`, `--instrument` | refused by the launcher |
+| `--network record` | the three connections are not in the HAR; the app's Installations exchange is, with its token (`--network-redact`) |
+| `network offline`, `--network-profile offline` | token requests fail with `SERVICE_NOT_AVAILABLE`; the connection is dropped, and reopened at `network online` |
+| `3g`, `lossy`, latency, bandwidth | not applied |
+| the macOS sandbox | allows the connections (checked on port 5228) |
+
+**Source.** Written from microG GmsCore (Apache 2.0, commit `998388eba3cc2e09deae4a5387c962e3fc6770e4`):
+`CheckinClient` and `checkin.proto`, `RegisterRequest`, `PushRegisterManager`, `HttpFormClient`, `McsService`,
+`McsInputStream`, `McsOutputStream`, `McsConstants`, and Chromium's `mcs.proto` (BSD) through it. No code is copied; the
+protobuf is `Proto`'s own reader and writer. Google publishes none of these protocols and may change them.
+
+**Checks.** `scripts/gms_checks/fcm.py` (`off` and `local`, nothing reaches Google) and, by hand,
+`scripts/gms-fcm-real-check.py`: the protocol classes and then the fixture against Google's servers.
+
+**Checked** (2026-12-23): checkin, login, heartbeat, reconnect, `network offline`/`online`, `disconnect`/`connect`; an
+app with a real project's values got a token and the next launch of its slot connected with no request.
+
+**Not done:** proxied notifications, the `com.google.iid.TOKEN_REQUEST` path of cloud-messaging 16 and older,
+`google.delivered_priority`, network shaping of the three connections.
 
 ## Google sign-in
 
