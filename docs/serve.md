@@ -480,15 +480,15 @@ as they open (and again after the app restarts itself):
 | Group | Shows | Does |
 |---|---|---|
 | Google account | the account, the next sign-in, the last request | use an account or none; let the next sign-in succeed, be cancelled or fail |
-| Purchases | the products, the next purchase, the purchases | choose the next purchase's outcome; refund a purchase |
+| Purchases | the products, the next purchase, the purchases | add a product (ID, type, price, currency, title); choose the next purchase's outcome; complete a pending purchase; refund a purchase |
 | Push messages | the FCM mode and the start of the token | send a message (title, body, data) with `push` |
 | Play Integrity | the verdict (in the menus), the next and last request | set the verdict; fail the next request with a code |
 | Activity recognition | the activity and the registrations | set the activity and its confidence |
 
 The card sends the same `gms ...` messages a client of the socket may (one at a time, each answered `r gms: ...`), so the
 server's rules apply ("Input"). A server that does not take `push` from a tab answers it `r refused: push ...`: the
-button is then disabled and the card says why. Adding products and completing a pending purchase have no control in the
-card (`gms billing product add` and `gms billing complete` over the socket).
+button is then disabled and the card says why. Removing products has no control in the card (`gms billing product remove`
+over the socket).
 
 ### Adding apps at run time
 
