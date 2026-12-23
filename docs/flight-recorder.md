@@ -177,14 +177,16 @@ A bundle is meant to be sent to someone else, so by default it leaves out:
 - database values, unless `db+values` is on: bound arguments, ContentValues, query results, and literals written into
   the SQL itself.
 
-Still in a bundle: response bodies, the app's data folder (`checkpoint/data.zip`), the screen, anything the app
-logs, and typed text a request carries in another form (hashed, encrypted, a token made from it), or sent by a request
-that began before the save's window or was typed with keys whose characters the key map does not give. A password
-that did not come through input dispatch is left out of requests when apksim's autofill put it in its field, when it is
-in a View's password field as a touch or a key begins, or when Ctrl+V pasted it into a password field; one that the
-Paste menu or an accessibility `setText` put in a Compose field is not. And a checkpoint is the app's own state, taken as it is:
-`checkpoint/state.bin` (the saved instance state, which can hold a password field's text) and the data folder
-(whatever the app stored) are not searched. Treat a bundle from a signed-in session like the device itself.
+Still in a bundle: response bodies, the app's data folder (`checkpoint/data.zip`), the screen, anything the app logs,
+with `--play-services sim` the `--google-account` email and name and the whole content of each `--billing` file (in
+`manifest.json`'s `device` and `checkpoint.device`, so that a replay has them: use a made-up address), and typed text a
+request carries in another form (hashed, encrypted, a token made from it), or sent by a request that began before the
+save's window or was typed with keys whose characters the key map does not give. A password that did not come through
+input dispatch is left out of requests when apksim's autofill put it in its field, when it is in a View's password field
+as a touch or a key begins, or when Ctrl+V pasted it into a password field; one that the Paste menu or an accessibility
+`setText` put in a Compose field is not. And a checkpoint is the app's own state, taken as it is: `checkpoint/state.bin`
+(the saved instance state, which can hold a password field's text) and the data folder (whatever the app stored) are not
+searched. Treat a bundle from a signed-in session like the device itself.
 
 ## Limits
 
@@ -234,8 +236,9 @@ start), so a session nobody planned to replay has something to `rec save`. An ap
 Built: `apksim replay BUNDLE.apkrec` ([replay.md](replay.md)) restores the checkpoint's data and stack, plays
 `input.jsonl` at its offsets through the Host's input path with the network answered from `network.har`, and
 reports where the screen first differed from the recorded frames. For it, a checkpoint's device now also names the
-device preset, its rotation, the time zone, the animator scale and the launch's `--feature` flags, and the manifest
-the APK's path (`apkPath`) and signers (`apkSigners`).
+device preset, its rotation, the time zone, the animator scale, the launch's `--feature` flags and, with
+`--play-services sim`, its options (`playServices`), and the manifest the APK's path (`apkPath`) and signers
+(`apkSigners`).
 
 ## Checks
 

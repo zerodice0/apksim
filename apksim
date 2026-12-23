@@ -270,7 +270,7 @@ Common options (each is listed with its values in the README, "Devices and launc
   --float-on-top                keep the Mac window above other apps' windows (Window > Float on Top)
   --network record|replay FILE, --network-profile offline|3g|lossy
   --play-services off|sim       a stand-in for Google Play services and the Play Store (default off), and with sim:
-                                --fcm off|local|real, --google-account EMAIL[,NAME], --billing FILE|JSON,
+                                --fcm off|local|real, --google-account EMAIL[,NAME]|none, --billing FILE|JSON|none,
                                 --billing-key FILE (RSA private key that signs the purchases)
   --ui-inspect names,recompositions,attributes   the `ui` inspection's switches on from the first screen (docs/ui-inspection.md)
   --record-profile FILE, --record-startup-profile FILE   a Baseline Profile of what this run executes (docs/baseline-profile.md)
@@ -557,6 +557,7 @@ if [[ "${1:-}" == --stop-standbys ]]; then
 fi
 ORIG=("$@")
 EXTRA=()
+BILLING=()  # --billing's values, numbered once all options are read: a later `--billing none` drops them
 STANDBY_SOCK=""
 if [[ "${1:-}" == --standby ]]; then
   STANDBY_SOCK="$2"; shift 2
@@ -828,17 +829,22 @@ while [[ -z "${SERVE:-}" && $# -gt 1 ]]; do
     # FCM with it: off (default), local (tokens made here, messages by `push`) or real (Google's push servers).
     --fcm) [[ "$2" == off || "$2" == local || "$2" == real ]] || { echo "--fcm takes off, local or real" >&2; exit 2; }
       FCM="$2"; shift 2 ;;
-    # The simulated Google account: EMAIL[,NAME].
+    # The simulated Google account: EMAIL[,NAME], or none to drop an earlier one (a saved option's).
     --google-account)
-      [[ "$2" =~ ^[^@,[:space:]]+@[^@,[:space:]]+(,.*)?$ ]] || { echo "--google-account takes EMAIL[,NAME]" >&2; exit 2; }
-      GOOGLE_ACCOUNT="$2"; shift 2 ;;
+      [[ "$2" == none || "$2" =~ ^[^@,[:space:]]+@[^@,[:space:]]+(,.*)?$ ]] || { echo "--google-account takes EMAIL[,NAME] or none" >&2; exit 2; }
+      GOOGLE_ACCOUNT="$2"; [[ "$2" == none ]] && GOOGLE_ACCOUNT=""; shift 2 ;;
     # The products the simulated Play Store sells: a JSON file or inline JSON. Repeatable; a file is passed as an absolute
-    # path, as --health's is.
+    # path, as --health's is. none drops the ones before it.
     --billing)
       H="$2"
-      [[ -f "$H" || "$H" == [{[]* ]] || { echo "--billing takes a JSON file or inline JSON: $H" >&2; exit 2; }
-      [[ -f "$H" && "$H" != /* ]] && H="$PWD/$H"
-      EXTRA+=("-Dapksim.billing.${BILLING_N:-0}=$H"); BILLING_N=$((${BILLING_N:-0} + 1)); shift 2 ;;
+      if [[ "$H" == none ]]; then
+        BILLING=()
+      else
+        [[ -f "$H" || "$H" == [{[]* ]] || { echo "--billing takes a JSON file, inline JSON or none: $H" >&2; exit 2; }
+        [[ -f "$H" && "$H" != /* ]] && H="$PWD/$H"
+        BILLING+=("$H")
+      fi
+      shift 2 ;;
     # The RSA private key (PEM or PKCS#8 DER) purchases are signed with; without it their signatures are empty.
     --billing-key)
       H="$2"
@@ -1048,7 +1054,7 @@ fi
 if [[ "${PLAY_SERVICES:-off}" != sim ]]; then
   [[ "${FCM:-off}" == off ]] || { echo "--fcm $FCM needs --play-services sim" >&2; exit 2; }
   [[ -z "${GOOGLE_ACCOUNT:-}" ]] || { echo "--google-account needs --play-services sim" >&2; exit 2; }
-  [[ -z "${BILLING_N:-}" ]] || { echo "--billing needs --play-services sim" >&2; exit 2; }
+  [[ ${#BILLING[@]} == 0 ]] || { echo "--billing needs --play-services sim" >&2; exit 2; }
   [[ -z "${BILLING_KEY:-}" ]] || { echo "--billing-key needs --play-services sim" >&2; exit 2; }
 else
   resolve_gms_key
@@ -1061,6 +1067,8 @@ else
   fi
   [[ "${FCM:-off}" == off ]] || EXTRA+=("-Dapksim.fcm=$FCM")
   [[ -z "${GOOGLE_ACCOUNT:-}" ]] || EXTRA+=("-Dapksim.googleAccount=$GOOGLE_ACCOUNT")
+  BILLING_N=0
+  for H in ${BILLING[@]+"${BILLING[@]}"}; do EXTRA+=("-Dapksim.billing.$BILLING_N=$H"); BILLING_N=$((BILLING_N + 1)); done
   [[ -z "${BILLING_KEY:-}" ]] || EXTRA+=("-Dapksim.billingKey=$BILLING_KEY")
   # Real FCM registers a device with Google and keeps a connection: not where there is no slot to keep the registration
   # in, or nothing may leave the process.

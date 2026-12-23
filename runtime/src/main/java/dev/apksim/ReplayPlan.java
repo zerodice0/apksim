@@ -31,9 +31,9 @@ import java.util.zip.ZipFile;
  * signer), unpacks the checkpoint's data folder and `.device` folder into a data slot of its own (`rp<12 hex>-0`, as
  * apksim beam unpacks a handed-off slot), puts the rest of the bundle in `STATE/replay/rp<12 hex>/`, and prints the
  * passwords to type (one line, mostly empty) and the launch, one argument a line, which the launcher then runs: the device, appearance, locale, font scale, time zone and
- * animator scale of the checkpoint, `--network replay` of the bundle's HAR, and `--replay-dir`, which {@link Replay}
- * reads inside the app's process. Options it does not know are passed on to that launch as they are (`--headless`,
- * `--control auto`, `--network-trust CERT`...), after its own, so they win.
+ * animator scale of the checkpoint, its Play services options, `--network replay` of the bundle's HAR, and
+ * `--replay-dir`, which {@link Replay} reads inside the app's process. Options it does not know are passed on to that
+ * launch as they are (`--headless`, `--control auto`, `--network-trust CERT`...), after its own, so they win.
  *
  * <p>Exit 2 with one line when the bundle cannot be replayed (no checkpoint, the APK not found or another build or
  * signer).
@@ -192,6 +192,7 @@ public final class ReplayPlan {
         launch.addAll(recordedNetwork(dir));
         if (loose) launch.add("--network-loose");
       }
+      launch.addAll(playServicesOptions(map(cp.get("device")), dir, live, pass));
       launch.addAll(List.of("--data-slots", id, "--no-autofill"));
       passwords(secrets, m, pkg, apk, state, live || !har, input, pass);
       if (!typed.isEmpty()) {
@@ -315,6 +316,52 @@ public final class ReplayPlan {
       launch.add(String.valueOf(clock));
     }
     return launch;
+  }
+
+  /**
+   * The checkpoint's Play services options (FlightRecorder's "playServices"; a recording without it had them off, or is
+   * older than it). Saved options (defaults.conf, --config) go in front of these, so the FCM mode is always said and the
+   * account and products are cleared first: none of theirs reaches a replay of such a recording. The replay's own
+   * ({@code pass}) come after and win. Each --billing content is written to a file in {@code dir}: an argument cannot
+   * hold the line breaks a JSON file has.
+   */
+  private static List<String> playServicesOptions(Map<String, Object> device, Path dir, boolean live, List<String> pass)
+      throws IOException {
+    List<String> o = new ArrayList<>();
+    Map<String, Object> recorded = device == null ? null : map(device.get("playServices"));
+    if (recorded == null) return o;
+    String given = null;
+    for (int i = 0; i + 1 < pass.size(); i++) if (pass.get(i).equals("--play-services")) given = pass.get(i + 1);
+    // Turned off by the replay: the launcher refuses a saved file's three below without it.
+    boolean on = given == null || given.equals("sim");
+    String fcm = "off";
+    if (on && !pass.contains("--fcm")) {
+      if ("local".equals(recorded.get("fcm"))) {
+        fcm = "local";
+      } else if ("real".equals(recorded.get("fcm"))) {
+        // Real FCM registers a device with Google: never because a recording did.
+        if (live) {
+          System.err.println("apksim replay: the recording used --fcm real, which is not restored: pass --fcm real to register with Google again");
+        } else {
+          fcm = "local";
+          System.err.println("apksim replay: the recording used --fcm real: replaying with --fcm local (nothing is sent to Google)");
+        }
+      }
+    }
+    o.addAll(List.of("--fcm", fcm, "--google-account", "none", "--billing", "none"));
+    if (!on) return o;
+    if (given == null) o.addAll(List.of("--play-services", "sim"));
+    if (!pass.contains("--google-account") && recorded.get("googleAccount") instanceof String account) {
+      o.addAll(List.of("--google-account", account));
+    }
+    if (!pass.contains("--billing") && recorded.get("billing") instanceof List<?> catalogs) {
+      for (int i = 0; i < catalogs.size(); i++) {
+        Path file = dir.resolve("billing-" + i + ".json");
+        Files.writeString(file, String.valueOf(catalogs.get(i)));
+        o.addAll(List.of("--billing", file.toString()));
+      }
+    }
+    return o;
   }
 
   /** The viewer scrubs by wall time (w), the Host dispatches by uptime (t). Interpolate between

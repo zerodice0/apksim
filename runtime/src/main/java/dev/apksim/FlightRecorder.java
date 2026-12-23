@@ -1524,6 +1524,8 @@ final class FlightRecorder {
     device.put("animScale", android.animation.ValueAnimator.getDurationScale());
     String features = System.getProperty("apksim.features");  // --feature: part of the device the app saw
     if (features != null && !features.isEmpty()) device.put("features", List.of(features.split(",")));
+    // Only with the simulation on: a recording made without it holds nothing about it.
+    if (GmsGate.on()) device.put("playServices", playServices());
     try {
       device.put("qualifiers", org.robolectric.RuntimeEnvironment.getQualifiers());
     } catch (RuntimeException e) {
@@ -1536,6 +1538,22 @@ final class FlightRecorder {
       // without it
     }
     return device;
+  }
+
+  /**
+   * --play-services sim as `apksim replay` restores it: the FCM mode as it is now (`gms fcm mode` changes it),
+   * --google-account, and the content of each --billing as the launch read it, since the file may be gone or changed by
+   * now. Recording creates nothing in the simulation: the catalog with --billing is read at launch.
+   */
+  private static Map<String, Object> playServices() {
+    Map<String, Object> m = new LinkedHashMap<>();
+    m.put("fcm", GmsGate.fcm());
+    String account = System.getProperty("apksim.googleAccount");
+    if (account != null) m.put("googleAccount", account);
+    if (System.getProperty("apksim.billing.0") != null) {
+      m.put("billing", dev.apksim.gms.billing.Catalog.options(dev.apksim.gms.Gms.current()));
+    }
+    return m;
   }
 
   /** Set while a crash saves: the device read off the main thread would race it, so the last checkpoint's is used. */
