@@ -2942,8 +2942,8 @@ final class Session {
     // The tab's pace and its visibility, and a read (the failure count, the Play services stand-in's state), are not
     // someone using it.
     if (!cmd.startsWith("vsync ") && !cmd.startsWith("maxfps ") && !cmd.equals("network failures")
-        && !cmd.matches("gms( (fcm|signin|billing|integrity|activity|adsid|safetynet|availability))?|gms billing purchases"
-            + "|gms signin (jwks|(password|passkey|securitykey) list)")) lastInput = System.currentTimeMillis();
+        && !cmd.matches("gms( (fcm|signin|billing|integrity|activity|sleep|location|adsid|safetynet|availability))?"
+            + "|gms billing purchases|gms signin (jwks|(password|passkey|securitykey) list)")) lastInput = System.currentTimeMillis();
     if (cmd.startsWith("touch ")) lastTouch = cmd.startsWith("touch down ") || cmd.startsWith("touch move ") ? cmd : null;
     trackSetting(cmd);
     if (viewers != null && cmd.startsWith("maxfps ")) {
@@ -3471,7 +3471,7 @@ final class Session {
     // The count of the app's failed requests (NetFailures), whether or not the inspector runs: read only, so no `clear`
     // (the count is the instance's, which crawl.py and the control channel read too). Answered as `r network: N failed: ...`.
     if (t.equals("network failures")) return t;
-    // The Play services stand-in (--play-services sim): its account, passwords, products, verdicts, activity and next
+    // The Play services stand-in (--play-services sim): its account, passwords, products, verdicts, activity, sleep and next
     // outcomes, all inside the instance and its data slot (`fcm forget-device` too). Never real FCM: no `fcm mode real`,
     // and no `fcm connect` or `disconnect`, which act on real FCM's connection. A password of `signin password add` is
     // hidden where the instance logs and records the command (FlightRecorder.withoutPassword).
@@ -3496,6 +3496,9 @@ final class Session {
           + "| optin( (all|labels|attributes|recent|recall|access|protect|location|account|testing)=(on|off))+"
           + "| next (ok|error -[0-9]{1,3}|dialog (successful|cancelled|failed|unavailable))| expire)?"
           + "| activity( (STILL|WALKING|RUNNING|ON_BICYCLE|IN_VEHICLE|ON_FOOT|TILTING|UNKNOWN)( (100|[0-9]{1,2}))?)?"
+          + "| sleep( classify (100|[0-9]{1,2})( [0-9]{1,2}){0,2}"
+          + "| segment [0-9]{1,4}( (SUCCESSFUL|MISSING_DATA|NOT_DETECTED))?)?"
+          + "| location( next (ok|cancel))?"
           + "| adsid( reset| limit (on|off))?"
           + "| safetynet( verifyapps (on|off)| harmful (add [A-Za-z0-9_.]{1,150} ([1-9]|1[0-9]|2[01])|clear))?)?")
           ? s : null;

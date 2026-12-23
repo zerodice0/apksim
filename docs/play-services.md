@@ -39,7 +39,9 @@ yet, the verdict, the activity and `gms fcm mode`.
 |---|---|---|
 | `GoogleApiAvailability` | Play services are available, unless you say they are missing, out of date, disabled or invalid | `gms availability` |
 | Fused location, geofences, mock mode | Fixes from the simulated location | `--location`, `location` |
-| Activity recognition | The activity you name | `gms activity` |
+| Location settings check | Met with location on; with it off, the dialog that turns it on | `location off`, `gms location` |
+| Activity recognition and the Sleep API | The activity and the sleep events you name | `gms activity`, `gms sleep` |
+| Fused device orientation | The pose of the simulated sensors | `sensor`, `rotate` |
 | Firebase Cloud Messaging | A registration token (`--fcm`), messages you send, proxied notifications | `gms fcm`, `push` |
 | Google sign-in (Credential Manager, One Tap and `GoogleSignIn`) | Your test account, a cancel or an error; or a real sign-in with Google's ID token | `--google-account`, `gms signin` |
 | Google API access (`AuthorizationClient`, `GoogleAuthUtil`, server auth codes) | A consent screen, then fake access tokens and codes | `gms signin consent` |
@@ -85,7 +87,33 @@ coarsened as Android does it: a slowly moving random offset, snapped to a grid o
 2000 m. The offset follows from the data slot and the app's clock, so `--clock` gives the same coordinates in every
 run. `LocationManager` still gives the exact position.
 
-`SettingsClient.checkLocationSettings` always succeeds, with no dialog.
+**Location off.** `location off` turns the device's location setting off and `location on` back on;
+`adb shell settings put secure location_mode 0` and `--setting secure:location_mode=0` do the same, and like a device's
+setting it is kept in the data slot. `location none` is different: the setting is on and the device has no position.
+With the setting off:
+
+- `LocationManager.isLocationEnabled` and `isProviderEnabled` are false and there is no last known location.
+- The fused client's last and current location are null at once, updates stop, and availability is false, to a
+  `LocationCallback` and in a `PendingIntent`'s `LocationAvailability` extra alike.
+- `SettingsClient.checkLocationSettings` fails with a `ResolvableApiException` (`RESOLUTION_REQUIRED`), and
+  `isGoogleLocationAccuracyEnabled` is false.
+- `startResolutionForResult` answers without showing a dialog: location is turned on and the result is `RESULT_OK`.
+  After `gms location next cancel`, the next one leaves it off and answers `RESULT_CANCELED`. The result's
+  `LocationSettingsStates` say what is usable.
+
+With location on, the settings check succeeds, whatever the request asks for. A `PendingIntent` gets the
+`LocationAvailability` extra with each fix, and alone when location becomes unavailable.
+
+**Sleep.** Nothing is detected: `gms sleep classify CONFIDENCE [MOTION [LIGHT]]` sends a `SleepClassifyEvent`, and
+`gms sleep segment MINUTES [SUCCESSFUL|MISSING_DATA|NOT_DETECTED]` a `SleepSegmentEvent` of that length which ends now,
+on the app's clock. Each `requestSleepSegmentUpdates` gets the events of the kind it asked for. The app needs the
+`ACTIVITY_RECOGNITION` permission.
+
+**Device orientation.** `FusedOrientationProviderClient` reports the pose of apksim's [sensors](https://apksim.dev/latest/automation/):
+upright portrait at rest, then what `rotate`, `sensor tilt` and `sensor accel` make it, at the rate you ask for (100 a
+second at most). The heading is where the top of a device lying flat, or the back of one held upright, points; the
+simulated sensors have no compass to turn, so an upright device faces north. The heading error is always 5 degrees,
+and there is no conservative error. A device without sensors (a TV) gets one orientation: flat, facing north.
 
 **Geofences.** `GeofencingClient` geofences are checked against each location: ENTER, EXIT and DWELL reach your
 `PendingIntent`, with the initial trigger, expiry, removal by ID or `PendingIntent`, and the permissions of a device
@@ -103,8 +131,10 @@ routes do **not** change the activity: a test says both, and gets the same resul
 with `isMock()` true. `LocationManager` keeps the simulated location. No "mock location app" setting is needed, as a
 device's developer options would ask.
 
-Location libraries from 17 on work, the `GoogleApiClient` form of the API included. Sleep detection and device
-orientation are not simulated.
+Location libraries from 17 on work, the `GoogleApiClient` form of the API included.
+
+**Not the same as on a device:** adding a geofence with location off succeeds, and turning location off sends
+geofences no error: they just see no location. Nothing here was compared with a device.
 
 ## Push messages (FCM)
 
@@ -962,9 +992,9 @@ To move off SafetyNet, see [Play Integrity](#play-integrity).
 
   A session's own tab may send `gms` commands over its socket and is answered `r gms: …`: `gms`, `gms fcm`,
   `gms fcm mode off|local`, `gms fcm forget-device`, and the `gms signin …`, `gms billing …`, `gms integrity …`,
-  `gms activity …`, `gms adsid …`, `gms safetynet …` and `gms availability …` commands above. `gms fcm mode real`,
-  `connect` and `disconnect` are refused, a view-only link sends
-  nothing, and a session on a real device has no stand-in.
+  `gms activity …`, `gms sleep …`, `gms location …`, `gms adsid …`, `gms safetynet …` and `gms availability …` commands
+  above. `gms fcm mode real`, `connect` and `disconnect` are refused, a view-only link sends nothing, and a session on a
+  real device has no stand-in. A tab cannot send `location`, so it cannot turn location off.
 
   A tab can also send `push …` (answered `r push: …`), with or without the stand-in, so `--fcm local` can be tried there
   in full. A view-only link sends nothing, and a session on a real device refuses it.
@@ -989,8 +1019,8 @@ To move off SafetyNet, see [Play Integrity](#play-integrity).
   account). So is what the [advertising ID](#advertising-id) is made from, a random seed and the number of resets: the
   replay's app gets the recorded ID, and whoever has the recording can work out the IDs the app had. Use `--fresh` or
   another data slot afterwards to part the two. Not restored from before the point a replay starts: what `gms signin next`,
-  `gms signin consent`, `gms billing next`, `gms integrity`, `gms activity` or `gms safetynet` set, geofences and mock
-  mode, and a removal or replacement of one of `--billing`'s products.
+  `gms signin consent`, `gms billing next`, `gms integrity`, `gms activity`, `gms location` or `gms safetynet` set,
+  geofences, sleep requests and mock mode, and a removal or replacement of one of `--billing`'s products.
 - **Saved passwords and passkeys** are not in a recording. A replay that reads one saved before the recording's start
   finds no credential. A `gms signin password add` in a recording keeps the ID, not the password.
 

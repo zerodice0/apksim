@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.PendingIntent;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.database.ContentObserver;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
@@ -20,13 +21,16 @@ import dev.apksim.gms.GmsCall;
 import dev.apksim.gms.Wire;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 
 /**
  * What the fused location clients are waiting for, fed by the framework's {@code fused} provider: one framework
  * listener while anything waits, none otherwise. Each request's interval, distance, count and duration are applied
  * here, and the registered geofences are checked against each fix. In mock mode the fixes are the app's mock locations
- * instead. A client without the fine location, or asking for coarse fixes, gets them coarsened ({@link Fudger}).
+ * instead. With the device's location setting off there are no fixes, mock ones neither, and subscriptions are told
+ * that location is unavailable. A client without the fine location, or asking for coarse fixes, gets them coarsened
+ * ({@link Fudger}).
  * Everything runs on the main looper, but for mock mode and the reads a client may block for ({@link #last},
  * {@link #lastSeen}, {@link #available}); durations are the app's clock. Client callbacks go through {@link Gms#reply}.
  */
@@ -41,6 +45,9 @@ final class Fixes implements LocationListener {
   /** What a client up to 20 reads a PendingIntent's updates from: its own LocationResult object. */
   private static final String OLD_RESULT_EXTRA = "com.google.android.gms.location.EXTRA_LOCATION_RESULT";
   private static final String RESULT_CLASS = "com.google.android.gms.location.LocationResult";
+  /** A PendingIntent's availability is the client's own LocationAvailability object, in every version. */
+  private static final String AVAILABILITY_EXTRA = "com.google.android.gms.location.EXTRA_LOCATION_AVAILABILITY";
+  private static final String AVAILABILITY_CLASS = "com.google.android.gms.location.LocationAvailability";
   /** Granularity's values besides 0, what the permission allows. */
   static final int GRANULARITY_COARSE = 1;
   static final int GRANULARITY_FINE = 2;
@@ -90,6 +97,9 @@ final class Fixes implements LocationListener {
   private final List<Pending> pending = new ArrayList<>();
   private final Geofences geofences;
   private boolean listening;
+  /** Whether the app's LocationAvailability could not be made, and that was said. */
+  private boolean noAvailabilityClass;
+  private final ContentObserver locationSwitch;
   private volatile boolean mocking;
   /** The last mock location, in mock mode. */
   private volatile Location mock;
@@ -99,6 +109,40 @@ final class Fixes implements LocationListener {
     this.gms = gms;
     manager = gms.app().getSystemService(LocationManager.class);
     geofences = new Geofences(gms, main, this::stopIfIdle);
+    locationSwitch = new ContentObserver(main) {
+      @Override
+      public void onChange(boolean selfChange) {
+        locationSwitched();
+      }
+
+      // Robolectric's instrumented ContentObserver has this, which javac does not see.
+      public Object $$robo$getData() {
+        try {
+          return ContentObserver.class.getField("__robo_data__").get(this);
+        } catch (ReflectiveOperationException e) {
+          throw new IllegalStateException(e);
+        }
+      }
+    };
+    gms.app().getContentResolver().registerContentObserver(
+        Settings.Secure.getUriFor(Settings.Secure.LOCATION_MODE), false, locationSwitch);
+  }
+
+  /** The device's location setting changed. */
+  private void locationSwitched() {
+    if (manager.isLocationEnabled()) {
+      Location fix = cached(Long.MAX_VALUE);
+      if (fix != null) deliver(fix);
+      return;
+    }
+    for (Pending p : new ArrayList<>(pending)) {
+      finish(p);
+      answer(p.callback, null);
+    }
+    for (Subscription s : new ArrayList<>(subscriptions)) {
+      s.sent = null;
+      unavailable(s);
+    }
   }
 
   /** On the caller's thread, as {@link #mockLocation}: a read right after one sees it. */
@@ -120,7 +164,7 @@ final class Fixes implements LocationListener {
     if (wanted.done) return;  // cancelled before it got here
     Location cached = cached(wanted.request.maxAgeMs());
     long duration = wanted.request.durationMs();
-    if (cached != null || duration == 0) {
+    if (cached != null || duration == 0 || !manager.isLocationEnabled()) {
       wanted.done = true;
       answer(wanted.callback, seen(cached, wanted.request.granularity()));
       return;
@@ -161,8 +205,10 @@ final class Fixes implements LocationListener {
     }
     Location cached = cached(Long.MAX_VALUE);
     subscription.available = cached != null;
-    sendAvailability(subscription);
-    if (cached != null && age(cached) <= request.maxAgeMs()) offer(subscription, cached);
+    boolean now = cached != null && age(cached) <= request.maxAgeMs();
+    // A PendingIntent's availability comes with its fix when there is one at once.
+    if (!now || receiver.type() != Parcels.Receiver.PENDING_INTENT) sendAvailability(subscription);
+    if (now) offer(subscription, cached);
   }
 
   void unregister(Parcels.Receiver receiver, Runnable removed) {
@@ -245,6 +291,7 @@ final class Fixes implements LocationListener {
 
   /** The next test or launch: nothing of this Application stays registered. */
   void close() {
+    gms.app().getContentResolver().unregisterContentObserver(locationSwitch);
     for (Subscription s : subscriptions) main.removeCallbacks(s.expiry);
     for (Pending p : pending) main.removeCallbacks(p.timeout);
     subscriptions.clear();
@@ -259,6 +306,7 @@ final class Fixes implements LocationListener {
   }
 
   private void deliver(Location fix) {
+    if (!manager.isLocationEnabled()) return;  // a mock location with the setting off
     for (Pending p : new ArrayList<>(pending)) {
       finish(p);
       answer(p.callback, seen(fix, p.request.granularity()));
@@ -274,11 +322,13 @@ final class Fixes implements LocationListener {
   @Override
   public void onProviderDisabled(String provider) {
     if (mocking) return;
-    for (Subscription s : subscriptions) {
-      if (!s.available) continue;
-      s.available = false;
-      sendAvailability(s);
-    }
+    for (Subscription s : new ArrayList<>(subscriptions)) unavailable(s);
+  }
+
+  private void unavailable(Subscription s) {
+    if (!s.available) return;
+    s.available = false;
+    sendAvailability(s);
   }
 
   private void offer(Subscription s, Location raw) {
@@ -290,7 +340,7 @@ final class Fixes implements LocationListener {
     }
     if (!s.available) {
       s.available = true;
-      sendAvailability(s);
+      if (s.receiver.type() != Parcels.Receiver.PENDING_INTENT) sendAvailability(s);
     }
     s.sent = fix;
     send(s, fix);
@@ -330,8 +380,9 @@ final class Fixes implements LocationListener {
       case Parcels.Receiver.PENDING_INTENT -> {
         Intent extras = new Intent();
         if (s.request.legacy()) {
-          Parcelable result = appResult(fix);
+          Parcelable result = appObject(RESULT_CLASS, p -> Parcels.writeResult(p, fix));
           if (result == null) {
+            gms.log("location", "cannot make the app's LocationResult");
             remove(s, "updates dropped");
             return;
           }
@@ -339,41 +390,59 @@ final class Fixes implements LocationListener {
         } else {
           extras.putExtra(RESULT_EXTRA, Parcels.bytes(p -> Parcels.writeResult(p, fix)));
         }
-        try {
-          s.receiver.intent().send(gms.app(), 0, extras);
-        } catch (PendingIntent.CanceledException e) {
-          remove(s, "updates dropped: the PendingIntent was cancelled");
-        }
+        Parcelable availability = availability(s);
+        if (availability != null) extras.putExtra(AVAILABILITY_EXTRA, availability);
+        sendIntent(s, extras);
       }
       default -> gms.log("location", "receiver type " + s.receiver.type() + " is not simulated");
     }
   }
 
+  private void sendIntent(Subscription s, Intent extras) {
+    try {
+      s.receiver.intent().send(gms.app(), 0, extras);
+    } catch (PendingIntent.CanceledException e) {
+      remove(s, "updates dropped: the PendingIntent was cancelled");
+    }
+  }
+
+  /** The app's LocationAvailability, or null, said once: a release build whose code never reads it has none. */
+  private Parcelable availability(Subscription s) {
+    boolean available = s.available;
+    Parcelable made = appObject(AVAILABILITY_CLASS, p -> Parcels.writeAvailability(p, available));
+    if (made == null && !noAvailabilityClass) {
+      noAvailabilityClass = true;
+      gms.log("location", "no availability for a PendingIntent: cannot make the app's LocationAvailability");
+    }
+    return made;
+  }
+
   /**
-   * The app's LocationResult holding the fix, made by its CREATOR (R8 keeps the name and CREATOR of a
+   * The app's object made by its CREATOR from what {@code writer} writes (R8 keeps the name and CREATOR of a
    * ReflectedParcelable), or null when this library's cannot be read.
    */
-  private Parcelable appResult(Location fix) {
+  private Parcelable appObject(String name, Consumer<Parcel> writer) {
     Parcel p = Parcel.obtain();
     try {
-      Parcelable.Creator<?> creator = (Parcelable.Creator<?>)
-          gms.app().getClassLoader().loadClass(RESULT_CLASS).getField("CREATOR").get(null);
-      Parcels.writeResult(p, fix);
+      Parcelable.Creator<?> creator =
+          (Parcelable.Creator<?>) gms.app().getClassLoader().loadClass(name).getField("CREATOR").get(null);
+      writer.accept(p);
       p.setDataPosition(0);
       return (Parcelable) creator.createFromParcel(p);
     } catch (ReflectiveOperationException | RuntimeException e) {
-      gms.log("location", "cannot make the app's LocationResult: " + e);
       return null;
     } finally {
       p.recycle();
     }
   }
 
-  /**
-   * onLocationAvailability, to a LocationCallback. A PendingIntent's availability extra is a Parcelable of the client's
-   * own class, which the simulation does not name, and is not sent.
-   */
+  /** onLocationAvailability to a LocationCallback; to a PendingIntent, an Intent with the availability alone. */
   private void sendAvailability(Subscription s) {
+    if (s.receiver.type() == Parcels.Receiver.PENDING_INTENT) {
+      Parcelable availability = availability(s);
+      if (availability != null) sendIntent(s, new Intent().putExtra(AVAILABILITY_EXTRA, availability));
+      return;
+    }
     if (s.receiver.type() != Parcels.Receiver.CALLBACK) return;
     boolean available = s.available;
     gms.reply(() -> {

@@ -20,6 +20,7 @@ import com.google.android.gms.location.Geofence;
 import com.google.android.gms.location.GeofencingClient;
 import com.google.android.gms.location.GeofencingEvent;
 import com.google.android.gms.location.GeofencingRequest;
+import com.google.android.gms.location.LocationAvailability;
 import com.google.android.gms.location.LocationCallback;
 import com.google.android.gms.location.LocationListener;
 import com.google.android.gms.location.LocationRequest;
@@ -93,6 +94,9 @@ public class LegacyActivity extends Activity {
     button("mock", this::mock);
     listen(UPDATES, intent -> {
       LocationResult result = LocationResult.extractResult(intent);
+      LocationAvailability availability = LocationAvailability.extractLocationAvailability(intent);
+      if (availability != null) line("legacy.intentAvailability", String.valueOf(availability.isLocationAvailable()));
+      if (result == null && availability != null) return;  // the availability alone
       line("legacy.intent", result == null ? "no result" : describe(result.getLastLocation()));
     });
     listen(FENCE, intent -> {

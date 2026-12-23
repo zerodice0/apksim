@@ -70,6 +70,8 @@ final class GmsTable {
     // The action of the PendingIntents of the Play Store's dialogs: in-app messages, alternative billing and offers.
     new Screen("billing-dialog", GmsGate.VENDING, "dev.apksim.gms.billing.SCREEN",
         "dev.apksim.gms.billing.StoreScreens"),
+    // The action of the PendingIntent a settings check answers with while location is off.
+    new Screen("location", GmsGate.GMS, "dev.apksim.gms.location.SETTINGS", "dev.apksim.gms.location.SettingsDialog"),
   };
 
   /** The framework services published on the app's first lookup, by ServiceManager name. */
@@ -88,6 +90,8 @@ final class GmsTable {
       case "adsid" -> "dev.apksim.gms.adid.AdIdCommand";
       case "safetynet" -> "dev.apksim.gms.safetynet.SafetyNetCommand";
       case "availability" -> "dev.apksim.gms.Availability";
+      case "sleep" -> "dev.apksim.gms.location.SleepCommand";
+      case "location" -> "dev.apksim.gms.location.LocationCommand";
       default -> null;
     };
   }

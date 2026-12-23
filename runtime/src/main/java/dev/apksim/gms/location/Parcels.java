@@ -56,6 +56,12 @@ final class Parcels {
   /** An ActivityTransition: a DetectedActivity type, and 0 enter or 1 exit. */
   record Transition(int activity, int type) {}
 
+  /**
+   * DeviceOrientationRequestUpdateData: {@code operation} 1 register, 2 remove; {@code done} is an
+   * IFusedLocationProviderCallback.
+   */
+  record OrientationUpdate(int operation, long periodUs, IBinder listener, IBinder done) {}
+
   static <T> T argument(Parcel p, SafeParcel.Reader<T> reader) {
     return p.readInt() == 0 ? null : reader.read(p);
   }
@@ -337,6 +343,106 @@ final class Parcels {
     return new Transition(activity, type);
   }
 
+  /** SleepSegmentRequest: 2 the requested data (0 segments and classifications, 1 segments, 2 classifications). */
+  static Integer sleepData(Parcel p) {
+    int data = 0;
+    int end = SafeParcel.beginRead(p);
+    while (p.dataPosition() < end) {
+      int h = SafeParcel.header(p);
+      if (SafeParcel.id(h) == 2) data = SafeParcel.readInt(p, h);
+      else SafeParcel.skip(p, h);
+    }
+    return data;
+  }
+
+  /**
+   * DeviceOrientationRequestUpdateData: 1 operation, 2 the request's wrapper, 3 the IDeviceOrientationListener, 4 the
+   * IFusedLocationProviderCallback.
+   */
+  static OrientationUpdate orientationUpdate(Parcel p) {
+    int operation = 0;
+    Long periodUs = null;
+    IBinder listener = null;
+    IBinder done = null;
+    int end = SafeParcel.beginRead(p);
+    while (p.dataPosition() < end) {
+      int h = SafeParcel.header(p);
+      switch (SafeParcel.id(h)) {
+        case 1 -> operation = SafeParcel.readInt(p, h);
+        case 2 -> periodUs = SafeParcel.readObject(p, h, Parcels::orientationWrapper);
+        case 3 -> listener = SafeParcel.readBinder(p, h);
+        case 4 -> done = SafeParcel.readBinder(p, h);
+        default -> SafeParcel.skip(p, h);
+      }
+    }
+    return new OrientationUpdate(operation, periodUs == null ? 0 : periodUs, listener, done);
+  }
+
+  /** The request's wrapper: 1 DeviceOrientationRequest, whose field 2 is the sampling period in microseconds. */
+  private static Long orientationWrapper(Parcel p) {
+    Long periodUs = null;
+    int end = SafeParcel.beginRead(p);
+    while (p.dataPosition() < end) {
+      int h = SafeParcel.header(p);
+      if (SafeParcel.id(h) == 1) periodUs = SafeParcel.readObject(p, h, Parcels::orientationRequest);
+      else SafeParcel.skip(p, h);
+    }
+    return periodUs;
+  }
+
+  private static Long orientationRequest(Parcel p) {
+    long periodUs = 0;
+    int end = SafeParcel.beginRead(p);
+    while (p.dataPosition() < end) {
+      int h = SafeParcel.header(p);
+      if (SafeParcel.id(h) == 2) periodUs = SafeParcel.readLong(p, h);
+      else SafeParcel.skip(p, h);
+    }
+    return periodUs;
+  }
+
+  /**
+   * DeviceOrientation: 1 attitude quaternion (x, y, z, w), 4 heading, 5 heading error, 6 elapsed realtime in ns, 7 a
+   * mask of the optional values present (0: neither), 8 one of them, 9 the conservative heading error.
+   */
+  static void writeOrientation(Parcel p, float[] attitude, float heading, float headingError, long elapsedNanos) {
+    int start = SafeParcel.beginWrite(p);
+    SafeParcel.writeFloats(p, 1, attitude);
+    SafeParcel.writeFloat(p, 4, heading);
+    SafeParcel.writeFloat(p, 5, headingError);
+    SafeParcel.writeLong(p, 6, elapsedNanos);
+    SafeParcel.writeInt(p, 7, 0);  // a byte, written as an int
+    SafeParcel.writeFloat(p, 8, 0);
+    SafeParcel.writeFloat(p, 9, 180);
+    SafeParcel.endWrite(p, start);
+  }
+
+  /** SleepSegmentEvent: 1 start and 2 end in ms, 3 status, 4 and 5 unnamed ints. */
+  static void writeSleepSegment(Parcel p, long startMillis, long endMillis, int status) {
+    int start = SafeParcel.beginWrite(p);
+    SafeParcel.writeLong(p, 1, startMillis);
+    SafeParcel.writeLong(p, 2, endMillis);
+    SafeParcel.writeInt(p, 3, status);
+    SafeParcel.writeInt(p, 4, 0);
+    SafeParcel.writeInt(p, 5, 0);
+    SafeParcel.endWrite(p, start);
+  }
+
+  /**
+   * SleepClassifyEvent: 1 time in seconds, 2 confidence, 3 motion, 4 light, 5 to 7 unnamed ints, 8 a boolean, 9 an int.
+   */
+  static void writeSleepClassify(Parcel p, int seconds, int confidence, int motion, int light) {
+    int start = SafeParcel.beginWrite(p);
+    SafeParcel.writeInt(p, 1, seconds);
+    SafeParcel.writeInt(p, 2, confidence);
+    SafeParcel.writeInt(p, 3, motion);
+    SafeParcel.writeInt(p, 4, light);
+    for (int field = 5; field <= 7; field++) SafeParcel.writeInt(p, field, 0);
+    SafeParcel.writeBoolean(p, 8, false);
+    SafeParcel.writeInt(p, 9, 0);
+    SafeParcel.endWrite(p, start);
+  }
+
   /**
    * ActivityRecognitionResult: 1 the DetectedActivities (1 type, 2 confidence), most probable first, 2 time, 3 elapsed
    * realtime in ms, 4 an unused int.
@@ -395,18 +501,18 @@ final class Parcels {
     SafeParcel.endWrite(p, start);
   }
 
-  /**
-   * LocationSettingsResult: 1 Status, 2 LocationSettingsStates (1 to 3 GPS, network and BLE location usable, 4 to 6
-   * present).
-   */
-  static void writeSettingsSatisfied(Parcel p) {
+  /** LocationSettingsResult: 1 Status, 2 LocationSettingsStates. */
+  static void writeSettingsResult(Parcel p, Wire.Status status, boolean usable) {
     int start = SafeParcel.beginWrite(p);
-    SafeParcel.writeObject(p, 1, Wire.Status.SUCCESS, Wire::writeStatus);
-    SafeParcel.writeObject(p, 2, true, (out, usable) -> {
-      int states = SafeParcel.beginWrite(out);
-      for (int field = 1; field <= 6; field++) SafeParcel.writeBoolean(out, field, usable);
-      SafeParcel.endWrite(out, states);
-    });
+    SafeParcel.writeObject(p, 1, status, Wire::writeStatus);
+    SafeParcel.writeObject(p, 2, usable, Parcels::writeSettingsStates);
+    SafeParcel.endWrite(p, start);
+  }
+
+  /** LocationSettingsStates: 1 to 3 GPS, network and BLE location usable (all with location on), 4 to 6 present. */
+  static void writeSettingsStates(Parcel p, boolean usable) {
+    int start = SafeParcel.beginWrite(p);
+    for (int field = 1; field <= 6; field++) SafeParcel.writeBoolean(p, field, usable || field > 3);
     SafeParcel.endWrite(p, start);
   }
 
