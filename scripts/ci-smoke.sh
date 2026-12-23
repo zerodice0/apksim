@@ -145,6 +145,7 @@ wait_ping "$PORT" || { echo "the app never answered on the control channel" >&2;
 drive 'wait 3000' >/dev/null
 python3 "$ROOT/scripts/gpu-check.py" "$PORT"
 python3 "$ROOT/scripts/agent-controls-check.py" "$PORT"
+python3 "$ROOT/scripts/process-state-check.py" "$PORT"  # the process's importance through home, lock and services
 # The `ui` inspection (docs/ui-inspection.md): the tree of views and Compose layout nodes, XML provenance, ids, `since`,
 # the hit test, node details, composables' names and call sites, recomposition counts, on apksim://inspect.
 python3 "$ROOT/scripts/ui-inspect-check.py" "$PORT" --file /work/ui-tree.json "$OUT/ui-tree.json"

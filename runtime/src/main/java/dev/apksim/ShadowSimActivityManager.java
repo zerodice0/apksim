@@ -23,7 +23,7 @@ import org.robolectric.util.ReflectionHelpers;
  * availMem by totalMem 0), the GLES version and input devices of getDeviceConfigurationInfo (reqGlEsVersion 0: "OpenGL
  * ES not supported"), the app's task ({@link AppTasks}), and the importance of the app's process (it stayed FOREGROUND
  * for its whole life). Each is worked out in the call; what a test set through ShadowActivityManager wins, except for
- * the process, where Robolectric's own entries cannot be told from a test's.
+ * the process: the list setProcesses fills is not read.
  */
 @Implements(ActivityManager.class)
 public class ShadowSimActivityManager extends ShadowActivityManager {
@@ -100,14 +100,21 @@ public class ShadowSimActivityManager extends ShadowActivityManager {
     describe(out);
   }
 
+  /**
+   * Apps ask from the first line of their start, before there is an Application to ask: its constructor, and its
+   * attachBaseContext before super. So the names and the targetSdk are the bind's, set before the Application is made,
+   * and the Application is only looked at, never asked for: getApplication() made another one from inside its
+   * constructor.
+   */
   private static void describe(ActivityManager.RunningAppProcessInfo p) {
-    Application app = RuntimeEnvironment.getApplication();
-    ApplicationInfo info = app.getApplicationInfo();
-    p.processName = info.processName != null ? info.processName : app.getPackageName();
+    Object bound = ReflectionHelpers.getField(RuntimeEnvironment.getActivityThread(), "mBoundApplication");
+    ApplicationInfo info = ReflectionHelpers.getField(bound, "appInfo");
+    p.processName = info.processName != null ? info.processName : info.packageName;
     p.pid = android.os.Process.myPid();
     p.uid = android.os.Process.myUid();
-    p.pkgList = new String[] {app.getPackageName()};
-    p.processState = processState(app);
+    p.pkgList = new String[] {info.packageName};
+    Application app = RuntimeEnvironment.application;
+    p.processState = app == null ? ActivityManager.PROCESS_STATE_TOP : processState(app);
     p.importance = ActivityManager.RunningAppProcessInfo.procStateToImportanceForTargetSdk(p.processState, info.targetSdkVersion);
   }
 
@@ -119,7 +126,8 @@ public class ShadowSimActivityManager extends ShadowActivityManager {
     boolean activity = false;
     boolean started = false;
     for (Activity a : AppTasks.launched()) {
-      if (a == null || a.isDestroyed()) continue;
+      // A finishing one that is no longer resumed is leaving: in its onStop a device has it off the screen already.
+      if (a == null || a.isDestroyed() || a.isFinishing() && !a.isResumed()) continue;
       activity = true;
       started |= !Host.isStopped(a);
     }

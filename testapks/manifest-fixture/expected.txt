@@ -15,6 +15,9 @@
 # processes in the app's one process, and a call to another process's provider finds none
 # (website/pages/limitations.md "One process per app").
 process at attachBaseContext={process} {process}
+importance in the constructor=100
+process before super.attachBaseContext=100 {process}
+applications made=1
 onCreate.providers=1 own, 0 of :other
 started=Main injected as .Alias for .Alias
 process={process}

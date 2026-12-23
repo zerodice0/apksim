@@ -204,6 +204,11 @@ typed getters: the slot keeps text, as Android's provider does, and the getters 
 drives it across launches, and checks `adb shell settings get` when adb is on PATH).
 `apksim://uimode` opens `UiModeActivity`: UiModeManager's type and night mode and the device's touch screen and navigation, as
 Application.onCreate saw them and now, with the app's own `setNightMode` ("Night"); the end of `scripts/slot-check.sh` drives it.
+`apksim://process[?service=start|foreground|stop]` opens `ProcessStateActivity`: the process importance ActivityManager
+reports, as it was at the start, each value since the last intent (`home` and `lock` included) and what onPause, onStop
+and onTrimMemory(UI_HIDDEN) read; `service` starts, promotes or stops `ProcessStateService`
+(`scripts/process-state-check.py`; docs/internals/storage-and-device.md `ShadowSimActivityManager`). A device stops an
+app's background service about a minute after it leaves the screen; apksim leaves it running, so it reads 300, not 400.
 `apksim://camera[?mode=compatible]` opens `CameraActivity`: CameraX's Preview in a PreviewView (a SurfaceView; `compatible`:
 a TextureView) and an ImageAnalysis on the front camera, "camera: N frames, 640x480 YUV, rotation 270"; `?size=1440x1080`
 binds the Preview alone to exactly that size (FALLBACK_RULE_NONE: "camera: preview 1440x1080"), `?analysis=WxH` the analysis; the Settings
