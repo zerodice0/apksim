@@ -194,6 +194,19 @@ it; both also pass on an API 37 emulator (but for the shadow-only tests, skipped
   216 MB, never `lowMemory`), on every `--device`, not the host's memory: an app on a 64 GB Mac would size its caches for it. The
   `memory` command sends trim callbacks and does not change these figures. `getDeviceConfigurationInfo`: touch screen, keyboard and navigation from
   the system's Configuration (`Device.configuration`; a TV's follow), GLES 3.0, the newest a context here has (`ShadowSimGLES30`; nothing of GLES loads for the question).
+  `getRunningAppProcesses` and `getMyMemoryState` give the app's one process with the importance of the state it is in at
+  the call, mapped from the process state a device's OomAdjuster would give it (`procStateToImportanceForTargetSdk`, so
+  a targetSdk below 26 reads the old values): 100 with the app in front (also before its first activity); behind
+  `home`, or with its last activity finished or none asked for (`--no-activity`), 125 while a service has called
+  startForeground, 300 while a started service runs, else 400; behind `lock` with an activity, 325 (or 125/300 with those
+  services). A test run is 100 with an activity started and 125 without, as under instrumentation on a device. Robolectric
+  left it at 100, so Firebase Messaging (`DisplayNotification.isAppForeground`) posted no notification for a message to
+  an app sent home. `scripts/process-state-check.py` (the test app's `apksim://process`) and `ProcessImportanceTest`
+  check it; the values come from AOSP's mapping and OomAdjuster, not from a run on a device. Not done: `stopService`
+  does not stop a started service here, so it counts until it stops itself; a running job or receiver and another app's
+  binding raise nothing; a component's `android:process` is not a second entry; `lastTrimLevel` stays 0;
+  `getUidImportance`, `getPackageImportance` and `getRunningServices` are Robolectric's, and `lock` changes neither
+  `KeyguardManager` nor `PowerManager`.
 - `AppTasks`: the app's one task, id 1 in `Activity.getTaskId()`, `getAppTasks()` and `dumpsys activity` (`Host` keeps one stack). Its info is read from
   the activities alive at the call, the one whose onCreate is running included (`appTasks[0].setExcludeFromRecents(true)` is called there).
   `finishAndRemoveTask` finishes them all after the call returns, without the app's own `finish()`, as the system does: a running

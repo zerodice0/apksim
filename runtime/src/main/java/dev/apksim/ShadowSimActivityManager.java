@@ -2,13 +2,17 @@ package dev.apksim;
 
 import android.app.Activity;
 import android.app.ActivityManager;
+import android.app.Application;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.ConfigurationInfo;
 import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.graphics.Bitmap;
 import android.util.Size;
+import java.util.ArrayList;
 import java.util.List;
+import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 import org.robolectric.shadows.ShadowActivityManager;
@@ -17,8 +21,9 @@ import org.robolectric.util.ReflectionHelpers;
 /**
  * What a device's ActivityManager knows and Robolectric answers with zeros or nothing: the memory (an app divided
  * availMem by totalMem 0), the GLES version and input devices of getDeviceConfigurationInfo (reqGlEsVersion 0: "OpenGL
- * ES not supported"), and the app's task ({@link AppTasks}). Each is worked out in the call; what a test set through
- * ShadowActivityManager wins.
+ * ES not supported"), the app's task ({@link AppTasks}), and the importance of the app's process (it stayed FOREGROUND
+ * for its whole life). Each is worked out in the call; what a test set through ShadowActivityManager wins, except for
+ * the process, where Robolectric's own entries cannot be told from a test's.
  */
 @Implements(ActivityManager.class)
 public class ShadowSimActivityManager extends ShadowActivityManager {
@@ -73,6 +78,64 @@ public class ShadowSimActivityManager extends ShadowActivityManager {
   protected List<ActivityManager.AppTask> getAppTasks() {
     List<ActivityManager.AppTask> set = super.getAppTasks();
     return set.isEmpty() ? AppTasks.get() : set;
+  }
+
+  /**
+   * The app's one process, with the importance its state has now. Robolectric's entry (one more for each
+   * ActivityManager made) stayed IMPORTANCE_FOREGROUND, so Firebase Messaging took an app sent home to be on screen
+   * and posted no notification.
+   */
+  @Implementation
+  @Override
+  protected List<ActivityManager.RunningAppProcessInfo> getRunningAppProcesses() {
+    ActivityManager.RunningAppProcessInfo p = new ActivityManager.RunningAppProcessInfo();
+    describe(p);
+    List<ActivityManager.RunningAppProcessInfo> out = new ArrayList<>(1);
+    out.add(p);
+    return out;
+  }
+
+  @Implementation
+  protected static void getMyMemoryState(ActivityManager.RunningAppProcessInfo out) {
+    describe(out);
+  }
+
+  private static void describe(ActivityManager.RunningAppProcessInfo p) {
+    Application app = RuntimeEnvironment.getApplication();
+    ApplicationInfo info = app.getApplicationInfo();
+    p.processName = info.processName != null ? info.processName : app.getPackageName();
+    p.pid = android.os.Process.myPid();
+    p.uid = android.os.Process.myUid();
+    p.pkgList = new String[] {app.getPackageName()};
+    p.processState = processState(app);
+    p.importance = ActivityManager.RunningAppProcessInfo.procStateToImportanceForTargetSdk(p.processState, info.targetSdkVersion);
+  }
+
+  /**
+   * The ActivityManager.PROCESS_STATE_* a device's OomAdjuster would give this process now (the lower, the more
+   * important): from what is on screen, or else from its services.
+   */
+  private static int processState(Application app) {
+    boolean activity = false;
+    boolean started = false;
+    for (Activity a : AppTasks.launched()) {
+      if (a == null || a.isDestroyed()) continue;
+      activity = true;
+      started |= !Host.isStopped(a);
+    }
+    // A device keeps a process under instrumentation at foreground-service state whatever it shows.
+    if (TestActivities.testRun()) {
+      return started ? ActivityManager.PROCESS_STATE_TOP : ActivityManager.PROCESS_STATE_FOREGROUND_SERVICE;
+    }
+    String hidden = Host.hiddenBy();
+    // Nothing hides the app: it is in front, unless it has no activity left (or was launched without one). Before the
+    // first activity it is starting, as a launched app is on a device.
+    if (hidden == null && (activity || !AppInfo.noActivity() && !Host.lastActivityFinished())) {
+      return ActivityManager.PROCESS_STATE_TOP;
+    }
+    int shown = !activity ? ActivityManager.PROCESS_STATE_CACHED_EMPTY
+        : "lock".equals(hidden) ? ActivityManager.PROCESS_STATE_TOP_SLEEPING : ActivityManager.PROCESS_STATE_LAST_ACTIVITY;
+    return Math.min(shown, Math.min(Host.startedServiceState(), BoundServices.of(app).processState()));
   }
 
   /** The system's own dimensions for it (192 dp square on a phone). */

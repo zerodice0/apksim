@@ -13,12 +13,14 @@ import android.content.Intent;
 import android.content.pm.ResolveInfo;
 import android.os.SystemClock;
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import org.robolectric.Robolectric;
 import org.robolectric.android.controller.ServiceController;
 import org.robolectric.shadows.ShadowAlarmManager;
+import org.robolectric.shadows.ShadowService;
 
 /**
  * Work that runs outside activities, which Robolectric records and a device's system server would run: started
@@ -28,10 +30,11 @@ import org.robolectric.shadows.ShadowAlarmManager;
  */
 final class BackgroundWork {
   private final Application app;
-  private final Map<String, ServiceController<? extends Service>> services = new HashMap<>();
-  private final Map<Integer, Long> firstSeen = new HashMap<>();  // job id -> uptime it was first seen
-  private final Map<Integer, Long> lastRun = new HashMap<>();
-  private final Map<Integer, ServiceController<? extends Service>> runningJobs = new HashMap<>();
+  // Concurrent: processState() reads the services from any thread.
+  private final Map<String, ServiceController<? extends Service>> services = new ConcurrentHashMap<>();
+  private final Map<Integer, Long> firstSeen = new java.util.HashMap<>();  // job id -> uptime it was first seen
+  private final Map<Integer, Long> lastRun = new java.util.HashMap<>();
+  private final Map<Integer, ServiceController<? extends Service>> runningJobs = new java.util.HashMap<>();
   private int startId;
 
   BackgroundWork(Application app) {
@@ -43,7 +46,31 @@ final class BackgroundWork {
     ShadowAlarmManager.setAutoSchedule(true);
   }
 
-  private final Map<String, ServiceController<? extends Service>> bound = new HashMap<>();
+  private final Map<String, ServiceController<? extends Service>> bound = new ConcurrentHashMap<>();
+
+  /** What the services here give the process (see the static processState). Any thread. */
+  int processState() {
+    return Math.min(processState(services.values(), true), processState(bound.values(), false));
+  }
+
+  /**
+   * The ActivityManager.PROCESS_STATE_* these services give the process: PROCESS_STATE_FOREGROUND_SERVICE if one has
+   * called startForeground, else PROCESS_STATE_SERVICE for a {@code started} one, else PROCESS_STATE_CACHED_EMPTY (a
+   * binding from the app itself does not raise it on a device). Controllers may be null.
+   */
+  static int processState(Collection<? extends ServiceController<? extends Service>> running, boolean started) {
+    int state = android.app.ActivityManager.PROCESS_STATE_CACHED_EMPTY;
+    for (ServiceController<? extends Service> c : running) {
+      if (c == null) continue;
+      ShadowService s = shadowOf(c.get());
+      if (s.isStoppedBySelf()) continue;
+      if (s.getLastForegroundNotification() != null && !s.isForegroundStopped()) {
+        return android.app.ActivityManager.PROCESS_STATE_FOREGROUND_SERVICE;
+      }
+      if (started) state = android.app.ActivityManager.PROCESS_STATE_SERVICE;
+    }
+    return state;
+  }
 
   /**
    * Makes bindService(intent) connect to this app service, created now and kept: Robolectric connects a binding only

@@ -16,6 +16,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import org.robolectric.Robolectric;
 import org.robolectric.android.controller.ServiceController;
@@ -54,8 +55,8 @@ final class BoundServices {
   private final Handler main = new Handler(Looper.getMainLooper());
   /** Connections bound here, by the app's ServiceConnection: guarded by itself, read from any thread. */
   private final Map<ServiceConnection, Dispatcher> connections = new HashMap<>();
-  /** Everything below is used on the main thread only. */
-  private final Map<ComponentName, Record> records = new HashMap<>();
+  /** Everything below is used on the main thread only (processState() reads the services from any). */
+  private final Map<ComponentName, Record> records = new ConcurrentHashMap<>();
 
   private BoundServices(Application app) {
     this.app = app;
@@ -116,6 +117,13 @@ final class BoundServices {
       this.autoCreate = (flags & Context.BIND_AUTO_CREATE) != 0;
       this.executor = executor;
     }
+  }
+
+  /** What the bound services give the process: foreground-service state if one has called startForeground. */
+  int processState() {
+    List<ServiceController<? extends Service>> running = new ArrayList<>();
+    for (Record r : records.values()) running.add(r.controller);
+    return BackgroundWork.processState(running, false);
   }
 
   /** Binds an app service and returns true, or returns false when it is not one to bind here (Robolectric then does). */

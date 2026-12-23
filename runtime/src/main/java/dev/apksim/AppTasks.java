@@ -52,7 +52,7 @@ final class AppTasks {
   }
 
   /** ActivityThread's activities, which an activity joins before its onCreate. Read again when another thread changes them meanwhile. */
-  private static List<Activity> launched() {
+  static List<Activity> launched() {
     Map<?, ?> records = ReflectionHelpers.getField(RuntimeEnvironment.getActivityThread(), "mActivities");
     for (int i = 0; i < 5; i++) {
       List<Activity> out = new ArrayList<>();

@@ -553,7 +553,7 @@ singleTask/singleTop activity is delivered to its onNewIntent. More of a device'
   copy in turn had a device's `/data/user_de/0/PACKAGE` as its device-protected folder, which the app's had not
   (`ShadowSimPackageManager.shareStorage`). `Application.getProcessName()`, `Process.myProcessName()` (empty before) and
   `getRunningAppProcesses()` name the application's process (`AppCallbacks.ShadowSimApplication.callAttach`,
-  `InstallState.nameRunningProcess`). `scripts/manifest-fixture-check.sh`, in a running instance and a test run.
+  `ShadowSimActivityManager`). `scripts/manifest-fixture-check.sh`, in a running instance and a test run.
 - What each kind of component declared in another process gets (one process per app, open-work.md): activities
   (`Host.start`, `TestActivities`), started services and jobs (`BackgroundWork`), bound services (`BoundServices`) and
   manifest receivers (made and registered by Robolectric before Application.onCreate) all run in the app's process and
