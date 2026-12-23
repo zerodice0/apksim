@@ -19,31 +19,10 @@ import org.robolectric.shadows.ShadowPackageManager;
 
 /**
  * com.google.android.gms and com.android.vending in the app's PackageManager, as far as the client libraries' checks
- * look: both signed with Google's release certificate, enabled, new enough.
+ * look: both signed with Google's certificates as on a device, enabled, new enough.
  */
 final class GmsPackages {
   private GmsPackages() {}
-
-  /**
-   * Google's public release certificate (SHA-1 38918a453d07199354f8b19af05ec6562ced5788). The client libraries compare
-   * PackageInfo.signatures with these bytes (they carry them: taken from play-services-basement 18.9.0, and the same
-   * value microG's fake signature uses); nothing verifies an APK signature against it. A public value, not a secret.
-   */
-  private static final String CERTIFICATE =
-      "MIIEQzCCAyugAwIBAgIJAMLgh0ZkSjCNMA0GCSqGSIb3DQEBBAUAMHQxCzAJBgNVBAYTAlVTMRMwEQYDVQQIEwpDYWxpZm9ybmlhMRYwFAYDVQQH"
-      + "Ew1Nb3VudGFpbiBWaWV3MRQwEgYDVQQKEwtHb29nbGUgSW5jLjEQMA4GA1UECxMHQW5kcm9pZDEQMA4GA1UEAxMHQW5kcm9pZDAeFw0wODA4MjEy"
-      + "MzEzMzRaFw0zNjAxMDcyMzEzMzRaMHQxCzAJBgNVBAYTAlVTMRMwEQYDVQQIEwpDYWxpZm9ybmlhMRYwFAYDVQQHEw1Nb3VudGFpbiBWaWV3MRQw"
-      + "EgYDVQQKEwtHb29nbGUgSW5jLjEQMA4GA1UECxMHQW5kcm9pZDEQMA4GA1UEAxMHQW5kcm9pZDCCASAwDQYJKoZIhvcNAQEBBQADggENADCCAQgC"
-      + "ggEBAKtWLgDYO6IIrgqWbxJOKdoR8qtW0I9Y4sypEwPpt1TTcvZApxsdyxMJZ2JORland2qSGT2y5b+3JKkedxiLDmpHpDsz2WCbdxgxRczfey5Y"
-      + "ZnTJ4VZbH0xqWVW/8lGmPav5xVwnIiJS6HXk+BVKZF+JcWjAsb/GEuq/eFdpuzSqeYTcfi6idkyugwfYwXFU1+5fZKUaRKYCwkkFQVfcAs1fXA5V"
-      + "+++FGfvjJ/CxURaSxaBvGdGDhfXE28LWuT9ozCl5xw4Yq5OGazvV24mZVSoOO0yZ31j7kYvtwYK6NeADwbSxDdJEqO4k//0zOHKrUiGYXtqw/A0L"
-      + "FFtqoZKFjnkCAQOjgdkwgdYwHQYDVR0OBBYEFMd9jMIhF1Ylmn/Tgt9r45jk14alMIGmBgNVHSMEgZ4wgZuAFMd9jMIhF1Ylmn/Tgt9r45jk14al"
-      + "oXikdjB0MQswCQYDVQQGEwJVUzETMBEGA1UECBMKQ2FsaWZvcm5pYTEWMBQGA1UEBxMNTW91bnRhaW4gVmlldzEUMBIGA1UEChMLR29vZ2xlIElu"
-      + "Yy4xEDAOBgNVBAsTB0FuZHJvaWQxEDAOBgNVBAMTB0FuZHJvaWSCCQDC4IdGZEowjTAMBgNVHRMEBTADAQH/MA0GCSqGSIb3DQEBBAUAA4IBAQBt"
-      + "0lLO74UwLDYKqs6Tm8/yzKkEu116FmH4rkaymUIE0P9KaMftGlMexFlaYjzmB2OxZyl6euNXEsQH8gjwyxCUKRJNexBiGcCEyj6z+a1fuHHvkiaa"
-      + "i+KL8W1EyNmgjmyy8AW7P+LLlkR+ho5zEHatRbM/YAnqGcFh5iZBqpknHf1SKMXFh4dd239FJ1jWYfbMDMy3NS5CTMQ2XFI1MvcyUTdZPErjQfTb"
-      + "Qe3aDQsQcafEQPD+nqActifKZ0Np0IS9L9kR/wbNvyz6ENwPiTrjV2KRkEjH78ZMcUQXg0L3BYHJ3lc69Vs5Ddf9uUGGMYldX3WfMBEmh/9iFBDA"
-      + "aTCK";
 
   /** Play services 25.47.30: above what the client libraries require, and new enough that FCM's later requests come. */
   static final long GMS_VERSION = 254730035L;
@@ -52,17 +31,25 @@ final class GmsPackages {
   static void add(Gms gms) {
     // Robolectric draws the app's uid from 10000-19999 in each process: the two packages must never share it.
     int uid = Process.myUid() == 10010 || Process.myUid() == 10011 ? 10012 : 10010;
-    PackageInfo services = info(GmsGate.GMS, "Google Play services", "25.47.30 (190400-000000000)", GMS_VERSION, uid);
+    PackageInfo services = info(GmsGate.GMS, "Google Play services", "25.47.30 (190400-000000000)", GMS_VERSION, uid,
+        GmsCertificates.FIRST, GmsCertificates.SECOND, GmsCertificates.THIRD);
     // FCM's client asks whether Play services holds the permission its messages come with.
     services.requestedPermissions = new String[] {"com.google.android.c2dm.permission.SEND"};
     services.requestedPermissionsFlags = new int[] {PackageInfo.REQUESTED_PERMISSION_GRANTED};
     ShadowPackageManager pm = shadowOf(gms.app().getPackageManager());
     pm.addPackage(services);
-    pm.addPackage(info(GmsGate.VENDING, "Google Play Store", "47.3.10-31 [0] [PR] 000000000", VENDING_VERSION, uid + 1));
+    pm.addPackage(info(GmsGate.VENDING, "Google Play Store", "47.3.10-31 [0] [PR] 000000000", VENDING_VERSION, uid + 1,
+        GmsCertificates.FIRST, GmsCertificates.SECOND));
     components(gms);
   }
 
-  private static PackageInfo info(String name, String label, String versionName, long version, int uid) {
+  /**
+   * {@code lineage}: the package's signing certificates, oldest first, the last one the signer now. As on a device,
+   * the old {@code signatures} field gives the first, {@code getApkContentsSigners} the last and
+   * {@code getSigningCertificateHistory} all of them; a check for any of them passes.
+   */
+  private static PackageInfo info(String name, String label, String versionName, long version, int uid,
+      String... lineage) {
     PackageInfo pi = new PackageInfo();
     pi.packageName = name;
     pi.versionName = versionName;
@@ -74,14 +61,17 @@ final class GmsPackages {
     pi.applicationInfo.flags = ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP;
     pi.applicationInfo.targetSdkVersion = 36;
     pi.applicationInfo.uid = uid;
-    Signature[] signatures = {new Signature(Base64.getDecoder().decode(CERTIFICATE))};
-    pi.signatures = signatures;
+    Signature[] history = new Signature[lineage.length];
+    for (int i = 0; i < lineage.length; i++) history[i] = new Signature(Base64.getDecoder().decode(lineage[i]));
+    Signature[] current = {history[history.length - 1]};
+    pi.signatures = new Signature[] {history[0]};
     try {
-      pi.signingInfo = new SigningInfo(new SigningDetails(signatures, SigningInfo.VERSION_SIGNING_BLOCK_V3));
+      pi.signingInfo = new SigningInfo(new SigningDetails(current, SigningInfo.VERSION_SIGNING_BLOCK_V3, history));
     } catch (java.security.cert.CertificateException e) {
-      throw new IllegalStateException(e);  // the constant above
+      throw new IllegalStateException(e);  // constants
     }
-    shadowOf(pi.signingInfo).setSignatures(signatures.clone());
+    shadowOf(pi.signingInfo).setSignatures(current.clone());
+    shadowOf(pi.signingInfo).setPastSigningCertificates(history.clone());
     return pi;
   }
 

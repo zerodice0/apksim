@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """The importance ActivityManager reports as the app goes to the background and comes back, with and without a
 service, on the test app's apksim://process screen (ProcessStateActivity), in onPause, onStop and
-onTrimMemory(UI_HIDDEN) too. Usage: process-state-check.py PORT, an instance of the test app (e.g. --headless
---control PORT). Its screen is closed again at the end. Exits non-zero with the reason on the first failure.
+onTrimMemory(UI_HIDDEN) too. The values and the order are those read on Android 16 devices with the same screen: home
+and a started or foreground service on two, the screen going off (`lock`) on one of them only, the other having a PIN.
+Usage: process-state-check.py PORT, an instance of the test app (e.g. --headless --control PORT). Its screen is closed
+again at the end. Exits non-zero with the reason on the first failure.
 """
 import re
 import socket
@@ -53,7 +55,10 @@ def away(intent, command, back, expected):
     assert send(command) == "ok", command
     time.sleep(0.6)
     assert send(back) == "ok", back
-    left = f"onPause {FOREGROUND}, onStop {expected}" + (f", onTrimMemory {expected}" if command == "home" else "")
+    # The screen going off is seen from onPause on; home only after it. A foreground service keeps the trim away.
+    paused = expected if command == "lock" else FOREGROUND
+    trimmed = [] if expected == FOREGROUND_SERVICE else [f"onTrimMemory {expected}"]
+    left = ", ".join([f"onPause {paused}", *trimmed, f"onStop {expected}"])
     until(intent, f"{FOREGROUND} {expected} {FOREGROUND}", left)
     print(f"{command}: {expected}, {back}: {FOREGROUND}")
 

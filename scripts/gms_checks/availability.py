@@ -79,11 +79,24 @@ def standby_keeps_nothing(ctx):
         app.quit()
 
 
+def signers(ctx, app):
+    """The two packages' certificates read as a device's do: the old field gives the first, signingInfo the lineage."""
+    app.command("wait 1000")  # the availability line is logged before the buttons are laid out
+    answer = app.command("tap-text signers")
+    ctx.expect(not answer.startswith("not found"), f"availability: tapped signers: {answer}")
+    for name, now, history in (("com.google.android.gms", "2169eddb", "38918a45,bd324242,2169eddb"),
+                               ("com.android.vending", "bd324242", "38918a45,bd324242")):
+        want = f"availability.signers {name} signatures=38918a45 now={now} history={history} past=true has-first=true"
+        line = app.wait_line(f"availability.signers {name} ")
+        ctx.expect(line == want, f"signers: {line}")
+
+
 def sim(ctx):
     app = ctx.launch(OPTIONS)
     app.open("gmsfixture://availability")
     line = app.wait_line("availability ")
     ctx.expect(line is not None and line.startswith("availability code=0 "), f"Play services is available: {line}")
+    signers(ctx, app)
     ctx.expect("apksim-gms-" not in app.threads(), "no apksim-gms- thread while no API is used")
     answer = app.command("gms")
     ctx.expect(answer.startswith("play services sim, fcm off"), "`gms` reports the simulation: " + answer)

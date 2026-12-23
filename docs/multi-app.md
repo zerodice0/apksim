@@ -96,9 +96,10 @@ If Back was to leave the app (the app's answer) but the app handled it after all
 second, the window comes back. The app's answer counts an Activity whose class overrides onBackPressed (a
 confirm-to-exit) and a dialog over the activity as handling Back themselves, so neither is previewed as leaving.
 
-An app sent to the background gets what Android sends (onPause, onStop, `onTrimMemory(UI_HIDDEN)`: the instance's
-`home` command) and draws nothing until it comes back; switching to it is a `resume`, not a launch. Recents shows each
-app's last frame, its icon above the card. The same APK given twice runs twice, each instance on its own data slot.
+An app sent to the background gets what Android sends (onPause, `onTrimMemory(UI_HIDDEN)` unless it runs a foreground
+service, onStop: the instance's `home` command) and draws nothing until it comes back; switching to it is a `resume`,
+not a launch. Recents shows each app's last frame, its icon above the card. The same APK given twice runs twice, each
+instance on its own data slot.
 
 The shell draws the status bar, the navigation bar, home, the drawer, recents and the shade itself, and nothing in it is
 Google's: the text is Roboto (the runtime's own copy), the status icons (Wi-Fi fan, signal triangle, upright

@@ -1,0 +1,70 @@
+package dev.apksim.gms;
+
+/**
+ * Google's public signing certificates of com.google.android.gms and com.android.vending: DER in Base64, as a device's
+ * PackageManager gives them (PackageInfo.signingInfo, read on Android 16 devices). Public values, not secrets; nothing
+ * verifies an APK signature against them. The client libraries compare certificate bytes, and carry the first one
+ * themselves (play-services-basement), as does microG's fake signature.
+ */
+final class GmsCertificates {
+  private GmsCertificates() {}
+
+  /** SHA-1 38918a453d07199354f8b19af05ec6562ced5788: both packages' first certificate. */
+  static final String FIRST =
+      "MIIEQzCCAyugAwIBAgIJAMLgh0ZkSjCNMA0GCSqGSIb3DQEBBAUAMHQxCzAJBgNVBAYTAlVTMRMwEQYDVQQIEwpDYWxpZm9ybmlhMRYwFAYDVQQH"
+      + "Ew1Nb3VudGFpbiBWaWV3MRQwEgYDVQQKEwtHb29nbGUgSW5jLjEQMA4GA1UECxMHQW5kcm9pZDEQMA4GA1UEAxMHQW5kcm9pZDAeFw0wODA4MjEy"
+      + "MzEzMzRaFw0zNjAxMDcyMzEzMzRaMHQxCzAJBgNVBAYTAlVTMRMwEQYDVQQIEwpDYWxpZm9ybmlhMRYwFAYDVQQHEw1Nb3VudGFpbiBWaWV3MRQw"
+      + "EgYDVQQKEwtHb29nbGUgSW5jLjEQMA4GA1UECxMHQW5kcm9pZDEQMA4GA1UEAxMHQW5kcm9pZDCCASAwDQYJKoZIhvcNAQEBBQADggENADCCAQgC"
+      + "ggEBAKtWLgDYO6IIrgqWbxJOKdoR8qtW0I9Y4sypEwPpt1TTcvZApxsdyxMJZ2JORland2qSGT2y5b+3JKkedxiLDmpHpDsz2WCbdxgxRczfey5Y"
+      + "ZnTJ4VZbH0xqWVW/8lGmPav5xVwnIiJS6HXk+BVKZF+JcWjAsb/GEuq/eFdpuzSqeYTcfi6idkyugwfYwXFU1+5fZKUaRKYCwkkFQVfcAs1fXA5V"
+      + "+++FGfvjJ/CxURaSxaBvGdGDhfXE28LWuT9ozCl5xw4Yq5OGazvV24mZVSoOO0yZ31j7kYvtwYK6NeADwbSxDdJEqO4k//0zOHKrUiGYXtqw/A0L"
+      + "FFtqoZKFjnkCAQOjgdkwgdYwHQYDVR0OBBYEFMd9jMIhF1Ylmn/Tgt9r45jk14alMIGmBgNVHSMEgZ4wgZuAFMd9jMIhF1Ylmn/Tgt9r45jk14al"
+      + "oXikdjB0MQswCQYDVQQGEwJVUzETMBEGA1UECBMKQ2FsaWZvcm5pYTEWMBQGA1UEBxMNTW91bnRhaW4gVmlldzEUMBIGA1UEChMLR29vZ2xlIElu"
+      + "Yy4xEDAOBgNVBAsTB0FuZHJvaWQxEDAOBgNVBAMTB0FuZHJvaWSCCQDC4IdGZEowjTAMBgNVHRMEBTADAQH/MA0GCSqGSIb3DQEBBAUAA4IBAQBt"
+      + "0lLO74UwLDYKqs6Tm8/yzKkEu116FmH4rkaymUIE0P9KaMftGlMexFlaYjzmB2OxZyl6euNXEsQH8gjwyxCUKRJNexBiGcCEyj6z+a1fuHHvkiaa"
+      + "i+KL8W1EyNmgjmyy8AW7P+LLlkR+ho5zEHatRbM/YAnqGcFh5iZBqpknHf1SKMXFh4dd239FJ1jWYfbMDMy3NS5CTMQ2XFI1MvcyUTdZPErjQfTb"
+      + "Qe3aDQsQcafEQPD+nqActifKZ0Np0IS9L9kR/wbNvyz6ENwPiTrjV2KRkEjH78ZMcUQXg0L3BYHJ3lc69Vs5Ddf9uUGGMYldX3WfMBEmh/9iFBDA"
+      + "aTCK";
+
+  /** SHA-1 bd32424203e0fb25f36b57e5aa356f9bdd1da998: both rotated to it; the Play Store signs with it now. */
+  static final String SECOND =
+      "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";
+
+  /** SHA-1 2169eddb5fbb1fdf241c262681024692c4fc1ecb: Play services rotated on to it. */
+  static final String THIRD =
+      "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";
+}

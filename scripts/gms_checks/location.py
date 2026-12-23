@@ -69,6 +69,9 @@ def known_fix(ctx):
     app.command("wait 2500")
     updates = [each for each in app.lines() if each.startswith("location.update ")]
     ctx.expect(len(updates) == 2, f"two updates and no more: {updates}")
+    # Fixes keep coming; the location setting does not change with each (Robolectric logs a broadcast nothing hears).
+    changes = sum("android.location.MODE_CHANGED" in each for each in app.output)
+    ctx.expect(changes <= 1, f"MODE_CHANGED broadcast only when the setting changes: {changes}")
     app.command("location none")
     app.mark()
     app.command("tap-text run location")
