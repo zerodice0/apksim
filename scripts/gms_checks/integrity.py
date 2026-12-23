@@ -183,6 +183,7 @@ def requests(ctx, app):
                and f"classic nonce={NONCE} cloudProjectNumber=123456789012 -> ok" in answer,
                "`gms integrity` shows the request: " + answer)
     press(ctx, app, "Short nonce", "integrity.short", "failure ", " code=-10:")
+    press(ctx, app, "Long nonce", "integrity.nonce", "failure ", " code=-11:")
 
     press(ctx, app, "Prepare", "integrity.prepare", "integrity.prepare ok")
     payload = standard(ctx, app)
@@ -202,6 +203,15 @@ def requests(ctx, app):
     command(ctx, app, f"gms integrity verdict app=PLAY_RECOGNIZED recall=12", "error: usage")
     command(ctx, app, f"gms integrity verdict device={DEVICE} app=PLAY_RECOGNIZED licensing=LICENSED")
     verdicts(ctx, classic(ctx, app))  # a refused command changed nothing
+
+    # `restart` keeps what was set, for a request an activity makes as it starts.
+    command(ctx, app, "gms integrity verdict licensing=UNLICENSED")
+    command(ctx, app, "restart")
+    app.open("gmsfixture://integrity")
+    app.command("wait 1000")
+    verdicts(ctx, classic(ctx, app), licensing="UNLICENSED")
+    command(ctx, app, "gms integrity verdict licensing=LICENSED")
+    press(ctx, app, "Prepare", "integrity.prepare", "integrity.prepare ok")  # the new screen's provider
 
 
 def optional(ctx, app):
@@ -325,10 +335,12 @@ def dialogs(ctx, app):
     command(ctx, app, "gms integrity verdict licensing=UNLICENSED")
     press(ctx, app, "Prepare", "integrity.prepare", "integrity.prepare ok")
     verdicts(ctx, standard(ctx, app), licensing="UNLICENSED")
-    command(ctx, app, "gms integrity next dialog successful")
-    press(ctx, app, "Standard dialog", "integrity.dialog", "ok code=3")
+    shown(ctx, app, "Standard dialog", "GET_LICENSED")  # IExpressIntegrityService's call 6
+    answer_dialog(ctx, app, "Get license", 3)
     verdicts(ctx, standard(ctx, app), licensing="UNLICENSED")
     verdicts(ctx, classic(ctx, app))
+    answer = app.command("gms")
+    ctx.expect("unknown codes: none" in answer, "the standard service knows its dialog call: " + answer)
     verdicts(ctx, standard(ctx, app), licensing="UNLICENSED")
     press(ctx, app, "Prepare", "integrity.prepare", "integrity.prepare ok")
     verdicts(ctx, standard(ctx, app))

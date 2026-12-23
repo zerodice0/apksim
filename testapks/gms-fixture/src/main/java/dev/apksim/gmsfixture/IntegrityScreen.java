@@ -18,7 +18,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 
 /**
- * Play Integrity: a classic token request with a good and a short nonce, the standard API's prepare and requests (one
+ * Play Integrity: a classic token request with a good, a short and a long nonce, the standard API's prepare and requests (one
  * opting out of app access risk), the remediation dialog of each type on the last classic token, one on the last
  * standard token, and one on the last failed request of each API. The cloud project number is fake.
  */
@@ -50,6 +50,9 @@ final class IntegrityScreen extends Screen {
     activity.columns = 2;
     activity.button("Classic token", () -> request("integrity.classic", NONCE));
     activity.button("Short nonce", () -> request("integrity.short", encode("too short")));
+    // 500 bytes: one over the longest nonce.
+    activity.button("Long nonce",
+        () -> request("integrity.nonce", encode(new String(new char[500]).replace('\0', 'n'))));
     activity.button("Prepare", this::prepare);
     activity.button("Standard token", () -> standardRequest("integrity.request", REQUEST_HASH, false));
     // 500 bytes: one over the longest request hash.
