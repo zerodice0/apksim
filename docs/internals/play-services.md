@@ -1432,12 +1432,12 @@ is one-way, a `Status` then the result (nullable).
 
 | Code | Call | Answer (callback code) |
 |---|---|---|
-| 3 | `lookupUri` | status 12002, no data (3) |
+| 3 | `lookupUri`: API key (the call's, else the manifest's `com.google.android.safetynet.API_KEY`, else empty), threat types, protocol, URI | status 12001, 12009 or 12002, no data (3) |
 | 4 | `enableVerifyApps` | a boolean (4) |
 | 5 | `listHarmfulApps` | `HarmfulAppsData` list (8): 2 last scan (long ms), 3 apps (2 package, 3 SHA-256, 4 category), 4 hours since a scan found one, 5 whether 4 says so |
 | 6 | `verifyWithRecaptcha` | status 7, no token (6) |
 | 7 | `attest` | status 7, no result (1) |
-| 12 | `initSafeBrowsing` | success (11) |
+| 12 | `initSafeBrowsing` | success (11); opens the session `lookupUri` asks for |
 | 13 | `shutdownSafeBrowsing` | no callback: 18.1.0's `RemoteCall` sets no result, so the app's `Task` never completes |
 | 14 | `isVerifyAppsEnabled` | a boolean (4) |
 
@@ -1455,10 +1455,17 @@ Why these answers (all sources checked 2026-12-24; none compared with a device):
   `listHarmfulApps` fails with 12005 `VERIFY_APPS_NOT_ENABLED`
   (<https://developers.google.com/android/reference/com/google/android/gms/safetynet/SafetyNetStatusCodes>). The
   SHA-256 of an added app is of its package name: there is no APK.
-- **Safe Browsing: 12002** `SAFE_BROWSING_API_NOT_AVAILABLE` for every `lookupUri`, "an internal error occurred causing
-  the call to be unavailable" (the status codes page). No turndown notice for it was found
-  (<https://developer.android.com/privacy-and-security/safetynet/safebrowsing> still documents it), but a lookup needs
-  Google's threat lists and nothing reaches Google. `initSafeBrowsing` succeeds so that an app gets as far as the
-  lookup. A device's 12001 (no API key) and 12009 (not initialized) are not told apart.
+- **Safe Browsing** (codes and their meanings:
+  <https://developers.google.com/android/reference/com/google/android/gms/safetynet/SafetyNetStatusCodes>):
+  - 12001 `SAFE_BROWSING_MISSING_API_KEY` when the key sent is empty. The library (`zzaf`) puts the manifest's meta-data
+    in when the call names none, so empty means neither has one.
+  - 12009 `SAFE_BROWSING_API_NOT_INITIALIZED` without `initSafeBrowsing`, or after `shutdownSafeBrowsing`. The library
+    sends the lookup either way; the check is Play services'. With neither a key nor a session the key is reported:
+    which a device reports first is not known.
+  - 12002 `SAFE_BROWSING_API_NOT_AVAILABLE` for a lookup that lacks nothing, "an internal error occurred causing the call
+    to be unavailable". No turndown notice for Safe Browsing was found
+    (<https://developer.android.com/privacy-and-security/safetynet/safebrowsing> still documents it), but a lookup needs
+    Google's threat lists and nothing reaches Google.
 
-**State** (`SafetyNetState`): in memory, gone with the Application.
+**State** (`SafetyNetState`): Verify Apps, the Safe Browsing session and the last call, in memory, gone with the
+Application.

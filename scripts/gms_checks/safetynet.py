@@ -1,20 +1,23 @@
 """SafetyNet on the fixture's safetynet screen: attest and reCAPTCHA fail as after Google turned them down, Verify Apps
-answers as a device with it on (and as `gms safetynet` sets it), Safe Browsing's lookup is unavailable; with the
+answers as a device with it on (and as `gms safetynet` sets it), Safe Browsing's lookup fails for a missing key, for a
+missing initSafeBrowsing and else as unavailable; with the
 simulation off, every call fails without Play services and no dev.apksim.gms class loads."""
 import re
 
 from gms_checks.integrity import command, press
 
 API = "failure com.google.android.gms.common.api.ApiException code="
-# Button, the line's item, and what it logs with the simulation on.
+# Button, the line's item, and what it logs with the simulation on, pressed in this order.
 CALLS = [
     ("Attest", "safetynet.attest", API + "7:"),
     ("Recaptcha", "safetynet.recaptcha", API + "7:"),
     ("Verify apps", "safetynet.verifyapps", "ok enabled=true"),
     ("Enable verify", "safetynet.enable", "ok enabled=true"),
     ("Harmful apps", "safetynet.harmful", "ok scanned=true hours=-1 apps=[]"),
+    ("Lookup URI", "safetynet.browsing.lookup", API + "12009:"),  # before initSafeBrowsing
     ("Browsing init", "safetynet.browsing.init", "ok"),
     ("Lookup URI", "safetynet.browsing.lookup", API + "12002:"),
+    ("Lookup no key", "safetynet.browsing.nokey", API + "12001:"),
 ]
 # The last button. The library (18.1.0) never completes shutdownSafeBrowsing's Task once the call is sent, on a device
 # either; without Play services it fails like the rest.
@@ -57,6 +60,7 @@ def sim(ctx):
     answer = app.command("gms safetynet")
     ctx.expect("verify apps on; harmful apps: none; last request: shutdownSafeBrowsing -> ok" in answer,
                "`gms safetynet` shows the shutdown: " + answer)
+    press(ctx, app, "Lookup URI", "safetynet.browsing.lookup", API + "12009:")  # the session is shut down
     answer = app.command("gms")
     ctx.expect("safetynet x" in answer and "unknown codes: none" in answer, "`gms` lists the service: " + answer)
 

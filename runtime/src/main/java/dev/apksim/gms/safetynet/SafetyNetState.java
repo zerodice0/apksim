@@ -4,11 +4,13 @@ import dev.apksim.gms.Gms;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Verify Apps as `gms safetynet` sets it and the last call, for this Application. */
+/** Verify Apps as `gms safetynet` sets it, Safe Browsing's session and the last call, for this Application. */
 final class SafetyNetState {
   record Harmful(String packageName, int category) {}
 
   private boolean verifyApps = true;
+  /** initSafeBrowsing was called, and no shutdownSafeBrowsing since. */
+  private boolean browsing;
   private final List<Harmful> harmful = new ArrayList<>();
   private String last = "none";
 
@@ -22,6 +24,14 @@ final class SafetyNetState {
 
   synchronized void verifyApps(boolean on) {
     verifyApps = on;
+  }
+
+  synchronized boolean browsing() {
+    return browsing;
+  }
+
+  synchronized void browsing(boolean on) {
+    browsing = on;
   }
 
   synchronized List<Harmful> harmful() {
