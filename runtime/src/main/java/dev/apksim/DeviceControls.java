@@ -46,7 +46,7 @@ public final class DeviceControls {
   interface Resizer {
     void resize(int w, int h, boolean actualSize);
   }
-  private String hiddenBy;
+  private volatile String hiddenBy;  // read by the app's threads too (ShadowSimActivityManager)
   private final Permissions permissions;
   private final ActivityResults results = new ActivityResults();
   private final SoftKeyboard keyboard;
@@ -55,7 +55,7 @@ public final class DeviceControls {
   // Created on first use, or a second after launch: making the system services they need costs startup time.
   private Notifications notifications;
   private LocationSim location;
-  private BackgroundWork background;
+  private volatile BackgroundWork background;
   private final long createdNanos = System.nanoTime();
   private String recording;
   private ClipboardManager clipboard;
@@ -152,6 +152,17 @@ public final class DeviceControls {
   /** True while the app is behind the home screen or the lock screen: nothing to draw, a tap brings it back. */
   boolean hidden() {
     return hiddenBy != null;
+  }
+
+  /** What hides the app: "home", "lock", or null while nothing does. */
+  String hiddenBy() {
+    return hiddenBy;
+  }
+
+  /** The process state the app's started services give it (BackgroundWork.processState). Any thread. */
+  int startedServiceState() {
+    BackgroundWork work = background;  // not background(): a query from another thread must not make one
+    return work == null ? android.app.ActivityManager.PROCESS_STATE_CACHED_EMPTY : work.processState();
   }
 
   private String push(String spec) {

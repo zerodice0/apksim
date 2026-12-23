@@ -149,6 +149,24 @@ public class Host {
     return h != null && h.controls != null && h.controls.backToHome(a);
   }
 
+  /** What hides the running instance's app: "home", "lock", or null (also without a Host). Any thread. */
+  static String hiddenBy() {
+    Host h = current;
+    return h == null || h.controls == null ? null : h.controls.hiddenBy();
+  }
+
+  /** True once the last activity has finished: false before the first one, and without a Host. Any thread. */
+  static boolean lastActivityFinished() {
+    Host h = current;
+    return h != null && h.lastFinished != null;
+  }
+
+  /** The process state the running instance's started services give the app (BackgroundWork.processState). Any thread. */
+  static int startedServiceState() {
+    Host h = current;
+    return h == null || h.controls == null ? android.app.ActivityManager.PROCESS_STATE_CACHED_EMPTY : h.controls.startedServiceState();
+  }
+
   /** The running instance's activities, bottom first (empty without a Host). Any thread: a copy taken while the loop changes the stack may miss that change. */
   static List<Activity> activities() {
     Host h = current;
@@ -1782,7 +1800,7 @@ public class Host {
 
   /** Honours startActivity() and finish(), which the framework leaves to the system server. */
   /** The activity that last left the top of the stack by finishing: the exit line names it once none is left. */
-  private Activity lastFinished;
+  private volatile Activity lastFinished;
 
   /**
    * A start that a running activity takes itself, as a device's activity manager decides (issue 336): a singleTask or

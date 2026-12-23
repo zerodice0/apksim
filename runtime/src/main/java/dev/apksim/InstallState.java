@@ -27,7 +27,6 @@ final class InstallState {
       System.err.println("[apksim] install time: " + e);
     }
     grantInstallPermissions(app);
-    nameRunningProcess(app);
     launchPeers(app);
     if (TestActivities.testRun() || dev.apksim.net.Net.offline() || Radios.custom()) hostNetworks(app);
     else HostNetworks.arm(app);
@@ -56,21 +55,6 @@ final class InstallState {
         Standby.halt(2);
       }
       throw e;
-    }
-  }
-
-  /**
-   * ActivityManager.getRunningAppProcesses() names the app's process; Robolectric's entry has the package's name, which
-   * is right but for an application with an {@code android:process} of its own. Only for one: asking makes the service.
-   */
-  private static void nameRunningProcess(Application app) {
-    String process = app.getApplicationInfo().processName;
-    if (process == null || process.equals(app.getPackageName())) return;
-    java.util.List<android.app.ActivityManager.RunningAppProcessInfo> running =
-        app.getSystemService(android.app.ActivityManager.class).getRunningAppProcesses();
-    if (running == null) return;
-    for (android.app.ActivityManager.RunningAppProcessInfo p : running) {
-      if (p.pid == android.os.Process.myPid()) p.processName = process;
     }
   }
 
