@@ -900,19 +900,21 @@ final class FrameStream {
 
     /**
      * A still frame (flag 2), unless an H.264 frame was offered since its pixels were encoded (seq: then it would draw
-     * over newer content) or this subscriber is behind (frames still queued, or waiting for a keyframe): it is never
-     * queued behind video, and dropping it costs nothing (the H.264 frame before it shows the same screen). It neither
-     * starts nor ends a wait for a keyframe. Checked under this subscriber's lock, against the count the encoder raises
-     * before it offers a frame: a video frame offered after the check is queued behind the still, and drawn over it.
+     * over newer content) or this subscriber waits for a keyframe. Video not written yet stays before it: the writer
+     * thread may not have run since the last refinement was offered (a still reused from the same pixels follows it
+     * within a millisecond), and no other still comes for a screen that stays as it is. It neither starts nor ends a
+     * wait for a keyframe. Checked under this subscriber's lock, against the count the encoder raises before it offers
+     * a frame: a video frame offered after the check removes a still not written yet (offer), or is drawn over it.
      */
-    synchronized boolean offerStill(Frame f, long seq) {
-      if (closed || waitKey || !queue.isEmpty() || seq != videoSeq) return false;
+    synchronized void offerStill(Frame f, long seq) {
+      if (closed || waitKey || seq != videoSeq) return;
       queue.add(f);
       notifyAll();
-      return true;
     }
 
     synchronized void offer(Frame f) {
+      // A still frame not written yet shows older pixels than this one: it goes.
+      if (video() && !queue.isEmpty() && queue.peekLast().data[0] == 2) queue.pollLast();
       if (!video()) {
         queue.clear();  // the newest only
       } else if (f.key) {
