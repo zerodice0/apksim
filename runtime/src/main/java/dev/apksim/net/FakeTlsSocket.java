@@ -46,6 +46,8 @@ public final class FakeTlsSocket extends SSLSocket {
   private final String host;
   private final int port;
   private final boolean autoClose;
+  /** The app's own connection this one was asked to be layered on (Net.standInTunnel): closed with it. */
+  java.net.Socket tunnel;
   private final List<HandshakeCompletedListener> listeners = new CopyOnWriteArrayList<>();
   private String[] suites;
   private String[] protocols = PROTOCOLS.clone();
@@ -388,6 +390,7 @@ public final class FakeTlsSocket extends SSLSocket {
     SSLSocket r = real;
     if (r != null) r.close();
     else if (autoClose) raw.close();
+    if (tunnel != null) tunnel.close();
   }
 
   @Override
@@ -415,6 +418,15 @@ public final class FakeTlsSocket extends SSLSocket {
     @Override
     public java.net.Socket createSocket(java.net.Socket s, String host, int port, boolean autoClose) {
       return new FakeTlsSocket(s, host, port, autoClose, app);
+    }
+
+    /**
+     * Unconnected, for the JDK's HttpsURLConnection in the beam sandbox: its connect reaches the engine in memory
+     * (Net.connect), and the JDK then layers the fake TLS on it. Elsewhere there is none, and the JDK makes its own.
+     */
+    @Override
+    public java.net.Socket createSocket() throws IOException {
+      return Net.inMemory ? new RelaySocket(new java.net.Socket()) : super.createSocket();
     }
 
     @Override

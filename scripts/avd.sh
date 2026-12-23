@@ -413,7 +413,7 @@ status() {
 # What Android Studio's Start runs (through the shim), with the emulator's arguments. It is a launch: few forks.
 # Errors go to stdout as `FATAL | ...`, which Studio shows in a balloon.
 emulator() {
-  local name="" headless="" fresh="" wipe="" a
+  local name="" headless="" fresh="" wipe="" wiped="" a
   fatal() { echo "FATAL | $*"; exit 1; }
   while [[ $# -gt 0 ]]; do
     a="$1"; shift
@@ -423,7 +423,7 @@ emulator() {
       -netdelay|-netspeed|-snapshot|-idle-grpc-timeout|-studio-params|-port|-gpu|-feature) [[ $# -gt 0 ]] && shift ;;
       -qt-hide-window|-grpc-use-token|-no-snapstorage|-no-snapshot*|-no-boot-anim) ;;
       -no-window) headless=1 ;;
-      -wipe-data) fresh=1 ;;
+      -wipe-data) fresh=1; wiped=1 ;;  # the app's data and, as a factory reset, the device real FCM registered
       -version) release_version; echo "apksim $VERSION: an Android Studio AVD shim (apksim avd), not the Android Emulator"; exit 0 ;;
       -accel-check) echo "accel:"; echo "0"; echo "apksim needs no hypervisor"; echo "accel"; exit 0 ;;
       -list-avds)
@@ -455,9 +455,10 @@ emulator() {
   [[ -z "$RUNNING_PID" ]] || fatal "$name is already running (pid $RUNNING_PID)"
   printf '%s' "$$" > "$dir/hardware-qemu.ini.lock" || fatal "cannot write $dir/hardware-qemu.ini.lock"
   unlock_avd  # before the launch, whose processes would keep it
-  # Gone: Studio's Wipe Data deleted it. A new id, for which the runtime erases the app's data, as the emulator's first
-  # boot after a wipe does; it keeps the id once that is done, so a start that fails before leaves the wipe to the next.
-  if [[ -f "$dir/$KEPT" ]]; then { read -r wipe < "$dir/$KEPT"; } 2>/dev/null || true
+  # Gone (Studio's Wipe Data deleted it), or -wipe-data: a new id, for which the runtime erases the app's data, as the
+  # emulator's first boot after a wipe does; it keeps the id once that is done, so a start that fails before leaves the
+  # wipe to the next.
+  if [[ -z "$wiped" && -f "$dir/$KEPT" ]]; then { read -r wipe < "$dir/$KEPT"; } 2>/dev/null || true
   else wipe="$$-$RANDOM$RANDOM$RANDOM"; write_kept "$dir" "$wipe" || fatal "cannot write $dir/$KEPT"
   fi
   local args=(--avd "$name" --avd-path "$path" --device "${C_DEVICE:-phone}")

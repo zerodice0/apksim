@@ -119,6 +119,11 @@ public final class Net {
    * that host must drop, since the engine never saw them.
    */
   private static final Map<Socket, String> direct = Collections.synchronizedMap(new WeakHashMap<>());
+  /**
+   * {@link #direct}'s "host" of a connection of apksim's own ({@link #connectOwn}): the inspector's rules are not about
+   * it, and offline and shaping close it though its proxy may be on this machine.
+   */
+  private static final String OWN = "*own*";
   /** App TLS factories on their way to the engine (FakeTlsSocket's hello names one by its token). */
   private static final Map<String, SSLSocketFactory> lentTls = new java.util.concurrent.ConcurrentHashMap<>();
   private static final java.util.concurrent.atomic.AtomicLong tlsTokens = new java.util.concurrent.atomic.AtomicLong();
@@ -432,15 +437,18 @@ public final class Net {
     changed();
   }
 
-  /** A tapped exchange, finished or cut short: kept by the recording, shown by the inspector. The tap's thread. */
-  static void tapped(Recording.Entry e) {
+  /**
+   * A tapped exchange, finished or cut short: kept by the recording, shown by the inspector. [own]: apksim's own
+   * connection's, no request of the app's to count as failed. The tap's thread.
+   */
+  static void tapped(Recording.Entry e, boolean own) {
     Recording r = recording;
     if (r != null && mode == Mode.LIVE) {
       r.add(e);
       tapped.incrementAndGet();
       changed();
     }
-    noteFailure(e);
+    if (!own) noteFailure(e);
     if (Boolean.getBoolean("apksim.networkTrace")) log("network tap: " + (e.error != null ? "failed (" + e.error + ")" : e.status) + " " + e.method + " " + e.url);
     Inspector.exchange(e, 0, 0);
   }
@@ -620,7 +628,7 @@ public final class Net {
    */
   static void rulesChanged() {
     if (mode != Mode.LIVE) return;
-    int n = closeDirect(h -> route(h) != Route.DIRECT);
+    int n = closeDirect(h -> !h.equals(OWN) && route(h) != Route.DIRECT);
     NetEngine e = engine;
     if (e != null) n += e.close(h -> route(h) != Route.MITM, false);
     if (e != null) n += e.closeTunnels(h -> Inspector.on && Inspector.concerns(h));
@@ -654,7 +662,7 @@ public final class Net {
         Socket s = d.getKey();
         if (s == null) continue;
         InetAddress to = s.getInetAddress();
-        if (to != null && (to.isLoopbackAddress() || to.isAnyLocalAddress()) && !loopbackToo) continue;
+        if (to != null && (to.isLoopbackAddress() || to.isAnyLocalAddress()) && !loopbackToo && !d.getValue().equals(OWN)) continue;
         if (!which.test(d.getValue())) continue;
         if (!s.isClosed()) drop.add(s);
         it.remove();
@@ -826,11 +834,14 @@ public final class Net {
   /**
    * Whether apksim stands in for `host` where its server cannot: Firebase Installations under --fcm local
    * (dev.apksim.gms.fcm.Installations). The server (or what --network-host maps it to) is still asked first; apksim
-   * answers when it cannot be reached or refuses (NetEngine). Not in the beam sandbox, whose HttpURLConnections cannot
-   * reach the engine. Read at every connect: `gms fcm mode` changes it.
+   * answers when it cannot be reached or refuses (NetEngine). Read at every connect: `gms fcm mode` changes it.
    */
   static boolean standIn(String host) {
-    return host.equalsIgnoreCase(FIREBASE_INSTALLATIONS) && "local".equals(dev.apksim.GmsGate.fcm()) && !inMemory;
+    return host.equalsIgnoreCase(FIREBASE_INSTALLATIONS) && standingIn();
+  }
+
+  private static boolean standingIn() {
+    return "local".equals(dev.apksim.GmsGate.fcm());
   }
 
   /**
@@ -902,7 +913,7 @@ public final class Net {
         }
         return new InetSocketAddress(chosen, port);
       } catch (UnknownHostException e) {
-        NetFailures.note("DNS lookup of " + host + " failed: " + e.getMessage());
+        // the connect fails and says so; no request of the app's is among `network failures`
       }
     }
     return InetSocketAddress.createUnresolved(host, port);
@@ -913,7 +924,7 @@ public final class Net {
    * {@link OwnConnection}), under the network conditions as the app's connects are: offline fails it, a shaping profile
    * carries it through the engine's relay (latency, bandwidth, loss), and going offline, new conditions and
    * `network reconnect` close it. What is done to the app's requests (inspector rules, replay, mapped hosts) is not
-   * done to it, and a proxy the app set is not used.
+   * done to it, a proxy the app set is not used, and its failures are not the app's ({@link NetFailures}).
    */
   public static void connectOwn(Socket s, InetSocketAddress to, String host, int timeout) throws IOException {
     connectOwn(s, to, host, timeout, false);
@@ -935,12 +946,8 @@ public final class Net {
       s.connect(to, timeout);
       return;
     }
-    NetFailures.Attempt counted = NetFailures.attempt(host, to.getPort(), to.getAddress());
-    try {
-      connectOut(s, s, to, host, timeout, counted, conditions.shaped() ? Route.RELAY : Route.DIRECT, true);
-    } finally {
-      NetFailures.failed(counted, null);
-    }
+    // No attempt for NetFailures: what it counts are the app's requests.
+    connectOut(s, s, to, host, timeout, null, conditions.shaped() ? Route.RELAY : Route.DIRECT, true);
   }
 
   /** Whether `s` was connected through the engine's relay. */
@@ -949,14 +956,17 @@ public final class Net {
   }
 
   /**
-   * {@link #connect} past loopback: directly, or through the engine; [counted] is what `network failures` hears of it,
-   * [own] that the connection is apksim's ({@link #connectOwn}).
+   * {@link #connect} past loopback: directly, or through the engine; [counted] is what `network failures` hears of it
+   * (null: nothing), [own] that the connection is apksim's ({@link #connectOwn}).
    */
   private static void connectOut(Socket s, Socket raw, InetSocketAddress isa, String host, int timeout, NetFailures.Attempt counted,
       Route route, boolean own) throws IOException {
     Conditions c = conditions;
+    // Decided by the route the caller read: conditions set since then close the connection in stillDirect.
+    boolean chosen = route == Route.DIRECT;  // else not direct only for want of a way to the engine
     String where = host + (isa.isUnresolved() ? "" : "/" + isa.getAddress().getHostAddress()) + " (port " + isa.getPort() + ")";
-    if (c.offline()) throw failed(counted, new ConnectException("failed to connect to " + where + ": connect failed: ENETUNREACH (Network is unreachable)"));
+    // Offline, only what the engine answers itself for a host apksim stands in for goes on.
+    if (c.offline() && !(route == Route.MITM && standIn(host))) throw failed(counted, new ConnectException("failed to connect to " + where + ": connect failed: ENETUNREACH (Network is unreachable)"));
     if (route != Route.DIRECT && s instanceof SSLSocket) {
       // TLS from the start, named by the address it connects to: going through the engine would lose that name (SNI,
       // hostname checks). Connects directly; Net.createSocket layers TLS on a plain socket instead where it can.
@@ -981,7 +991,6 @@ public final class Net {
       route = Route.DIRECT;
     }
     if (route == Route.DIRECT) {
-      boolean chosen = route(host) == Route.DIRECT;  // not direct only for want of a way to the engine
       long t0 = System.nanoTime();
       try {
         raw.connect(isa, timeout);
@@ -993,8 +1002,8 @@ public final class Net {
         throw e;
       }
       if (Tap.on) Tap.connected(s, host, isa.getPort(), (System.nanoTime() - t0) / 1_000_000);
-      directly(s, isa, host);
-      if (chosen) stillDirect(s, isa, host);
+      directly(s, isa, own ? OWN : host);
+      if (chosen) stillDirect(s, isa, host, own);
       return;
     }
     if (c.refuse()) {
@@ -1066,7 +1075,8 @@ public final class Net {
 
   /** Whether some connection would go through the engine now (in the beam sandbox its sockets must be made for that). */
   private static boolean engineWanted() {
-    return mode == Mode.REPLAY || !hostMap.isEmpty() || conditions.shaped() || Inspector.on && Inspector.hasRules();
+    return mode == Mode.REPLAY || !hostMap.isEmpty() || conditions.shaped() || Inspector.on && Inspector.hasRules()
+        || standingIn();
   }
 
   /** `socket.getInputStream()` in app code: the socket's own stream, read by the tap as it passes while that is on. */
@@ -1113,7 +1123,7 @@ public final class Net {
     if (s.getRemoteSocketAddress() instanceof InetSocketAddress a && !bypass(a)) {
       if (Tap.on) Tap.connected(s, host, port, (System.nanoTime() - t0) / 1_000_000);
       directly(s, a, host);
-      stillDirect(s, a, host);
+      stillDirect(s, a, host, false);
     }
     return s;
   }
@@ -1168,10 +1178,10 @@ public final class Net {
    * A connection made directly because nothing concerned its host when its connect began: if that changed meanwhile
    * (conditions set, a rule added for the host), whoever changed it closed the direct connections it could see, and
    * this one, registered a moment later, is closed here. The app sees a connection that failed as the network
-   * changed, and retries.
+   * changed, and retries. A connection of apksim's own is only concerned by conditions.
    */
-  private static void stillDirect(Socket s, InetSocketAddress a, String host) throws IOException {
-    if (route(host) == Route.DIRECT) return;
+  private static void stillDirect(Socket s, InetSocketAddress a, String host, boolean own) throws IOException {
+    if (own ? !conditions.shaped() : route(host) == Route.DIRECT) return;
     direct.remove(s);
     s.close();
     throw new ConnectException("connection reset: the network changed while connecting to " + a);
@@ -1191,7 +1201,26 @@ public final class Net {
     return createSocket(f, dest, dest.getHostString());
   }
 
+  /**
+   * TLS for a host apksim stands in for, asked for on a connection that does not lead to the engine: the app's own tunnel
+   * (CONNECT through its proxy, as OkHttp's {@code .proxy(...)} makes one). What it would carry is answered as a direct
+   * request is, so it goes to the engine instead; the tunnel closes with it.
+   */
+  private static Socket standInTunnel(SSLSocketFactory f, Socket tunnel, String host, int port, boolean autoClose)
+      throws IOException {
+    Socket s = new Socket(Proxy.NO_PROXY);
+    if (inMemory) s = new RelaySocket(s);
+    s.setSoTimeout(tunnel.getSoTimeout());
+    connect(s, InetSocketAddress.createUnresolved(host, port), 10_000);
+    FakeTlsSocket tls = new FakeTlsSocket(s, host, port, true, f == SSLSocketFactory.getDefault() ? null : f);
+    if (autoClose) tls.tunnel = tunnel;
+    return tls;
+  }
+
   public static Socket createSocket(SSLSocketFactory f, Socket s, String host, int port, boolean autoClose) throws IOException {
+    if (standIn(host) && redirected.get(s) != Route.MITM && tunnelling.get() != s) {
+      return standInTunnel(f, s, host, port, autoClose);
+    }
     Socket under = s;  // the socket the app holds
     if (s instanceof RelaySocket rs) {
       // TLS over a plain factory's socket (OkHttp's https): layered on the socket the factory made; the relay is plain HTTP only.
@@ -1242,6 +1271,13 @@ public final class Net {
     // the engine, which reads HTTP/1.1 as it stands (what the JDK's client speaks anyway).
     if (route == Route.DIRECT && proto.equals("http") && !ownProxy && !inMemory && Tap.on) route = Route.MITM;
     if (route == Route.DIRECT) return trackedTls(p == null ? u.openConnection() : u.openConnection(p));
+    if (inMemory && mode != Mode.REPLAY && standIn(host) && proto.equals("https")) {
+      // The engine's proxy would be on loopback, which the beam sandbox denies: the request reaches it in memory, on a
+      // socket the fake transport makes (FakeTlsSocket.Factory), past the app's proxy too.
+      URLConnection c = u.openConnection(Proxy.NO_PROXY);
+      if (c instanceof HttpsURLConnection https) answeredTls(https);
+      return c;
+    }
     if (inMemory && mode != Mode.REPLAY && !ownProxy) {
       // The engine's proxy would be on loopback, which the beam sandbox denies: out directly (read by the tap, if https).
       if (!urlConnectionLogged) {
@@ -1258,17 +1294,19 @@ public final class Net {
     }
     URLConnection c = u.openConnection(new Proxy(Proxy.Type.HTTP, engine().address()));
     if (c instanceof HttpsURLConnection https) {
-      if (route == Route.MITM) {
-        // The factory the connection starts with is the app's if it set a default one (setDefaultSSLSocketFactory):
-        // it does the real handshake, so its trust manager decides. The JVM's own default needs no handing on.
-        SSLSocketFactory current = https.getSSLSocketFactory();
-        https.setSSLSocketFactory(current == null || current == SSLSocketFactory.getDefault() ? FakeTlsSocket.FACTORY : fakeFor(current));
-        https.setHostnameVerifier((name, session) -> true);
-      } else {
-        trackedTls(c);  // relayed: its own TLS through the engine's tunnel, read by the tap
-      }
+      if (route == Route.MITM) answeredTls(https);
+      else trackedTls(c);  // relayed: its own TLS through the engine's tunnel, read by the tap
     }
     return c;
+  }
+
+  /** Gives a connection the engine answers the fake transport, which does no TLS. */
+  private static void answeredTls(HttpsURLConnection https) {
+    // The factory the connection starts with is the app's if it set a default one (setDefaultSSLSocketFactory):
+    // it does the real handshake, so its trust manager decides. The JVM's own default needs no handing on.
+    SSLSocketFactory current = https.getSSLSocketFactory();
+    https.setSSLSocketFactory(current == null || current == SSLSocketFactory.getDefault() ? FakeTlsSocket.FACTORY : fakeFor(current));
+    https.setHostnameVerifier((name, session) -> true);
   }
 
   /**

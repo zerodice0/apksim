@@ -138,16 +138,16 @@ project). So a token request goes through with made-up values and offline, and `
   not applied to them.
 - A data slot used with `local` can hold apksim's registration: start it with `--fresh` before using it with `off`,
   `real` or without the stand-in, where the requests go to Google as the app's other traffic does.
-- Not stood in for: a `apksim beam` session (the requests go out as before), and a client of the app's own, such as
-  OkHttp, that is set to use its own proxy.
+- It answers in an `apksim beam` session too, and for a client that uses a proxy of its own (OkHttp's `.proxy(...)`):
+  once the proxy has opened the tunnel the client asked for, apksim answers what would have gone through it.
 
 ### Real push messages
 
 `--fcm real` is for trying an app by hand and for demos. **Before using it, know what it does:**
 
 - apksim registers an anonymous Android device (no account) with Google's servers, one for each data slot, and connects
-  to `mtalk.google.com`. The registration stays with the slot until the slot is erased or you run
-  `gms fcm forget-device`.
+  to `mtalk.google.com`. The registration stays with the slot until the slot is erased (or wiped with
+  `apksim emulator -wipe-data`) or you run `gms fcm forget-device`.
 - It sends Google the simulated device's `Build` values (model, manufacturer, fingerprint and the like), SDK level,
   locale and time zone. For a token it also sends the app's package name, signing certificate SHA-1 and version, the
   sender ID and what the app's library asks with, its Firebase installation ID and auth token among it.
@@ -156,8 +156,9 @@ project). So a token request goes through with made-up values and offline, and `
 - `--fresh` forgets your app's token, not the device: the next token request asks for a new token for the same device.
   Erasing the slot (`ctl.py erase`, or Wipe Data of an AVD) and `gms fcm forget-device` forget the device too, on this
   computer only: Google keeps it, and the next token request registers another one.
-- Because the device stays, a push sent to the token of the install before `--fresh` can still arrive, and the new
-  install receives it. To rule that out, run `gms fcm forget-device` before you start again with `--fresh`.
+- The next `--fcm real` launch after `--fresh` asks Google to delete the dropped token, before the app gets a new one,
+  and `gms fcm forget-device` asks the same before it forgets. If Google cannot be reached it is tried again; if Google
+  refuses, a push sent to the old token can still arrive. Erasing or wiping the slot asks nothing.
 - Google publishes none of these protocols, may change them or refuse the registration, and its terms are yours to
   judge.
 
@@ -169,15 +170,18 @@ Also:
 - It cannot be combined with `--instrument`, `--network replay` or `--no-network`.
 - A proxy set for the JVM carries these connections too: `--jvm -Dhttps.proxyHost=HOST --jvm -Dhttps.proxyPort=PORT` (an
   HTTP proxy, which is asked to `CONNECT`; the push connection tries port 5228, then 443), else `-DsocksProxyHost` and
-  `-DsocksProxyPort` (SOCKS 5), with `http.nonProxyHosts` and `socksNonProxyHosts`. A proxy that asks for a password is
-  not supported. Proxies the app sets are not used.
+  `-DsocksProxyPort` (SOCKS 5), with `http.nonProxyHosts` and `socksNonProxyHosts`. An HTTP proxy's password is taken
+  from the JVM's default `Authenticator` and sent as HTTP Basic; the JDK has no property that sets one, so it takes a
+  `-javaagent` that does (`--jvm -javaagent:FILE.jar`). A SOCKS proxy that asks for a password is not supported. Proxies
+  and authenticators the app sets are not used.
 - Messages that arrive keep the priority Google's server gives them. Whether Google proxies a message cannot be read from
-  it, so apksim proxies a real message only when its priority was lowered (`proxy: DENY` is honoured), and never for
-  `proxy: ALLOW`.
+  it: the client libraries know a key for `proxy: DENY` and none for `ALLOW`. So apksim proxies a real message only when
+  its priority was lowered (`DENY` is honoured), and never for `proxy: ALLOW`.
 - apksim's connections to Google show in the network tap beside the app's own, and network conditions apply to them.
   `record` keeps the checkin and token requests with the device ID, security token, tokens and `Authorization` header
   replaced by `REDACTED` (both checkin bodies as a whole). Of the push connection it keeps only that it was made and how
-  many bytes went each way. Inspector rules and `--network-host` do not apply to them.
+  many bytes went each way. A connection whose TLS handshake or proxy fails is listed as a failed one. Inspector rules
+  and `--network-host` do not apply to them, and their failures are not among the app's `network failures`.
 
 `gms fcm disconnect` and `gms fcm connect` close and reopen the push connection. `gms fcm forget-device` closes it and
 deletes the slot's device and token. The app's saved token is dead from then on, but the app does not know that: no push

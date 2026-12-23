@@ -1230,6 +1230,8 @@ final class NetEngine {
     boolean answerForward(Request req, Inspector.Rule rule) throws IOException {
       long t0 = System.nanoTime();
       long startWall = System.currentTimeMillis();
+      Recording rec = Net.recording;
+      boolean keepAtStart = rec == null || rec.keep;  // before the body: what counts is the state at the request's start
       forwarded = true;
       if ("100-continue".equalsIgnoreCase(req.header("Expect"))) {
         cout.write("HTTP/1.1 100 Continue\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1));
@@ -1327,6 +1329,7 @@ final class NetEngine {
         if (!none && !req.method.equals("HEAD")) (paced ? new Paced(cout, true) : cout).write(body, 0, body.length);
         cout.flush();
         Recording.Entry e = new Recording.Entry();
+        e.keepAtStart = keepAtStart;
         e.wallMs = startWall;
         e.started = java.time.Instant.ofEpochMilli(startWall).toString();
         e.method = req.method;
@@ -1820,7 +1823,14 @@ final class NetEngine {
     }
 
     private SSLSocket tlsOver(Socket raw, SSLSocketFactory factory, String h, int p) throws IOException {
-      SSLSocket s = (SSLSocket) factory.createSocket(raw, h, p, true);
+      SSLSocket s;
+      // A factory of the app's that wraps another reaches Net.createSocket again: this is no tunnel of the app's.
+      Net.tunnelling.set(raw);
+      try {
+        s = (SSLSocket) factory.createSocket(raw, h, p, true);
+      } finally {
+        Net.tunnelling.remove();
+      }
       SSLParameters params = s.getSSLParameters();
       params.setEndpointIdentificationAlgorithm("HTTPS");
       s.setSSLParameters(params);

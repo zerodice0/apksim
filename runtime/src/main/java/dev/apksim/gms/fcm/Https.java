@@ -76,10 +76,15 @@ public final class Https {
       return;
     }
     Net.connectOwnViaProxy(tcp, Net.ownAddress(proxy.host(), proxy.port()), proxy.host(), timeoutMillis);
-    int before = tcp.getSoTimeout();
-    tcp.setSoTimeout(timeoutMillis);
-    proxy.tunnel(tcp, host, port);
-    tcp.setSoTimeout(before);
+    try {
+      int before = tcp.getSoTimeout();
+      tcp.setSoTimeout(timeoutMillis);
+      proxy.tunnel(tcp, host, port);
+      tcp.setSoTimeout(before);
+    } catch (IOException e) {
+      if (!tcp.isClosed()) OwnConnection.failed(host, port, e.toString()); // closed: this side called the attempt off
+      throw e;
+    }
   }
 
   /** An unconnected socket that goes direct: a plain one would ask the app's ProxySelector for a SOCKS proxy. */
@@ -127,7 +132,12 @@ public final class Https {
       long connectMs = (System.nanoTime() - t0) / 1_000_000;
       SSLSocket ssl = wrap(tcp, host, PORT);
       ssl.setSoTimeout(TIMEOUT_MILLIS);
-      ssl.startHandshake();
+      try {
+        ssl.startHandshake();
+      } catch (IOException e) {
+        OwnConnection.failed(host, PORT, "TLS handshake: " + e);
+        throw e;
+      }
       OwnConnection seen = OwnConnection.observe(tcp, ssl, host, PORT, connectMs);
       try {
         if (seen != null) {

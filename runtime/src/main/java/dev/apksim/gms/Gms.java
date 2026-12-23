@@ -1,7 +1,6 @@
 package dev.apksim.gms;
 
 import android.app.Application;
-import android.content.Intent;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -150,15 +149,6 @@ public final class Gms {
     return closed;
   }
 
-  /** Delivers an FCM message as `push` does (the c2dm RECEIVE broadcast, the messaging service bound first). */
-  public void deliverPush(Intent receive) {
-    onMain(() -> {
-      if (!dev.apksim.DeviceControls.receivePush(receive)) {
-        log("fcm", "a message was dropped: no running instance, or the app has no FCM receiver");
-      }
-    });
-  }
-
   /**
    * A module's cleanup when a new Application replaces this one (the next test). restart and process-death keep the
    * Application, and so the instance; quit just ends the process, without it.
@@ -197,11 +187,6 @@ public final class Gms {
   }
 
   private static final class SystemBinders extends HashMap<String, IBinder> {}
-
-  /** Lists the services that are served now (after `gms fcm mode` turned FCM on). */
-  public void publish() {
-    GmsPackages.components(this);
-  }
 
   /** The one instance of a class of the table, loaded and made at first use: with no lock held, as {@link #state}. */
   <T> T instance(String impl, Class<T> type) {

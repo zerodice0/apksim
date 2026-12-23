@@ -7,15 +7,22 @@ import com.google.android.gms.tasks.Task;
 import com.google.firebase.installations.FirebaseInstallations;
 import com.google.firebase.installations.InstallationTokenResult;
 import com.google.firebase.messaging.FirebaseMessaging;
+import java.io.EOFException;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.SSLSocketFactory;
 
 final class FcmScreen extends Screen {
   FcmScreen(MainActivity activity) {
@@ -37,6 +44,8 @@ final class FcmScreen extends Screen {
         () -> FirebaseInstallations.getInstance().delete(), done -> Report.line("fcm.fis-delete", "ok")));
     activity.button("fis through a proxy",
         () -> new Thread(FcmScreen::createThroughProxy, "fixture-fis-proxy").start());
+    activity.button("fis through a tunnel",
+        () -> new Thread(FcmScreen::createThroughTunnel, "fixture-fis-tunnel").start());
     // Notification delegation: who posts the app's notification messages.
     activity.button("delegation", () -> delegation("fcm.delegation"));
     activity.button("delegation on", () -> delegate(true));
@@ -84,6 +93,63 @@ final class FcmScreen extends Screen {
     } catch (IOException e) {
       Report.failure("fcm.fis-proxy", e);
     }
+  }
+
+  /**
+   * The same create as OkHttp with a proxy of its own sends it: a CONNECT on a socket to the proxy (one in the app, which
+   * only says yes), then TLS layered on that socket.
+   */
+  private static void createThroughTunnel() {
+    String host = "firebaseinstallations.googleapis.com";
+    byte[] body = "{\"fid\":\"cFixtureThroughATunnel\"}".getBytes(StandardCharsets.UTF_8);
+    try (ServerSocket proxy = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+      new Thread(() -> accept(proxy), "fixture-connect-proxy").start();
+      try (Socket tunnel = new Socket()) {
+        tunnel.connect(new InetSocketAddress("127.0.0.1", proxy.getLocalPort()), 10_000);
+        tunnel.setSoTimeout(10_000);
+        write(tunnel.getOutputStream(), "CONNECT " + host + ":443 HTTP/1.1\r\nHost: " + host + ":443\r\n\r\n");
+        head(tunnel.getInputStream());
+        SSLSocketFactory factory = (SSLSocketFactory) SSLSocketFactory.getDefault();
+        try (SSLSocket tls = (SSLSocket) factory.createSocket(tunnel, host, 443, true)) {
+          tls.startHandshake();
+          OutputStream out = tls.getOutputStream();
+          write(out, "POST /v1/projects/gms-fixture-fake/installations HTTP/1.1\r\nHost: " + host
+              + "\r\nContent-Length: " + body.length + "\r\nConnection: close\r\n\r\n");
+          out.write(body);
+          out.flush();
+          String head = head(tls.getInputStream());
+          Report.line("fcm.fis-tunnel", "ok status=" + head.split(" ")[1]
+              + " standIn=" + head.contains("X-Apksim-Stand-In"));
+        }
+      }
+    } catch (IOException | RuntimeException e) {
+      Report.failure("fcm.fis-tunnel", e);
+    }
+  }
+
+  private static void accept(ServerSocket proxy) {
+    try (Socket client = proxy.accept()) {
+      head(client.getInputStream());
+      write(client.getOutputStream(), "HTTP/1.1 200 Connection established\r\n\r\n");
+    } catch (IOException e) {
+      // the client says what it got
+    }
+  }
+
+  private static void write(OutputStream out, String text) throws IOException {
+    out.write(text.getBytes(StandardCharsets.UTF_8));
+    out.flush();
+  }
+
+  /** An HTTP message's head, read to its empty line. */
+  private static String head(InputStream in) throws IOException {
+    StringBuilder head = new StringBuilder();
+    while (!head.toString().endsWith("\r\n\r\n")) {
+      int b = in.read();
+      if (b < 0) throw new EOFException("closed after " + head.length() + " bytes");
+      head.append((char) b);
+    }
+    return head.toString();
   }
 
   private void authToken(String item, boolean refresh) {

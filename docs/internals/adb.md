@@ -173,7 +173,8 @@ own error would not reach Studio as a `FATAL` line.
 **Start.** Studio runs `shim [-netdelay X -netspeed Y] [boot flags] -avd NAME [-qt-hide-window -grpc-use-token
 -idle-grpc-timeout 300]` with `ANDROID_AVD_HOME` and `ANDROID_HOME` set. `apksim emulator` (bash builtins) takes
 `-avd NAME`/`@NAME`, drops the emulator's options it has no use for (a `WARNING | apksim ignores -x` line for
-unknown ones), maps `-no-window` to `--headless` and `-wipe-data` to `--fresh`, answers `-version`, `-accel-check`
+unknown ones), maps `-no-window` to `--headless` and `-wipe-data` to `--fresh` with a new wipe id (`--avd-wipe`, below),
+so that real FCM's device registration goes too, answers `-version`, `-accel-check`
 and `-list-avds` itself, and prints `FATAL | reason` on stdout (Studio shows those in a balloon) for a missing marker
 or APK. It writes its pid, with no newline, to `NAME.avd/hardware-qemu.ini.lock` (sdklib's `AvdManager.getPid` reads it
 with a `\0` delimiter, so a newline would make it 0); the sandboxed JVM cannot write there. One instance per AVD: a

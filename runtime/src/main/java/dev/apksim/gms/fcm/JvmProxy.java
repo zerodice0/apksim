@@ -3,8 +3,11 @@ package dev.apksim.gms.fcm;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.Authenticator;
+import java.net.PasswordAuthentication;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.Locale;
 
 /**
@@ -16,10 +19,18 @@ import java.util.Locale;
  *
  * <p>Both handshakes are written on the connected socket, so that a connection through a proxy is connected, shaped and
  * listed like a direct one. The TLS to Google's server goes through the tunnel and is checked as always: the proxy sees
- * the server's name and port, and no more. A proxy that asks for a password is not supported.
+ * the server's name and port, and no more.
+ *
+ * <p>An HTTP proxy's password comes from the JVM's default {@link Authenticator}, taken at the same moment (one a
+ * {@code -javaagent} installs), and goes as HTTP Basic with the {@code CONNECT} itself. A SOCKS proxy that asks for one
+ * is not supported.
  */
-record JvmProxy(Type type, String host, int port) {
+record JvmProxy(Type type, String host, int port, Authenticator authenticator) {
   enum Type { HTTP, SOCKS }
+
+  JvmProxy(Type type, String host, int port) {
+    this(type, host, port, null);
+  }
 
   private static final String LOCAL = "localhost|127.*|[::1]";
 
@@ -55,7 +66,7 @@ record JvmProxy(Type type, String host, int port) {
         // the JDK takes the default for one it cannot read
       }
     }
-    JvmProxy proxy = new JvmProxy(type, host, p);
+    JvmProxy proxy = new JvmProxy(type, host, p, type == Type.HTTP ? Authenticator.getDefault() : null);
     return target -> excluded(target, excluded) ? null : proxy;
   }
 
@@ -88,7 +99,7 @@ record JvmProxy(Type type, String host, int port) {
 
   private void connect(InputStream in, OutputStream out, String target, int targetPort) throws IOException {
     String authority = target + ":" + targetPort;
-    out.write(("CONNECT " + authority + " HTTP/1.1\r\nHost: " + authority + "\r\n\r\n")
+    out.write(("CONNECT " + authority + " HTTP/1.1\r\nHost: " + authority + "\r\n" + authorization() + "\r\n")
         .getBytes(StandardCharsets.US_ASCII));
     out.flush();
     String status = line(in);
@@ -100,6 +111,17 @@ record JvmProxy(Type type, String host, int port) {
       if (++headers > 100) throw new IOException(this + ": too many headers");
     }
     if (!parts[1].startsWith("2")) throw new IOException(this + " refused " + authority + ": " + status);
+  }
+
+  /** The {@code Proxy-Authorization} line for the authenticator's password, or "". */
+  private String authorization() {
+    if (authenticator == null) return "";
+    PasswordAuthentication answer = Authenticator.requestPasswordAuthentication(authenticator, host, null, port,
+        "http", null, "basic", null, Authenticator.RequestorType.PROXY);
+    if (answer == null) return "";
+    String pair = answer.getUserName() + ":" + String.valueOf(answer.getPassword());
+    return "Proxy-Authorization: Basic "
+        + Base64.getEncoder().encodeToString(pair.getBytes(StandardCharsets.UTF_8)) + "\r\n";
   }
 
   /** RFC 1928 with no authentication, the name left to the proxy to look up. */
