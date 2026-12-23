@@ -6,7 +6,6 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.ContentObserver;
 import android.location.Location;
-import android.location.LocationListener;
 import android.location.LocationManager;
 import android.os.Handler;
 import android.os.IBinder;
@@ -15,7 +14,9 @@ import android.os.Parcel;
 import android.os.Parcelable;
 import android.os.SystemClock;
 import android.provider.Settings;
+import dev.apksim.Fudger;
 import dev.apksim.LocationSim;
+import dev.apksim.ShadowSimLocationManager;
 import dev.apksim.SimClock;
 import dev.apksim.gms.Gms;
 import dev.apksim.gms.GmsCall;
@@ -31,12 +32,13 @@ import java.util.function.IntConsumer;
  * here, and the registered geofences are checked against each fix. In mock mode the fixes are the app's mock locations
  * instead. With the device's location setting off there are no fixes, mock ones neither, and subscriptions are told
  * that location is unavailable. With Google Location Accuracy off there is no network location: balanced and low power
- * requests get only the fixes GPS finds for a high accuracy one. Either switch off ends the geofences. A client without the fine location, or asking for coarse fixes, gets them coarsened
- * ({@link Fudger}).
+ * requests get only the fixes GPS finds for a high accuracy one. Either switch off ends the geofences. A client without
+ * the fine location, or asking for coarse fixes, gets them coarsened ({@link Fudger}), and one without it gets updates 10
+ * minutes apart at least.
  * Everything runs on the main looper, but for mock mode and the reads a client may block for ({@link #last},
  * {@link #lastSeen}, {@link #available}); durations are the app's clock. Client callbacks go through {@link Gms#reply}.
  */
-final class Fixes implements LocationListener {
+final class Fixes implements ShadowSimLocationManager.ExactListener {
   private static final String PROVIDER = LocationManager.FUSED_PROVIDER;
   private static final String STATUS_CALLBACK = "com.google.android.gms.location.internal.ILocationStatusCallback";
   private static final String AVAILABILITY_CALLBACK =
@@ -244,8 +246,11 @@ final class Fixes implements LocationListener {
     Location cached = served(request.priority(), gpsInUse()) ? cached(Long.MAX_VALUE) : null;
     subscription.available = cached != null;
     boolean now = cached != null && age(cached) <= request.maxAgeMs();
-    // A PendingIntent's availability comes with its fix when there is one at once.
-    if (!now || receiver.type() != Parcels.Receiver.PENDING_INTENT) sendAvailability(subscription);
+    // A PendingIntent's availability comes with its fix when there is one at once. A request made with location off is
+    // told nothing, as on a device.
+    if (manager.isLocationEnabled() && (!now || receiver.type() != Parcels.Receiver.PENDING_INTENT)) {
+      sendAvailability(subscription);
+    }
     if (now) offer(subscription, cached, gpsInUse());
   }
 
@@ -308,7 +313,7 @@ final class Fixes implements LocationListener {
   boolean mockLocation(Location location) {
     if (!mocking) return false;
     Location fix = new Location(location);
-    fix.setProvider(PROVIDER);
+    if (fix.getProvider() == null) fix.setProvider(PROVIDER);  // a device keeps the app's
     fix.setMock(true);
     if (fix.getElapsedRealtimeNanos() == 0) fix.setElapsedRealtimeNanos(SystemClock.elapsedRealtimeNanos());
     if (fix.getTime() == 0) fix.setTime(SimClock.currentTimeMillis());
@@ -344,7 +349,11 @@ final class Fixes implements LocationListener {
 
   @Override
   public void onLocationChanged(Location location) {
-    if (!mocking) deliver(fused(location));
+    if (mocking) return;
+    // Without the fine location the framework's is coarse already; the geofences and seen() start from the exact one.
+    Location exact =
+        ShadowSimLocationManager.fine() ? null : ShadowSimLocationManager.exactLastKnown(manager, PROVIDER);
+    deliver(fused(exact != null ? exact : location));
   }
 
   private void deliver(Location fix) {
@@ -381,9 +390,11 @@ final class Fixes implements LocationListener {
       return;
     }
     Location fix = seen(raw, s.request.granularity());
+    long interval = ShadowSimLocationManager.fine() ? s.request.intervalMs()
+        : Math.max(s.request.intervalMs(), ShadowSimLocationManager.MIN_COARSE_INTERVAL_MS);
     // By the fixes' own times: when the looper delivers them is not part of the interval.
-    if (s.sent != null && ((fix.getElapsedRealtimeNanos() - s.sent.getElapsedRealtimeNanos()) / 1_000_000
-        < s.request.intervalMs() || s.sent.distanceTo(fix) < s.request.minDistance())) {
+    if (s.sent != null && ((fix.getElapsedRealtimeNanos() - s.sent.getElapsedRealtimeNanos()) / 1_000_000 < interval
+        || s.sent.distanceTo(fix) < s.request.minDistance())) {
       return;
     }
     if (!s.available) {
@@ -526,7 +537,7 @@ final class Fixes implements LocationListener {
       return held == null || age(held) > maxAgeMs ? null : new Location(held);
     }
     if (!manager.isProviderEnabled(PROVIDER)) return null;
-    Location last = manager.getLastKnownLocation(PROVIDER);
+    Location last = ShadowSimLocationManager.exactLastKnown(manager, PROVIDER);
     if (last == null || age(last) > maxAgeMs) return null;
     return fused(last);
   }

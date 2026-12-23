@@ -73,6 +73,7 @@ final class LocationScreen extends Screen {
   private LocationCallback callback;
   private final LocationListener listener = counted("location.listener");
   private final LocationListener balanced = counted("location.balanced");
+  private android.location.LocationListener framework;
   private final LocationListener[] limited = {
     counted("location.max"), counted("location.duration"), counted("location.interval")
   };
@@ -124,6 +125,13 @@ final class LocationScreen extends Screen {
     activity.button("orientation on", this::startOrientation);
     activity.button("orientation off", this::stopOrientation);
     activity.button("balanced", this::balanced);
+    activity.button("framework", this::framework);
+    activity.button("slow geofence", this::addSlowGeofence);
+    activity.button("dwell geofence", this::addDwellGeofence);
+    for (int metres : new int[] {150, 90, 230, 320}) {
+      activity.button("mock " + metres + "m", () -> mockNorth(metres, 100));
+    }
+    activity.button("mock sharp", () -> mockNorth(150, 3));
     activity.button("check passive", () -> checkSettings("location.passive", Priority.PRIORITY_PASSIVE));
     if (granted()) run();
     else request();
@@ -403,8 +411,7 @@ final class LocationScreen extends Screen {
     return new Geofence.Builder().setRequestId(id).setCircularRegion(37.5665, 126.9780, 200);
   }
 
-  /** "home" for good, and "brief" for 1.5 s, at the same place. */
-  private void addGeofences() {
+  private void listenForFences() {
     if (!fenceReceiver) {
       fenceReceiver = true;
       on(FENCE, intent -> {
@@ -425,6 +432,63 @@ final class LocationScreen extends Screen {
             + ids + " " + describe(event.getTriggeringLocation()));
       });
     }
+  }
+
+  private void add(String item, GeofencingRequest request) {
+    listenForFences();
+    try {
+      report(item + " added", geofencing.addGeofences(request, broadcast(FENCE, 3)));
+    } catch (RuntimeException e) {
+      Report.failure(item, e);
+    }
+  }
+
+  /** "slow", entered and left as "home" is, but reported 3 s after the fix. */
+  private void addSlowGeofence() {
+    add("location.slow", new GeofencingRequest.Builder()
+        .addGeofence(fence("slow")
+            .setExpirationDuration(Geofence.NEVER_EXPIRE)
+            .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_ENTER | Geofence.GEOFENCE_TRANSITION_EXIT)
+            .setNotificationResponsiveness(3000)
+            .build())
+        .build());
+  }
+
+  /** "dwell", whose initial trigger is DWELL alone: added inside, its first event is DWELL after 1.5 s. */
+  private void addDwellGeofence() {
+    add("location.dwell", new GeofencingRequest.Builder()
+        .setInitialTrigger(GeofencingRequest.INITIAL_TRIGGER_DWELL)
+        .addGeofence(fence("dwell")
+            .setExpirationDuration(Geofence.NEVER_EXPIRE)
+            .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_ENTER | Geofence.GEOFENCE_TRANSITION_DWELL)
+            .setLoiteringDelay(1500)
+            .build())
+        .build());
+  }
+
+  /** A mock location this far north of the fences' centre, with this accuracy. */
+  private void mockNorth(int metres, float accuracy) {
+    Location there = new Location("mock");
+    there.setLatitude(37.5665 + metres / 111_000.0);
+    there.setLongitude(126.9780);
+    there.setAccuracy(accuracy);
+    report("location.mockMode on", client.setMockMode(true));
+    report("location.mockSet ok", client.setMockLocation(there));
+  }
+
+  /** The framework's own last location and updates of the GPS provider. */
+  private void framework() {
+    LocationManager manager = activity.getSystemService(LocationManager.class);
+    Report.line("framework.last", describe(manager.getLastKnownLocation(LocationManager.GPS_PROVIDER)));
+    if (framework != null) return;
+    int[] count = {0};
+    framework = location -> Report.line("framework.update", ++count[0] + " " + at(location));
+    manager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 0, 0, framework, Looper.getMainLooper());
+  }
+
+  /** "home" for good, and "brief" for 1.5 s, at the same place. */
+  private void addGeofences() {
+    listenForFences();
     GeofencingRequest request = new GeofencingRequest.Builder()
         .setInitialTrigger(GeofencingRequest.INITIAL_TRIGGER_ENTER)
         .addGeofence(fence("home")
@@ -649,6 +713,8 @@ final class LocationScreen extends Screen {
     if (transitionReceiver) recognition.removeActivityTransitionUpdates(broadcast(TRANSITION, 5));
     if (sleepReceiver) recognition.removeSleepSegmentUpdates(broadcast(SLEEP, 7));
     stopOrientation();
+    if (framework != null) activity.getSystemService(LocationManager.class).removeUpdates(framework);
+    framework = null;
     fenceReceiver = activityReceiver = transitionReceiver = sleepReceiver = false;
     for (BroadcastReceiver each : events) activity.unregisterReceiver(each);
     events.clear();

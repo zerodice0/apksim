@@ -9,6 +9,7 @@ import android.location.Location;
 import android.location.LocationManager;
 import android.os.IBinder;
 import android.os.Parcel;
+import android.os.Process;
 import dev.apksim.GmsGate;
 import dev.apksim.LocationSim;
 import dev.apksim.gms.Feature;
@@ -109,12 +110,22 @@ public final class LocationService implements GmsService {
     });
   }
 
+  // The messages are the ones two devices gave; a flush and the mock calls name the permissions the other way round.
+
   /** As the device's service: a call without either location permission fails with this. */
   private static void requirePermission(Application app) {
-    if (app.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED
-        && app.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-      throw new SecurityException("Client must have ACCESS_COARSE_LOCATION or ACCESS_FINE_LOCATION permission to "
-          + "perform any location operations.");
+    requireEither(app, Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION);
+  }
+
+  private static void requirePermissionCoarseFirst(Application app) {
+    requireEither(app, Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION);
+  }
+
+  private static void requireEither(Application app, String first, String second) {
+    if (app.checkSelfPermission(first) != PackageManager.PERMISSION_GRANTED
+        && app.checkSelfPermission(second) != PackageManager.PERMISSION_GRANTED) {
+      throw new SecurityException(
+          "uid " + Process.myUid() + " does not have any of [" + first + ", " + second + "].");
     }
   }
 
@@ -130,7 +141,8 @@ public final class LocationService implements GmsService {
   /** As on a device, geofencing needs the fine location; in the background too from Android 10, see addGeofences. */
   private static void requireFineLocation(Application app) {
     if (app.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-      throw new SecurityException("Client must have ACCESS_FINE_LOCATION permission to perform geofencing operations.");
+      throw new SecurityException(
+          "uid " + Process.myUid() + " does not have " + Manifest.permission.ACCESS_FINE_LOCATION + ".");
     }
   }
 
@@ -142,7 +154,7 @@ public final class LocationService implements GmsService {
             == PackageManager.PERMISSION_GRANTED) {
       return;
     }
-    throw new SecurityException("Activity recognition requires the ACTIVITY_RECOGNITION permission.");
+    throw new SecurityException("Activity detection usage requires the ACTIVITY_RECOGNITION permission");
   }
 
   /**
@@ -253,6 +265,7 @@ public final class LocationService implements GmsService {
         }
         case FLUSH -> {
           IBinder callback = data.readStrongBinder();
+          requirePermissionCoarseFirst(gms.app());
           gms.onMain(fusedSuccess(callback));
           reply.writeNoException();
         }
@@ -357,7 +370,7 @@ public final class LocationService implements GmsService {
         case SET_MOCK_MODE -> {
           boolean on = data.readInt() != 0;
           IBinder status = data.readStrongBinder();
-          requirePermission(gms.app());
+          if (on) requirePermissionCoarseFirst(gms.app());
           fixes.mockMode(on);
           gms.onMain(success(status));
           reply.writeNoException();
@@ -365,21 +378,21 @@ public final class LocationService implements GmsService {
         case SET_MOCK_LOCATION -> {
           Location location = Parcels.argument(data, Location.CREATOR::createFromParcel);
           IBinder status = data.readStrongBinder();
-          requirePermission(gms.app());
+          requirePermissionCoarseFirst(gms.app());
           boolean mocked = fixes.mockLocation(location);
           gms.onMain(() -> Wire.statusCallback(gms, status, mocked ? Wire.Status.SUCCESS
-              : new Wire.Status(13, "mock mode is not on", null)));  // CommonStatusCodes.ERROR
+              : new Wire.Status(10, "FLP is not in mock mode.", null)));  // CommonStatusCodes.DEVELOPER_ERROR
           reply.writeNoException();
         }
         case OLD_MOCK_MODE -> {
           boolean on = data.readInt() != 0;
-          requirePermission(gms.app());
+          if (on) requirePermissionCoarseFirst(gms.app());
           fixes.mockMode(on);
           reply.writeNoException();
         }
         case OLD_MOCK_LOCATION -> {
           Location location = Parcels.argument(data, Location.CREATOR::createFromParcel);
-          requirePermission(gms.app());
+          requirePermissionCoarseFirst(gms.app());
           if (!fixes.mockLocation(location)) gms.log("location", "a mock location was ignored: mock mode is not on");
           reply.writeNoException();
         }

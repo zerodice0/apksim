@@ -7,9 +7,6 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
-import android.location.GnssCapabilities;
-import android.location.Location;
-import android.location.LocationManager;
 import android.media.IMediaCommunicationService;
 import android.media.MediaCommunicationManager;
 import android.os.Bundle;
@@ -31,7 +28,6 @@ import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 import org.robolectric.shadows.ShadowAutofillManager;
 import org.robolectric.shadows.ShadowDevicePolicyManager;
-import org.robolectric.shadows.ShadowLocationManager;
 import org.robolectric.shadows.ShadowPackageInstaller;
 
 /**
@@ -57,36 +53,6 @@ public final class ServiceAnswers {
     @Implementation
     protected ManagedSubscriptionsPolicy getManagedSubscriptionsPolicy() {
       return new ManagedSubscriptionsPolicy(ManagedSubscriptionsPolicy.TYPE_ALL_PERSONAL_SUBSCRIPTIONS);
-    }
-  }
-
-  @Implements(LocationManager.class)
-  public static class ShadowSimLocationManager extends ShadowLocationManager {
-    /** The simulated GPS gives positions and nothing else (no measurements, navigation messages, antenna info). */
-    @Implementation
-    @Override
-    protected GnssCapabilities getGnssCapabilities() {
-      GnssCapabilities set = super.getGnssCapabilities();
-      return set != null ? set : new GnssCapabilities.Builder().build();
-    }
-
-    /** As a device with location off; Robolectric gives the provider's last fix whatever the setting. */
-    @Implementation
-    @Override
-    protected Location getLastKnownLocation(String provider) {
-      return isLocationEnabled() && network(provider) ? super.getLastKnownLocation(provider) : null;
-    }
-
-    @Implementation
-    @Override
-    protected boolean isProviderEnabled(String provider) {
-      return network(provider) && super.isProviderEnabled(provider);
-    }
-
-    /** False for the network provider with Google Location Accuracy off, which Play services' is on a device. */
-    private static boolean network(String provider) {
-      return !LocationManager.NETWORK_PROVIDER.equals(provider)
-          || LocationSim.accuracy(RuntimeEnvironment.getApplication().getContentResolver());
     }
   }
 
