@@ -61,8 +61,8 @@ public final class RealCheck {
     Checkin.Result refreshed = Checkin.request(Https.GOOGLE, device, first);
     check(refreshed.androidId() == first.androidId(), "refresh keeps the android_id");
     store.saveDevice(refreshed);
-    check(mode(dir).equals("rwx------") && mode(dir.resolve("checkin.properties")).equals("rw-------"),
-        "folder 0700, checkin.properties 0600");
+    check(mode(dir).equals("rwx------") && mode(dir.resolve("device/checkin.properties")).equals("rw-------"),
+        "folder 0700, device/checkin.properties 0600");
 
     AtomicBoolean online = new AtomicBoolean(true);
     int[] logins = {0};
@@ -203,8 +203,9 @@ def fixture_check(apk, wait_message):
             answer = status(app, word)
             ctx.expect(word in answer, f"after `{command}`: {answer}")
         private = DEVICE / "gms/private"
-        modes = sorted(f"{f.name} {f.stat().st_mode & 0o777:o}" for f in private.iterdir())
-        ctx.expect(private.stat().st_mode & 0o777 == 0o700 and all(m.endswith(" 600") for m in modes),
+        modes = sorted(f"{f.relative_to(private)} {f.stat().st_mode & 0o777:o}" for f in private.rglob("*"))
+        ctx.expect(private.stat().st_mode & 0o777 == 0o700
+                   and all(m.endswith(" 700" if m.startswith("device ") else " 600") for m in modes),
                    "credentials only their owner reads: " + ", ".join(modes))
         if not all(project.values()):
             ctx.expect(line is not None and line.startswith("fcm.token failure"), f"no project, no token: {line}")

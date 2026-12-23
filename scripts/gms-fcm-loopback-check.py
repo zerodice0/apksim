@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Checks real FCM's protocol code (dev.apksim.gms.fcm) against TLS servers of its own on the loopback: nothing reaches
-Google, and it takes a few seconds.
+Google, and it takes some seconds.
 
     scripts/build.sh && python3 scripts/gms-fcm-loopback-check.py
 
@@ -8,7 +8,11 @@ Checkin and register3: the answers, a 401 refusal, oversized and cut-off answers
 certificate the JDK does not trust, and that what an app sets for its own HTTPS (default factory and verifier, cookies,
 proxy selector) changes none of it. MCS: login, a message and its ack, no second delivery, the port fallback, going
 offline in the middle of an attempt, refusals by error code, a server's tiny heartbeat interval, and close(). The
-credential files: a damaged one is set aside. The certificates are made with the JDK's keytool in a temporary folder.
+credential files: a damaged one is set aside; what `--fresh` and Wipe Data leave of a slot's (dev.apksim.Storage), so
+that the next token request asks for no new checkin; `gms fcm forget-device`'s deletion. The app's network tap, with a
+recording: the checkin, register3 and MCS connections are in it and none of the credentials or tokens, also with
+`--network-redact -authorization`; the network conditions slow and drop the connections, and `--network-host` moves none
+of them. The certificates are made with the JDK's keytool in a temporary folder.
 """
 import os
 import subprocess
@@ -21,6 +25,8 @@ ROOT = Path(__file__).resolve().parent.parent
 HARNESS = r"""
 package dev.apksim.gms.fcm;
 
+import dev.apksim.FreshSlot;
+import dev.apksim.net.Net;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -38,6 +44,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.KeyStore;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
@@ -78,14 +85,15 @@ public final class LoopbackCheck {
     http(server, other, trust);
     mcs(server, other, trust, dir);
     credentials(dir.resolve("damaged"));
+    fresh(server, trust, dir.resolve("slot.device"));
+    tap(server, trust, dir); // last: it turns the network layer on
+    System.exit(0);
   }
 
   // ------------------------------------------------------------------ checkin and register3
 
-  private static void http(SSLContext right, SSLContext wrong, KeyStore trust) throws Exception {
-    BlockingQueue<String> requests = new LinkedBlockingQueue<>();
-    BlockingQueue<byte[]> answers = new LinkedBlockingQueue<>();
-    Handler serve = socket -> {
+  private static Handler answering(BlockingQueue<String> requests, BlockingQueue<byte[]> answers) {
+    return socket -> {
       InputStream in = new BufferedInputStream(socket.getInputStream());
       StringBuilder head = new StringBuilder();
       while (!head.toString().endsWith("\r\n\r\n")) {
@@ -98,6 +106,12 @@ public final class LoopbackCheck {
       socket.getOutputStream().write(answers.take());
       socket.getOutputStream().flush();
     };
+  }
+
+  private static void http(SSLContext right, SSLContext wrong, KeyStore trust) throws Exception {
+    BlockingQueue<String> requests = new LinkedBlockingQueue<>();
+    BlockingQueue<byte[]> answers = new LinkedBlockingQueue<>();
+    Handler serve = answering(requests, answers);
     try (Server google = new Server(right, serve); Server other = new Server(wrong, serve)) {
       Https https = google.https(trust);
 
@@ -330,16 +344,165 @@ public final class LoopbackCheck {
     Files.createDirectories(dir);
     List<String> log = new ArrayList<>();
     Credentials store = new Credentials(dir, log::add);
+    Path registration = Files.createDirectories(dir.resolve("device"));
     for (String damaged : new String[] {"androidId=\\u12", "androidId=x\ndigest=d", "androidId=1"}) {
-      Files.writeString(dir.resolve("checkin.properties"), damaged);
-      check(store.device() == null && !Files.exists(dir.resolve("checkin.properties"))
-          && Files.exists(dir.resolve("checkin.properties.corrupt")), "a damaged checkin.properties is set aside");
+      Files.writeString(registration.resolve("checkin.properties"), damaged);
+      check(store.device() == null && !Files.exists(registration.resolve("checkin.properties"))
+          && Files.exists(registration.resolve("checkin.properties.corrupt")), "a damaged checkin.properties is set aside");
     }
     Files.writeString(dir.resolve("fcm-real.properties"), "a.b|1=when token");
     check(store.registrations().isEmpty() && Files.exists(dir.resolve("fcm-real.properties.corrupt")),
         "a damaged fcm-real.properties is set aside");
     store.saveRegistration(new Credentials.Registration("a.b", "1", "t", 1));
     check(store.registrations().size() == 1 && log.size() == 4, "and a new one is written; each was logged");
+  }
+
+  // ------------------------------------------------------------------ --fresh
+
+  private static void fresh(SSLContext right, KeyStore trust, Path slot) throws Exception {
+    Path secrets = slot.resolve("gms/private");
+    Credentials store = new Credentials(secrets, System.out::println);
+    Checkin.Result device = new Checkin.Result(1234567890123L, 987654321L, "d", System.currentTimeMillis());
+    store.saveDevice(device);
+    store.addPersistentId("p9");
+    // As an earlier build left them: beside the tokens.
+    for (String name : new String[] {"checkin.properties", "mcs.properties"}) {
+      Files.move(secrets.resolve("device").resolve(name), secrets.resolve(name));
+    }
+    FreshSlot.launch(slot, false, false);
+    check(device.equals(store.device()) && store.persistentIds().contains("p9")
+        && !Files.exists(secrets.resolve("checkin.properties")), "a launch moves the registration to its own folder");
+
+    store.saveRegistration(new Credentials.Registration("a.b", "1", "t", 1));
+    Files.writeString(slot.resolve("gms/signin.properties"), "x=y");
+    FreshSlot.launch(slot, true, false);
+    check(store.registrations().isEmpty() && !Files.exists(slot.resolve("gms/signin.properties")),
+        "--fresh empties the device folder: no token");
+    check(mode(secrets.resolve("device/checkin.properties")).equals("rw-------")
+        && mode(secrets.resolve("device")).equals("rwx------"), "the registration stays, for its owner alone");
+    BlockingQueue<String> requests = new LinkedBlockingQueue<>();
+    try (Server google = new Server(right, answering(requests, new LinkedBlockingQueue<>()))) {
+      check(device.equals(Checkin.ensure(google.https(trust), store, DEVICE)) && requests.isEmpty(),
+          "after --fresh a token request uses the device it had: no new checkin");
+    }
+
+    store.saveRegistration(new Credentials.Registration("a.b", "1", "t", 1));
+    // A damaged file of an earlier build's, and one a killed process half wrote.
+    for (String left : new String[] {"checkin.properties.corrupt", "device/checkin.properties1.tmp"}) {
+      Files.writeString(secrets.resolve(left), "securityToken=987654321");
+    }
+    int before = store.generation();
+    check(store.forgetDevice() && store.device() == null && store.registrations().isEmpty()
+        && store.persistentIds().isEmpty() && !store.forgetDevice(), "forget-device deletes the device and its tokens");
+    check(!Files.exists(secrets.resolve("checkin.properties.corrupt"))
+        && !Files.exists(secrets.resolve("device/checkin.properties1.tmp")), "and damaged and half-written files");
+    check(!store.saveDevice(device, before)
+        && !store.saveRegistration(new Credentials.Registration("a.b", "1", "t", 1), before)
+        && store.device() == null && store.registrations().isEmpty(),
+        "a request made before forget-device saves nothing");
+
+    store.saveDevice(device);
+    FreshSlot.launch(slot, true, true);
+    check(store.device() == null, "Wipe Data takes the registration too");
+  }
+
+  private static String mode(Path path) throws IOException {
+    return PosixFilePermissions.toString(Files.getPosixFilePermissions(path));
+  }
+
+  // ------------------------------------------------------------------ the app's network tap and conditions
+
+  private static void tap(SSLContext right, KeyStore trust, Path dir) throws Exception {
+    Path har = dir.resolve("tap.har");
+    System.setProperty("apksim.network", "record:" + har);
+    System.setProperty("apksim.networkRedact", "-authorization"); // the device's is blanked all the same
+    // Where --network-host sends Google's name, and one DNS does not have: nothing of apksim's own may arrive there.
+    ServerSocket elsewhere = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
+    AtomicInteger strays = new AtomicInteger();
+    daemon(() -> {
+      while (true) {
+        try {
+          elsewhere.accept().close();
+        } catch (IOException e) {
+          return;
+        }
+        strays.incrementAndGet();
+      }
+    });
+    String there = "=127.0.0.1:" + elsewhere.getLocalPort();
+    System.setProperty("apksim.networkHost", "android.clients.google.com" + there + ",own.invalid" + there);
+    Net.configure();
+    check(new InetSocketAddress("own.invalid", 443).getAddress().getHostAddress().startsWith("198.18.")
+        && Net.ownAddress("own.invalid", 443).isUnresolved(), "a mapped name's placeholder is not given to apksim's own");
+    BlockingQueue<String> requests = new LinkedBlockingQueue<>();
+    BlockingQueue<byte[]> answers = new LinkedBlockingQueue<>();
+    BlockingQueue<Script> scripts = new LinkedBlockingQueue<>();
+    Handler push = socket -> {
+      InputStream in = new BufferedInputStream(socket.getInputStream());
+      if (in.read() != 41 || in.read() != 2) return;
+      byte[] login = in.readNBytes((int) Proto.readVarint(in));
+      Script script = scripts.poll(5, TimeUnit.SECONDS);
+      if (script != null) script.run(new Push(socket, in, login));
+    };
+    try (Server google = new Server(right, answering(requests, answers)); Server mtalk = new Server(right, push)) {
+      Https https = google.https(trust);
+      byte[] checkin = new Proto.Writer().string(4, "digest-1").fixed64(7, 1111222233334444L)
+          .fixed64(8, 5555666677778888L).toByteArray();
+      answers.add(answer(200, "Content-Encoding: gzip\r\n", gzip(checkin)));
+      Checkin.Result device = Checkin.request(https, DEVICE, null);
+      answers.add(answer(200, "", "token=push-token-secret\n".getBytes()));
+      check(Register.register(https, device, DEVICE, APP, "1",
+              Map.of("appid", "fid-secret", "Goog-Firebase-Installations-Auth", "fis-secret"))
+          .equals("push-token-secret"), "tap on: register3 answers as before");
+      String sent = String.join("\n", requests);
+      check(sent.contains("AidLogin 1111222233334444:5555666677778888") && sent.contains("fis-secret"),
+          "tap on: the server gets the credentials, not what is recorded");
+
+      Credentials store = new Credentials(dir.resolve("tapped"), System.out::println);
+      store.saveDevice(device);
+      Events events = new Events();
+      for (int i = 0; i < 2; i++) {
+        scripts.add(p -> {
+          p.answerLogin(new Proto.Writer().string(1, "ok"));
+          while (p.frame() >= 0) {
+            // until the client goes
+          }
+        });
+      }
+      try (Mcs mcs = new Mcs(new Https(trust, (host, port) -> mtalk.address()), store, events, () -> true, 60_000, 5_000, 20)) {
+        mcs.start();
+        check(await(() -> events.logins.get() == 1), "tap on: MCS logs in");
+        check(Net.command(new String[] {"network", "3g"}).contains("3g") && await(() -> events.logins.get() == 2),
+            "network 3g: the open MCS connection closes and the next one logs in through the shaping");
+        long start = System.nanoTime();
+        answers.add(answer(200, "", "token=push-token-secret\n".getBytes()));
+        Register.register(https, device, DEVICE, APP, "1", Map.of());
+        long took = (System.nanoTime() - start) / 1_000_000;
+        check(took >= 600, "network 3g: register3 takes round trips of 300 ms: " + took + " ms");
+        refused(() -> new Https(trust, Net::ownAddress).post("own.invalid", "/", Map.of(), new byte[0],
+            new Https.Shown(body -> body, body -> body)), "network 3g: a mapped name DNS lacks is not connected");
+        check(strays.get() == 0, "nothing went where --network-host sends the names, directly or shaped");
+      }
+
+      Net.command(new String[] {"network", "offline"});
+      requests.clear();
+      refused(() -> Register.register(https, device, DEVICE, APP, "1", Map.of()), "network offline: no connection");
+      check(requests.poll(200, TimeUnit.MILLISECONDS) == null, "network offline: nothing reaches the server");
+      Net.command(new String[] {"network", "online"});
+
+      String saved = Net.command(new String[] {"network", "save"});
+      String recorded = Files.readString(har);
+      check(recorded.contains("https://android.clients.google.com/checkin")
+          && recorded.contains("https://android.clients.google.com/c2dm/register3")
+          && recorded.contains("REDACTED (checkin protobuf)") && recorded.contains("sender=1"),
+          "recorded: checkin and register3 (" + saved + ")");
+      check(recorded.contains("mtalk.google.com") && recorded.contains("opaque (not HTTP)"),
+          "recorded: the MCS connection, with no bytes of it");
+      for (String secret : new String[] {"1111222233334444", "5555666677778888", "push-token-secret", "fis-secret",
+          "fid-secret"}) {
+        check(!recorded.contains(secret), "not recorded: " + secret);
+      }
+    }
   }
 
   // ------------------------------------------------------------------ plumbing
@@ -468,6 +631,18 @@ public final class LoopbackCheck {
 """
 
 
+# Storage's step of a launch, package-private there.
+FRESH_SLOT = r"""
+package dev.apksim;
+
+public final class FreshSlot {
+  public static void launch(java.nio.file.Path device, boolean fresh, boolean wipe) throws java.io.IOException {
+    Storage.prepareDeviceDir(device, fresh, wipe);
+  }
+}
+"""
+
+
 def main():
     jar = ROOT / "work" / "apksim.jar"
     jdk = subprocess.run(["bash", "-c", 'source "$ROOT/scripts/jdk.sh" && printf %s "$JDK"'],
@@ -482,11 +657,13 @@ def main():
                             "-storepass", "changeit", "-alias", name, "-keyalg", "RSA", "-keysize", "2048",
                             "-dname", f"CN={name}", "-ext", f"SAN={names}", "-validity", "2"],
                            check=True, capture_output=True)
-        source = Path(tmp) / "LoopbackCheck.java"
-        source.write_text(HARNESS)
-        subprocess.run([javac, "-cp", str(jar), "-d", tmp, str(source)], check=True)
-        sys.exit(subprocess.run([java, "-cp", f"{jar}:{tmp}", "dev.apksim.gms.fcm.LoopbackCheck", tmp],
-                                timeout=60).returncode)
+        sources = [Path(tmp) / "LoopbackCheck.java", Path(tmp) / "FreshSlot.java"]
+        for source, text in zip(sources, (HARNESS, FRESH_SLOT)):
+            source.write_text(text)
+        subprocess.run([javac, "-cp", str(jar), "-d", tmp, *map(str, sources)], check=True)
+        # netCheckLoopback: the conditions reach the loopback servers, which stand in for Google's.
+        sys.exit(subprocess.run([java, "-Dapksim.netCheckLoopback=true", "-cp", f"{jar}:{tmp}",
+                                 "dev.apksim.gms.fcm.LoopbackCheck", tmp], timeout=60).returncode)
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@ package dev.apksim.gms.fcm;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.Map;
 import java.util.zip.GZIPOutputStream;
@@ -19,6 +20,12 @@ public final class Checkin {
   /** The digest of no settings, which a first checkin sends. */
   private static final String INITIAL_DIGEST = "1-929a0dca0eee55513280171a8585da7dcd3700f8";
   private static final long REFRESH_AFTER_MILLIS = 7L * 24 * 60 * 60 * 1000;
+  /** The network tap keeps neither body: the answer is the device's credentials, and a refresh sends them. */
+  private static final Https.Shown SHOWN = new Https.Shown(body -> blank(), body -> blank());
+
+  private static byte[] blank() {
+    return "REDACTED (checkin protobuf)".getBytes(StandardCharsets.UTF_8);
+  }
 
   private Checkin() {}
 
@@ -41,20 +48,23 @@ public final class Checkin {
 
   /**
    * The saved device, checking in and saving first when there is none or it is over seven days old. A failed refresh
-   * of a saved device returns the saved one: its credentials still work.
+   * of a saved device returns the saved one: its credentials still work. An IOException when the device is forgotten
+   * while this runs.
    */
   static Result ensure(Https https, Credentials store, Device device) throws IOException {
     synchronized (Checkin.class) { // not the store: its readers need not wait out a request
+      int generation = store.generation();
       Result saved = store.device();
       if (saved != null && System.currentTimeMillis() - saved.checkedInAtMillis() < REFRESH_AFTER_MILLIS) return saved;
+      Result result;
       try {
-        Result fresh = request(https, device, saved);
-        store.saveDevice(fresh);
-        return fresh;
+        result = request(https, device, saved);
       } catch (IOException e) {
-        if (saved != null) return saved;
+        if (saved != null && generation == store.generation()) return saved;
         throw e;
       }
+      if (!store.saveDevice(result, generation)) throw new IOException("the device was forgotten meanwhile");
+      return result;
     }
   }
 
@@ -69,7 +79,7 @@ public final class Checkin {
         "Content-Encoding", "gzip",
         "Accept-Encoding", "gzip",
         "User-Agent", "Android-Checkin/2.0 (" + device.device() + " " + device.buildId() + "); gzip"),
-        body.toByteArray());
+        body.toByteArray(), SHOWN);
     if (answer.status() != 200) throw new IOException("checkin failed: HTTP " + answer.status());
     return decode(answer.body(), previous);
   }

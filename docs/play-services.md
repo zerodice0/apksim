@@ -71,14 +71,18 @@ instance that was started without `--fcm`. Use `local` and `push` in tests.
 `--fcm real` is for trying an app by hand and for demos. **Before using it, know what it does:**
 
 - apksim registers an anonymous Android device (no account) with Google's servers, one for each data slot, and connects
-  to `mtalk.google.com`.
+  to `mtalk.google.com`. The registration stays with the slot until the slot is erased or you run
+  `gms fcm forget-device`.
 - It sends Google the simulated device's `Build` values (model, manufacturer, fingerprint and the like), SDK level,
   locale and time zone. For a token it also sends the app's package name, signing certificate SHA-1 and version, the
   sender ID and what the app's library asks with, its Firebase installation ID and auth token among it.
 - The device's credentials and your app's token are kept in the slot's `gms/private` folder, which recordings leave
   out. The app's own Firebase library keeps the same token in the app's data, and that does go into a `.apkrec`.
-- `--fresh` forgets the registration on this computer only. Google keeps the old device, and the next token request
-  registers another one, so a script that always passes `--fresh` registers a new device on every run.
+- `--fresh` forgets your app's token, not the device: the next token request asks for a new token for the same device.
+  Erasing the slot (`ctl.py erase`, or Wipe Data of an AVD) and `gms fcm forget-device` forget the device too, on this
+  computer only: Google keeps it, and the next token request registers another one.
+- Because the device stays, a push sent to the token of the install before `--fresh` can still arrive, and the new
+  install receives it. To rule that out, run `gms fcm forget-device` before you start again with `--fresh`.
 - Google publishes none of these protocols, may change them or refuse the registration, and its terms are yours to
   judge.
 
@@ -88,10 +92,14 @@ Also:
   the Firebase console or your server with the project's credentials.
 - Delivery time, order and Google's answers differ from run to run.
 - It cannot be combined with `--instrument`, `--network replay` or `--no-network`.
-- apksim's connections to Google are not part of the app's network tap: `record` does not save them and network
-  conditions do not slow them. `network offline` drops the connection.
+- apksim's connections to Google show in the network tap beside the app's own, and network conditions apply to them.
+  `record` keeps the checkin and token requests with the device ID, security token, tokens and `Authorization` header
+  replaced by `REDACTED` (both checkin bodies as a whole). Of the push connection it keeps only that it was made and how
+  many bytes went each way. Inspector rules and `--network-host` do not apply to them.
 
-`gms fcm disconnect` and `gms fcm connect` close and reopen it.
+`gms fcm disconnect` and `gms fcm connect` close and reopen the push connection. `gms fcm forget-device` closes it and
+deletes the slot's device and token. The app's saved token is dead from then on, but the app does not know that: no push
+arrives until you clear the app's data (`--fresh`) or the app asks for a token again.
 
 ## Google sign-in
 

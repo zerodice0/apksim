@@ -90,6 +90,18 @@ public final class RealFcm {
     mcs = null;
   }
 
+  /**
+   * `gms fcm forget-device`: the connection ends, and this computer drops the slot's device and its tokens. The next
+   * token request checks in as a new one. Google keeps the old device. False when there was none.
+   */
+  synchronized boolean forgetDevice() throws IOException {
+    if (mcs != null) mcs.close();
+    mcs = null;
+    error = null;
+    checkedInAnew = false;
+    return store().forgetDevice();
+  }
+
   /** `gms fcm connect`: false for a slot that has no checked-in device to log in with. */
   boolean allow() throws IOException {
     synchronized (this) {
@@ -114,8 +126,12 @@ public final class RealFcm {
       if (Net.offline()) throw new IOException("the network is offline");
       Checkin.Device device = device();
       Credentials store = store();
+      int generation = store.generation(); // `gms fcm forget-device` may run while the requests below do
       Checkin.Result credentials = Checkin.ensure(Https.GOOGLE, store, device);
-      connect();
+      synchronized (this) {
+        if (generation != store.generation()) throw new IOException("the device was forgotten meanwhile");
+        connect();
+      }
       Register.App app = app();
       boolean topic = extras.containsKey("gcm.topic");
       if (request.containsKey("delete")) {
@@ -125,7 +141,10 @@ public final class RealFcm {
       }
       String token = Register.register(Https.GOOGLE, credentials, device, app, sender, extras);
       if (!topic) {
-        store.saveRegistration(new Credentials.Registration(pkg, sender, token, System.currentTimeMillis()));
+        if (!store.saveRegistration(new Credentials.Registration(pkg, sender, token, System.currentTimeMillis()),
+            generation)) {
+          throw new IOException("the device was forgotten meanwhile");
+        }
         gms.log("fcm", "a token was issued for sender " + sender);
       }
       return IidService.result("registration_id", token);
@@ -229,7 +248,9 @@ public final class RealFcm {
     }
     try {
       Credentials store = store();
-      store.saveDevice(Checkin.request(Https.GOOGLE, device(), null));
+      int generation = store.generation();
+      if (store.device() == null) return; // forgotten: the next token request checks in
+      if (!store.saveDevice(Checkin.request(Https.GOOGLE, device(), null), generation)) return;
       checkedInAnew = true;
       for (Credentials.Registration r : store.registrations()) store.removeRegistration(r.packageName(), r.sender());
       gms.log("fcm", "checked in as a new device; the old tokens receive nothing, the app gets a new one when it asks");

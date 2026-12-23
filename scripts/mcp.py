@@ -43,7 +43,7 @@ DEVICE = {"appearance": r"dark|light|toggle", "locale": r"[A-Za-z]{2,3}([-_][A-Z
           "home": r"", "resume": r"", "recreate": r"",
           # The Play services simulation (launch option --play-services sim): "" reports it. The one setting whose words
           # are free text in places (a name, a title): it goes to the control command as one line.
-          "gms": r"|fcm( mode (off|local)| disconnect| connect)?"
+          "gms": r"|fcm( mode (off|local)| disconnect| connect| forget-device)?"
                  r"|signin( account (none|[^ @]+@[^ @]+( [^\r\n]{1,80})?)| next (ok|cancel|error [0-9]{1,5})| jwks"
                  r"| password (add [^ \r\n]{1,100} [^ \r\n]{1,100}|remove [^ \r\n]{1,100}|clear|list)| passkey (list|clear))?"
                  r"|billing( product (add [A-Za-z0-9_.]{1,150} (inapp|subs) [0-9]{1,9}(\.[0-9]{1,6})? [A-Z]{3}( [^\r\n]{1,80})?"

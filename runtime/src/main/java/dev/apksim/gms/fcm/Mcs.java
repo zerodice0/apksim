@@ -1,5 +1,7 @@
 package dev.apksim.gms.fcm;
 
+import dev.apksim.net.Net;
+import dev.apksim.net.OwnConnection;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
@@ -25,6 +27,9 @@ import javax.net.ssl.SSLSocket;
  *
  * <p>A received message is handed to the {@link Listener} and acked once it returns. Its ID is saved, so that the
  * next login repeats it if the ack was lost, and a redelivery is not handed on twice.
+ *
+ * <p>The app's network conditions apply to the connection, and its network tap lists it with its byte counts alone
+ * ({@link OwnConnection}): the login carries the device's credentials.
  *
  * <p>Written from microG GmsCore's {@code org.microg.gms.gcm.McsService}, {@code McsInputStream},
  * {@code McsOutputStream} and {@code McsConstants} (Apache 2.0, commit 998388eba3cc2e09deae4a5387c962e3fc6770e4) and
@@ -171,7 +176,7 @@ public final class Mcs implements Closeable {
 
   /**
    * Ends the connection and the thread, for good. Returns at once, so the main thread may call it: a thread inside a
-   * name lookup or the listener ends when that returns.
+   * name lookup, the listener or a delay of the network conditions ends when that returns.
    */
   @Override
   public void close() {
@@ -266,13 +271,21 @@ public final class Mcs implements Closeable {
   private void session() throws IOException {
     Checkin.Result device = store.device();
     if (device == null) throw new IOException("not checked in");
-    try (SSLSocket ssl = dial()) {
+    Line line = dial();
+    OwnConnection seen = null;
+    try (SSLSocket ssl = line.tls()) {
       ssl.setSoTimeout(ackTimeoutMillis);
       ssl.startHandshake();
       if (!online.getAsBoolean()) throw new IOException("offline");
+      seen = OwnConnection.observe(line.tcp(), ssl, HOST, line.port(), line.connectMillis());
       out = ssl.getOutputStream();
+      InputStream from = ssl.getInputStream();
+      if (seen != null) {
+        out = seen.counting(out);
+        from = seen.counting(from);
+      }
       received = 0;
-      InputStream in = new BufferedInputStream(ssl.getInputStream());
+      InputStream in = new BufferedInputStream(from);
       List<String> repeated = new ArrayList<>(store.persistentIds());
       login(device, repeated);
       int version = in.read();
@@ -318,6 +331,7 @@ public final class Mcs implements Closeable {
           case HEARTBEAT_ACK -> heartbeatsAcked++;
           case DATA_MESSAGE -> data(body);
           case CLOSE -> {
+            if (seen != null) seen.end(true, null);
             return;
           }
           case STREAM_ERROR -> throw new IOException("stream error from the server");
@@ -326,6 +340,14 @@ public final class Mcs implements Closeable {
           }
         }
       }
+    } catch (IOException e) {
+      // No reason for one this side ended: close(), reconnect() or going offline.
+      boolean calledOff;
+      synchronized (lock) {
+        calledOff = closed || retryNow || !online.getAsBoolean();
+      }
+      if (seen != null) seen.end(false, calledOff ? null : e.toString());
+      throw e;
     } finally {
       synchronized (lock) {
         closeQuietly(socket);
@@ -334,8 +356,11 @@ public final class Mcs implements Closeable {
     }
   }
 
+  /** A connected TCP socket, the TLS over it (its handshake to come), the port that answered and how long that took. */
+  private record Line(Socket tcp, SSLSocket tls, int port, long connectMillis) {}
+
   /** TLS over a TCP socket close() can reach from the start, on the first port that answers. */
-  private SSLSocket dial() throws IOException {
+  private Line dial() throws IOException {
     IOException failure = null;
     for (int port : PORTS) {
       Socket tcp = Https.socket();
@@ -345,8 +370,10 @@ public final class Mcs implements Closeable {
         socket = tcp;
       }
       try {
-        tcp.connect(https.address(HOST, port), CONNECT_TIMEOUT_MILLIS);
-        return https.wrap(tcp, HOST, port);
+        long t0 = System.nanoTime();
+        Net.connectOwn(tcp, https.address(HOST, port), HOST, CONNECT_TIMEOUT_MILLIS);
+        long millis = (System.nanoTime() - t0) / 1_000_000;
+        return new Line(tcp, https.wrap(tcp, HOST, port), port, millis);
       } catch (IOException e) {
         closeQuietly(tcp);
         failure = e;

@@ -7,10 +7,11 @@ import java.io.IOException;
 
 /**
  * {@code gms fcm} (the mode, the connection and the first 12 characters of the token), {@code gms fcm mode off|local}
- * (how a session without {@code --fcm} turns FCM on) and {@code gms fcm disconnect|connect} (real FCM's connection).
+ * (how a session without {@code --fcm} turns FCM on), {@code gms fcm disconnect|connect} (real FCM's connection) and
+ * {@code gms fcm forget-device} (the device real FCM registered for this data slot, which {@code --fresh} keeps).
  */
 public final class FcmCommand implements GmsCommand {
-  private static final String USAGE = "error: usage: gms fcm [mode off|local | disconnect | connect]";
+  private static final String USAGE = "error: usage: gms fcm [mode off|local | disconnect | connect | forget-device]";
 
   @Override
   public String run(Gms gms, String[] args) {
@@ -28,6 +29,13 @@ public final class FcmCommand implements GmsCommand {
         gms.state(LaunchMode.class, () -> new LaunchMode(gms));
         System.setProperty("apksim.fcm", args[2]);
         return "fcm " + args[2];
+      }
+      if (args.length == 2 && args[1].equals("forget-device")) {
+        if (gms.dir() == null) return "error: gms fcm forget-device: a test run keeps no device";
+        return RealFcm.of(gms).forgetDevice()
+            ? "fcm device forgotten; the token the app has saved is dead: no push arrives until the app's data is cleared"
+                + " (--fresh) or the app asks for a token again, which registers a new device"
+            : "fcm no device to forget";
       }
       if (args.length == 2 && (args[1].equals("disconnect") || args[1].equals("connect"))) {
         if (!mode.equals("real")) return "error: gms fcm " + args[1] + " is for --fcm real";

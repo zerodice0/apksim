@@ -23,7 +23,8 @@ import org.robolectric.util.ReflectionHelpers;
 
 /**
  * What a data slot keeps of the device beside the app's own data, in {@code <slot>.device/} next to it (so
- * {@code --fresh}, {@code ctl.py erase} and apksim serve's cleanup clear it with the slot): external storage
+ * {@code --fresh}, {@code ctl.py erase} and apksim serve's cleanup clear it with the slot, but for real FCM's device
+ * registration, which {@code --fresh} keeps: {@link Storage#prepareDeviceDir}): external storage
  * ({@code sdcard/}, what the app sees as /sdcard and adb pushes to) and the Settings providers' values
  * ({@code settings.properties}: Global, Secure and System as the app and {@code adb shell settings put} left them). On a
  * device both outlive the app's process, and apps keep things there on purpose (a device id in /sdcard, a setup-done flag
@@ -67,9 +68,9 @@ final class SlotDevice {
   }
 
   /** Before Application.onCreate (Host.usePersistentDataDir): external storage and settings from the slot. */
-  static synchronized void take(Path slot, boolean fresh, android.app.Application app) throws IOException {
+  static synchronized void take(Path slot, boolean fresh, boolean wipe, android.app.Application app) throws IOException {
     Path d = dirFor(slot);
-    if (fresh && Files.isDirectory(d)) Storage.clearDataDir(d);
+    Storage.prepareDeviceDir(d, fresh, wipe);
     Path sd = d.resolve("sdcard");
     Files.createDirectories(sd);
     // What the app is told: /storage/emulated/0, as on a device, while native/devicepaths.c sends file calls on it to sd

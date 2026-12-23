@@ -8,6 +8,8 @@ import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
+import java.util.StringJoiner;
 
 /**
  * {@code /c2dm/register3}: an app's FCM token for a sender, made and deleted as Play services does it, for a device
@@ -19,6 +21,29 @@ import java.util.Map;
  */
 public final class Register {
   private static final String HOST = "android.clients.google.com";
+  /**
+   * The form fields the network tap may keep as they are: what the app is and asks for. Every other field, the device
+   * ID and the Installations ID and auth token among them, is blanked, and so is one the client library adds later.
+   */
+  private static final Set<String> SHOWN_FIELDS = Set.of("app", "cert", "app_ver", "sender", "target_ver", "delete",
+      "X-scope", "X-subtype", "X-gcm.topic", "X-gmp_app_id", "X-cliv", "X-gmsv", "X-osv", "X-app_ver",
+      "X-app_ver_name");
+  /** An answer's `token=` is blanked: only why it was refused and what was deleted are kept. */
+  private static final Https.Shown SHOWN = new Https.Shown(
+      body -> blanked(body, "&", SHOWN_FIELDS), body -> blanked(body, "\n", Set.of("Error", "deleted")));
+
+  /**
+   * `KEY=VALUE` parts split at `separator`, the value of every key not in `kept` replaced. Keys are compared as they
+   * are: the kept names are ones URL encoding leaves alone, and a server's answer is not encoded.
+   */
+  private static byte[] blanked(byte[] body, String separator, Set<String> kept) {
+    StringJoiner shown = new StringJoiner(separator);
+    for (String part : new String(body, StandardCharsets.UTF_8).split(separator)) {
+      int eq = part.indexOf('=');
+      shown.add(eq < 0 || kept.contains(part.substring(0, eq)) ? part : part.substring(0, eq + 1) + "REDACTED");
+    }
+    return shown.toString().getBytes(StandardCharsets.UTF_8);
+  }
 
   private Register() {}
 
@@ -109,7 +134,7 @@ public final class Register {
         "Authorization", "AidLogin " + credentials.androidId() + ":" + credentials.securityToken(),
         "app", app.packageName(),
         "User-Agent", "Android-GCM/1.5 (" + device.device() + " " + device.buildId() + ")"),
-        content.toString().getBytes(StandardCharsets.UTF_8));
+        content.toString().getBytes(StandardCharsets.UTF_8), SHOWN);
     Map<String, String> answer = new LinkedHashMap<>();
     for (String line : new String(response.body(), StandardCharsets.UTF_8).split("\n")) {
       int eq = line.indexOf('=');

@@ -6,9 +6,12 @@ import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.file.Files;
 import java.nio.file.FileVisitResult;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.nio.file.StandardOpenOption;
 import java.util.Comparator;
 import java.util.List;
@@ -154,12 +157,38 @@ public final class Storage {
 
   /** Empties a data directory this instance holds (Storage.dataDir), keeping its lock. */
   static void clearDataDir(Path dir) throws IOException {
+    clearDataDir(dir, null);
+  }
+
+  /** As above, keeping `keep` too, a folder inside it (null: none), with what is in it. */
+  private static void clearDataDir(Path dir, Path keep) throws IOException {
     // Not deleteTree's best effort: a launch that asked for fresh data must not go on with some of the old.
     List<Path> paths;
     try (Stream<Path> all = Files.walk(dir)) {
-      paths = all.filter(p -> !p.equals(dir) && !p.equals(dir.resolve(".lock"))).sorted(Comparator.reverseOrder()).toList();
+      paths = all.filter(p -> !p.equals(dir) && !p.equals(dir.resolve(".lock"))
+          && (keep == null || !p.startsWith(keep) && !keep.startsWith(p))).sorted(Comparator.reverseOrder()).toList();
     }
     for (Path p : paths) Files.delete(p);  // walking does not follow links, so a link is removed, not its target
+  }
+
+  /**
+   * Readies a slot's device folder (SlotDevice) for a launch. Real FCM's device registration has a folder of its own
+   * there (dev.apksim.gms.fcm.Credentials), and files an earlier build kept beside the tokens move into it. `fresh` then
+   * empties the folder but for that registration: the device Google knows is the slot's, not this install's. `wipe`
+   * (Wipe Data of an AVD, a factory reset) takes it too.
+   */
+  static void prepareDeviceDir(Path device, boolean fresh, boolean wipe) throws IOException {
+    Path secrets = device.resolve("gms/private");
+    Path registration = secrets.resolve("device");
+    for (String name : new String[] {"checkin.properties", "mcs.properties"}) {
+      Path old = secrets.resolve(name);
+      if (Files.isRegularFile(old, LinkOption.NOFOLLOW_LINKS)) {
+        Files.createDirectories(registration,
+            PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+        Files.move(old, registration.resolve(name), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+      }
+    }
+    if (fresh && Files.isDirectory(device)) clearDataDir(device, !wipe && Files.isDirectory(registration) ? registration : null);
   }
 
   private static Path appSlot;
