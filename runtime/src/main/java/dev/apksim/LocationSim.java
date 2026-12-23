@@ -26,6 +26,7 @@ final class LocationSim {
   private static final double HOME_LAT = 37.3349;
   private static final double HOME_LNG = -122.0090;
   private static final String[] PROVIDERS = {LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.FUSED_PROVIDER};
+  private static final long PERIOD_MS = 1000;
 
   private final LocationManager manager;
   private final ShadowLocationManager shadow;
@@ -33,6 +34,10 @@ final class LocationSim {
   private double[] fixed;  // a custom location, reported again every second like a stationary GPS
   private double routeSeconds;
   private long routeStart;
+  /**
+   * The uptime of the last fix. A new location or route sets it a period back, so that its first fix is sent at once,
+   * in the first second of uptime too: a launch with --location has a last known location before the first activity.
+   */
   private long lastFix;
 
   LocationSim(Application app) {
@@ -45,7 +50,7 @@ final class LocationSim {
   void tick() {
     if (route == null && fixed == null) return;
     long now = SystemClock.uptimeMillis();
-    if (now - lastFix < 1000) return;
+    if (now - lastFix < PERIOD_MS) return;
     lastFix = now;
     if (fixed != null) {
       send(fix(fixed[0], fixed[1]));
@@ -110,7 +115,7 @@ final class LocationSim {
           double[] point = {Double.parseDouble(parts[0]), Double.parseDouble(parts[1])};
           route = null;
           fixed = point;
-          lastFix = 0;
+          lastFix = -PERIOD_MS;
           tick();
           return "ok";
         } catch (RuntimeException e) {
@@ -126,7 +131,7 @@ final class LocationSim {
     fixed = null;
     routeSeconds = Math.max(1, points.get(points.size() - 1)[2]);
     routeStart = SystemClock.uptimeMillis();
-    lastFix = 0;
+    lastFix = -PERIOD_MS;
     tick();
     return String.format(Locale.ROOT, "moving: %d points, %.0f s a loop", points.size(), routeSeconds);
   }
