@@ -40,6 +40,8 @@ final class FrameStream {
   private static final int MAX_QUEUED = 30;
   /** After motion stops, the last frame is encoded again this often (up to {@link #REFINES} times), to sharpen it. */
   private static final long REFINE_MS = 120;
+  /** A still screen the encoder has been dropping for this long goes as the first frame of a new encoder. */
+  private static final long DROPPING_NANOS = 1_000_000_000L;
   private static final int REFINES = 2;
   private static byte[] latest;  // raw pixels of the newest frame, guarded by LOCK
   private static int latestW;
@@ -408,6 +410,7 @@ final class FrameStream {
     long refineAt = 0;
     long retryAt = 0;
     boolean keyDue = false;  // the encoder dropped a frame that had to be a keyframe
+    long droppingSince = 0;  // when it first dropped a screen or keyframe still owed (System.nanoTime), 0: none is
     while (true) {
       int w;
       int h;
@@ -442,6 +445,8 @@ final class FrameStream {
             video.close();
             video = null;
             videoCodec = null;
+            keyDue = false;
+            droppingSince = 0;
           }
           try {
             // H.264 only: after a failed encode, the last frame again as a keyframe, a few times at most.
@@ -568,6 +573,15 @@ final class FrameStream {
         }
         if (anyNeedsFrame(true)) key = true;  // a new video subscriber starts at a keyframe
         byte[] unit = video == null ? null : video.encode(pix, ew * 4, micros, key);
+        // The screen stands still and has not gone for a while: the tab shows an old one, and the rate control can go
+        // on dropping for seconds after a large change. A new encoder's first frame is never dropped. Not in motion:
+        // there frames get through now and then, and a keyframe would cost the ones after it.
+        if (unit != null && unit.length == 0 && refine && droppingSince != 0
+            && System.nanoTime() - droppingSince >= DROPPING_NANOS) {
+          video.close();
+          video = H264Encoder.open(ew, eh, rate);  // the only encoder that drops
+          unit = video == null ? null : video.encode(pix, ew * 4, micros, true);
+        }
         if (unit == null) {
           // Nothing came out (or no encoder for this size): a fresh encoder and the last frame again as a keyframe,
           // RETRY_MS later even on a still screen. Past MAX_FAILURES in a row the video streams end (their tabs see
@@ -588,11 +602,14 @@ final class FrameStream {
           // pixels go REFINE_MS later, as a refinement would.
           failures = 0;
           keyDue = key;
+          // A refinement of a screen already sent is not owed: only its detail waits.
           if (refine) refines--;
+          else if (droppingSince == 0) droppingSince = System.nanoTime();
           refineAt = System.nanoTime() + REFINE_MS * 1_000_000;
         } else {
           failures = 0;
           keyDue = false;
+          droppingSince = 0;
           refineAt = System.nanoTime() + REFINE_MS * 1_000_000;  // the next refinement, if nothing new comes
           int encodeMicros = (int) ((System.nanoTime() - t0) / 1000);
           boolean small = ek > 1;
