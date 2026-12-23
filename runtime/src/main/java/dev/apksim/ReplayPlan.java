@@ -321,9 +321,9 @@ public final class ReplayPlan {
   /**
    * The checkpoint's Play services options (FlightRecorder's "playServices"; a recording without it had them off, or is
    * older than it). Saved options (defaults.conf, --config) go in front of these, so the FCM mode is always said and the
-   * account and products are cleared first: none of theirs reaches a replay of such a recording. The replay's own
-   * ({@code pass}) come after and win. Each --billing content is written to a file in {@code dir}: an argument cannot
-   * hold the line breaks a JSON file has.
+   * billing key, account and products are cleared first: none of theirs reaches a replay of such a recording. No key is
+   * recorded, so none comes back. The replay's own ({@code pass}) come after and win. Each --billing content is written
+   * to a file in {@code dir}: an argument cannot hold the line breaks a JSON file has.
    */
   private static List<String> playServicesOptions(Map<String, Object> device, Path dir, boolean live, List<String> pass)
       throws IOException {
@@ -348,7 +348,7 @@ public final class ReplayPlan {
         }
       }
     }
-    o.addAll(List.of("--fcm", fcm, "--google-account", "none", "--billing", "none"));
+    o.addAll(List.of("--billing-key", "none", "--fcm", fcm, "--google-account", "none", "--billing", "none"));
     if (!on) return o;
     if (given == null) o.addAll(List.of("--play-services", "sim"));
     if (!pass.contains("--google-account") && recorded.get("googleAccount") instanceof String account) {

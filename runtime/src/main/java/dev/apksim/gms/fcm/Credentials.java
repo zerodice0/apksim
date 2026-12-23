@@ -62,15 +62,22 @@ public final class Credentials {
 
   /**
    * Deletes the checked-in device with what belongs to it, its tokens among them; whether there was a device. Every file
-   * of the two folders goes: a damaged one and one a killed process half wrote hold the same secrets.
+   * of {@code device/} goes, and of the folder above it those named after real FCM's: a damaged one, one a killed process
+   * half wrote and one an earlier build left there hold the same secrets. The folder above is not real FCM's alone
+   * (sign-in keeps its passwords and passkeys in it), so nothing else there is touched.
    */
   public synchronized boolean forgetDevice() throws IOException {
     forgotten++;
     boolean had = Files.exists(file(DEVICE));
     for (Path folder : new Path[] {dir.resolve(REGISTRATION), dir}) {
       if (!Files.isDirectory(folder)) continue;
+      boolean shared = folder.equals(dir);
       try (DirectoryStream<Path> files = Files.newDirectoryStream(folder)) {
-        for (Path f : files) if (!Files.isDirectory(f, LinkOption.NOFOLLOW_LINKS)) Files.deleteIfExists(f);
+        for (Path f : files) {
+          String name = f.getFileName().toString();
+          if (shared && !name.startsWith(TOKENS) && !name.startsWith(DEVICE) && !name.startsWith(MCS)) continue;
+          if (!Files.isDirectory(f, LinkOption.NOFOLLOW_LINKS)) Files.deleteIfExists(f);
+        }
       }
     }
     return had;

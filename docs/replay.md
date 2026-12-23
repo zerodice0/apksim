@@ -68,7 +68,10 @@ prints):
    `--google-account` and each `--billing`, whose content the checkpoint holds (`device.playServices` in the manifest,
    the account's email among it), written to a file in the replay's folder. Each of these that `apksim replay` is given
    itself wins, and `--play-services off` leaves them all out. A [saved option](saved-options.md) (`defaults.conf`,
-   `--config`) for `--fcm`, `--google-account` or `--billing` does not reach a replay of such a recording.
+   `--config`) for `--fcm`, `--google-account`, `--billing` or `--billing-key` does not reach a replay of such a
+   recording. No billing key or its path is recorded: give `--billing-key` to `replay` for signed purchases. What the
+   stand-in saves in the data slot comes with the checkpoint's data: purchases, products added with
+   `gms billing product add`, and the account of `gms signin account`.
 
 **In the app's process** (`Replay`):
 

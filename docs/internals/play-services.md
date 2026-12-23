@@ -21,7 +21,7 @@ either, except with
 | `--fcm` | `off`, `local`, `real` | `-Dapksim.fcm=local\|real` | off |
 | `--google-account` | `EMAIL[,NAME]\|none` | `-Dapksim.googleAccount=` | none |
 | `--billing` | `FILE\|JSON`, repeatable, or `none` | `-Dapksim.billing.N=` (files as absolute paths) | none |
-| `--billing-key` | `FILE` (RSA private key) | `-Dapksim.billingKey=` (absolute path) | none |
+| `--billing-key` | `FILE` (RSA private key), or `none` | `-Dapksim.billingKey=` (absolute path) | none |
 
 The launcher refuses the last four without `--play-services sim`, and `--fcm real` with `--instrument`,
 `--network replay` or `--no-network`. All five `-D` names are in the launcher's warm list; **read them only after the
@@ -42,11 +42,12 @@ shell has it.
 
 A tab's `gms` commands pass `Session.check`, which lists each form (as mcp.py's `DEVICE` does): **a new `gms`
 subcommand is refused in a tab until it is added there.** `fcm mode real`, `fcm connect` and `fcm disconnect` are not
-listed (only real FCM has a connection). The queries (`gms`, `gms fcm|signin|billing`, `gms billing purchases`) are not
-input for `--idle`. The same check admits them all in a recording's "Go live from here" journal. A
-session on a real device refuses `gms` (`Session.SIMULATOR_ONLY`), and viewers send no commands. Not done: a control for
-them in the page (serve.html), and keeping what a tab set through an app's restart, which starts from the launch options
-again.
+listed (only real FCM has a connection). A password of `gms signin password add` is `*` in the instance's `[apksim]
+control` line, so in the session's log too. The queries (`gms`, `gms fcm|signin|billing|integrity|activity`, `gms
+billing purchases`, `gms signin jwks`, `gms signin password|passkey list`) are not input for `--idle`. The same check
+admits them all in a recording's "Go live from here" journal. A session on a real device refuses `gms`
+(`Session.SIMULATOR_ONLY`), and viewers send no commands. Not done: a control for them in the page (serve.html), and
+keeping what a tab set through an app's restart, which starts from the launch options again.
 
 mcp takes `--play-services` and `--google-account`, not `--fcm`, `--billing` or `--billing-key` (launch-options.tsv): an
 mcp session and the control port use `gms fcm mode local` and `gms billing product add` instead.
@@ -294,13 +295,15 @@ which `ICredentialManager.Stub.asInterface` returns as is, with no Parcel.
 - Signatures without asking: `getPackageInfo` and `getInstalledPackages` give the two packages' `signatures` and
   `signingInfo` whatever the flags. A device fills them only with `GET_SIGNATURES` / `GET_SIGNING_CERTIFICATES`, so an
   app's signature check that forgets the flag fails there and passes here.
-- Replay restores the launch's options and what the slot holds, not what commands left in memory. A `gms signin next`,
-  and a `gms billing product` change to one of `--billing`'s products, before the checkpoint a replay starts from are
-  not there, since that command is not run again. Products added under other IDs (`gms/billing-products.json`) and the
-  account of `gms signin account` (`gms/signin-account.properties`) are in the slot, which the checkpoint copies; a
-  recorded `--google-account` wins over that account, as at the recorded launch. Saved passwords and passkeys are in
-  `gms/private`, which no recording has. The FCM mode is recorded as it is at the checkpoint, `gms fcm mode` included.
-  Recording reads the launch's properties and the `--billing` files only, so that it creates nothing in the simulation.
+- Replay restores the launch's options and what the slot holds, not what commands left in memory. What `gms signin
+  next`, `gms billing next`, `gms integrity` or `gms activity` set, geofences, mock mode, and a `gms billing product`
+  change to one of `--billing`'s products, before the checkpoint a replay starts from are not there, since that command
+  or call is not run again. Purchases (`gms/billing.json`), products added under other IDs
+  (`gms/billing-products.json`) and the account of `gms signin account` (`gms/signin-account.properties`) are in the
+  slot, which the checkpoint copies; a recorded `--google-account` wins over that account, as at the recorded launch.
+  Saved passwords and passkeys are in `gms/private`, which no recording has. The FCM mode is recorded as it is at the
+  checkpoint, `gms fcm mode` included. Recording reads the launch's properties and the `--billing` files only, so that
+  it creates nothing in the simulation.
 - The trace viewer's replay in `apksim serve` (`ReplayPlan.hosted`) does not read the checkpoint's values: the session
   gets the catalog app's own launch options instead, as every session of that app does.
 
@@ -316,8 +319,9 @@ Google because a recording did. With `--live-network` it is `off` instead, for t
 
 The launcher puts saved options (`defaults.conf`, `--config`) in front of the arguments the plan gives it, so leaving
 an option out would leave theirs in. For a recording with `playServices` the plan therefore always says `--fcm` (`off`
-too) and starts with `--google-account none --billing none`, which drop what came before; the recorded values and then
-the replay's own follow.
+too) and starts with `--billing-key none`, `--google-account none` and `--billing none`, which drop what came before; the
+recorded values and then the replay's own follow. No key or key path is recorded, so a replay signs purchases only when
+`--billing-key` is given to it.
 
 ## Checks
 
@@ -329,8 +333,9 @@ with its `build.sh`), each module cold and then warm. Add `scripts/gms_checks/NA
 already in the driver's `MODULES`):
 
 - `ctx.mode` `"off"`/`"sim"`, `ctx.cold`, `ctx.expect(cond, message)`;
-- `ctx.launch(options=(), fresh=True, mode=None, bundle=None) -> App` (adds `--play-services sim` in the sim mode;
-  `bundle=` runs `apksim replay` of that recording with these options alone);
+- `ctx.launch(options=(), fresh=True, mode=None, bundle=None, apk=None) -> App` (adds `--play-services sim` in the sim
+  mode; `bundle=` runs `apksim replay` of that recording with these options alone, `apk=` another APK than the
+  fixture's);
 - `App.open(url)`, `App.command(line) -> str`, `App.wait_line(prefix, timeout=30) -> str | None`, `App.lines()` (the
   fixture's lines since the last `open`), `App.mark()`, `App.output`, `App.threads()`, `App.quit()`.
 
@@ -719,9 +724,12 @@ slot (`ctl.py erase`, serve's and beam's cleanup) takes it; Wipe Data of an AVD 
 `gms fcm forget-device` do too. Files an earlier build kept beside the tokens move into `device/` at the slot's next
 launch, before `--fresh` empties anything.
 
-`forget-device` deletes every file of the two folders and counts up (`Credentials.generation`): a token request or
-checkin under way saves nothing from before it, and the request answers `SERVICE_NOT_AVAILABLE`. The app's own library
-keeps its token, which no message reaches any more, until its data is cleared or it asks again; the command says so.
+`forget-device` deletes every file of `device/`, and beside it only those whose names start with `fcm-real.properties`,
+`checkin.properties` or `mcs.properties` (damaged, half-written and an earlier build's too): sign-in's `passwords.json`
+and `passkeys.json` are in `gms/private` as well, and stay. It also counts up (`Credentials.generation`): a token request
+or checkin under way saves nothing from before it, and the request answers `SERVICE_NOT_AVAILABLE`. The app's own
+library keeps its token, which no message reaches any more, until its data is cleared or it asks again; the command says
+so.
 
 Nothing apksim logs or `gms fcm` prints holds the whole token, the device ID or the security token, and recordings leave
 `private/` out. The app's own client library keeps the same token in its data
