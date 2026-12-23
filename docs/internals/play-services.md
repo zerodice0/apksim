@@ -323,9 +323,10 @@ and counted in `gms`. A PendingIntent gets results but no availability: its extr
 
 **Checked** by `scripts/gms_checks/location.py`: a known fix, `location none`, no fix then `location` changes while
 subscribed, the 30 s of `getCurrentLocation`, a closed screen, a denied permission, the settings check, a
-`LocationListener` on a moving route, availability, flush, maximum updates, duration and interval, and a
-PendingIntent's updates in the background after the client unbound (the fixture's buttons). The exact status and
-message of a denied permission were not compared with a device's.
+`LocationListener` on a moving route, availability, flush, maximum updates, duration and interval, a
+PendingIntent's updates in the background after the client unbound (the fixture's buttons), and two `--instrument`
+tests on the same client connection (the fixture's `androidTest`, which its `build.sh` also builds). The exact status
+and message of a denied permission were not compared with a device's.
 
 ## FCM
 

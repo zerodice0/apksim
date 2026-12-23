@@ -1,10 +1,14 @@
 """Location (gms/location, docs/internals/play-services.md "Location") on the fixture's location screen: a known fix, no
 fix and then fixes set by `location`, the settings check, a denied permission, that nothing stays subscribed after
 removeLocationUpdates or a screen that closed, the LocationListener form with a moving route, availability, flush, the
-limits of a request, and a PendingIntent's updates in the background after the client unbound. With the switch off,
-availability.py's baseline covers the screen."""
+limits of a request, a PendingIntent's updates in the background after the client unbound, and two instrumentation tests
+that share the client libraries' connection. With the switch off, availability.py's baseline covers the screen."""
 import re
+import subprocess
 import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
 
 OPTIONS = ["--no-network", "--permissions", "grant"]
 STOPPED = "gms: location: framework updates stopped"
@@ -197,6 +201,25 @@ def pending_intent_in_background(ctx):
     app.quit()
 
 
+def two_tests(ctx):
+    """LocationTwiceTest (the fixture's androidTest, built by its build.sh): the second test's calls are answered by the
+    new test's simulation, and nothing of the first test's request stays."""
+    test_apk = ctx.apk.parents[1] / "androidTest/debug/gms-fixture-debug-androidTest.apk"
+    if not ctx.expect(test_apk.is_file(), f"the test APK is built: {test_apk}"):
+        return
+    command = [str(ROOT / "apksim"), "--play-services", "sim", "--no-network", "--permissions", "grant",
+               "--instrument", str(test_apk), "-e", "class", "dev.apksim.gmsfixture.LocationTwiceTest", str(ctx.apk)]
+    out = subprocess.run(command, cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
+                         timeout=300)
+    text = out.stdout + out.stderr
+    log = ROOT / "work/gms-check/location-instrument.log"
+    log.write_text(text)
+    ctx.expect(out.returncode == 0 and "OK (2 tests)" in text, f"both tests' location calls are answered ({log})")
+    # Each test leaves a PendingIntent's request registered.
+    ctx.expect(STOPPED in text and "gms: location: updates requested (2 subscribed)" not in text,
+               "the second test does not inherit the first one's request")
+
+
 def run(ctx):
     if ctx.mode != "sim":
         return
@@ -206,3 +229,5 @@ def run(ctx):
     denied(ctx)
     other_forms(ctx)
     pending_intent_in_background(ctx)
+    if ctx.cold:  # a test run boots its own JVM either way
+        two_tests(ctx)

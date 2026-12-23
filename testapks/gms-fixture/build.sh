@@ -4,5 +4,6 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
-"$HERE/../composeapp/gradlew" -p "$HERE" assembleDebug "$@"
+"$HERE/../composeapp/gradlew" -p "$HERE" assembleDebug assembleDebugAndroidTest "$@"
 echo "wrote $HERE/build/outputs/apk/debug/gms-fixture-debug.apk"
+echo "wrote $HERE/build/outputs/apk/androidTest/debug/gms-fixture-debug-androidTest.apk"
