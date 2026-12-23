@@ -5,7 +5,8 @@
 # (`test-app: false`).
 # The test app's APKs are cached: they are built again only when a file of testapks/composeapp, this file, the task
 # list, the JDK or the ISO week (the runner image's SDK moves under it) changes. A new input of that build from outside
-# testapks/composeapp belongs in the cache key.
+# testapks/composeapp belongs in the cache key. The runtime's Gradle files are in the key too: a run that restores the
+# APKs does not write the Gradle home cache, so a change to the runtime's libraries has to miss once to be kept there.
 name: linux-build
 description: Fetch the libraries, compile the runtime and build the test app on a Linux runner
 inputs:
@@ -47,7 +48,7 @@ runs:
       if: inputs.test-app != 'false'
       shell: bash
       env:
-        HASH: ${{ hashFiles('testapks/composeapp/**', '.github/actions/linux-build/action.yml') }}
+        HASH: ${{ hashFiles('testapks/composeapp/**', '.github/actions/linux-build/action.yml', '*.gradle.kts') }}
         TASKS: t28=${{ inputs.target28 }} ${{ inputs.extra-app-tasks }}
       run: |
         {
