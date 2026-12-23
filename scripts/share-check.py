@@ -452,7 +452,7 @@ def main():
         owner.pump((1 - second) % 60)
     n_owner = len(owner.frames)
     for cmd in ("tap 733 1533", "touch down 733 1533", "touch up 733 1533", "type hello", "back", "rotate left",
-                "shell s1 getprop", "rec save", "stats", "handoff", "maxfps 1", "device tablet"):
+                "shell s1 getprop", "rec save", "stats", "handoff", "maxfps 1", "device tablet", "push k=v"):
         one.ws.send(cmd)
     one.pump(1.5)
     owner.pump(0.5)

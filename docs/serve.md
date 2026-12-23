@@ -255,7 +255,8 @@ nothing to it. `--max-viewers N` (default 100) is the most at once per session; 
   share your screen.
 - **What a viewer may send**: `ack` (it acknowledges frames as a tab does), `key` (its decoder lost its place) and `t`
   (clock). Everything else is answered `r refused: this link only watches the session` (the first eight times): no
-  touch, key or device command, no `shell`, `rec`, `inspect`, file push or `handoff`. The viewer page sends none.
+  touch, key or device command, no FCM `push`, `shell`, `rec`, `inspect`, file push or `handoff`. The viewer page sends
+  none.
 - **What it gets**: `i {"id", "viewer": true, "app", "device"}`, `c vp9|h264|jpeg`, the frames, `d {"viewers": N}` whenever
   the number watching changes (the session's tab hears the same; the page shows "N watching"), and `x REASON` when the
   session ends, it is dropped, or every place is taken. A viewer joining a still screen gets it at once: the last JPEG,
