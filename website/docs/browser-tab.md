@@ -95,6 +95,8 @@ limits, listed above.
     decodes it with WebCodecs, as 16-bit PCM (about 1.9 Mbit/s) otherwise, in step with the picture.
 - **Controls:** Back, Home, rotation, dark mode, device type, text size, locale and deep links are buttons. "Copy
     link" gives a URL that opens the same app in the same settings.
+- **Play services:** an app run with `--play-services sim` gets a panel for the simulated account, purchases, push
+    token, Play Integrity verdict and activity ([Google Play services](play-services.md)).
 - **Speed:** on a Mac a session's first frame comes in 0.2-0.4 s, a tap shows in ~30 ms on the same machine, and
     animations stream at up to 120 fps.
 - **Access:** loopback only, unless a token is set.

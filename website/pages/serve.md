@@ -145,6 +145,10 @@ A public listing alone gives no APK download or safety guarantee. Only run apps 
 | `--allow-origin ORIGIN` | none | Allow embedding in an `<iframe>` on `ORIGIN` (repeatable) |
 | `--trust-proxy`, `--public-origin`, `--base-path` | — | Configure when running behind nginx, Caddy, or an OAuth proxy |
 
+An app whose options have `--play-services sim` also gets a **Play services** panel in the page: the test account and
+the next sign-in, products, purchases and refunds, the push token, the Play Integrity verdict and the activity
+([Google Play services](play-services.md)).
+
 ## Security defaults
 
 Every session runs inside its own isolated `--fresh` data slot (`serve-N`), never touches your local `default` app data or saved autofill credentials (`--no-autofill`), and deletes its slot when the tab closes. Sensitive capabilities — flight recordings (`--allow-rec`), logcat (`--allow-logcat`), network inspection (`--inspect-network`), view-only sharing (`--allow-share`), and host remapping (`--network-host-allow`) — are all **off by default**.

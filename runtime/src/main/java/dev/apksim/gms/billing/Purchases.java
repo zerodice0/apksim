@@ -2,6 +2,7 @@ package dev.apksim.gms.billing;
 
 import dev.apksim.SimClock;
 import dev.apksim.gms.Gms;
+import dev.apksim.gms.RestartState;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -22,7 +23,7 @@ import org.json.JSONObject;
  * restores them and --fresh has none. Numbers are counted in that file, so the same purchases made in the same order
  * have the same order IDs and tokens.
  */
-final class Purchases {
+final class Purchases implements RestartState.Holder {
   /** purchaseState in a purchase's JSON: what Play writes, and what Purchase.getPurchaseState reads as PENDING. */
   private static final int PURCHASED = 0;
   private static final int PENDING = 4;
@@ -106,6 +107,11 @@ final class Purchases {
 
   synchronized void next(String outcome) {
     next = outcome;
+  }
+
+  @Override
+  public synchronized List<String> restartCommands() {
+    return next.equals("ok") ? List.of() : List.of("gms billing next " + next);
   }
 
   /** The outcome a purchase screen is to have: the one set for it, once; then "ok" again. */

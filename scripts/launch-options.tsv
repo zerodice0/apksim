@@ -8,7 +8,7 @@ option	value	cli	serve	beam	mcp	note
 --avd	value	yes	no: writes outside the state folder (an AVD's shim does)	no: opens a port	no: opens a port	the AVD of apksim avd (implies --adb emulator)
 --avd-path	value	yes	no: writes outside the state folder (an AVD's shim does)	no: opens a port	no: opens a port	the AVD's folder, as its NAME.ini names it
 --avd-wipe	value	yes	no: writes outside the state folder (an AVD's shim does)	no: opens a port	no: opens a port	the AVD's last Wipe Data: erases the app's data once per id
---billing	value	yes	yes	yes	no: reads a host file; `gms billing product add` adds a product	serve and beam: the products as inline JSON only, never a file
+--billing	value	yes	yes	yes	yes	serve, beam and mcp: the products as inline JSON only, never a file
 --billing-key	value	yes	no: reads a private key file of the host	no: reads a private key file of the host	no: reads a private key file of the host	signs the simulated purchases; none drops an earlier one (apksim replay passes it: the key's path is not recorded)
 --biometrics	value	yes	yes	yes	yes	
 --ble	value	yes	no: reads a host file	no: reads a host file	no: reads a host file	
@@ -35,7 +35,7 @@ option	value	cli	serve	beam	mcp	note
 --device-profile	value	yes	no: reads a host file	no: reads a host file	no: reads a host file	
 --engine	value	yes	no: a session's streaming and controls are apksim's own	no: a session's streaming, sandbox and controls are apksim's own	no: its tools use commands only apksim answers	the user's own Android CLI (docs/droidsim-engine.md)
 --exit-after-first-frame	flag	yes	no: a one-shot script mode	no: a one-shot script mode	no: a one-shot script mode	
---fcm	value	yes	yes	yes	no: real opens a connection to Google's push servers; `gms fcm mode local` turns local on	serve and beam: off or local; real would register a device with Google for every session
+--fcm	value	yes	yes	yes	yes	serve, beam and mcp: off or local; real would register a device with Google and keep a connection to its push servers
 --feature	value	yes	yes	yes	yes	
 --float-on-top	flag	yes	no: places the Mac window	no: places the Mac window	no: places the Mac window	
 --fold	value	yes	yes	yes	no: undecided	

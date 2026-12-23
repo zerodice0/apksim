@@ -8,6 +8,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import dev.apksim.SimClock;
 import dev.apksim.gms.Gms;
+import dev.apksim.gms.RestartState;
 import dev.apksim.gms.Wire;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -20,7 +21,7 @@ import java.util.Map;
  * request gets an ActivityTransitionResult at each change it asked for. Registrations are in memory only. Everything
  * runs on the main looper.
  */
-final class Activities {
+final class Activities implements RestartState.Holder {
   // DetectedActivity's types.
   private static final int IN_VEHICLE = 0;
   private static final int ON_BICYCLE = 1;
@@ -111,6 +112,11 @@ final class Activities {
     transitions.remove(intent);
     log("transitions removed");
     succeed(status);
+  }
+
+  @Override
+  public List<String> restartCommands() {
+    return current == STILL && confidence == 100 ? List.of() : List.of("gms activity " + NAMES[current] + " " + confidence);
   }
 
   void set(int type, int confidence) {

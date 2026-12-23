@@ -470,6 +470,26 @@ at startup or with a 400): it is that app's default device, used when a tab name
 shows it, and the tab may switch to it again by that name), and replaces the one a session would otherwise get. A bad value
 (an activity the manifest lacks) ends that session with the launcher's message, as a launch would.
 
+### Play services panel
+
+A session of an app whose launch options have `--play-services sim` ([play-services.md](play-services.md)) has a "Play
+services (simulated)" card in the side panel. The `i` message says `"playServices": true`; without it the card is not
+shown, nor on a view-only link or a session on a real device. Its groups, folded until opened, read the stand-in's state
+as they open (and again after the app restarts itself):
+
+| Group | Shows | Does |
+|---|---|---|
+| Google account | the account, the next sign-in, the last request | use an account or none; let the next sign-in succeed, be cancelled or fail |
+| Purchases | the products, the next purchase, the purchases | choose the next purchase's outcome; refund a purchase |
+| Push messages | the FCM mode and the start of the token | send a message (title, body, data) with `push` |
+| Play Integrity | the verdict (in the menus), the next and last request | set the verdict; fail the next request with a code |
+| Activity recognition | the activity and the registrations | set the activity and its confidence |
+
+The card sends the same `gms ...` messages a client of the socket may (one at a time, each answered `r gms: ...`), so the
+server's rules apply ("Input"). A server that does not take `push` from a tab answers it `r refused: push ...`: the
+button is then disabled and the card says why. Adding products and completing a pending purchase have no control in the
+card (`gms billing product add` and `gms billing complete` over the socket).
+
 ### Adding apps at run time
 
 - `POST /api/upload`: the APK as the body, with `Content-Length` or `Transfer-Encoding: chunked` (a `fetch` with a

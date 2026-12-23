@@ -50,7 +50,7 @@ apksim mcp --apps DIR [--apps DIR]... [--out DIR] [--max 2] [--window]
 
 | Tool | What it does |
 |---|---|
-| `launch` | Launch an APK from `--apps` (`apk`, `options`, `window`, `fresh`, `record`) and return the first screen |
+| `launch` | Launch an APK from `--apps` (`apk`, `options`, `window`, `fresh`, `record`) and return the first screen. With `--play-services sim`, `--fcm off\|local` and `--billing` (the products as JSON) work too |
 | `instances`, `quit` | List running instances or stop one (`instance` is optional when only one runs) |
 | `tap` | Tap by element `ref` (`e3`), by `text` (exact or substring), by `selector` (`resId=fab`, `desc=Rename role=Button`: test tag, resource id, text, role, state), or by `x, y` coordinates |
 | `type`, `key`, `swipe`, `back`, `open_url` | Enter text (optionally tapping a target first), send keys, scroll by direction or coordinates, navigate back, or open deep links |

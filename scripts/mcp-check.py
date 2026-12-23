@@ -97,6 +97,11 @@ t, res = c.tool("nodes")
 check(res.get("isError"), "action with no instance is an error")
 t, res = c.tool("launch", apk=apk, options=["--camera", "fake=/etc/hosts"])
 check(res.get("isError"), "--camera with a file path refused")
+# The Play services stand-in's options, narrowed as for serve: no real FCM, no host files.
+for opts, why in ((["--fcm", "real"], "--fcm: off or local"), (["--billing", "/etc/hosts"], "not a file"),
+                  (["--billing-key", "/etc/hosts"], "not allowed")):
+    t, res = c.tool("launch", apk=apk, options=["--play-services", "sim"] + opts)
+    check(res.get("isError") and why in t, "%s %s refused" % tuple(opts))
 p.stdin.write('{"jsonrpc":"2.0","id":99,"method":"tools/list","params":[1]}\n')
 p.stdin.flush()
 check(json.loads(p.stdout.readline()).get("error", {}).get("code") == -32602, "params that are not an object: an error, server lives")
@@ -220,6 +225,13 @@ else:
     raise SystemExit("MCP did not recover after restart: " + t)
 check(any(e["detail"].endswith("MainActivity") for e in json.loads(c.ok("events"))["events"] if e["kind"] == "activity")
       and c.ok("cursor") == "cursor on", "reconnect restores events and cursor without reclaiming writes")
+c.ok("quit")
+c.ok("launch", apk=apk, options=["--play-services", "sim", "--fcm", "local", "--billing",
+                                 '[{"id":"coins","price":"0.99","currency":"USD"}]'])
+t = c.ok("device", setting="gms", value="")
+check("fcm local" in t, "a launch with --fcm local: " + t.splitlines()[0])
+t = c.ok("device", setting="gms", value="billing")
+check("coins inapp 0.99 USD" in t, "a launch with inline --billing sells it: " + t.splitlines()[0])
 c.ok("quit")
 p.stdin.close()
 p.wait(30)

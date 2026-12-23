@@ -1,6 +1,7 @@
 package dev.apksim.gms.signin;
 
 import dev.apksim.gms.Gms;
+import dev.apksim.gms.RestartState;
 import java.io.IOException;
 import java.io.Reader;
 import java.io.Writer;
@@ -12,6 +13,8 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Properties;
 import java.util.function.Consumer;
 
@@ -21,7 +24,7 @@ import java.util.function.Consumer;
  * Google keeps the app's authorization). The account `gms signin account` chooses is kept in the slot too;
  * --google-account's wins over it.
  */
-final class Accounts {
+final class Accounts implements RestartState.Holder {
   /**
    * name is never null: the email's local part when none was given. sub: the account's stable ID, 21 digits. google: what
    * Google's ID token of a real sign-in says beyond these; null for a simulated account.
@@ -88,6 +91,8 @@ final class Accounts {
   private boolean chosen;
   /** --google-account oauth: the loopback port the browser's sign-in comes back to; 0: simulated accounts. */
   private int oauthPort;
+  /** `gms signin account` was given at this launch: it then holds over --google-account through a restart. */
+  private boolean commanded;
   /** `gms signin next`: CANCEL or ERROR for one request, else null. */
   private Kind next;
   private int nextCode;
@@ -121,6 +126,7 @@ final class Accounts {
     this.account = account;
     chosen = true;
     oauthPort = 0;
+    commanded = true;
     Properties saved = null;
     if (account != null) {
       saved = new Properties();
@@ -145,6 +151,14 @@ final class Accounts {
   synchronized void next(Kind kind, int code) {
     next = kind == Kind.OK ? null : kind;
     nextCode = code;
+  }
+
+  @Override
+  public synchronized List<String> restartCommands() {
+    List<String> commands = new ArrayList<>();
+    if (commanded) commands.add("gms signin account " + (account == null ? "none" : account.email() + " " + account.name()));
+    if (next != null) commands.add("gms signin next " + (next == Kind.ERROR ? "error " + nextCode : "cancel"));
+    return commands;
   }
 
   /** The answer to one sign-in request, which uses up `gms signin next`. A Google account then comes from google(). */

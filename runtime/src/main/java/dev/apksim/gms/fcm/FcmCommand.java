@@ -3,7 +3,9 @@ package dev.apksim.gms.fcm;
 import dev.apksim.GmsGate;
 import dev.apksim.gms.Gms;
 import dev.apksim.gms.GmsCommand;
+import dev.apksim.gms.RestartState;
 import java.io.IOException;
+import java.util.List;
 
 /**
  * {@code gms fcm} (the mode, the connection and the first 12 characters of the token), {@code gms fcm mode off|local}
@@ -54,13 +56,20 @@ public final class FcmCommand implements GmsCommand {
   }
 
   /** The launch's mode, put back when this Application is replaced: a test's `mode` command does not reach the next. */
-  private static final class LaunchMode {
+  private static final class LaunchMode implements RestartState.Holder {
     LaunchMode(Gms gms) {
       String mode = System.getProperty("apksim.fcm");
       gms.onClose(() -> {
         if (mode == null) System.clearProperty("apksim.fcm");
         else System.setProperty("apksim.fcm", mode);
       });
+    }
+
+    /** The command's mode, which the launch option (or none) would undo at a restart. */
+    @Override
+    public List<String> restartCommands() {
+      String mode = System.getProperty("apksim.fcm");
+      return "off".equals(mode) || "local".equals(mode) ? List.of("gms fcm mode " + mode) : List.of();
     }
   }
 }
