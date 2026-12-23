@@ -389,7 +389,8 @@ The library keeps its token and asks no more, so a launch of a slot that holds a
 (`Gms.install` → `RealFcm.resume`; a standby's warm-up has not been told `--fcm` yet, and connects nothing). Without one,
 and without a token request, nothing is opened. A message for the app's package becomes the `RECEIVE` broadcast `push`
 sends, with `from`, `google.message_id`, `google.sent_time`, `google.ttl`, `collapse_key`, the data and `rawData`; it is
-acked once posted to the main thread. `quit` ends the connection with the process; `restart`, `process-death` and `home`
+acked once posted to the main thread, where one that beat the launch (Google sends the queued ones at login) waits for
+the running instance, 30 s at most. `quit` ends the connection with the process; `restart`, `process-death` and `home`
 keep it, as Play services' outlives the app's process. When Google refuses the device's credentials three times in a
 row, the slot checks in as a new device and forgets its tokens: the app's cached token receives nothing until the library
 asks again (a new app version, or a week).

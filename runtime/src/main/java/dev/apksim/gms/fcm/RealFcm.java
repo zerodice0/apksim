@@ -7,6 +7,9 @@ import android.content.pm.PackageManager;
 import android.content.pm.Signature;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import dev.apksim.DeviceControls;
 import dev.apksim.gms.Gms;
 import dev.apksim.net.Net;
 import java.io.IOException;
@@ -26,6 +29,8 @@ import java.util.TimeZone;
 public final class RealFcm {
   /** Logins refused in a row before the device is checked in anew. */
   private static final int REFUSALS_BEFORE_CHECKIN = 3;
+  /** How long a message waits for the launch to finish, in half seconds. */
+  private static final int DELIVERY_TRIES = 60;
 
   private final Gms gms;
   private Credentials store; // guarded by this; null until first used
@@ -171,7 +176,7 @@ public final class RealFcm {
           }
         });
         gms.log("fcm", "a message from " + message.from());
-        gms.deliverPush(receive);
+        gms.onMain(() -> deliver(receive, DELIVERY_TRIES));
       }
 
       @Override
@@ -189,6 +194,19 @@ public final class RealFcm {
         if (consecutive % REFUSALS_BEFORE_CHECKIN == 0) checkInAnew();
       }
     };
+  }
+
+  /**
+   * As `push` delivers (main thread). Google hands a slot its queued messages at login, which can be before the launch
+   * has a running instance to take them: the message waits for it.
+   */
+  private void deliver(Intent receive, int tries) {
+    if (DeviceControls.receivePush(receive)) return;
+    if (tries == 0 || gms.app().getPackageManager().queryBroadcastReceivers(receive, 0).isEmpty()) {
+      gms.log("fcm", "a message was dropped: no running instance, or the app has no FCM receiver");
+      return;
+    }
+    new Handler(Looper.getMainLooper()).postDelayed(() -> deliver(receive, tries - 1), 500);
   }
 
   /** The device's credentials no longer work: a new device, and the tokens of the old one are forgotten. */
