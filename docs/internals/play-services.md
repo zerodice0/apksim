@@ -122,10 +122,10 @@ either way.
 A test run has no activity stack of apksim's (`Host`): a start is only recorded. With the simulation on,
 `TestActivities.playServicesStart` carries out the ones a screen needs, at the main queue's next turn:
 
-- A start of `SignInHubActivity` (the old `GoogleSignIn`), `ProxyBillingActivity`, `PlayCoreDialogWrapperActivity`
-  (Play Integrity's dialogs), `GoogleApiActivity` (the error dialog's and the resolution PendingIntent's way out) or
-  `signin.ScreenActivity` (`GmsActivities.libraryActivity`) launches it as `--start-activities` would, with or without
-  that option. When it finishes, the result of a for-result
+- A start of `SignInHubActivity` (the old `GoogleSignIn`), `ProxyBillingActivity`, `ProxyBillingActivityV2`,
+  `PlayCoreDialogWrapperActivity` (Play Integrity's dialogs), `GoogleApiActivity` (the error dialog's and the resolution
+  PendingIntent's way out) or `signin.ScreenActivity` (`GmsActivities.libraryActivity`) launches it as
+  `--start-activities` would, with or without that option. When it finishes, the result of a for-result
   start goes back through `ActivityResults`, before the requester resumes. Without this neither screen is ever asked
   for: it is the library's activity that starts it. Its result is waited for from before its lifecycle runs, and the
   screens it asks for meanwhile are answered only once it is up: Robolectric's `setup()` runs the main queue between
@@ -141,8 +141,8 @@ Every other start stays recorded only, as suites written for Robolectric expect.
 for `startActivityForResult`, so both of `GoogleSignIn`'s starts can be stubbed (the start never reaches apksim). Not
 the purchase screen: an IntentSender's start does not go through the stubs, so to replace a purchase a test stubs the
 start of `ProxyBillingActivity`. A test that fakes the `GoogleSignIn` result itself now gets the stand-in's as well:
-accepted, since with `sim` a test asks for the stand-in. Not done: `ProxyBillingActivityV2`, whose flows have no screen
-here. `gms` works as a test's shell command
+accepted, since with `sim` a test asks for the stand-in. The stand-in's dialogs ([Screens](#screens)) are windows of the
+app, so a test presses their buttons. `gms` works as a test's shell command
 (`UiAutomation.executeShellCommand("apksim gms …")`, `AdbShell.testRunControl`), run on the main thread; each test
 starts with an empty simulation, and `TestActivities.beforeReset` drops the results still owed.
 
@@ -192,6 +192,7 @@ action, serviceId or new row edits `GmsTable`.
 | service | safetynet | gms | `com.google.android.gms.safetynet.service.START` | 45 | `safetynet.SafetyNetService` |
 | screen | signin | gms | `com.google.android.gms.auth.GOOGLE_SIGN_IN` | | `signin.SignInActivity` |
 | screen | billing | vending | `dev.apksim.gms.billing.BUY` (the action of apksim's buy PendingIntent) | | `billing.BuyActivity` |
+| screen | billing-dialog | vending | `dev.apksim.gms.billing.SCREEN` (in-app messages and information dialogs) | | `billing.StoreScreens` |
 | system service | | | `credential` | | `signin.CredentialService` |
 | command | | | `gms fcm` / `signin` / `billing` / `integrity` / `activity` / `adsid` / `safetynet` | | `fcm.FcmCommand`, `signin.SignInCommand`, `billing.BillingCommand`, `integrity.IntegrityCommand`, `location.ActivityCommand`, `adid.AdIdCommand`, `safetynet.SafetyNetCommand` |
 
@@ -339,9 +340,11 @@ interface GmsActivityRequest { Gms gms(); Activity requester(); Intent intent();
 ```
 
 `finish` posts the result to the requester's `onActivityResult`, once, after a recreation of the requester to its
-successor. No window of another process is shown but Play Integrity's dialog on `requester()`
-([below](#remediation-dialogs-dialogactivity)); a screen that asks the user something is an activity of the stand-in's in
-the app ("Sign-in screens").
+successor. A screen draws nothing unless it needs a person's answer. No window of another process is shown but Play
+Integrity's dialog on `requester()` ([below](#remediation-dialogs-dialogactivity)) and the Play Store's screens, each an
+`AlertDialog` over the requester (`billing.StoreScreens.show`; posted, since the screen is asked for from the requester's
+`onCreate`). Back answers it as dismissed, and so does the requester's destruction, so the app's Task never stays open. A
+sign-in screen that asks the user something is an activity of the stand-in's in the app ("Sign-in screens").
 
 **Availability** (`Availability`, `gms availability`). The library's answer comes from the package alone
 (`GooglePlayServicesUtilLight.isGooglePlayServicesAvailable`, play-services-basement 18.9.0): missing is 1, a
@@ -430,9 +433,10 @@ already in the driver's `MODULES`):
 
 `instrument.py` runs the fixture's `PlayScreensTest` with `--instrument`: the old `GoogleSignIn` and a purchase, each
 succeeding and cancelled, through both of the screens above, the account and consent screens (which the test's lifecycle
-monitor and `PackageManager` do not list), the pages an availability error resolves to, and a test that ends with a
-sign-in under way, after which the next finds no activity left. It also runs `AcrossTestsTest`, whose tests end with
-Play Integrity requests under way, one still connecting and one waiting for its answer.
+monitor and `PackageManager` do not list), the pages an availability error resolves to, a Play Store dialog pressed by
+the test, and a test that ends with a sign-in under way, after which the next finds no activity left. It also runs
+`AcrossTestsTest`, whose tests end with Play Integrity requests under way, one still connecting and one waiting for its
+answer.
 
 `adsid.py` and `safetynet.py` check those two on their screens; `adsid.py` also runs the fixture's noAdId build. `signin.py` serves the passkeys' `assetlinks.json` itself (a certificate made with openssl, `--network-host` and
 `--network-trust`), checks the One Tap, sign-in intent, phone hint, password saving, authorization and GoogleAuthUtil
@@ -1360,69 +1364,83 @@ file, which needs the site and the network. The error, and both offline cases, w
 
 ## Billing
 
-`dev.apksim.gms.billing` answers the Play Store's `IInAppBillingService` (a direct binding) and the purchase screen.
-No money moves, and **the purchase signature (`INAPP_DATA_SIGNATURE`) is never Play's**: it is empty, or made with the
-developer's `--billing-key` ([Signatures](#signatures)). An app or a server that verifies it with the Play Console's
-licence key rejects the purchase, and the Google Play Developer API knows no such token. What can be tested is the app's
-flow (connect, products, buy, cancel, pending, errors, restore, acknowledge, consume) and its own signature check
-against a test key, not a real purchase, payment or refund.
+`dev.apksim.gms.billing` answers the Play Store's `IInAppBillingService` (a direct binding), the purchase screen and
+the store's dialogs. No money moves, and **the purchase signature (`INAPP_DATA_SIGNATURE`) is never Play's**: it is
+empty, or made with the developer's `--billing-key` ([Signatures](#signatures)). An app or a server that verifies it
+with the Play Console's licence key rejects the purchase, and the Google Play Developer API knows no such token or
+external transaction token. What can be tested is the app's flow (connect, products, buy, cancel, pending, errors,
+restore, acknowledge, consume, declined payments, alternative billing and offers) and its own signature check against a
+test key, not a real purchase, payment or refund.
 
-### Transactions (billing 9.2.1)
+### Transactions
 
-Read from the library's bytecode (its AIDL proxy and `BillingClientImpl`) and confirmed with the fixture. Arguments are
-int, String, Bundle (`writeInt(1)` then the Bundle) and callback binders; a two-way answer is `writeNoException`, then
-for a Bundle `writeInt(1)` and the Bundle. 1201 and 1301 are two-way calls too (answered with `writeNoException`, the
-result then coming through their callback); 1401–2101 are one-way.
+Read from the bytecode of 9.2.1 (its AIDL proxy and `BillingClientImpl`), and for the calls it no longer makes from
+4.1.0's proxy and the public AIDL, and confirmed with the fixtures (9.2.1, and 4.1.0, 5.2.1 and hand-written
+transactions in `testapks/gms-fixture/billing-legacy`). Arguments are int, String, Bundle (`writeInt(1)` then the
+Bundle) and callback binders; a two-way answer is `writeNoException`, then for a Bundle `writeInt(1)` and the Bundle.
+1201 and 1301 are two-way calls too (answered with `writeNoException`, the result then coming through their callback);
+1401–2101 are one-way. Every callback interface has one method, code 1, that takes a Bundle. A code that is not
+answered is logged, listed by `gms`, and gets an `UnsupportedOperationException`.
 
 | Code | Call: arguments | Sent by | Answer |
 |---|---|---|---|
 | 1 | isBillingSupported: api, package, type | `startConnection` | int 0 |
-| 10 | isBillingSupportedExtraParams: the same, with a Bundle | not by 9.2.1; earlier libraries | int 0 |
-| 2101 | initialize: api (25), package, extras, `IInAppBillingInitializeCallback` | `startConnection`, after code 1 | callback: `RESPONSE_CODE`, `BILLING_API_VERSION_KEY` 26 |
-| 901 | getSkuDetailsExtraParams: api, package, type, {`ITEM_ID_LIST`}, extras (`SKU_DETAILS_RESPONSE_FORMAT`=`PRODUCT_DETAILS`) | `queryProductDetailsAsync`, 20 IDs a call | `DETAILS_LIST` and `UNFETCHED_PRODUCT_LIST`, JSON strings (no proto) |
+| 10 | isBillingSupportedExtraParams: the same, with a Bundle | libraries before 9 | int 0 |
+| 2101 | initialize: api (25), package, extras, `IInAppBillingInitializeCallback` | `startConnection`, after code 1 | callback: `RESPONSE_CODE`, `BILLING_API_VERSION_KEY` 27 |
+| 901 | getSkuDetailsExtraParams: api, package, type, {`ITEM_ID_LIST`}, extras | `queryProductDetailsAsync`, 20 IDs a call; `querySkuDetailsAsync` of 4 and 5 | `DETAILS_LIST` and `UNFETCHED_PRODUCT_LIST`, JSON strings (no proto); a `SkuDetails` reads the same fields |
+| 2 | getSkuDetails: api, package, type, {`ITEM_ID_LIST`} | the old AIDL | as 901 |
 | 8 | getBuyIntentExtraParams: api, package, productId, type, developerPayload, extras | `launchBillingFlow` | `RESPONSE_CODE`, `BUY_INTENT` (a PendingIntent) |
-| 11 | getPurchasesExtraParams: api, package, type, continuation token, extras (`includeSuspendedSubscriptions`, not read) | `queryPurchasesAsync` | `INAPP_PURCHASE_ITEM_LIST`, `INAPP_PURCHASE_DATA_LIST`, `INAPP_DATA_SIGNATURE_LIST` |
+| 3 | getBuyIntent: api, package, sku, type, developerPayload | the old AIDL | as 8 |
+| 7 | getBuyIntentToReplaceSkus: api, package, old SKUs (a string list), new SKU, type, developerPayload | the old AIDL | as 8, replacing an owned one of the old SKUs |
+| 11 | getPurchasesExtraParams: api, package, type, continuation token, extras (`includeSuspendedSubscriptions`) | `queryPurchasesAsync` | `INAPP_PURCHASE_ITEM_LIST`, `INAPP_PURCHASE_DATA_LIST`, `INAPP_DATA_SIGNATURE_LIST` |
+| 4 | getPurchases: api, package, type, continuation token | the old AIDL | as 11, without suspended ones |
+| 9 | getPurchaseHistory: api, package, type, continuation token, extras | `queryPurchaseHistoryAsync` (removed in 8) | as 11, the last purchase of each product, each a `PurchaseHistoryRecord`'s JSON |
 | 902 | acknowledgePurchase: api, package, token, extras | `acknowledgePurchase` | `RESPONSE_CODE` |
 | 12 | consumePurchaseExtraParams: api, package, token, extras | `consumeAsync` | `RESPONSE_CODE` |
+| 5 | consumePurchase: api, package, token | the old AIDL | an int, not a Bundle |
 | 801 | subscription management intent | `showSubscriptionManagement…` | `RESPONSE_CODE` -2 |
-| 1201 | in-app messages: api, package, extras, callback | `showInAppMessages` | callback: -2 (the library reads only `KEY_LAUNCH_INTENT`, so it reports no action needed) |
+| 1201 | in-app messages: api, package, extras (`KEY_CATEGORY_IDS`), callback | `showInAppMessages` | callback: `RESPONSE_CODE` 0, and `KEY_LAUNCH_INTENT` with a declined payment (without it the library reports no action needed) |
 | 1301 | billing config: api (18), package, extras, callback | `getBillingConfigAsync` | callback: `RESPONSE_CODE` 0, `BILLING_CONFIG` = `{"countryCode":"KR"}` (a JSON string; `BillingConfig` reads nothing else) |
-| 1401 | alternative billing: same shape | `isAlternativeBillingOnlyAvailableAsync` | callback: 3 (BILLING_UNAVAILABLE) |
-| 1501, 1601 | alternative billing: same shape | reporting details, information dialog | callback: -2 |
-| 1701, 1801, 1901 | external offers: same shape | the same three of `…ExternalOffer…` | callback: -2 |
+| 1401 | alternative billing: same shape | `isAlternativeBillingOnlyAvailableAsync` | callback: 0, or 3 (not enrolled) |
+| 1501 | same shape | `createAlternativeBillingOnlyReportingDetailsAsync` | callback: `CREATE_ALTERNATIVE_BILLING_ONLY_REPORTING_DETAILS` = `{"externalTransactionToken":…}`, or -2 |
+| 1601 | same shape | `showAlternativeBillingOnlyInformationDialog` | callback: `ALTERNATIVE_BILLING_ONLY_DIALOG_INTENT`, none once accepted; or -2 |
+| 1701 | external offers: same shape | `isExternalOfferAvailableAsync` | callback: 0, or -2 |
+| 1801 | same shape | `createExternalOfferReportingDetailsAsync` | callback: `CREATE_EXTERNAL_PAYMENT_REPORTING_DETAILS`, or -2 |
+| 1901 | same shape; `launchExternalLink` adds `REQUEST_PARAMS` | `showExternalOfferInformationDialog`, `launchExternalLink` | callback: `EXTERNAL_PAYMENT_DIALOG_INTENT`; or -2 (the dialog), 3 (the link) |
+| 2001 | delegateToBackend: extras (`REQUEST_METADATA`, `REQUEST_PARAMS`), callback | `isBillingProgramAvailableAsync`, `createBillingProgramReportingDetailsAsync` (and `getBillingChoiceInfoAsync`) | callback: `BILLING_RESULT`, `RESPONSE_DATA` |
 
-Not sent by 9.2.1 at this API version, and not answered: 3, 4, 5 (the version-3 buy intent, purchases and consume) and
-2001 (delegate to backend, behind a Play Store experiment flag). Calls only older libraries make are not answered
-either, among them 2 (getSkuDetails), 7 (getBuyIntentToReplaceSkus) and 9 (getPurchaseHistory,
-`queryPurchaseHistoryAsync`); those numbers are the public AIDL's, not read from an older library. A code that is not
-answered is logged, listed by `gms`, and gets an `UnsupportedOperationException`. Every callback interface has one
-method, code 1, that takes a Bundle.
+The protobuf of 1901 and 2001 (field numbers from the generated classes' message info; `fcm.Proto` reads and writes
+it): `REQUEST_PARAMS` is a `google.protobuf.Struct` of strings (`BILLING_PROGRAM`, or for the link
+`externalOfferBillingProgram`, `externalOfferUri`, `externalOfferLaunchMode`), `REQUEST_METADATA` names the method in
+field 6 (`isIndirectBillingProgramAvailable`, `createIndirectBillingReportingDetails`), `BILLING_RESULT` is response code
+1 and message 2, and the reporting details' `RESPONSE_DATA` is `{2: {2: token}}`. The availability's `RESPONSE_DATA` must
+be there and is read only for billing choice, so it is empty.
 
 ### Features
 
 `isFeatureSupported` asks the service nothing: the library sets one flag per feature when `initialize` is answered, from
 `BILLING_API_VERSION_KEY` alone (`BillingClientImpl`'s version comparisons in 9.2.1), and answers OK or
-FEATURE_NOT_SUPPORTED (-2) from the flag. apksim answers 26, so every `FeatureType` is OK:
+FEATURE_NOT_SUPPORTED (-2) from the flag. apksim answers 27, so every `FeatureType` is OK:
 
 | `FeatureType` | String | From version | Calls it gates | apksim |
 |---|---|---|---|---|
 | `SUBSCRIPTIONS` | `subscriptions` | 3 | 901, 8, 11, 902 with type `subs` | simulated |
 | `SUBSCRIPTIONS_UPDATE` | `subscriptionsUpdate` | 5 | 8 with `oldSkuPurchaseToken` | simulated |
 | `PRICE_CHANGE_CONFIRMATION` | `priceChangeConfirmation` | 8 | none in 9.2.1 | nothing to answer |
-| `IN_APP_MESSAGING` | `bbb` | 12 | 1201 | never a message |
+| `IN_APP_MESSAGING` | `bbb` | 12 | 1201 | simulated: a declined payment |
 | `CROSS_SELL` | `aaa` | 15 | none in 9.2.1 | nothing to answer |
 | `PRODUCT_DETAILS` | `fff` | 17 | 901 | simulated |
 | `BILLING_CONFIG` | `ggg` | 18 | 1301 | simulated |
-| `ALTERNATIVE_BILLING_ONLY` | `jjj` | 21 | 1401, 1501, 1601 | refused (3 or -2) |
-| `EXTERNAL_OFFER` | `kkk` | 24 | 1701, 1801, 1901 | refused (-2) |
-| `INCLUDE_SUSPENDED_SUBSCRIPTIONS` | `nnn` | 26 | 11 with `includeSuspendedSubscriptions` | simulated: nothing is ever suspended |
+| `ALTERNATIVE_BILLING_ONLY` | `jjj` | 21 | 1401, 1501, 1601 | simulated once enrolled |
+| `EXTERNAL_OFFER` | `kkk` | 24 | 1701, 1801, 1901 | simulated once enrolled |
+| `INCLUDE_SUSPENDED_SUBSCRIPTIONS` | `nnn` | 26 | 11 with `includeSuspendedSubscriptions` | simulated: account hold |
 
-**Why 26, though it says OK for two features whose calls are refused.** 26 is what a query for suspended subscriptions
-needs: below it the library fails such a query itself (-2), so a restore that asks for them would get nothing at all. A
-version low enough to say no to alternative billing (20 or less) cannot have both, and a device whose Play Store answers
-26 or more says OK for all of them too, whether or not the app is enrolled (compared with devices: all ten features
-OK). An app learns that from the call, which apksim refuses. 27 and 28 add features that are not simulated. The library also
-knows unpublished strings (`ccc`, `ddd`, `eee`, `hhh`, `iii`, `lll`, `mmm`, `ooo`, `ppp`), gated the same way.
+**Why 27.** 26 is what a query for suspended subscriptions needs (below it the library fails such a query itself), and 27
+what the billing programs' calls need (`isBillingProgramAvailableAsync`, `createBillingProgramReportingDetailsAsync`,
+`launchExternalLink`: below it the library answers -2 itself). A device whose Play Store is this new says OK for every
+feature, whether or not the app is enrolled (compared with devices: all ten OK). 28 (gift codes) and 29
+(`showBillingProgramInformationDialog`) add what is not simulated. The library also knows unpublished strings (`ccc`,
+`ddd`, `eee`, `hhh`, `iii`, `lll`, `mmm`, `ooo`, `ppp`), gated the same way.
 
 From 21 the library's `PURCHASES_UPDATED` receiver asks its sender for
 `com.google.android.finsky.permission.PLAY_BILLING_LIBRARY_BROADCAST`, so the app is granted it for that one send.
@@ -1436,15 +1454,48 @@ in nothing (2026-12-24). The response codes are what apksim took from them; its 
 |---|---|---|
 | `isFeatureSupported`, the ten features | OK | the same |
 | `getBillingConfigAsync` | OK, the account's country | OK, the locale's country |
-| `isAlternativeBillingOnlyAvailableAsync` | 3 (BILLING_UNAVAILABLE) | the same (the value comes from the devices) |
+| `isAlternativeBillingOnlyAvailableAsync` | 3 (BILLING_UNAVAILABLE) | the same, without enrolling (the value comes from the devices) |
 | `acknowledgePurchase`, `consumeAsync` of an unknown token | 5 (DEVELOPER_ERROR) | the same (from the devices) |
-| `showInAppMessages` | no action needed | the same |
-| a purchase of a product the store does not have | `launchBillingFlow` OK, then the store's error screen; closed, the listener gets 6 (ERROR) | **differs**: `launchBillingFlow` and the listener get 4 (ITEM_UNAVAILABLE) |
+| `showInAppMessages` | no action needed | the same, with no declined payment |
+| a purchase of a product the store does not have | `launchBillingFlow` OK, then the store's error screen; closed, the listener gets 6 (ERROR) | the same (from the devices) |
 
-The last row is kept as it was: the app was not published, so the devices' code may be about that and not about the
-product. Alternative billing's other two calls and external offers were not measured and keep -2 (what a store answers
-an app that is not enrolled is not in the library, which passes the store's code on). Nor was a consumed or refunded
+**Not compared with a device:** every other code of the alternative billing and external offer calls (their -2 for an
+app that is not enrolled is apksim's: what a store answers is not in the library, which passes the store's code on; the
+billing programs answer 3), the dialogs and the choice screen, the reporting details, `UserChoiceDetails`, declined
+payments and their message's result, the history records, and the old calls' answers. Nor was a consumed or refunded
 token: apksim answers it as an unknown one.
+
+### Alternative billing and offers
+
+`gms billing enroll alternative-billing-only|user-choice-billing|external-offer|external-content-link on|off`; none by
+default, kept in `billing.json`. The builder's `enableAlternativeBillingOnly` and `enableBillingProgram` are not seen by
+the service, so they are not asked for.
+
+- **Information dialogs** (1601, 1901): a PendingIntent in the answer, which `ProxyBillingActivityV2` starts for a result;
+  `StoreScreens` shows Continue/Cancel and answers `RESPONSE_CODE` 0 or 1. The alternative billing one is not sent again
+  once accepted (the library answers OK without it), until `gms billing clear` or the enrollment is taken away.
+- **External links** (1901 with `REQUEST_PARAMS`): the same dialog, naming the URI. Accepted, a link the Play Store would
+  open (`LAUNCH_IN_EXTERNAL_BROWSER_OR_APP`) is logged and not opened.
+- **User choice billing:** the library adds `enableAlternativeBilling` to the buy extras when a
+  `UserChoiceBillingListener` is set (and for `developerBillingOptionParams`, told apart by `developerBillingProgram`).
+  Enrolled, the purchase screen asks "Google Play" (then `gms billing next` as usual) or "Alternative billing": the result
+  is `RESPONSE_CODE` 0 and `ALTERNATIVE_BILLING_USER_CHOICE_DATA` (`externalTransactionToken`, `products` with
+  `productId`, `productType`, `offerToken`, and an `originalExternalTransactionId` the flow gave), which
+  `ProxyBillingActivity` turns into the listener's call. Nothing is bought.
+- **External transaction tokens** are `apksim-external.N.hash`, counted in `billing.json`.
+
+Not simulated: `EXTERNAL_PAYMENTS` and `BILLING_CHOICE` (their availability and reporting answer 3,
+`getBillingChoiceInfoAsync` too), `developerBillingOptionParams` (the purchase goes on as without it) and
+`showBillingProgramInformationDialog` (the library refuses it below 29).
+
+### Declined payments
+
+`gms billing payment TOKEN grace|hold|ok` on a paid subscription. In `grace` it is listed as before; on `hold` it is
+listed only with `includeSuspendedSubscriptions`, with `"suspended":true` (`Purchase.isSuspended()`); the product stays
+owned either way. `showInAppMessages` with the `TRANSACTIONAL` category then gets a `KEY_LAUNCH_INTENT`, which
+`ProxyBillingActivity` starts: "Update payment method" settles the payment and answers `IN_APP_MESSAGE_RESPONSE_CODE` 1
+with `IN_APP_MESSAGE_PURCHASE_TOKEN`, "Not now" answers 0. Shown at every call, for the first declined subscription; the
+Play Store limits how often it shows one.
 
 ### Billing config
 
@@ -1455,8 +1506,8 @@ counts as none. On a device it is the Play account's country, which nothing here
 ### Purchase flow
 
 `launchBillingFlow` starts the library's `ProxyBillingActivity`, which starts `BUY_INTENT` for a result
-(`startIntentSenderForResult`); `BuyActivity` answers it without showing anything. The outcome is `gms billing next`'s,
-for one purchase, then `ok` again:
+(`startIntentSenderForResult`); `BuyActivity` answers it without showing anything, but for the two cases below. The
+outcome is `gms billing next`'s, for one purchase, then `ok` again:
 
 | `gms billing next` | Result | The purchases listener gets |
 |---|---|---|
@@ -1465,14 +1516,15 @@ for one purchase, then `ok` again:
 | `cancel` | `RESULT_CANCELED`, `RESPONSE_CODE` 1 | USER_CANCELED, null purchases |
 | `error CODE` | `RESULT_CANCELED`, `RESPONSE_CODE` CODE | that code, null purchases |
 
-Before the screen, code 8 answers an unknown product 4 (ITEM_UNAVAILABLE), an owned one 7 (ITEM_ALREADY_OWNED; the
-`next` outcome is kept), and several products in one flow -2. A subscription change (`oldSkuPurchaseToken`) that is
-paid at once replaces the old purchase. A pending one leaves it owned, with a `pendingPurchaseUpdate` naming the new
-product and token (`Purchase.getPendingPurchaseUpdate()`); the new purchase is listed as PENDING beside it, and
-`gms billing complete` pays it and removes the old one. Acknowledge and consume of an unknown token answer 5
-(DEVELOPER_ERROR), as measured on devices ([Compared with devices](#compared-with-devices)); of a pending purchase, or
-consume of a subscription, 5 too. The codes for those last two, ITEM_ALREADY_OWNED and what a pending change lists have
-not been compared with a device.
+A product the store does not sell gets a `BUY_INTENT` too, and its screen is the store's error dialog: closed, the
+listener gets ERROR (6), as on a device (`next` is kept). The other dialog is user choice billing's (above). Before the
+screen, code 8 answers an owned product 7 (ITEM_ALREADY_OWNED; the `next` outcome is kept) and several products in one
+flow -2. A subscription change (`oldSkuPurchaseToken`) that is paid at once replaces the old purchase. A pending one
+leaves it owned, with a `pendingPurchaseUpdate` naming the new product and token (`Purchase.getPendingPurchaseUpdate()`);
+the new purchase is listed as PENDING beside it, and `gms billing complete` pays it and removes the old one. Acknowledge
+and consume of an unknown token answer 5 (DEVELOPER_ERROR), as measured on devices
+([Compared with devices](#compared-with-devices)); of a pending purchase, or consume of a subscription, 5 too. The codes
+for those last two, ITEM_ALREADY_OWNED and what a pending change lists have not been compared with a device.
 
 ### Catalog and purchases
 
@@ -1487,6 +1539,9 @@ saved product with its ID: the option is what this launch asks for, and a produc
 an edited catalog file. While the app runs the last `add` wins. `product remove` and `product clear` drop both kinds and
 save; `--billing`'s are back at the next launch. `gms billing clear` is about purchases only.
 
+The history (`getPurchaseHistory`) keeps the last paid purchase of each product through consume and refund; a pending
+one joins it when paid.
+
 ```json
 {"products": [
   {"id": "coins", "type": "inapp", "price": "0.99", "currency": "USD", "title": "Coins", "description": ""},
@@ -1500,20 +1555,22 @@ is letters, digits, `_` and `.` (150 at most), a price a number with up to six d
 `P1Y`). A `--billing` that does not load ends the launch with exit 2, as a bad `--health` does (in a test run each
 test's setup fails).
 
-Purchases are saved in `<slot>.device/gms/billing.json` (a test run keeps them in memory, empty at each test), so a
-later launch restores them and `--fresh` has none. The same purchases in the same order have the same order IDs
+Purchases, their history, the enrolled programs and the token count are saved in `<slot>.device/gms/billing.json` (a
+test run keeps them in memory, empty at each test), so a later launch restores them and `--fresh` has none. The same purchases in the same order have the same order IDs
 (`GPA.3300-0000-0000-00001`) and tokens (`apksim.1.…`); `purchaseTime` is the app's clock. A `billing.json` that does
 not read gives no purchases, and the next change keeps it as `billing.json.bad-TIME` instead of writing over it.
 
 | Command | Does |
 |---|---|
-| `gms billing` | products, the next outcome, how many are owned |
+| `gms billing` | products, enrolled programs, the next outcome, how many are owned |
 | `gms billing product add ID inapp\|subs PRICE CURRENCY [TITLE]` / `product remove ID` / `product clear` | edits the catalog |
 | `gms billing next ok\|cancel\|pending\|error CODE` | the next purchase's outcome |
 | `gms billing purchases` | token, product, type and state of each |
 | `gms billing complete TOKEN` | a pending purchase is paid |
 | `gms billing refund TOKEN` | removes a purchase (the app is not told, as on a device; it sees it at its next query) |
-| `gms billing clear` | removes all purchases and resets `next` |
+| `gms billing clear` | removes all purchases and their history, resets `next` and the accepted dialog |
+| `gms billing payment TOKEN ok\|grace\|hold` | a subscription's payment problem |
+| `gms billing enroll PROGRAM on\|off` | alternative billing and offer programs |
 
 In a test run the purchases listener is told once the test lets the main thread run ("Where it hooks").
 

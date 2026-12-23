@@ -3,7 +3,7 @@ package dev.apksim.gms;
 public interface GmsActivityRequest {
   Gms gms();
 
-  /** The activity that started the screen. */
+  /** The activity that started the screen (a client library's own, for the old GoogleSignIn and the billing library). */
   android.app.Activity requester();
 
   /** The intent the app started. */

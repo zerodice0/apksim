@@ -13,17 +13,22 @@ import dev.apksim.gms.GmsBinder;
 import dev.apksim.gms.GmsCall;
 import dev.apksim.gms.GmsService;
 import dev.apksim.gms.Wire;
+import dev.apksim.gms.fcm.Proto;
+import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
- * The Play Store's InAppBillingService as Play Billing Library 9.2.1's proxy calls it (docs/internals/play-services.md
- * has the transaction table). Every argument is an int, a String, a Bundle or a callback binder; answers are Bundles
- * with RESPONSE_CODE. Nothing here is a real purchase: no money moves, and a signature is empty or made with the
- * developer's own --billing-key, never Play's.
+ * The Play Store's InAppBillingService as Play Billing Library 9.2.1's proxy calls it, and older libraries' and the
+ * old AIDL's calls (docs/internals/play-services.md has the transaction table). Every argument is an int, a String, a
+ * Bundle or a callback binder; answers are Bundles with RESPONSE_CODE. Nothing here is a real purchase: no money moves,
+ * and a signature is empty or made with the developer's own --billing-key, never Play's.
  */
 public final class BillingService implements GmsService {
   static final int OK = 0;
@@ -31,6 +36,7 @@ public final class BillingService implements GmsService {
   static final int BILLING_UNAVAILABLE = 3;
   static final int ITEM_UNAVAILABLE = 4;
   static final int DEVELOPER_ERROR = 5;
+  static final int ERROR = 6;
   static final int ITEM_ALREADY_OWNED = 7;
   static final int FEATURE_NOT_SUPPORTED = -2;
 
@@ -39,11 +45,14 @@ public final class BillingService implements GmsService {
 
   /**
    * The API version the initialize call is answered with. The library turns features on by it: 26 is what
-   * QueryPurchasesParams' suspended subscriptions need. isFeatureSupported answers from this number alone, so it says OK
-   * for alternative billing and external offers too, as it does on a device with a Play Store this new; their calls are
-   * refused. (27 and 28 add features that are not simulated.)
+   * QueryPurchasesParams' suspended subscriptions need, and 27 what the billing programs' calls (external offers and
+   * content links) need. isFeatureSupported answers from this number alone, as on a device with a Play Store this new,
+   * whether or not the app is in the program. (28 and 29 add features that are not simulated.)
    */
-  private static final int API_VERSION = 26;
+  private static final int API_VERSION = 27;
+
+  /** InAppMessageParams' TRANSACTIONAL category: the only one, for payment problems. */
+  private static final int TRANSACTIONAL = 2;
 
   private final AtomicInteger requests = new AtomicInteger();
 
@@ -65,6 +74,48 @@ public final class BillingService implements GmsService {
         reply.writeNoException();
         reply.writeInt(OK);
       }
+      // getSkuDetails(version, package, type, {ITEM_ID_LIST}), and getSkuDetailsExtraParams(…, extras)
+      case 2, 901 -> {
+        data.readInt();
+        data.readString();
+        String type = data.readString();
+        answer(reply, products(gms, type, bundle(data)));
+      }
+      // getBuyIntent(version, package, sku, type, developerPayload)
+      case 3 -> {
+        data.readInt();
+        data.readString();
+        String productId = data.readString();
+        answer(reply, buy(gms, productId, data.readString(), null));
+      }
+      // getPurchases(version, package, type, continuationToken)
+      case 4 -> {
+        data.readInt();
+        data.readString();
+        answer(reply, purchases(gms, data.readString(), false));
+      }
+      // consumePurchase(version, package, purchaseToken): an int.
+      case 5 -> {
+        data.readInt();
+        data.readString();
+        int result = consume(gms, data.readString());
+        reply.writeNoException();
+        reply.writeInt(result);
+      }
+      // getBuyIntentToReplaceSkus(version, package, oldSkus, newSku, type, developerPayload)
+      case 7 -> {
+        data.readInt();
+        data.readString();
+        ArrayList<String> replaced = data.createStringArrayList();
+        String productId = data.readString();
+        Bundle extras = new Bundle();
+        for (Purchases.Purchase purchase : Purchases.of(gms).all()) {
+          if (replaced != null && replaced.contains(purchase.productId())) {
+            extras.putString("oldSkuPurchaseToken", purchase.token());
+          }
+        }
+        answer(reply, buy(gms, productId, data.readString(), extras));
+      }
       // getBuyIntentExtraParams(version, package, productId, type, developerPayload, extras)
       case 8 -> {
         data.readInt();
@@ -74,24 +125,26 @@ public final class BillingService implements GmsService {
         data.readString();
         answer(reply, buy(gms, productId, type, bundle(data)));
       }
+      // getPurchaseHistory(version, package, type, continuationToken, extras)
+      case 9 -> {
+        data.readInt();
+        data.readString();
+        answer(reply, history(gms, data.readString()));
+      }
       // getPurchasesExtraParams(version, package, type, continuationToken, extras)
       case 11 -> {
         data.readInt();
         data.readString();
-        answer(reply, purchases(gms, data.readString()));
+        String type = data.readString();
+        data.readString();
+        Bundle extras = bundle(data);
+        answer(reply, purchases(gms, type, extras != null && extras.getBoolean("includeSuspendedSubscriptions")));
       }
       // consumePurchaseExtraParams(version, package, purchaseToken, extras)
       case 12 -> {
         data.readInt();
         data.readString();
         answer(reply, result(consume(gms, data.readString())));
-      }
-      // getSkuDetailsExtraParams(version, package, type, {ITEM_ID_LIST}, extras)
-      case 901 -> {
-        data.readInt();
-        data.readString();
-        String type = data.readString();
-        answer(reply, products(gms, type, bundle(data)));
       }
       // acknowledgePurchase(version, package, purchaseToken, extras)
       case 902 -> {
@@ -110,21 +163,25 @@ public final class BillingService implements GmsService {
         setup.putInt("BILLING_API_VERSION_KEY", API_VERSION);
         callback(gms, data.readStrongBinder(), setup);
       }
-      // In-app messages (1201), billing config (1301), alternative billing (1401-1601) and external offers
+      // In-app messages (1201), billing config (1301), alternative billing (1401-1601) and external offers and links
       // (1701-1901): the same arguments as initialize, each with a callback that takes one Bundle. The first two are
-      // two-way calls. Only the config is answered with data; a refused in-app message call reaches the app as "no action
-      // needed". The alternative billing availability query (1401) answers what devices answered an app that has no
-      // alternative billing.
+      // two-way calls.
       case 1201, 1301, 1401, 1501, 1601, 1701, 1801, 1901 -> {
         data.readInt();
         data.readString();
-        bundle(data);
+        Bundle extras = bundle(data);
         if (!oneway) reply.writeNoException();
-        callback(gms, data.readStrongBinder(), switch (code) {
+        IBinder callback = data.readStrongBinder();
+        callback(gms, callback, switch (code) {
+          case 1201 -> message(gms, extras);
           case 1301 -> config();
-          case 1401 -> result(BILLING_UNAVAILABLE);
-          default -> result(FEATURE_NOT_SUPPORTED);
+          default -> program(gms, code, extras);
         });
+      }
+      // delegateToBackend(extras, IInAppBillingDelegateToBackendCallback): the billing programs' calls, in protobuf.
+      case 2001 -> {
+        Bundle extras = bundle(data);
+        callback(gms, data.readStrongBinder(), backend(gms, extras));
       }
       default -> {
         return false;
@@ -148,6 +205,151 @@ public final class BillingService implements GmsService {
       throw new IllegalStateException(e);
     }
     return out;
+  }
+
+  /** A message screen if a subscription's payment is declined and the app asks for such messages; else none. */
+  private Bundle message(Gms gms, Bundle extras) {
+    Bundle out = result(OK);
+    ArrayList<Integer> categories = extras == null ? null : extras.getIntegerArrayList("KEY_CATEGORY_IDS");
+    Purchases.Purchase declined = Purchases.of(gms).declined();
+    if (declined != null && categories != null && categories.contains(TRANSACTIONAL)) {
+      out.putParcelable("KEY_LAUNCH_INTENT",
+          screen(gms, StoreScreens.intent("message").putExtra("token", declined.token())));
+    }
+    return out;
+  }
+
+  /**
+   * The alternative billing only (1401-1601) and external offer (1701-1901) calls. An app that is not enrolled (`gms
+   * billing enroll`) is answered as before: the availability query of alternative billing with what devices answered,
+   * the others with codes not compared with a device.
+   */
+  private Bundle program(Gms gms, int code, Bundle extras) {
+    Purchases owned = Purchases.of(gms);
+    // launchExternalLink: the external offer dialog's call with the link.
+    if (code == 1901 && extras != null && extras.containsKey("REQUEST_PARAMS")) return link(gms, extras);
+    boolean alternative = code < 1700;
+    if (!owned.enrolled(alternative ? Purchases.ALTERNATIVE_ONLY : Purchases.EXTERNAL_OFFER)) {
+      return result(code == 1401 ? BILLING_UNAVAILABLE : FEATURE_NOT_SUPPORTED);
+    }
+    Bundle out = result(OK);
+    switch (code) {
+      case 1501 -> out.putString("CREATE_ALTERNATIVE_BILLING_ONLY_REPORTING_DETAILS", reportingDetails(owned));
+      case 1801 -> out.putString("CREATE_EXTERNAL_PAYMENT_REPORTING_DETAILS", reportingDetails(owned));
+      // Shown until accepted once, then answered OK without it, as the library expects of a Play Store.
+      case 1601 -> {
+        if (!owned.informed()) {
+          out.putParcelable("ALTERNATIVE_BILLING_ONLY_DIALOG_INTENT",
+              screen(gms, StoreScreens.intent("alternative-billing")));
+        }
+      }
+      case 1901 -> out.putParcelable("EXTERNAL_PAYMENT_DIALOG_INTENT",
+          screen(gms, StoreScreens.intent("external-offer")));
+      default -> {}  // the availability queries (1401, 1701)
+    }
+    return out;
+  }
+
+  private static String reportingDetails(Purchases owned) {
+    try {
+      return new JSONObject().put("externalTransactionToken", owned.externalToken()).toString();
+    } catch (JSONException e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
+  /** The name `gms billing enroll` gives a BillingProgram's number, or null for one that is not simulated. */
+  private static String programName(String number) {
+    if ("1".equals(number)) return Purchases.CONTENT_LINK;
+    if ("3".equals(number)) return Purchases.EXTERNAL_OFFER;
+    return null;
+  }
+
+  private Bundle link(Gms gms, Bundle extras) {
+    Map<String, String> params = struct(extras.getByteArray("REQUEST_PARAMS"));
+    String program = programName(params.get("externalOfferBillingProgram"));
+    if (program == null || !Purchases.of(gms).enrolled(program)) return result(BILLING_UNAVAILABLE);
+    Bundle out = result(OK);
+    // LaunchMode 1: the Play Store opens the link; apksim says so and opens nothing.
+    out.putParcelable("EXTERNAL_PAYMENT_DIALOG_INTENT", screen(gms, StoreScreens.intent("external-link")
+        .putExtra("uri", params.get("externalOfferUri"))
+        .putExtra("open", "1".equals(params.get("externalOfferLaunchMode")))));
+    return out;
+  }
+
+  /**
+   * delegateToBackend: the metadata names the library's method and the parameters are a protobuf Struct of strings; the
+   * answer is a BillingResult message and the method's response message.
+   */
+  private static Bundle backend(Gms gms, Bundle extras) {
+    String method = "";
+    Map<String, String> params = Map.of();
+    if (extras != null) {
+      try {
+        byte[] metadata = extras.getByteArray("REQUEST_METADATA");
+        for (Proto.Reader r = new Proto.Reader(metadata == null ? new byte[0] : metadata); r.next();) {
+          if (r.field() == 6) method = r.string();
+          else r.skip();
+        }
+      } catch (IOException e) {
+        gms.log("billing", "unreadable request metadata: " + e.getMessage());
+      }
+      params = struct(extras.getByteArray("REQUEST_PARAMS"));
+    }
+    Purchases owned = Purchases.of(gms);
+    String program = programName(params.get("BILLING_PROGRAM"));
+    boolean enrolled = program != null && owned.enrolled(program);
+    int code = BILLING_UNAVAILABLE;
+    Proto.Writer response = new Proto.Writer();
+    if (enrolled && method.equals("isIndirectBillingProgramAvailable")) {
+      code = OK;  // Its response is read only for billing choice.
+    } else if (enrolled && method.equals("createIndirectBillingReportingDetails")) {
+      code = OK;
+      // The reporting details' oneof 2 is the proto form, whose field 2 is the token.
+      response.message(2, new Proto.Writer().string(2, owned.externalToken()));
+    }
+    Bundle out = new Bundle();
+    out.putByteArray("BILLING_RESULT", new Proto.Writer().varint(1, code)
+        .string(2, code == OK ? "" : "apksim's simulated Play Store answered " + code).toByteArray());
+    out.putByteArray("RESPONSE_DATA", response.toByteArray());
+    return out;
+  }
+
+  /** A google.protobuf.Struct's string values; empty if unreadable. */
+  private static Map<String, String> struct(byte[] bytes) {
+    Map<String, String> values = new HashMap<>();
+    if (bytes == null) return values;
+    try {
+      for (Proto.Reader struct = new Proto.Reader(bytes); struct.next();) {
+        if (struct.field() != 1) {
+          struct.skip();
+          continue;
+        }
+        String key = null;
+        String value = null;
+        for (Proto.Reader entry = struct.message(); entry.next();) {
+          if (entry.field() == 1) {
+            key = entry.string();
+          } else if (entry.field() == 2) {
+            for (Proto.Reader v = entry.message(); v.next();) {
+              if (v.field() == 3) value = v.string();  // Value's string_value
+              else v.skip();
+            }
+          } else {
+            entry.skip();
+          }
+        }
+        values.put(key, value);
+      }
+    } catch (IOException e) {
+      values.clear();
+    }
+    return values;
+  }
+
+  private PendingIntent screen(Gms gms, Intent intent) {
+    return PendingIntent.getActivity(gms.app(), requests.incrementAndGet(), intent,
+        PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
   }
 
   /** The products asked for that the catalog has, and the others as UnfetchedProducts. */
@@ -176,38 +378,68 @@ public final class BillingService implements GmsService {
     return out;
   }
 
-  /** The intent that starts the purchase screen (BuyActivity). */
+  /**
+   * The intent that starts the purchase screen (BuyActivity). A product the store does not have gets one too: the screen
+   * says so and the purchases listener is told ERROR, as measured on a device.
+   */
   private Bundle buy(Gms gms, String productId, String type, Bundle extras) {
     // Several products in one purchase are not simulated: said, rather than selling the first alone.
     if (extras != null && extras.containsKey("additionalSkus")) return result(FEATURE_NOT_SUPPORTED);
-    if (Catalog.of(gms).get(productId, type) == null) return result(ITEM_UNAVAILABLE);
-    if (Purchases.of(gms).owns(productId)) return result(ITEM_ALREADY_OWNED);
+    Purchases owned = Purchases.of(gms);
+    if (Catalog.of(gms).get(productId, type) != null && owned.owns(productId)) return result(ITEM_ALREADY_OWNED);
     Intent intent = new Intent(BUY).setPackage(GmsGate.VENDING).putExtra("productId", productId).putExtra("type", type);
     if (extras != null) {
+      List<String> offers = extras.getStringArrayList("SKU_OFFER_ID_TOKEN_LIST");
       intent.putExtra("accountId", extras.getString("accountId"))
           .putExtra("profileId", extras.getString("obfuscatedProfileId"))
-          .putExtra("replaced", extras.getString("oldSkuPurchaseToken"));
+          .putExtra("replaced", extras.getString("oldSkuPurchaseToken"))
+          .putExtra("offerToken", offers == null || offers.isEmpty() ? null : offers.get(0))
+          .putExtra("originalExternalTransactionId", extras.getString("originalExternalTransactionId"))
+          // The choice of payment a user choice billing app's users get (the library says it has a listener), once the
+          // app is enrolled. The external payments program's form of it (developerBillingProgram) is not simulated.
+          .putExtra("choice", extras.getBoolean("enableAlternativeBilling")
+              && !extras.containsKey("developerBillingProgram") && owned.enrolled(Purchases.USER_CHOICE));
     }
     Bundle out = result(OK);
-    out.putParcelable("BUY_INTENT", PendingIntent.getActivity(gms.app(), requests.incrementAndGet(), intent,
-        PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
+    out.putParcelable("BUY_INTENT", screen(gms, intent));
     return out;
   }
 
-  private static Bundle purchases(Gms gms, String type) {
+  private static Bundle purchases(Gms gms, String type, boolean suspended) {
+    Purchases owned = Purchases.of(gms);
+    ArrayList<Purchases.Purchase> listed = new ArrayList<>();
+    for (Purchases.Purchase purchase : owned.all()) {
+      // A subscription on account hold is listed only to an app that asks for suspended ones.
+      if (purchase.type().equals(type) && (suspended || !Purchases.HOLD.equals(purchase.payment()))) {
+        listed.add(purchase);
+      }
+    }
+    String packageName = gms.app().getPackageName();
+    return list(gms, listed, p -> p.data(packageName, owned.updateOf(p.token())));
+  }
+
+  /** The last purchase of each product of the type, whatever became of it. */
+  private static Bundle history(Gms gms, String type) {
+    List<Purchases.Purchase> past = Purchases.of(gms).history();
+    past.removeIf(p -> !p.type().equals(type));
+    return list(gms, past, Purchases.Purchase::history);
+  }
+
+  private interface Json {
+    String of(Purchases.Purchase purchase) throws JSONException;
+  }
+
+  private static Bundle list(Gms gms, List<Purchases.Purchase> purchases, Json json) {
     ArrayList<String> ids = new ArrayList<>();
     ArrayList<String> data = new ArrayList<>();
     ArrayList<String> signatures = new ArrayList<>();
-    String packageName = gms.app().getPackageName();
     PurchaseKey key = PurchaseKey.of(gms);
     try {
-      Purchases owned = Purchases.of(gms);
-      for (Purchases.Purchase purchase : owned.all()) {
-        if (!purchase.type().equals(type)) continue;
+      for (Purchases.Purchase purchase : purchases) {
         ids.add(purchase.productId());
-        String json = purchase.data(packageName, owned.updateOf(purchase.token()));
-        data.add(json);
-        signatures.add(key.sign(json));
+        String each = json.of(purchase);
+        data.add(each);
+        signatures.add(key.sign(each));
       }
     } catch (JSONException e) {
       throw new IllegalStateException(e);

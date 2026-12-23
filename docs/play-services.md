@@ -44,7 +44,7 @@ yet, the verdict, the activity and `gms fcm mode`.
 | Google sign-in (Credential Manager, One Tap and `GoogleSignIn`) | Your test account, a cancel or an error; or a real sign-in with Google's ID token | `--google-account`, `gms signin` |
 | Google API access (`AuthorizationClient`, `GoogleAuthUtil`, server auth codes) | A consent screen, then fake access tokens and codes | `gms signin consent` |
 | Passwords and passkeys (Credential Manager, One Tap) | Saved in the data slot and given back; passkeys sign real WebAuthn answers, for sites that list the app | `gms signin password`, `gms signin passkey` |
-| Play Billing | Your products, and the outcome of each purchase | `--billing`, `--billing-key`, `gms billing` |
+| Play Billing | Your products, the outcome of each purchase, declined subscription payments, alternative billing and external offers | `--billing`, `--billing-key`, `gms billing` |
 | Play Integrity (classic and standard requests, remediation dialogs) | A test token with the verdicts you choose, or an error, and a stand-in dialog. Google rejects the token | `gms integrity` |
 | Advertising ID (`AdvertisingIdClient`) | An ID of the data slot's own, or zeros ([Advertising ID](#advertising-id)) | `gms adsid` |
 | SafetyNet | Attestation and reCAPTCHA fail as on a device now, Verify Apps works, Safe Browsing lookups fail ([SafetyNet](#safetynet)) | `gms safetynet` |
@@ -545,7 +545,7 @@ library in the test server. google-auth-library-java's `TokenVerifier.setCertifi
 ## Purchases (Play Billing)
 
 The app's Billing Library connects, lists your products, buys them and restores purchases. No money moves, and no
-purchase screen is shown.
+purchase screen is shown. The few cases below that need an answer show a dialog and wait for a button.
 
 ```json
 {"products": [
@@ -564,16 +564,54 @@ the added ones; `--billing` brings its own back at the next launch.
 
 | Command | Does |
 |---|---|
-| `gms billing` | Shows the products, the next outcome and how many are owned |
+| `gms billing` | Shows the products, the enrolled programs, the next outcome and how many are owned |
 | `gms billing product add ID inapp\|subs PRICE CURRENCY [TITLE]` | Adds a product, or replaces the one with that ID |
 | `gms billing product remove ID`, `gms billing product clear` | Removes one product, or all |
 | `gms billing next ok\|cancel\|pending\|error CODE` | Chooses the next purchase's outcome |
 | `gms billing purchases` | Lists the purchases |
 | `gms billing complete TOKEN` | Pays a pending purchase |
-| `gms billing refund TOKEN`, `gms billing clear` | Removes one purchase, or all |
+| `gms billing refund TOKEN`, `gms billing clear` | Removes one purchase, or all with the purchase history |
+| `gms billing payment TOKEN grace\|hold\|ok` | Declines a subscription's renewal payment, or settles it |
+| `gms billing enroll PROGRAM on\|off` | Puts the app in an [alternative billing or offer program](#alternative-billing-and-external-offers), or takes it out |
 
 `getBillingConfigAsync` answers with the country of the device's locale (`--locale`, `locale`; `US` if it has none), not
 with a Play account's country.
+
+A product the store does not sell (an app holding the `ProductDetails` of one you removed) starts the flow as usual,
+then the store's error dialog comes up; once closed, the purchases listener gets `ERROR` (6), as measured on a device.
+
+**Older libraries.** Play Billing Library 4 and 5 work too, with what later ones dropped: `querySkuDetailsAsync`,
+`queryPurchaseHistoryAsync` (the last purchase of each product, consumed and refunded ones too) and a
+`launchBillingFlow` from `SkuDetails`. So do the calls of the old `IInAppBillingService` AIDL that code bound to the
+store itself makes (`getSkuDetails`, `getBuyIntent`, `getBuyIntentToReplaceSkus`, `getPurchases`, `consumePurchase`,
+`getPurchaseHistory`).
+
+### Declined subscription payments
+
+`gms billing payment TOKEN grace` puts a subscription in its grace period: the app still sees it. `hold` puts it on
+account hold: `queryPurchasesAsync` leaves it out unless the query includes suspended subscriptions, and then it says
+`isSuspended()`. While a payment is declined, `showInAppMessages` brings up a dialog. "Update payment method" settles
+the payment and answers `SUBSCRIPTION_STATUS_UPDATED` with the purchase token; "Not now" or Back answers
+`NO_ACTION_NEEDED`. apksim shows it at every call, where the Play Store limits how often it does. `ok` settles the
+payment without a dialog.
+
+### Alternative billing and external offers
+
+An app is in none of these programs until you say so, and their calls are then refused. `isFeatureSupported` says OK for
+them either way, as it does on any device with a current Play Store: the library answers it from the store's API version
+alone. The dialogs and the choice below wait for someone to press a button, as on a device.
+
+| `PROGRAM` of `gms billing enroll` | Simulated once enrolled |
+|---|---|
+| `alternative-billing-only` | `isAlternativeBillingOnlyAvailableAsync`, the reporting details, and the information dialog (until accepted once) |
+| `user-choice-billing` | A client built with `enableUserChoiceBilling` asks "Google Play" or "Alternative billing" at each purchase; the second calls your `UserChoiceBillingListener` |
+| `external-offer` | `isExternalOfferAvailableAsync`, the reporting details and information dialog, and the `EXTERNAL_OFFER` billing program |
+| `external-content-link` | The `EXTERNAL_CONTENT_LINK` billing program |
+
+For the two billing programs that is `isBillingProgramAvailableAsync`, `createBillingProgramReportingDetailsAsync` and
+`launchExternalLink`, whose dialog apksim shows. It opens no browser: a link a device would open is logged. The
+enrollment is kept in the data slot until `--fresh`. An external transaction token is `apksim-external.` and a number,
+which Google's Play Developer API does not know.
 
 ### Signed purchases
 
@@ -617,16 +655,15 @@ that signs anything real:
 purchase, with or without `--billing-key`, and the Google Play Developer API does not know its token. A real payment,
 purchase or refund cannot be tested here.
 
-**Values compared with devices** (with an unpublished test app): `acknowledgePurchase` and `consumeAsync` of a token no
-purchase has answer `DEVELOPER_ERROR`, and `isAlternativeBillingOnlyAvailableAsync` answers `BILLING_UNAVAILABLE`, as
-those devices did. Buying a product the store does not have differs: a device showed the Play Store's error screen and
-then reported `ERROR` to the purchases listener, where apksim answers `ITEM_UNAVAILABLE` at once.
+**Values compared with devices** (with an unpublished test app, enrolled in nothing): `acknowledgePurchase` and
+`consumeAsync` of a token no purchase has answer `DEVELOPER_ERROR`, `isAlternativeBillingOnlyAvailableAsync` answers
+`BILLING_UNAVAILABLE`, and a product the store does not have ends with `ERROR`. **Not compared with a device:** every
+response code of the alternative billing and external offer calls (the one above aside), their dialogs, declined
+payments and their message, and what the old libraries' calls answer.
 
-**Not simulated:** alternative billing and external offers are refused (`BILLING_UNAVAILABLE` for alternative billing's
-availability, `FEATURE_NOT_SUPPORTED` for the other calls, which were not compared with a device), and there are no in-app
-messages. `isFeatureSupported` still says OK for them, as it does on any device with a current Play Store: the library
-answers it from the store's API version alone, without asking whether your app may use the feature. Check the result of
-the call itself (`isAlternativeBillingOnlyAvailableAsync`, `isExternalOfferAvailableAsync`).
+**Not simulated:** the external payments and billing choice programs (their availability answers `BILLING_UNAVAILABLE`,
+and `developerBillingOptionParams` on a purchase is ignored), `showBillingProgramInformationDialog` (the library reports
+`FEATURE_NOT_SUPPORTED`), several products in one purchase and subscription management screens.
 
 ## Play Integrity
 
@@ -797,7 +834,8 @@ To move off SafetyNet, see [Play Integrity](#play-integrity).
   listener gets them once the test lets the main thread run (Espresso, `ActivityScenario`, a sleep or a latch). A
   result the test hands the app itself for the `GoogleSignIn` screen would come on top of the stand-in's; Espresso
   Intents' stubbing replaces the screen. Stubs do not catch the purchase screen: to replace a purchase, stub the start
-  of the Billing Library's `ProxyBillingActivity`.
+  of the Billing Library's `ProxyBillingActivity`. The stand-in's dialogs are windows of the app: a test presses their
+  buttons as it presses the app's.
 - **`apksim serve` and `apksim beam`** accept `--play-services`, `--google-account`, `--fcm` and `--billing` as an app's
   launch options (a catalog line, a URL add or a beam start), not `--billing-key`, with three differences from the
   command line:
@@ -831,13 +869,13 @@ To move off SafetyNet, see [Play Integrity](#play-integrity).
   recording, so use a made-up one. `--fcm real` is replayed as `--fcm local`, with
   a line saying so; with `--live-network` it is not restored, so add `--fcm real` if you mean to register with Google
   again (the recording does not carry the registration). `--billing-key` is not recorded: give it to `replay` again if
-  the app checks signatures. Purchases, products added with `gms billing product add` and the account chosen with
-  `gms signin account` are in the data slot, which the recording carries (a recorded `--google-account` wins over that
-  account). So is what the [advertising ID](#advertising-id) is made from, a random seed and the number of resets: the
-  replay's app gets the recorded ID, and whoever has the recording can work out the IDs the app had. Use `--fresh` or
-  another data slot afterwards to part the two. Not restored from before the point a replay starts: what `gms signin next`,
-  `gms signin consent`, `gms billing next`, `gms integrity`, `gms activity` or `gms safetynet` set, geofences and mock
-  mode, and a removal or replacement of one of `--billing`'s
+  the app checks signatures. Purchases, products added with `gms billing product add`, programs enrolled with
+  `gms billing enroll` and the account chosen with `gms signin account` are in the data slot, which the recording carries
+  (a recorded `--google-account` wins over that account). So is what the [advertising ID](#advertising-id) is made from, a
+  random seed and the number of resets: the replay's app gets the recorded ID, and whoever has the recording can work out
+  the IDs the app had. Use `--fresh` or another data slot afterwards to part the two. Not restored from before the point a
+  replay starts: what `gms signin next`, `gms signin consent`, `gms billing next`, `gms integrity`, `gms activity` or
+  `gms safetynet` set, geofences and mock mode, and a removal or replacement of one of `--billing`'s
   products.
 - **Saved passwords and passkeys** are not in a recording. A replay that reads one saved before the recording's start
   finds no credential. A `gms signin password add` in a recording keeps the ID, not the password.

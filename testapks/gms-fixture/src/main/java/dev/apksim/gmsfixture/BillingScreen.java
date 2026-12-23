@@ -28,8 +28,8 @@ import java.util.function.Consumer;
 
 /**
  * Connects, then asks for a one-time product (a fake ID) and the purchases; the flow, acknowledging or consuming what
- * it bought, two subscriptions and a change between them, the billing config, the features the library reports, and
- * calls a test store may not support start from buttons. With a public key (billingKey, the base64 X.509 form Play
+ * it bought, two subscriptions and a change between them, the billing config, the features the library reports, the
+ * alternative billing query and in-app messages start from buttons. With a public key (billingKey, the base64 X.509 form Play
  * Console shows; the link's query or a string extra), purchase signatures are checked against it.
  */
 final class BillingScreen extends Screen {
@@ -51,6 +51,7 @@ final class BillingScreen extends Screen {
     publicKey = intent.getStringExtra("billingKey");
     Uri uri = intent.getData();
     if (publicKey == null && uri != null && uri.isHierarchical()) publicKey = uri.getQueryParameter("billingKey");
+    activity.columns = 2;
     activity.button("startConnection", this::connect);
     activity.button("queryProductDetails", this::queryProducts);
     activity.button("launchBillingFlow", this::launchFlow);
@@ -60,10 +61,11 @@ final class BillingScreen extends Screen {
     activity.button("subscribeBasic", () -> subscribe(SUB_BASIC, null));
     activity.button("upgradeToPro", this::upgrade);
     activity.button("querySubscriptions", this::querySubscriptions);
+    activity.button("querySuspended", this::querySuspended);
     activity.button("verifySignature", this::verifySignature);
     activity.button("getBillingConfig", this::billingConfig);
     activity.button("listFeatures", this::listFeatures);
-    activity.button("unsupportedCalls", this::unsupportedCalls);
+    activity.button("alternativeAndMessages", this::alternativeAndMessages);
     try {
       client = BillingClient.newBuilder(activity)
           .setListener((result, purchases) -> {
@@ -218,6 +220,14 @@ final class BillingScreen extends Screen {
             Report.line("billing.subscriptions", describe(result) + " purchases=" + describe(purchases)));
   }
 
+  private void querySuspended() {
+    client.queryPurchasesAsync(
+        QueryPurchasesParams.newBuilder().setProductType(BillingClient.ProductType.SUBS)
+            .includeSuspendedSubscriptions(true).build(),
+        (result, purchases) ->
+            Report.line("billing.suspended", describe(result) + " purchases=" + describe(purchases)));
+  }
+
   private void verifySignature() {
     try {
       client.queryPurchasesAsync(
@@ -282,14 +292,15 @@ final class BillingScreen extends Screen {
     }
   }
 
-  private void unsupportedCalls() {
+  private void alternativeAndMessages() {
     try {
       client.isAlternativeBillingOnlyAvailableAsync(result -> Report.line("billing.alternative", describe(result)));
       client.showInAppMessages(activity,
           InAppMessageParams.newBuilder().addAllInAppMessageCategoriesToShow().build(),
-          result -> Report.line("billing.message", "code=" + result.getResponseCode()));
+          result -> Report.line("billing.message",
+              "code=" + result.getResponseCode() + " token=" + result.getPurchaseToken()));
     } catch (RuntimeException e) {
-      Report.failure("billing.unsupported", e);
+      Report.failure("billing.message", e);
     }
   }
 
@@ -317,6 +328,7 @@ final class BillingScreen extends Screen {
       s.append(String.join("+", each.getProducts())).append(":state=").append(each.getPurchaseState());
       Purchase.PendingPurchaseUpdate update = each.getPendingPurchaseUpdate();
       if (update != null) s.append(" update=").append(String.join("+", update.getProducts()));
+      if (each.isSuspended()) s.append(" suspended");
     }
     return s.append(']').toString();
   }
