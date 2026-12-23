@@ -179,8 +179,9 @@ jobs:
           retention-days: 1
 
   # Fast, image-free checks (DEX translator, call sites, H2/tap, crawler unit checks, stub census...) run in parallel
-  # across 4 cores without delaying the Docker image legs. Started beside `build`, so it does not ask for a runner when
-  # the legs do: with the test app's cached APKs, or, when they changed, after waiting for `build`'s testapp artifact.
+  # across 4 cores, then instrument.py's checks against a stand-in, without delaying the Docker image legs. Started
+  # beside `build`, so it does not ask for a runner when the legs do: with the test app's cached APKs, or, when they
+  # changed, after waiting for `build`'s testapp artifact.
   quick-checks:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
@@ -210,6 +211,10 @@ jobs:
           path: testapks/composeapp
       - name: Quick checks
         run: python3 scripts/run-quick-checks.py -j 4
+      # Image-free too, but not in run-quick-checks.py's pool: they depend on when processes overlap.
+      - name: instrument.py check (test processes that die, against a stand-in apksim)
+        if: ${{ !cancelled() }}
+        run: python3 scripts/instrument-check.py && python3 scripts/capacity-check.py && python3 scripts/suites-check.py
 
   # The Flutter fixture's release APKs (testapks/flutterapp; not committed) for the `flutter` jobs, beside `build`. Cached
   # by the SDK's pinned version and checksum and the fixture's files (build.sh among them): the SDK is downloaded,
@@ -261,7 +266,7 @@ jobs:
   # device-replay: network record/replay, data slots, APK cache, standbys, cross-app; replay, bisect, journeys, coverage, scenes, snapshots.
   # crawl: the crawler, pr-evidence, skins.
   # affected: test impact (affected-check, which rebuilds the test app).
-  # tests: instrument.py check, normal androidTest suite, sharded suite, process-death suite.
+  # tests: normal androidTest suite, sharded suite, process-death suite.
   # tests-extra: realtime-clock suite (sharded), mode/option tests, hang, pool, workers, flake hunter, failure bundles, observer gate.
   linux:
     needs: [changes, build]
@@ -297,9 +302,6 @@ jobs:
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           scripts/ci-smoke.sh apksim:ci testapks/composeapp/app/build/outputs/apk/debug/app-debug.apk smoke \
             testapks/composeapp/uiserver/build/outputs/apk/debug/uiserver-debug.apk
-      - name: instrument.py check (test processes that die, against a stand-in apksim)
-        if: matrix.leg == 'tests'
-        run: python3 scripts/instrument-check.py && python3 scripts/capacity-check.py && python3 scripts/suites-check.py
       - name: Test run (androidTest suite, GLES on Mesa)
         if: matrix.leg == 'tests'
         run: |
