@@ -15,7 +15,8 @@ import dev.apksim.gms.Wire;
 /**
  * IGoogleLocationManagerService, what FusedLocationProviderClient talks to (docs/internals/play-services.md
  * "Location"). The fixes are the framework's {@code fused} provider's, so `location`, `--location` and routes apply.
- * Geofences, activity recognition, the settings check and mock mode are not simulated: their codes are unknown ones.
+ * The settings check is always satisfied. Geofences, activity recognition and mock mode are not simulated: their codes
+ * are unknown ones.
  */
 public final class LocationService implements GmsService {
   private static final String DESCRIPTOR = "com.google.android.gms.location.internal.IGoogleLocationManagerService";
@@ -26,6 +27,7 @@ public final class LocationService implements GmsService {
     new Feature("get_last_location_with_request", 1),
     new Feature("get_current_location", 2),
   };
+  private static final int CHECK_SETTINGS = 63;
   private static final int FLUSH = 67;
   private static final int REGISTER = 88;
   private static final int UNREGISTER = 89;
@@ -120,6 +122,18 @@ public final class LocationService implements GmsService {
           Parcels.Receiver receiver = Parcels.argument(data, Parcels::receiver);
           requirePermission(gms.app());
           gms.onMain(() -> fixes.availability(receiver));
+          reply.writeNoException();
+        }
+        case CHECK_SETTINGS -> {
+          // Whatever the request asks for, the settings have it: no permission needed, no dialog.
+          Parcels.argument(data, Parcels::skipObject);
+          IBinder callback = data.readStrongBinder();
+          gms.onMain(() -> gms.reply(() -> {
+            Parcel out = Wire.call("com.google.android.gms.location.internal.ISettingsCallbacks");
+            out.writeInt(1);
+            Parcels.writeSettingsSatisfied(out);
+            Wire.send(callback, 1, out);
+          }));
           reply.writeNoException();
         }
         case FLUSH -> {

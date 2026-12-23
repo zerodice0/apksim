@@ -71,8 +71,7 @@ final class Fixes implements LocationListener {
   }
 
   private final Gms gms;
-  /** Looked up at the first request, on the main looper: never while the simulation holds a lock of its own. */
-  private LocationManager manager;
+  private final LocationManager manager;
   private final Handler main = new Handler(Looper.getMainLooper());
   private final List<Subscription> subscriptions = new ArrayList<>();
   private final List<Pending> pending = new ArrayList<>();
@@ -80,11 +79,7 @@ final class Fixes implements LocationListener {
 
   Fixes(Gms gms) {
     this.gms = gms;
-  }
-
-  private LocationManager manager() {
-    if (manager == null) manager = gms.app().getSystemService(LocationManager.class);
-    return manager;
+    manager = gms.app().getSystemService(LocationManager.class);
   }
 
   void last(Parcels.Single request, Parcels.Receiver receiver) {
@@ -273,8 +268,8 @@ final class Fixes implements LocationListener {
 
   /** The provider's last fix, or null with no location set (`location none`) or one older than {@code maxAgeMs}. */
   private Location cached(long maxAgeMs) {
-    if (!manager().isProviderEnabled(PROVIDER)) return null;
-    Location last = manager().getLastKnownLocation(PROVIDER);
+    if (!manager.isProviderEnabled(PROVIDER)) return null;
+    Location last = manager.getLastKnownLocation(PROVIDER);
     if (last == null || age(last) > maxAgeMs) return null;
     return fused(last);
   }
@@ -308,13 +303,13 @@ final class Fixes implements LocationListener {
   private void listen() {
     if (listening) return;
     listening = true;
-    manager().requestLocationUpdates(PROVIDER, 0, 0, this, Looper.getMainLooper());
+    manager.requestLocationUpdates(PROVIDER, 0, 0, this, Looper.getMainLooper());
   }
 
   private void stopIfIdle() {
     if (!listening || !subscriptions.isEmpty() || !pending.isEmpty()) return;
     listening = false;
-    manager().removeUpdates(this);
+    manager.removeUpdates(this);
     log("framework updates stopped");
   }
 
