@@ -84,7 +84,7 @@ for j in "$D"/work/runtime/lib/conscrypt-openjdk-uber-*.jar; do
   [[ "$(unzip -Z1 "$j" 'META-INF/native/*' 2>/dev/null | wc -l | tr -d ' ')" == 1 ]] \
     || fail "$(basename "$j") should keep exactly its osx-aarch_64 library"
 done
-for f in libandroid_runtime.dylib librobolectric-nativeruntime.dylib icu/icudt.dat hyphen-data fonts/fonts.xml cacerts/.stamp; do
+for f in libandroid_runtime.dylib librobolectric-nativeruntime.dylib libconscrypt_openjdk_jni-osx-aarch_64.dylib icu/icudt.dat hyphen-data fonts/fonts.xml cacerts/.stamp; do
   [[ -e "$D/work/runtime/$f" ]] || fail "work/runtime/$f is missing: run scripts/prepare-runtime.sh"
 done
 [[ "$(ls "$D/work/runtime/cacerts" | wc -l | tr -d ' ')" -ge 100 ]] || fail "work/runtime/cacerts holds too few certificates: run scripts/build.sh"
