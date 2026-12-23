@@ -130,6 +130,21 @@ final class Parcels {
     SafeParcel.endWrite(p, start);
   }
 
+  /**
+   * LocationSettingsResult: 1 Status, 2 LocationSettingsStates (1 to 3 GPS, network and BLE location usable, 4 to 6
+   * present).
+   */
+  static void writeSettingsSatisfied(Parcel p) {
+    int start = SafeParcel.beginWrite(p);
+    SafeParcel.writeObject(p, 1, Wire.Status.SUCCESS, Wire::writeStatus);
+    SafeParcel.writeObject(p, 2, true, (out, usable) -> {
+      int states = SafeParcel.beginWrite(out);
+      for (int field = 1; field <= 6; field++) SafeParcel.writeBoolean(out, field, usable);
+      SafeParcel.endWrite(out, states);
+    });
+    SafeParcel.endWrite(p, start);
+  }
+
   /** FusedLocationProviderResult, what a flush answers: 1 Status. */
   static void writeFusedResult(Parcel p, Wire.Status status) {
     int start = SafeParcel.beginWrite(p);

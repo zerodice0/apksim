@@ -271,6 +271,7 @@ Wire formats were read from location 21.2.0 with `javap`.
 | 89 | unregister: LocationReceiver, `IStatusCallback` | status; no fix after it |
 | 91 | availability: a request, LocationReceiver | `ILocationAvailabilityStatusCallback` (1: Status, LocationAvailability) |
 | 67 | flush: `IFusedLocationProviderCallback` | its `onFusedLocationProviderResult` (1: FusedLocationProviderResult) at once |
+| 63 | settings check: LocationSettingsRequest, `ISettingsCallbacks`, a String | its `onLocationSettingsResult` (1: LocationSettingsResult): always success, every state true |
 
 A parameter is `writeInt(1)` and the object, or `writeInt(0)`. Callbacks are one-way, each object the same way:
 
@@ -280,6 +281,7 @@ A parameter is `writeInt(1)` and the object, or `writeInt(0)`. Callbacks are one
 | 2 `LocationCallback` | `com.google.android.gms.location.ILocationCallback` 1: LocationResult, 2: LocationAvailability |
 | 3 PendingIntent | `send` with the extra `com.google.android.gms.location.EXTRA_LOCATION_RESULT_BYTES` (the marshalled LocationResult) |
 | 4 one call's answer | `ILocationStatusCallback` (above) |
+| 5 availability's answer | `ILocationAvailabilityStatusCallback` (above) |
 
 | SafeParcelable | fields by number; every other is skipped or left out |
 |---|---|
@@ -290,6 +292,9 @@ A parameter is `writeInt(1)` and the object, or `writeInt(0)`. Callbacks are one
 | LocationResult (written) | 1 list of framework `Location` |
 | LocationAvailability (written) | 1, 2 deprecated cell and Wi-Fi status (1), 3 time (0), 4 status (0 available, 1000 not), 6 available (boolean) |
 | FusedLocationProviderResult (written) | 1 Status |
+| LocationSettingsResult (written) | 1 Status, 2 LocationSettingsStates |
+| LocationSettingsStates (written) | 1 to 3 GPS, network, BLE usable, 4 to 6 the same present: all true |
+| LocationSettingsRequest | not read |
 
 **Delivery.** One framework listener, on the main looper, only while a request waits (the log says `framework updates
 stopped` when the last one goes). Each request's fixes are at least its interval apart by the fixes' own times (a
@@ -299,22 +304,23 @@ A device's location moves once a second (`LocationSim`), so shorter intervals ge
 `onLocationAvailability` says false while there is no fix (none set, or `location none`) and true with the next one.
 Unbinding drops the connection's requests; the next test or launch drops all of them.
 
-**Permission.** Every call but unregister and flush needs ACCESS_FINE_LOCATION or ACCESS_COARSE_LOCATION, checked at
-the call: without both the client's Task fails with `SecurityException`. With COARSE alone the coordinates are the
-exact ones (a device coarsens them).
+**Settings check.** `SettingsClient.checkLocationSettings` succeeds whatever the request asks for, with no dialog and no
+permission, with no fix too (`location none` is a device with location on and no position): apps that start updates
+only after it succeeds do start them.
 
-**The first `--location` fix** comes about a second after the start, on the app's clock (`LocationSim.tick`): an app
-that asks sooner gets null from `getLastLocation` and waits in the other two, as before the first fix.
+**Permission.** Every call but unregister, flush and the settings check needs ACCESS_FINE_LOCATION or
+ACCESS_COARSE_LOCATION, checked at the call: without both the client's Task fails with `SecurityException`. With COARSE
+alone the coordinates are the exact ones (a device coarsens them).
 
-**Not simulated:** geofences, activity recognition and sleep, device orientation, the settings check and its
-confirmation dialog (`SettingsClient.checkLocationSettings`, code 63: its Task fails with
-`UnsupportedOperationException`, so an app that starts updates only when the check succeeds does not), mock mode and
-mock locations (12, 13, 84, 85), the location-enabled and accuracy queries, and clients older than 20 (codes 7, 34,
-59). Each unknown code is logged once and counted in `gms`. A PendingIntent gets results but no availability.
+**Not simulated:** geofences, activity recognition and sleep, device orientation, location switched off (the settings
+check never fails and there is no confirmation dialog), mock mode and mock locations (12, 13, 84, 85), the
+location-enabled and accuracy queries, and clients older than 20 (codes 7, 34, 59). Each unknown code is logged once
+and counted in `gms`. A PendingIntent gets results but no availability.
 
 **Checked** by `scripts/gms_checks/location.py`: a known fix, `location none`, no fix then `location` changes while
-subscribed, the 30 s of `getCurrentLocation`, a closed screen, and a denied permission. The listener and PendingIntent
-forms, maximum updates, duration, interval, availability and flush were tried once with a changed copy of the fixture.
+subscribed, the 30 s of `getCurrentLocation`, a closed screen, a denied permission, and the settings check (the
+fixture's `check settings` button). The listener and PendingIntent forms, maximum updates, duration, interval,
+availability and flush were tried once with a changed copy of the fixture.
 The exact status and message of a denied permission were not compared with a device's.
 
 ## FCM

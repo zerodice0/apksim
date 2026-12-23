@@ -9,11 +9,16 @@ import com.google.android.gms.location.LocationCallback;
 import com.google.android.gms.location.LocationRequest;
 import com.google.android.gms.location.LocationResult;
 import com.google.android.gms.location.LocationServices;
+import com.google.android.gms.location.LocationSettingsRequest;
+import com.google.android.gms.location.LocationSettingsStates;
 import com.google.android.gms.location.Priority;
 import com.google.android.gms.tasks.CancellationTokenSource;
 import java.util.Locale;
 
-/** Asks for the permission if it is missing, then calls the three reads whatever the answer. */
+/**
+ * Asks for the permission if it is missing, then calls the three reads whatever the answer. The settings check is a
+ * button of its own.
+ */
 final class LocationScreen extends Screen {
   private static final int PERMISSION = 1;
   private static final int UPDATES = 2;
@@ -31,6 +36,7 @@ final class LocationScreen extends Screen {
   void open() {
     activity.button("run location", this::run);
     activity.button("request permission", this::request);
+    activity.button("check settings", this::checkSettings);
     if (granted()) run();
     else request();
   }
@@ -70,6 +76,23 @@ final class LocationScreen extends Screen {
       Report.failure("location.current", e);
     }
     updates();
+  }
+
+  private void checkSettings() {
+    LocationSettingsRequest request = new LocationSettingsRequest.Builder()
+        .addLocationRequest(new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1000).build())
+        .build();
+    try {
+      LocationServices.getSettingsClient(activity).checkLocationSettings(request)
+          .addOnSuccessListener(response -> {
+            LocationSettingsStates states = response.getLocationSettingsStates();
+            Report.line("location.settings", "ok location=" + states.isLocationUsable()
+                + " network=" + states.isNetworkLocationUsable());
+          })
+          .addOnFailureListener(e -> Report.failure("location.settings", e));
+    } catch (RuntimeException e) {
+      Report.failure("location.settings", e);
+    }
   }
 
   private void updates() {

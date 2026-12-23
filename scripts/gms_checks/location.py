@@ -1,6 +1,6 @@
 """Location (gms/location, docs/internals/play-services.md "Location") on the fixture's location screen: a known fix, no
-fix and then fixes set by `location`, a denied permission, and that nothing stays subscribed after removeLocationUpdates
-or a screen that closed. With the switch off, availability.py's baseline covers the screen."""
+fix and then fixes set by `location`, the settings check, a denied permission, and that nothing stays subscribed after
+removeLocationUpdates or a screen that closed. With the switch off, availability.py's baseline covers the screen."""
 import time
 
 OPTIONS = ["--no-network", "--permissions", "grant"]
@@ -16,6 +16,13 @@ def line(ctx, app, want, timeout=30):
     item = " ".join(want.split()[:2 if want.startswith("location.update ") else 1]) + " "
     got = app.wait_line(item, timeout)
     ctx.expect(got is not None and got.startswith(want), f"{want!r}: {got!r}")
+
+
+def settings_satisfied(ctx, app):
+    app.mark()
+    answer = app.command("tap-text check settings")
+    ctx.expect(not answer.startswith("not found"), "tapped check settings")
+    line(ctx, app, "location.settings ok location=true network=true")
 
 
 def logged(app, text, since=0, timeout=30):
@@ -47,6 +54,7 @@ def known_fix(ctx):
     line(ctx, app, "location.updates requested")
     app.command("wait 2500")
     ctx.expect(not any(each.startswith("location.update ") for each in app.lines()), "`location none`: no update")
+    settings_satisfied(ctx, app)  # with no fix too: the switch is never off
     app.quit()
 
 
@@ -91,6 +99,7 @@ def denied(ctx):
         line(ctx, app, item + " failure java.lang.SecurityException: Client must have ACCESS_COARSE_LOCATION")
     app.command("wait 2500")
     ctx.expect(not any(each.startswith("location.update ") for each in app.lines()), "denied: no update")
+    settings_satisfied(ctx, app)  # needs no permission
     ctx.expect(app.process.poll() is None, "the app is still running")
     app.quit()
 
