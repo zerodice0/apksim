@@ -1,6 +1,9 @@
 """Location (gms/location, docs/internals/play-services.md "Location") on the fixture's location screen: a known fix, no
-fix and then fixes set by `location`, the settings check, a denied permission, and that nothing stays subscribed after
-removeLocationUpdates or a screen that closed. With the switch off, availability.py's baseline covers the screen."""
+fix and then fixes set by `location`, the settings check, a denied permission, that nothing stays subscribed after
+removeLocationUpdates or a screen that closed, the LocationListener form with a moving route, availability, flush, the
+limits of a request, and a PendingIntent's updates in the background after the client unbound. With the switch off,
+availability.py's baseline covers the screen."""
+import re
 import time
 
 OPTIONS = ["--no-network", "--permissions", "grant"]
@@ -18,21 +21,36 @@ def line(ctx, app, want, timeout=30):
     ctx.expect(got is not None and got.startswith(want), f"{want!r}: {got!r}")
 
 
+def tap(ctx, app, button):
+    answer = app.command("tap-text " + button)
+    ctx.expect(not answer.startswith("not found"), "tapped " + button)
+
+
 def settings_satisfied(ctx, app):
     app.mark()
-    answer = app.command("tap-text check settings")
-    ctx.expect(not answer.startswith("not found"), "tapped check settings")
+    tap(ctx, app, "check settings")
     line(ctx, app, "location.settings ok location=true network=true")
 
 
-def logged(app, text, since=0, timeout=30):
-    """Whether a line with `text` is in the output from line `since` on, waiting for it."""
+def of(app, item):
+    """The "ITEM N t=MILLIS ok lat=... lng=..." lines of one item since the mark: (millis, "lat=... lng=...")."""
+    found = (re.match(re.escape(item) + r" \d+ t=(\d+) ok (lat=\S+ lng=\S+)", each) for each in app.lines())
+    return [(int(m.group(1)), m.group(2)) for m in found if m]
+
+
+def until(ready, timeout=30):
+    """Whether ready() becomes true within timeout seconds."""
     end = time.time() + timeout
-    while not any(text in each for each in app.output[since:]):
+    while not ready():
         if time.time() > end:
             return False
         time.sleep(0.1)
     return True
+
+
+def logged(app, text, since=0, timeout=30):
+    """Whether a line with `text` is in the output from line `since` on, waiting for it."""
+    return until(lambda: any(text in each for each in app.output[since:]), timeout)
 
 
 def known_fix(ctx):
@@ -104,6 +122,81 @@ def denied(ctx):
     app.quit()
 
 
+def other_forms(ctx):
+    app = ctx.launch([*OPTIONS, "--location", "51.5007,-0.1246"])
+    app.open("gmsfixture://location")
+    line(ctx, app, "location.update 2 ")  # the screen's own callback is done
+
+    app.mark()
+    tap(ctx, app, "availability")
+    line(ctx, app, "location.availability true")
+    app.command("location none")
+    app.mark()
+    tap(ctx, app, "availability")
+    line(ctx, app, "location.availability false")
+    app.command("location 51.5007 -0.1246")
+    app.mark()
+    tap(ctx, app, "flush")
+    line(ctx, app, "location.flush ok")
+
+    app.command("location run")
+    app.mark()
+    tap(ctx, app, "listen")
+    ctx.expect(until(lambda: len({at for _, at in of(app, "location.listener")}) >= 3),
+               f"a LocationListener follows a moving route: {of(app, 'location.listener')[:3]}")
+
+    since = len(app.output)
+    app.mark()
+    tap(ctx, app, "limited")
+    ctx.expect(logged(app, "gms: location: updates complete", since), "two updates end the request of at most two")
+    ctx.expect(logged(app, "gms: location: updates expired", since), "the request of 4.5 s expires")
+    ctx.expect(until(lambda: len(of(app, "location.interval")) >= 3), "the 3 s request gets updates")
+    app.command("wait 500")
+    ctx.expect(len(of(app, "location.max")) == 2, f"two updates and no more: {of(app, 'location.max')}")
+    # The duration counts from the request; the fix it got at once is up to a second older than that.
+    timed = [t for t, _ in of(app, "location.duration")]
+    app.command("wait 2500")
+    ctx.expect(len(timed) >= 2 and timed[-1] - timed[0] <= 5500 and len(of(app, "location.duration")) == len(timed),
+               f"no update past the 4.5 s duration: {timed}")
+    slow = [t for t, _ in of(app, "location.interval")]
+    ctx.expect(all(b - a >= 3000 for a, b in zip(slow, slow[1:])), f"updates at least 3 s apart: {slow}")
+    ctx.expect(len(of(app, "location.listener")) > len(slow), "while the 1 s listener gets more")
+    app.open("gmsfixture://availability")  # the screen removes its listeners
+    ctx.expect(logged(app, STOPPED, since, timeout=10), "no framework subscription after the screen closed")
+    app.quit()
+
+
+def pending_intent_in_background(ctx):
+    app = ctx.launch([*OPTIONS, "--location", "51.5007,-0.1246"])
+    app.open("gmsfixture://location")
+    line(ctx, app, "location.update 2 ")
+    app.mark()
+    tap(ctx, app, "pending intent")
+    line(ctx, app, "location.pending requested")
+    here = "lat=51.500700 lng=-0.124600"
+    ctx.expect(until(lambda: of(app, "location.intent")) and of(app, "location.intent")[0][1] == here,
+               "a PendingIntent gets the fix")
+    since = len(app.output)
+    app.command("home")
+    # In the background the idle client disconnects after 10 s and unbinds 5 s later.
+    ctx.expect(logged(app, "gms: location: client unbound (1 subscribed)", since, timeout=60),
+               "the client unbound and the request stays")
+    before = len(of(app, "location.intent"))
+    ctx.expect(until(lambda: len(of(app, "location.intent")) >= before + 3, timeout=15),
+               f"updates go on after the unbind: {before} then {len(of(app, 'location.intent'))}")
+    app.command("resume")
+    app.command("wait 1000")
+    since = len(app.output)
+    app.mark()
+    tap(ctx, app, "remove pending")
+    line(ctx, app, "location.pending removed")
+    ctx.expect(logged(app, STOPPED, since), "removeLocationUpdates on a new connection ends them")
+    ended = len(of(app, "location.intent"))
+    app.command("wait 2500")
+    ctx.expect(len(of(app, "location.intent")) == ended, "no update after it")
+    app.quit()
+
+
 def run(ctx):
     if ctx.mode != "sim":
         return
@@ -111,3 +204,5 @@ def run(ctx):
     no_fix_then_changes(ctx)
     screen_closed(ctx)
     denied(ctx)
+    other_forms(ctx)
+    pending_intent_in_background(ctx)
