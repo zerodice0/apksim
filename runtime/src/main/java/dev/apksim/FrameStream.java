@@ -407,6 +407,7 @@ final class FrameStream {
     // and kept across frames that bring nothing new, so redraws of an unchanged screen do not put them off.
     long refineAt = 0;
     long retryAt = 0;
+    boolean keyDue = false;  // the encoder dropped a frame that had to be a keyframe
     while (true) {
       int w;
       int h;
@@ -468,7 +469,7 @@ final class FrameStream {
         redraw = barsChanged;
         barsChanged = false;
         over = drawsBars() ? bars : null;
-        key = keyWanted || retry;
+        key = keyWanted || retry || keyDue;
         boolean source = fresh && latest != null;
         fresh = false;
         keyWanted = false;
@@ -581,8 +582,17 @@ final class FrameStream {
             failures = 0;
             for (Subscriber s : SUBSCRIBERS) if (s.video()) s.close();
           }
+        } else if (unit.length == 0) {
+          // Dropped by the encoder's rate control, not a failure: the encoder stays (a new one would start with a
+          // keyframe, over the budget again, and drop the frame after it, on and on). If nothing newer comes, these
+          // pixels go REFINE_MS later, as a refinement would.
+          failures = 0;
+          keyDue = key;
+          if (refine) refines--;
+          refineAt = System.nanoTime() + REFINE_MS * 1_000_000;
         } else {
           failures = 0;
+          keyDue = false;
           refineAt = System.nanoTime() + REFINE_MS * 1_000_000;  // the next refinement, if nothing new comes
           int encodeMicros = (int) ((System.nanoTime() - t0) / 1000);
           boolean small = ek > 1;

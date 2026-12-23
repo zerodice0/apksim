@@ -1,7 +1,8 @@
 // H.264 encoding of the screen for `apksim serve`'s video stream (dev.apksim.video.H264Encoder), on VideoToolbox. Input
 // is a presented frame's BGRA pixels; output one access unit in Annex B (start codes), with the SPS and PPS in front of
 // every keyframe, as WebCodecs takes H.264 without a description. Low latency: real time, no frame reordering, and
-// each frame waited for before the call returns.
+// each frame waited for before the call returns. The low-latency rate control drops a frame it cannot fit in the bit
+// rate: that is not a failure (the session and the stream go on without it), and gives an empty array.
 #import <CoreMedia/CoreMedia.h>
 #import <VideoToolbox/VideoToolbox.h>
 #include <jni.h>
@@ -16,6 +17,7 @@ typedef struct {
   int w, h, kbps;
   int lowLatency;  // the session is the low-latency encoder's
   int delivered;   // it has given a frame
+  int dropped;     // the rate control dropped the frame just encoded
   uint8_t *out;  // [0] keyframe flag, then Annex B
   size_t outLen, outCap;
   int ok;
@@ -40,6 +42,10 @@ static const uint8_t START[4] = {0, 0, 0, 1};
 
 static void onEncoded(void *ref, void *frameRef, OSStatus status, VTEncodeInfoFlags flags, CMSampleBufferRef sample) {
   Encoder *e = ref;
+  if (status == noErr && (flags & kVTEncodeInfo_FrameDropped)) {
+    e->dropped = 1;
+    return;
+  }
   if (status != noErr || !sample || !CMSampleBufferDataIsReady(sample)) return;
   int key = 1;
   CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sample, false);
@@ -133,7 +139,7 @@ static void closeSession(Encoder *e) {
   e->session = NULL;
 }
 
-// Encodes buf and waits for it: 1 when the frame came out (it is in e->out).
+// Encodes buf and waits for it: 1 when the frame came out (it is in e->out), else 0 (e->dropped: the rate control's doing).
 static int encodeFrame(Encoder *e, CVPixelBufferRef buf, jlong micros, jboolean key) {
   CFDictionaryRef props = NULL;
   if (key) {
@@ -142,6 +148,7 @@ static int encodeFrame(Encoder *e, CVPixelBufferRef buf, jlong micros, jboolean 
     props = CFDictionaryCreate(NULL, k, v, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
   }
   e->ok = 0;
+  e->dropped = 0;
   CMTime pts = CMTimeMake(micros, 1000000);
   OSStatus s = VTCompressionSessionEncodeFrame(e->session, buf, pts, kCMTimeInvalid, props, NULL, NULL);
   if (props) CFRelease(props);
@@ -188,7 +195,7 @@ JNIEXPORT void JNICALL Java_dev_apksim_video_H264Encoder_nativeClose(JNIEnv *env
 
 /**
  * Encodes one frame (rows of stride bytes, the encoder's width and height of them; BGRA unless bgra is false) and
- * returns [keyframe flag] + Annex B, or null.
+ * returns [keyframe flag] + Annex B, an empty array for a frame the rate control dropped, or null.
  */
 JNIEXPORT jbyteArray JNICALL Java_dev_apksim_video_H264Encoder_nativeEncode(JNIEnv *env, jclass c, jlong h, jbyteArray pixels,
                                                                             jint stride, jboolean bgra, jlong micros,
@@ -233,7 +240,7 @@ JNIEXPORT jbyteArray JNICALL Java_dev_apksim_video_H264Encoder_nativeEncode(JNIE
   // In a macOS VM (seen with macOS 15 and 26 guests on a macOS 26 host) the paravirtualized encoder opens a low-latency
   // session and then fails each frame (-12908); an ordinary session encodes there. So the first frame decides, and
   // is encoded again: the new session's first frame is a keyframe whatever was asked for.
-  if (!ok && e->lowLatency && !e->delivered) {
+  if (!ok && !e->dropped && e->lowLatency && !e->delivered) {
     closeSession(e);
     if (openSession(e, 0) == noErr) {
       ok = encodeFrame(e, buf, micros, 1);
@@ -241,7 +248,7 @@ JNIEXPORT jbyteArray JNICALL Java_dev_apksim_video_H264Encoder_nativeEncode(JNIE
     }
   }
   CVPixelBufferRelease(buf);
-  if (!ok) return NULL;
+  if (!ok) return e->dropped ? (*env)->NewByteArray(env, 0) : NULL;
   jbyteArray out = (*env)->NewByteArray(env, (jsize)e->outLen);
   if (out) (*env)->SetByteArrayRegion(env, out, 0, (jsize)e->outLen, (const jbyte *)e->out);
   return out;
