@@ -28,7 +28,8 @@ and [workflow templates](docs/ci-quickstart.md).
 - `runtime/src/main/java/dev/apksim/`: the runtime. `Main` (entry), `Host` (the Android main thread: activity stack,
   input, frame loop, `runCommand`), `Control` and `DeviceControls` (the `--control` commands), `SimRunner` (points
   Robolectric at the APK), `AppClasses`/`ClassCache`/`ApkCache` and `dex/` (the DEX→JVM translator), `HwRenderer`
-  and `gpu/` (HWUI, AGSL on Metal), `video/`, `camera/`, `net/`, `gl/`, `ble/`, `health/`, `rec/` and
+  and `gpu/` (HWUI, AGSL on Metal), `video/`, `camera/`, `net/`, `gl/`, `ble/`, `health/`, `gms/` (a Play services
+  stand-in, off unless `--play-services sim`; only `GmsGate` is reached when off), `rec/` and
   `FlightRecorder`, `skin/`, `Instrument` and `TestActivities` (`--instrument` test runs), `AdbServer`/`AdbShell`,
   `Standby` (warm launches), `ElfLoader` (the APK's `.so` files), `serve/` (`apksim serve` and `beam`; plain JVM, no
   Android), and a `Shadow*` class per framework gap.
@@ -93,6 +94,8 @@ comment that sends you to AGENTS.md for something not in this file means these n
 - `open-work.md`: "Open work": what is left, and perf ideas measured and not kept.
 - `hwui-gpu-spike.md`: the HWUI-on-GPU spike's go/no-go (2026-12-13): replayed frames on Skia CPU, Metal and ANGLE,
   what a rebuilt `libandroid_runtime` needs, two bugs in the shipped one.
+- `play-services.md`: `--play-services sim` (`dev.apksim.gms`): what it answers, the contracts its API modules build on
+  (bind, broker, SafeParcel, screens, commands), `scripts/gms-check.py`.
 - `webview.md`: `android.webkit.WebView` over the Mac's WKWebView (`dev.apksim.web`, `native/webview.m`): the page's
   off-screen window, frames through SurfaceView layers, input, the JavaScript interface, cookies, the network, limits.
 - `flutter.md`: the Flutter spike (2026-12-21): where release, profile and debug builds stop, the `testapks/flutterapp`
@@ -130,7 +133,7 @@ line; the main ones, with arguments and behaviour in control-commands.md): input
 `process-death`, `home`/`resume`, `lock`/`unlock`, `memory`, `quit`; device `appearance`, `locale`, `fontscale`,
 `timezone`, `clock`, `device`, `size`, `rotate`, `fold`, `skin`, `bars`, `keyboard`, `touchmode`, `screenreader`, `animscale`,
 `maxfps`, `window`, `zoom`; simulated hardware and services `network`, `location`, `sensor`, `camera`, `bluetooth`,
-`ble`, `health`, `thermal`, `biometrics`, `permission`, `notifications`, `push`, `clipboard`, `pick`, `sysfs`,
+`ble`, `health`, `gms`, `thermal`, `biometrics`, `permission`, `notifications`, `push`, `clipboard`, `pick`, `sysfs`,
 `jobs`, `services`, `alarms`; tools `record`, `rec`, `trace`, `diff`, `a11y`, `debug layout`, `autofill`, `selftest`, `profile`.
 
 ## Git and pull requests

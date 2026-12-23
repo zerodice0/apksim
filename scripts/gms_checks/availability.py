@@ -1,0 +1,96 @@
+"""The switch and the common base: the fixture's lines with the simulation off are those of a runtime without it
+(baseline-off.txt), nothing of dev.apksim.gms loads or runs then, and with it on Play services is available."""
+from pathlib import Path
+import re
+
+BASELINE = Path(__file__).with_name("baseline-off.txt")
+# No network: a fake Firebase project's token request would otherwise answer from Google's servers.
+OPTIONS = ["--no-network", "--permissions", "grant"]
+# Each screen: the lines it must log before the rest are read, and the buttons that start what needs a press.
+SCREENS = [
+    ("availability", ["availability "], []),
+    ("location", ["location.permission ", "location.last ", "location.current ", "location.updates "], []),
+    ("fcm", ["fcm.token "], []),
+    # (Without Play services, androidx.credentials never answers the Credential Manager request.)
+    ("signin", ["signin.legacy "], ["Credential Manager", "GoogleSignIn"]),
+    ("billing", ["billing.connect "], []),
+]
+
+
+def screen_lines(ctx, app, screen, wanted, buttons):
+    app.open("gmsfixture://" + screen)
+    app.command("wait 1000")
+    for button in buttons:
+        answer = app.command("tap-text " + button)
+        ctx.expect(not answer.startswith("not found"), f"{screen}: tapped {button}")
+        app.command("wait 1000")
+    for prefix in wanted:
+        ctx.expect(app.wait_line(prefix) is not None, f"{screen}: logged {prefix.strip()}")
+    app.command("wait 1000")
+    # Sorted: the order independent requests answer in is not part of the result.
+    return sorted(f"{screen}: " + re.sub(r"@[0-9a-f]{4,}", "@X", line) for line in app.lines())
+
+
+def all_lines(ctx, app):
+    return [line for screen, wanted, buttons in SCREENS for line in screen_lines(ctx, app, screen, wanted, buttons)]
+
+
+def record_baseline(ctx):
+    lines = all_lines(ctx, ctx.launch(OPTIONS))
+    if ctx.failures:
+        raise SystemExit("gms-check: not recorded, see above")
+    BASELINE.write_text("".join(line + "\n" for line in lines))
+    print(f"recorded {len(lines)} lines in {BASELINE.name}")
+
+
+def run(ctx):
+    if ctx.mode == "off":
+        off(ctx)
+    else:
+        sim(ctx)
+
+
+def off(ctx):
+    baseline = BASELINE.read_text().splitlines()
+    extra = ["--jvm", "-Xlog:class+load"] if ctx.cold else []  # (a JVM option launches cold)
+    app = ctx.launch([*OPTIONS, *extra])
+    lines = all_lines(ctx, app)
+    ctx.expect(lines == baseline, "every screen logs what it did without the simulation"
+               + "".join(f"\n       - {line}" for line in baseline if line not in lines)
+               + "".join(f"\n       + {line}" for line in lines if line not in baseline))
+    ctx.expect("apksim-gms-" not in app.threads(), "no apksim-gms- thread")
+    answer = app.command("gms")
+    ctx.expect(answer == "error: Play services simulation is off (--play-services sim)", "`gms` says it is off: " + answer)
+    if ctx.cold:
+        loaded = [line for line in app.output if re.search(r"\] dev\.apksim\.gms\.", line)]
+        ctx.expect(any(" dev.apksim.GmsGate" in line for line in app.output), "-Xlog:class+load is on")
+        ctx.expect(not loaded, "no dev.apksim.gms class loaded " + "".join("\n       " + line for line in loaded[:5]))
+    else:
+        standby_keeps_nothing(ctx)
+
+
+def standby_keeps_nothing(ctx):
+    """A standby's JVM serves both: the switch is read after the hand-off, whichever the last launch had."""
+    for mode, want in (("sim", "availability code=0 "), ("off", "availability code=9 "), ("sim", "availability code=0 ")):
+        app = ctx.launch(["--no-network"], mode=mode)
+        app.open("gmsfixture://availability")
+        line = app.wait_line("availability ")
+        ctx.expect(line is not None and line.startswith(want), f"warm launch {mode} after the other: {line}")
+        app.quit()
+
+
+def sim(ctx):
+    app = ctx.launch(OPTIONS)
+    app.open("gmsfixture://availability")
+    line = app.wait_line("availability ")
+    ctx.expect(line is not None and line.startswith("availability code=0 "), f"Play services is available: {line}")
+    ctx.expect("apksim-gms-" not in app.threads(), "no apksim-gms- thread while no API is used")
+    answer = app.command("gms")
+    ctx.expect(answer.startswith("play services sim, fcm off"), "`gms` reports the simulation: " + answer)
+    # A service this build does not implement is refused (the client sees API_UNAVAILABLE) and listed.
+    app.open("gmsfixture://location")
+    ctx.expect(app.wait_line("location.last ") is not None, "location answered")
+    app.command("wait 1000")
+    answer = app.command("gms")
+    ctx.expect("location" in answer, "`gms` says what became of the location service: " + answer)
+    ctx.expect(app.process.poll() is None, "the app is still running")

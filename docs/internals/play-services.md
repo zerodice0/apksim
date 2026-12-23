@@ -1,0 +1,248 @@
+# Play services simulation (`--play-services sim`, `dev.apksim.gms`)
+
+A stand-in for Google Play services (`com.google.android.gms`) and the Play Store (`com.android.vending`), off unless
+asked. It answers where the app's own client libraries look: the two packages in the PackageManager, `bindService` to
+them, their screens started for a result, and Credential Manager's `credential` system service. It references none of
+Google's client classes (R8 renames them in an app): only the wire protocol, which R8 cannot rename (interface
+descriptors, transaction codes, SafeParcelable field numbers), and framework types.
+
+Nothing here reaches Google, and no result is a real one: there is no real account, signature or purchase.
+
+## Switches
+
+| Option | Values | Passed as | Default |
+|---|---|---|---|
+| `--play-services` | `off`, `sim` | `-Dapksim.playServices=sim` | off |
+| `--fcm` | `off`, `local`, `real` | `-Dapksim.fcm=local\|real` | off |
+| `--google-account` | `EMAIL[,NAME]` | `-Dapksim.googleAccount=` | none |
+| `--billing` | `FILE\|JSON`, repeatable | `-Dapksim.billing.N=` (files as absolute paths) | none |
+
+The launcher refuses the last three without `--play-services sim`, and `--fcm real` with `--instrument`,
+`--network replay` or `--no-network`. All four `-D` names are in the launcher's warm list; **read them only after the
+hand-off** (never in a `static final` or `StandbyWarmup`). serve, beam and mcp take `--play-services` and
+`--google-account`, not `--fcm` or `--billing` (launch-options.tsv); their sessions use `gms fcm mode local` and
+`gms billing product add`.
+
+`dev.apksim.GmsGate` (JDK types only) is the one symbol code that runs for every app may touch:
+`GmsGate.on()`, `GmsGate.fcm()` (`"off"`, `"local"`, `"real"`; off unless on), `GmsGate.GMS`, `GmsGate.VENDING`. Call
+everything else as `if (GmsGate.on()) dev.apksim.gms.X.y(...)`, so that with the switch off no `dev.apksim.gms` class
+loads and no thread starts.
+
+## Where it hooks
+
+| Hook | Code |
+|---|---|
+| Each launch and test, after the WebView stand-in and before the providers | `InstallState` → `Gms.install(app, SlotDevice.currentDir())` |
+| `bindService`, `unbindService` (running instances and test runs) | `TestActivities.ShadowSimInstrumentation` → `GmsBinds`, after the app's own services |
+| For-result starts that leave the app | `ActivityResults.outside` → `GmsActivities.start` |
+| `ServiceManager` lookup of `credential` | `LazyBinderServices.onMiss` → `Gms.systemService` |
+| `gms` control command | `DeviceControls` → `GmsCommands.run` |
+| Settings flush (periodic and at exit) | `SlotDevice.flush` → `Gms.flush` |
+| A recording's checkpoint | `FlightRecorder` leaves `<slot>.device/gms/private/` out; `gms` commands that change state are recorded |
+
+`startIntentSenderForResult` needs no hook: Robolectric's `ShadowActivity` sends the PendingIntent through
+`Instrumentation.execStartActivity`, so it reaches `Host.updateActivityStack` like `startActivityForResult` (checked
+with a scratch app: in-app target, a target outside the app answered `RESULT_CANCELED`). Robolectric drops the fill-in
+intent: a mutable PendingIntent's extras added by it are missing.
+
+The Maps SDK's lookup of the two packages is still reported as a gap (`KnownGaps.playServicesLookup`): no map is drawn
+either way.
+
+`--instrument` test runs install the packages and serve binds, but start no screens: `GmsActivities` is reached from a
+running instance's activity stack (`Host.updateActivityStack`) only.
+
+## The packages (`GmsPackages`)
+
+| | `com.google.android.gms` | `com.android.vending` |
+|---|---|---|
+| versionCode | 254730035 | 84731030 |
+| signatures, signingInfo | Google's public release certificate (SHA-1 `38918a453d07199354f8b19af05ec6562ced5788`) | the same |
+| permissions | `com.google.android.c2dm.permission.SEND`, granted | |
+| services | each `GmsTable` service whose class is present (FCM's only with `--fcm local\|real`) | the same |
+
+The client libraries compare the certificate's bytes; nothing verifies an APK against it. FCM's newer client path
+(`com.google.android.gms.internal.cloudmessaging`) asks for version 261200000 and falls back to the Messenger protocol
+at ours: keep it below that unless that path is simulated too (it logs "Google Play services out of date").
+
+## `GmsTable`: what is answered
+
+Rows name their classes as strings; a class is loaded at its first use, and a row whose class is missing behaves as a
+device whose Play services lacks the module: `bindService` returns false (the client sees `API_UNAVAILABLE`), one log
+line, and `gms` lists it as refused. **Adding an implementation is adding the class under its name**; only a changed
+action, serviceId or new row edits `GmsTable`.
+
+| kind | key | package | action or name | serviceId | class (`dev.apksim.gms.`) |
+|---|---|---|---|---|---|
+| service | location | gms | `com.google.android.location.internal.GoogleLocationManagerService.START` | 23 | `location.LocationService` |
+| service | iid | gms | `com.google.android.c2dm.intent.REGISTER` | direct | `fcm.IidService` |
+| service | signin | gms | `com.google.android.gms.auth.api.signin.service.START` | 91 | `signin.SignInService` |
+| service | billing | vending | `com.android.vending.billing.InAppBillingService.BIND` | direct | `billing.BillingService` |
+| screen | signin | gms | `com.google.android.gms.auth.GOOGLE_SIGN_IN` | | `signin.SignInActivity` |
+| screen | billing | vending | `dev.apksim.gms.billing.BUY` (the action of apksim's buy PendingIntent) | | `billing.BuyActivity` |
+| system service | | | `credential` | | `signin.CredentialService` |
+| command | | | `gms fcm` / `signin` / `billing` | | `fcm.FcmCommand`, `signin.SignInCommand`, `billing.BillingCommand` |
+
+Every class needs a public no-argument constructor. One instance per `Gms`.
+
+## Contracts
+
+### Root (`Gms`)
+
+```java
+static void install(Application app, Path deviceDir);   // closes the last one, adds the packages, starts nothing
+static Gms current();                                    // or null
+Application app();
+Path dir();                       // <slot>.device/gms (0700, made at first use); null in a test run
+<T> T state(Class<T> key, Supplier<T> make);             // per Application; a Flushable one is flushed with the slot
+void onMain(Runnable r);
+void reply(Runnable call);        // the one apksim-gms-binder thread, in order: for calls to client callbacks
+void onClose(Runnable r);         // a new Application replaces this one (the next test)
+void deliverPush(Intent receive); // as `push`: the RECEIVE broadcast, the messaging service bound first
+void publish();                   // add the services served now (after `gms fcm mode` sets -Dapksim.fcm); it removes none
+void log(String module, String line);                    // "[apksim] gms: MODULE: LINE" unless -Dapksim.quiet
+```
+
+One instance lives as long as its Application: `restart` and `process-death` keep the Application (and apksim's
+statics), so they keep the instance, its threads and connections; `quit` just ends the process, without `onClose`.
+
+Modules keep **no static mutable state** (Robolectric's reset leaves apksim's statics): use `state`. Threads are named
+`apksim-gms-…`, made at first use and stopped from `onClose`. Keep credentials only in `dir().resolve("private")`
+(0700, files 0600): recordings copy the rest of the slot.
+
+`dev.apksim.gms` references only the JDK, the Android framework and apksim: no Google, Firebase, androidx, OkHttp or
+protobuf class.
+
+### Services and binders
+
+```java
+interface GmsService {
+  IBinder connect(GmsCall call) throws GmsFailure;   // broker: per getService; direct: per binding, in bindService
+  default Feature[] features();                      // ConnectionInfo's: decides which transactions a client sends
+  default void disconnected(GmsCall call);           // unbound: drop its listeners
+}
+record Feature(String name, long version);
+record GmsCall(Gms gms, String callingPackage, int clientLibraryVersion, Bundle extras, String[] scopes,
+    Account account, Feature[] clientFeatures);      // direct services: only gms and callingPackage
+final class GmsFailure extends Exception { GmsFailure(int connectionResultCode, String message); int code(); }
+
+abstract class GmsBinder extends Binder {
+  protected GmsBinder(String descriptor);
+  protected abstract boolean call(int code, Parcel data, Parcel reply, boolean oneway) throws RemoteException;
+}
+```
+
+`GmsBinds` calls `onServiceConnected` on the main thread (or the bind's executor) with `ComponentName(package,
+component)`. A broker service's bind gets `GmsBroker` (`IGmsServiceBroker`, code 46), which reads `GetServiceRequest`,
+calls `connect` on the client's thread and answers `IGmsCallbacks` from `apksim-gms-binder` (with `ConnectionInfo` and
+`features()` when the request asks).
+
+`GmsBinder.call`: `data` is past the interface token (checked already). Read the arguments before returning; call the
+client back only through `Gms.reply`. A two-way call writes `reply.writeNoException()` and its result. Returning false
+counts the code for `gms`, logs it once, and a two-way caller gets `UnsupportedOperationException`; a RuntimeException
+goes into a two-way caller's reply, as a real Binder's does.
+
+A direct service may return any binder with the right descriptor (FCM's is `new Messenger(handler).getBinder()`:
+same process, so Messages and their Bundles arrive as objects, no Parcel).
+
+### SafeParcel and shared types
+
+`SafeParcel` reads and writes the client libraries' SafeParcelable. Robolectric's Parcel is a list of typed values,
+not bytes, so a value must be read as the type it was written: these mirror the client's `SafeParcelReader`/`Writer`
+call for call, which works (no reflection needed).
+
+```java
+interface Reader<T> { T read(Parcel p); }     interface Writer<T> { void write(Parcel p, T value); }
+// reading
+int beginRead(Parcel p);  int header(Parcel p);  int id(int header);  void skip(Parcel p, int header);
+readInt, readLong, readBoolean, readFloat, readDouble, readString, readBytes, readBinder, readBundle (Parcel p, int header)
+readParcelable(p, header, Parcelable.Creator<T>)   // a framework Parcelable
+readObject(p, header, Reader<T>)                   // a nested SafeParcelable; r starts with beginRead
+readList(p, header, Reader<T>)                     // a typed array/list; null elements left out
+readStringList(p, header)
+// writing
+int beginWrite(Parcel p);  void endWrite(Parcel p, int start);
+writeInt, writeLong, writeBoolean, writeFloat, writeDouble, writeString, writeBytes, writeBinder, writeBundle,
+writeParcelable (Parcel p, int id, value)          // null is not written
+writeObject(p, id, value, Writer<T>)               // w does beginWrite … endWrite
+writeList(p, id, List<T>, Writer<T>)
+```
+
+A field written with no value reads as null. A `Bundle` with app classes needs `setClassLoader(app.getClassLoader())`.
+
+```java
+final class Wire {
+  record Status(int code, String message, PendingIntent resolution);   // Status.SUCCESS
+  static void writeStatus(Parcel p, Status s);                          // 1 code, 2 message, 3 resolution, 1000 version
+  static void writeFeature(Parcel p, Feature f);  static Feature readFeature(Parcel p);   // 1 name, 2 int, 3 long
+  static void statusCallback(Gms gms, IBinder callback, Status s);      // IStatusCallback.onResult (code 1), via reply
+  static Parcel call(String descriptor);                                // obtained, interface token written
+  static void send(IBinder callback, int code, Parcel data);            // one-way, recycles data; inside Gms.reply
+}
+```
+
+A generated `Parcelable` argument is written as `writeInt(1)` then the object (`writeInt(0)` for null).
+
+### Screens
+
+```java
+interface GmsActivity { void start(GmsActivityRequest request); }                 // main thread
+interface GmsActivityRequest { Gms gms(); Intent intent(); void finish(int resultCode, Intent data); }
+```
+
+`finish` posts the result to the requester's `onActivityResult`, once. No window is shown.
+
+### Commands and system services
+
+```java
+interface GmsCommand { String run(Gms gms, String[] args); }          // args[0] is the name ("signin"); one line, main thread
+interface GmsSystemService { IBinder binder(Gms gms); }               // at the first lookup, then cached
+```
+
+`gms NAME ...` goes to the table's command class (`GmsCommands`); a missing class answers
+`error: gms NAME: no implementation in this build`. Errors start with `error:`. Recordings keep the commands with a
+third word (`gms fcm mode local`, `gms signin next cancel`), not the queries (`gms`, `gms signin`, `gms billing
+purchases`). mcp's `device` tool takes `gms` with the words listed in `DEVICE` (scripts/mcp.py).
+
+Robolectric registers a do-nothing `credential` binder on API 34+ (a Credential Manager request to it is never
+answered, which is what an app sees with the switch off). `Gms.install` removes it once `CredentialService` exists, so
+the lookup misses into `onMiss`. The service's `binder` may be a `GmsBinder` for
+`android.credentials.ICredentialManager`, or a `Binder` with a Java implementation of it attached (`attachInterface`),
+which `ICredentialManager.Stub.asInterface` returns as is, with no Parcel.
+
+## Checks
+
+`scripts/gms-check.py [off|sim|all] [--only NAME] [--apk PATH] [--cold|--warm]` drives `testapks/gms-fixture` (build it
+with its `build.sh`), each module cold and then warm. Add `scripts/gms_checks/NAME.py` with `def run(ctx)` (the name is
+already in the driver's `MODULES`):
+
+- `ctx.mode` `"off"`/`"sim"`, `ctx.cold`, `ctx.expect(cond, message)`;
+- `ctx.launch(options=(), fresh=True, mode=None) -> App` (adds `--play-services sim` in the sim mode);
+- `App.open(url)`, `App.command(line) -> str`, `App.wait_line(prefix, timeout=30) -> str | None`, `App.lines()` (the
+  fixture's lines since the last `open`), `App.mark()`, `App.output`, `App.threads()`, `App.quit()`.
+
+`availability.py` checks the base: with the switch off every screen's lines equal `baseline-off.txt` (recorded on the
+runtime without the simulation, `--record-baseline`), no `dev.apksim.gms` class loads, no `apksim-gms-` thread, and a
+standby that served a `sim` launch gives an `off` one nothing of it, and the reverse.
+
+## Location
+
+Not implemented yet: the location bind is refused. Observed with location 21.2.0: the client asks for
+`location_updates_with_callback`, `get_last_location_with_request` and `get_current_location` among its features, and
+with them offered sends 90 (last location), 92 (current location) and 88 (register), each two-way.
+
+## FCM
+
+Not implemented yet. Observed with cloud-messaging 17.4.0 / firebase-messaging 25.1.3 on a direct Messenger binder:
+each `Message`'s data is `{pkg, oneWay, data}`; `what=4` one-way (`proxy_retention`), `what=1` two-way (the token
+request: `sender`, `scope`, `subtype`, `appid`, …), and on a received push `what=2` one-way (`google.message_id`,
+`supports_message_handled`) and `what=3` one-way (`google.message_id`).
+
+## Google sign-in
+
+Not implemented yet. Observed: Credential Manager's request is `ICredentialManager` transaction 1
+(`executeGetCredential`). The old `GoogleSignIn` intent reaches the `GOOGLE_SIGN_IN` screen with the extra `config`.
+
+## Billing
+
+Not implemented yet. Observed with billing 9.2.1: the service is bound directly, and the first call on
+`startConnection` is transaction 1.

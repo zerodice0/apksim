@@ -73,10 +73,10 @@ def launches():
     image = os.environ.get("APKSIM")
     mac = sys.platform == "darwin" and platform.machine() == "arm64" and not image
 
-    def launch(name, *features, apk="gaps-fixture.apk", jvm=None):
+    def launch(name, *features, apk="gaps-fixture.apk", jvm=None, options=()):
         # On a Mac WebViews are WebKit's; the stand-in these lines are about is what -Dapksim.webview=false keeps.
         jvms = ([jvm] if jvm else []) + (["-Dapksim.webview=false"] if mac else [])
-        args = ["--exit-after-first-frame"] + [a for j in jvms for a in ("--jvm", j)] + [a for f in features for a in ("--feature", "gapsfixture." + f)]
+        args = ["--exit-after-first-frame", *options] + [a for j in jvms for a in ("--jvm", j)] + [a for f in features for a in ("--feature", "gapsfixture." + f)]
         cmd = [*shlex.split(image), *args, apk] if image else [str(ROOT / "apksim"), "--headless", *args, str(out / apk)]
         r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=300)
         (out / (name + ".log")).write_text(r.stdout)
@@ -119,6 +119,13 @@ def launches():
     check("and it is after the exit line", len(last) == 1 and USES["google-maps"] in last[0]
           and lines.index(last[0]) > next((i for i, l in enumerate(lines) if l.startswith("[apksim] exit 0")), len(lines)),
           "\n".join(last or lines[-5:]))
+    # With the Play services simulation both lookups succeed, and there is still no map: the line stays.
+    code, lines = launch("maps-sim", "maps", apk="gaps-fixture-quiet.apk", options=("--play-services", "sim"))
+    mine = said(lines)
+    check("--play-services sim: the same line when the lookups find the stand-in", code == 0
+          and any("maps check: Play Store found, Play services found" in l for l in lines) and len(mine) == 1
+          and f"the app called the Maps SDK's Google Play services check. {USES['google-maps']}" in mine[0],
+          f"exit {code}\n" + "\n".join(mine or lines[-15:]))
     code, lines = launch("play-services", "play-services", apk="gaps-fixture-quiet.apk")
     check("play-services: the app's own lookup of the same two packages says nothing", code == 0
           and any("play-services check: " + looked in l for l in lines) and not any("known gap" in l for l in lines),

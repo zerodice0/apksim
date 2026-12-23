@@ -1,0 +1,9 @@
+availability: availability code=9 SERVICE_INVALID resolvable=true
+location: location.current failure com.google.android.gms.common.api.ApiException code=17: 17: API: LocationServices.API is not available on this device. Connection failed with: ConnectionResult{statusCode=SERVICE_INVALID, resolution=null, message=null, clientMethodKey=null}
+location: location.last failure com.google.android.gms.common.api.ApiException code=17: 17: API: LocationServices.API is not available on this device. Connection failed with: ConnectionResult{statusCode=SERVICE_INVALID, resolution=null, message=null, clientMethodKey=null}
+location: location.permission granted
+location: location.updates failure com.google.android.gms.common.api.ApiException code=17: 17: API: LocationServices.API is not available on this device. Connection failed with: ConnectionResult{statusCode=SERVICE_INVALID, resolution=null, message=null, clientMethodKey=null}
+fcm: fcm.init ok projectId=gms-fixture-fake senderId=000000000000
+fcm: fcm.token failure java.io.IOException: FCM Registration failed! (cause java.util.concurrent.ExecutionException: java.io.IOException: MISSING_INSTANCEID_SERVICE (cause java.io.IOException: MISSING_INSTANCEID_SERVICE))
+signin: signin.legacy failure resultCode=0 com.google.android.gms.common.api.ApiException code=12500: 12500: 
+billing: billing.connect code=3 message="Billing service unavailable on device."

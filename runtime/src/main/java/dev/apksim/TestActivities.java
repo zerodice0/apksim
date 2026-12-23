@@ -1499,6 +1499,7 @@ public final class TestActivities {
       boolean wasRefused = refused.remove(connection);
       // (Both: one connection may be bound to a service here and to another app's.)
       boolean remote = RemoteServices.unbind(connection);
+      if (GmsGate.on()) remote |= dev.apksim.gms.GmsBinds.unbind(connection);
       if (!BoundServices.of(RuntimeEnvironment.getApplication()).unbind(connection) && !remote) {
         List<android.content.ServiceConnection> robolectric = ReflectionHelpers.getField(this, "boundServiceConnections");
         if (wasRefused && !robolectric.contains(connection)) return;  // its binds returned false: nothing to call back
@@ -1525,6 +1526,7 @@ public final class TestActivities {
       // What a test set up through ShadowApplication stays Robolectric's.
       if (setUpByTest(intent)) return false;
       if (!BoundServices.of(RuntimeEnvironment.getApplication()).bind(intent, flags, executor, connection)
+          && !(GmsGate.on() && dev.apksim.gms.GmsBinds.bind(intent, flags, executor, connection))  // --play-services sim
           && !RemoteServices.bind(intent, flags, executor, connection)) return false;  // (another app's, under `apksim os`)
       refused.remove(connection);
       List<android.content.ServiceConnection> bound = ReflectionHelpers.getField(this, "boundServiceConnections");
