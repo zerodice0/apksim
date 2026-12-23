@@ -10,6 +10,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 import org.robolectric.annotation.RealObject;
+import org.robolectric.shadow.api.Shadow;
+import org.robolectric.shadows.ShadowBroadcastPendingResult;
 import org.robolectric.shadows.ShadowBroadcastReceiver;
 import org.robolectric.util.ReflectionHelpers;
 import org.robolectric.util.reflector.Direct;
@@ -72,6 +74,20 @@ public class ShadowSimBroadcastReceiver extends ShadowBroadcastReceiver {
       }
       if (mine != null) reflector(Real.class, realReceiver).setPendingResult(mine);
     }
-    super.onReceive(context, intent, abort);
+    // The process is receiving while onReceive runs, and after goAsync until the result is finished (ProcessStates).
+    String receiver = realReceiver.getClass().getName();
+    BroadcastReceiver.PendingResult result = realReceiver.getPendingResult();
+    ProcessStates.receiving(receiver);
+    boolean later = false;
+    try {
+      super.onReceive(context, intent, abort);
+      later = result != null && realReceiver.getPendingResult() == null;
+    } finally {
+      if (!later) ProcessStates.received(receiver);
+    }
+    if (later) {
+      ShadowBroadcastPendingResult pending = Shadow.extract(result);
+      pending.getFuture().addListener(() -> ProcessStates.received(receiver), Runnable::run);
+    }
   }
 }

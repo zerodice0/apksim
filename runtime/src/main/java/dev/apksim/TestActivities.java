@@ -976,6 +976,7 @@ public final class TestActivities {
     // back to the current instrumentation rather than a context over the previous test's Application.
     testApkContext = null;
     libraryResults = null;
+    ProcessStates.reset();
     try {
       REGISTERED_BEFORE_RESET.addAll(registeredReceivers());
     } catch (RuntimeException e) {
@@ -1008,6 +1009,44 @@ public final class TestActivities {
     protected ClassLoader getClassLoader() {
       android.app.LoadedApk apk = org.robolectric.util.reflector.Reflector.reflector(ContextImplReflector.class, self).getPackageInfo();
       return apk == null ? super.getClassLoader() : apk.getClassLoader();
+    }
+
+    // A running instance runs the app's started services from these calls, in their order (BackgroundWork); a test run
+    // records them, as Robolectric does.
+    @Implementation
+    @Override
+    protected android.content.ComponentName startService(Intent intent) {
+      android.content.ComponentName name = super.startService(intent);  // also startForegroundService's
+      if (!testRun()) BackgroundWork.requests.add(new BackgroundWork.Request(false, new Intent(intent)));
+      return name;
+    }
+
+    @Implementation
+    @Override
+    protected android.content.ComponentName startServiceAsUser(Intent intent, android.os.UserHandle user) {
+      android.content.ComponentName name = super.startServiceAsUser(intent, user);
+      if (!testRun()) BackgroundWork.requests.add(new BackgroundWork.Request(false, new Intent(intent)));
+      return name;
+    }
+
+    /** True, as on a device, when a service of that name was started: running, or about to. */
+    @Implementation
+    @Override
+    protected boolean stopService(Intent intent) {
+      boolean recorded = super.stopService(intent);
+      if (testRun()) return recorded;
+      android.content.ComponentName name = intent.getComponent();
+      if (name == null) {
+        android.content.pm.ResolveInfo r = self.getPackageManager().resolveService(intent, 0);
+        if (r != null && r.serviceInfo != null) name = new android.content.ComponentName(r.serviceInfo.packageName, r.serviceInfo.name);
+      }
+      BackgroundWork work = Host.backgroundWork();
+      boolean running = name != null && work != null && work.running(name.getClassName());
+      for (BackgroundWork.Request pending : BackgroundWork.requests) {
+        if (name != null && name.equals(pending.intent().getComponent())) running = !pending.stop();
+      }
+      BackgroundWork.requests.add(new BackgroundWork.Request(true, new Intent(intent)));
+      return running;
     }
 
     // Under `apksim os`, a broadcast also goes to the other apps (RemoteBroadcasts), after this app's own receivers

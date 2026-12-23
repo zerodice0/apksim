@@ -137,9 +137,9 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `gpu-check.py PORT` (GPU rejection reasons and interval reset on a settled test app, ci-smoke app leg,
   or `--metal APP.apk` on a Mac for two isolated launches recording and reusing the Shader tab's pipeline),
   `agent-controls-check.py PORT` (two clients, lease takeover, cursor toggle, independent event reads in ci-smoke's app leg),
-  `process-state-check.py PORT` (the process importance after `home`, `lock` and `resume`, in onPause, onStop and
-  onTrimMemory, with and without a started or foreground service, on the test app's `apksim://process`; ci-smoke's app
-  leg),
+  `process-state-check.py PORT` (the process importance and callback order after `home`, `lock` and `resume`, the
+  keyguard, stopped, bound, `android:process` and idle services, jobs, `UsageStatsManager`, on the test app's
+  `apksim://process`; ci-smoke's app leg),
   `mcp-check.py` (both MCP protocol eras, a test-app journey, the agent controls across an app restart, errors and timeouts),
   `webrtc-check.py PORT` (H.264 over a peer connection into the test app's `webrtc` module: frames decoded, the four
   colours and a moving square by pixels, ci-smoke's app leg; `--url` from a WHEP server, by hand),

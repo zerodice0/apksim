@@ -632,6 +632,8 @@
             </intent-filter>
         </activity>
         <service android:name=".ProcessStateService" android:exported="false" android:foregroundServiceType="shortService" />
+        <service android:name=".ProcessStateRemoteService" android:exported="false" android:process=":remote" />
+        <service android:name=".ProcessStateJob" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
     </application>
 
 </manifest>

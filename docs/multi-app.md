@@ -183,6 +183,8 @@ DeadObjectException. A service that is not exported is refused with SecurityExce
 reaches the system; an implicit intent with neither a component nor a package throws IllegalArgumentException ("Service
 Intent must be explicit"); and an app binds only the services of apps its package visibility shows, as a device's
 AppsFilter makes the others unresolvable.
+The service's app reads the importance the binding hands it from the client's state at the time it bound
+(`ActivityManager.getMyMemoryState`; a later change of the client's state does not follow).
 
 An app with no launcher activity (a companion app of services alone) starts with `--no-activity`: its process, its
 Application and its providers, and no activity, as a device starts a process for a bind. It stays until it is told to

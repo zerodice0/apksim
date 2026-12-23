@@ -11,6 +11,7 @@ import android.content.pm.ResolveInfo;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.SystemClock;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -18,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
+import java.util.function.BiConsumer;
 import org.robolectric.Robolectric;
 import org.robolectric.android.controller.ServiceController;
 
@@ -62,12 +64,25 @@ final class BoundServices {
     this.app = app;
   }
 
+  /** One binding of a running service, for ProcessStates: the bind's flags, and another app's process state or null. */
+  record Client(int flags, Integer otherApp) {}
+
+  /** A running service as ProcessStates reads it from any thread: what settle() last left of its record. */
+  record Running(boolean foreground, Client[] clients, long since) {
+    Running {
+      clients = clients.clone();
+    }
+  }
+
   /** One service: running while controller is set. */
   private static final class Record {
     final ComponentName name;
     final Class<? extends Service> cls;
     final Map<Intent.FilterComparison, Binding> bindings = new LinkedHashMap<>();
     ServiceController<? extends Service> controller;
+    /** When the service was created, in elapsed real time, and its connections then: read from any thread. */
+    long since;
+    volatile Client[] clients = {};
     /** While its onCreate runs: Robolectric's create() runs the main looper, which may hold another binding's attach. */
     boolean creating;
 
@@ -105,6 +120,7 @@ final class BoundServices {
     final Dispatcher dispatcher;
     final Intent intent;
     final boolean autoCreate;
+    final int flags;
     final Executor executor;
     boolean delivered;
     Binding binding;
@@ -115,15 +131,22 @@ final class BoundServices {
       this.dispatcher = dispatcher;
       this.intent = intent;
       this.autoCreate = (flags & Context.BIND_AUTO_CREATE) != 0;
+      this.flags = flags;
       this.executor = executor;
     }
   }
 
-  /** What the bound services give the process: foreground-service state if one has called startForeground. */
-  int processState() {
-    List<ServiceController<? extends Service>> running = new ArrayList<>();
-    for (Record r : records.values()) running.add(r.controller);
-    return BackgroundWork.processState(running, false);
+  /** The running services, by class. Any thread. */
+  void states(BiConsumer<String, Running> out) {
+    for (Record r : records.values()) {
+      ServiceController<? extends Service> c = r.controller;
+      if (c != null) out.accept(r.name.getClassName(), new Running(BackgroundWork.isForeground(c.get()), r.clients, r.since));
+    }
+  }
+
+  /** onTrimMemory to the services running here, as ActivityThread tells them. */
+  void trim(int level) {
+    for (Record r : records.values()) if (r.controller != null) r.controller.get().onTrimMemory(level);
   }
 
   /** Binds an app service and returns true, or returns false when it is not one to bind here (Robolectric then does). */
@@ -204,6 +227,8 @@ final class BoundServices {
       // Binding stays when it is unbound, as the device's IntentBindRecord does: onBind gets its intent later.
       if (!autoCreate) return;
       r.creating = true;
+      ProcessStates.ran(r.cls.getName());
+      r.since = SystemClock.elapsedRealtime();
       try {
         r.controller = Robolectric.buildService(r.cls, r.bindings.values().iterator().next().intent).create();
       } finally {
@@ -211,6 +236,11 @@ final class BoundServices {
       }
     }
     Service s = r.controller.get();
+    List<Client> clients = new ArrayList<>();
+    for (Binding b : r.bindings.values()) {
+      for (Conn c : b.conns) clients.add(new Client(c.flags, RemoteServices.clientState(c.connection)));
+    }
+    r.clients = clients.toArray(new Client[0]);
     for (Binding b : r.bindings.values()) {
       if (!b.conns.isEmpty() && !b.bound) {
         if (!b.received) {
