@@ -48,12 +48,12 @@ public final class BillingService implements GmsService {
     return new GmsBinder("com.android.vending.billing.IInAppBillingService") {
       @Override
       protected boolean call(int code, Parcel data, Parcel reply, boolean oneway) throws RemoteException {
-        return transaction(gms, code, data, reply);
+        return transaction(gms, code, data, reply, oneway);
       }
     };
   }
 
-  private boolean transaction(Gms gms, int code, Parcel data, Parcel reply) {
+  private boolean transaction(Gms gms, int code, Parcel data, Parcel reply, boolean oneway) {
     switch (code) {
       // isBillingSupported(version, package, type) and its form with extras: an int.
       case 1, 10 -> {
@@ -106,11 +106,13 @@ public final class BillingService implements GmsService {
         callback(gms, data.readStrongBinder(), setup);
       }
       // In-app messages (1201), billing config (1301), alternative billing (1401-1601) and external offers
-      // (1701-1901): the same arguments as initialize, each with a callback that takes one Bundle.
+      // (1701-1901): the same arguments as initialize, each with a callback that takes one Bundle. The first two are
+      // two-way calls.
       case 1201, 1301, 1401, 1501, 1601, 1701, 1801, 1901 -> {
         data.readInt();
         data.readString();
         bundle(data);
+        if (!oneway) reply.writeNoException();
         callback(gms, data.readStrongBinder(), result(FEATURE_NOT_SUPPORTED));
       }
       default -> {
@@ -170,10 +172,11 @@ public final class BillingService implements GmsService {
     ArrayList<String> signatures = new ArrayList<>();
     String packageName = gms.app().getPackageName();
     try {
-      for (Purchases.Purchase purchase : Purchases.of(gms).all()) {
+      Purchases owned = Purchases.of(gms);
+      for (Purchases.Purchase purchase : owned.all()) {
         if (!purchase.type().equals(type)) continue;
         ids.add(purchase.productId());
-        data.add(purchase.data(packageName));
+        data.add(purchase.data(packageName, owned.updateOf(purchase.token())));
         signatures.add("");
       }
     } catch (JSONException e) {
@@ -201,8 +204,8 @@ public final class BillingService implements GmsService {
     Purchases.Purchase purchase = owned.byToken(token);
     if (purchase == null) return ITEM_NOT_OWNED;
     if (purchase.pending() || purchase.type().equals("subs")) return DEVELOPER_ERROR;
-    owned.remove(token);
-    return OK;
+    // (The library runs calls on a pool: of two at once for one token, one consumes it.)
+    return owned.remove(token) ? OK : ITEM_NOT_OWNED;
   }
 
   static Bundle result(int code) {
@@ -232,7 +235,10 @@ public final class BillingService implements GmsService {
           data.writeInt(1);
           bundle.writeToParcel(data, 0);
           // Not one-way: IInAppBillingServiceCallback writes to the reply.
-          callback.transact(IBinder.FIRST_CALL_TRANSACTION, data, reply, 0);
+          if (!callback.transact(IBinder.FIRST_CALL_TRANSACTION, data, reply, 0)) {
+            gms.log("billing", "a callback was not taken: " + callback.getInterfaceDescriptor());
+          }
+          reply.readException();  // what the callback threw is in the reply (Gms.reply logs it)
         } finally {
           data.recycle();
         }

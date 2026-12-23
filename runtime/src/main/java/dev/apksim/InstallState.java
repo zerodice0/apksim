@@ -34,9 +34,29 @@ final class InstallState {
     standInBrowser(app);  // before the providers: AndroidX Startup initializers may look for a browser
     standInWebView(app);  // and for the WebView's version (crash reporters, device info)
     // --play-services sim: Play services and the Play Store, before the providers (Firebase's initializes in one).
-    if (GmsGate.on()) dev.apksim.gms.Gms.install(app, SlotDevice.currentDir());
+    if (GmsGate.on()) {
+      dev.apksim.gms.Gms.install(app, SlotDevice.currentDir());
+      if (System.getProperty("apksim.billing.0") != null) billingOption();
+    }
     MediaStoreProvider.install(app);  // a system provider: there before the app's own start
     installProviders(app);
+  }
+
+  /**
+   * --billing is read at launch: one that does not load ends a running instance with exit 2, as a bad --health does; in
+   * a test run each test's setup fails.
+   */
+  private static void billingOption() {
+    try {
+      dev.apksim.gms.billing.Catalog.readOptions(dev.apksim.gms.Gms.current());
+    } catch (IllegalArgumentException e) {
+      System.err.println("[apksim] " + e.getMessage());
+      if (!TestActivities.testRun() && System.getProperty("apksim.package") != null) {
+        Exits.log(2, "bad --billing");
+        Standby.halt(2);
+      }
+      throw e;
+    }
   }
 
   /**

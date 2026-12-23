@@ -73,6 +73,7 @@ public final class Wire {
     Parcel reply = Parcel.obtain();
     try {
       callback.transact(code, data, reply, IBinder.FLAG_ONEWAY);
+      reply.readException();  // what the callback threw is in the reply (Gms.reply logs it)
     } catch (RemoteException e) {
       // the client is gone
     } finally {

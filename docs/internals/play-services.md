@@ -517,7 +517,8 @@ a real purchase, payment or refund.
 
 Read from the library's bytecode (its AIDL proxy and `BillingClientImpl`) and confirmed with the fixture. Arguments are
 int, String, Bundle (`writeInt(1)` then the Bundle) and callback binders; a two-way answer is `writeNoException`, then
-for a Bundle `writeInt(1)` and the Bundle.
+for a Bundle `writeInt(1)` and the Bundle. 1201 and 1301 are two-way calls too (answered with `writeNoException`, the
+result then coming through their callback); 1401–2101 are one-way.
 
 | Code | Call: arguments | Sent by | Answer |
 |---|---|---|---|
@@ -535,15 +536,20 @@ for a Bundle `writeInt(1)` and the Bundle.
 | 1401–1601 | alternative billing: same shape | `…AlternativeBillingOnly…` | callback: -2 |
 | 1701–1901 | external offers: same shape | `…ExternalOffer…` | callback: -2 |
 
-Not sent by 9.2.1 at this API version, and not answered: 3, 4, 5 (the version-3 buy intent, purchases and consume),
-2001 (delegate to backend, behind a Play Store experiment flag). A code that is not answered is logged and listed by
-`gms`. Every callback interface has one method, code 1, that takes a Bundle.
+Not sent by 9.2.1 at this API version, and not answered: 3, 4, 5 (the version-3 buy intent, purchases and consume) and
+2001 (delegate to backend, behind a Play Store experiment flag). Calls only older libraries make are not answered
+either, among them 2 (getSkuDetails), 7 (getBuyIntentToReplaceSkus) and 9 (getPurchaseHistory,
+`queryPurchaseHistoryAsync`); those numbers are the public AIDL's, not read from an older library. A code that is not
+answered is logged, listed by `gms`, and gets an `UnsupportedOperationException`. Every callback interface has one
+method, code 1, that takes a Bundle.
 
 Behaviour that decides the version: the library turns features on by `BILLING_API_VERSION_KEY`. 26 gives product
-details and suspended-subscription queries (which return no suspended ones); `isFeatureSupported` says OK for
-alternative billing and external offers too, whose calls then answer -2. From 21 the library's `PURCHASES_UPDATED`
-receiver asks its sender for `com.google.android.finsky.permission.PLAY_BILLING_LIBRARY_BROADCAST`, so the app is
-granted it for that one send.
+details and suspended-subscription queries (which return no suspended ones). It compares versions only, so
+`isFeatureSupported` also says OK for `BILLING_CONFIG`, `IN_APP_MESSAGING`, `ALTERNATIVE_BILLING_ONLY` and
+`EXTERNAL_OFFER`, none of which is simulated: `getBillingConfigAsync` (no country to test), alternative billing and
+external offers answer FEATURE_NOT_SUPPORTED (-2), and `showInAppMessages` reports that no action is needed. From 21
+the library's `PURCHASES_UPDATED` receiver asks its sender for
+`com.google.android.finsky.permission.PLAY_BILLING_LIBRARY_BROADCAST`, so the app is granted it for that one send.
 
 ### Purchase flow
 
@@ -559,10 +565,12 @@ for one purchase, then `ok` again:
 | `error CODE` | `RESULT_CANCELED`, `RESPONSE_CODE` CODE | that code, null purchases |
 
 Before the screen, code 8 answers an unknown product 4 (ITEM_UNAVAILABLE), an owned one 7 (ITEM_ALREADY_OWNED; the
-`next` outcome is kept), and several products in one flow -2. A subscription update (`oldSkuPurchaseToken`) replaces
-the old purchase when the new one is made. Acknowledge and consume of an unknown token answer 8 (ITEM_NOT_OWNED);
-of a pending purchase, or consume of a subscription, 5 (DEVELOPER_ERROR). These codes have not been compared with a
-device.
+`next` outcome is kept), and several products in one flow -2. A subscription change (`oldSkuPurchaseToken`) that is
+paid at once replaces the old purchase. A pending one leaves it owned, with a `pendingPurchaseUpdate` naming the new
+product and token (`Purchase.getPendingPurchaseUpdate()`); the new purchase is listed as PENDING beside it, and
+`gms billing complete` pays it and removes the old one. Acknowledge and consume of an unknown token answer 8
+(ITEM_NOT_OWNED); of a pending purchase, or consume of a subscription, 5 (DEVELOPER_ERROR). These codes and what a
+pending change lists have not been compared with a device.
 
 ### Catalog and purchases
 
@@ -578,11 +586,15 @@ same ID replaces the earlier. An empty catalog answers every query with "not fou
 ```
 
 A plain array of the products works too. `type` defaults to `inapp`, `title` to the ID, `period` to `P1M`; a
-subscription has one base plan (`base`) with one recurring phase. Prices are formatted for the device's locale.
+subscription has one base plan (`base`) with one recurring phase. Prices are formatted for the device's locale. An ID
+is letters, digits, `_` and `.` (150 at most), a price a number with up to six decimals, a period ISO 8601 (`P1M`,
+`P1Y`). A `--billing` that does not load ends the launch with exit 2, as a bad `--health` does (in a test run each
+test's setup fails).
 
 Purchases are saved in `<slot>.device/gms/billing.json` (a test run keeps them in memory, empty at each test), so a
 later launch restores them and `--fresh` has none. The same purchases in the same order have the same order IDs
-(`GPA.3300-0000-0000-00001`) and tokens (`apksim.1.…`); `purchaseTime` is the app's clock.
+(`GPA.3300-0000-0000-00001`) and tokens (`apksim.1.…`); `purchaseTime` is the app's clock. A `billing.json` that does
+not read gives no purchases, and the next change keeps it as `billing.json.bad-TIME` instead of writing over it.
 
 | Command | Does |
 |---|---|
@@ -594,5 +606,5 @@ later launch restores them and `--fresh` has none. The same purchases in the sam
 | `gms billing refund TOKEN` | removes a purchase (the app is not told, as on a device; it sees it at its next query) |
 | `gms billing clear` | removes all purchases and resets `next` |
 
-As U0 says above, `--instrument` runs start no screens: a test can query products and purchases, but a purchase flow
-there gets no result.
+As said under "Where it hooks", `--instrument` runs start no screens: a test can query products and purchases, but a
+purchase flow there gets no result.

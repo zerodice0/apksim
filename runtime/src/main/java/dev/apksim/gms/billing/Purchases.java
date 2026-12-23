@@ -27,15 +27,22 @@ final class Purchases {
   private static final int PURCHASED = 0;
   private static final int PENDING = 4;
 
-  /** One purchase; {@code number} is its place in the slot's count. */
+  /**
+   * One purchase; {@code number} is its place in the slot's count. {@code replaces}: of a pending subscription change,
+   * the token of the subscription it takes the place of once paid; else null.
+   */
   record Purchase(int number, String productId, String type, String token, long time, boolean pending,
-      boolean acknowledged, String accountId, String profileId) {
+      boolean acknowledged, String accountId, String profileId, String replaces) {
     Purchase withState(boolean pending, boolean acknowledged) {
-      return new Purchase(number, productId, type, token, time, pending, acknowledged, accountId, profileId);
+      return new Purchase(number, productId, type, token, time, pending, acknowledged, accountId, profileId,
+          pending ? replaces : null);
     }
 
-    /** The INAPP_PURCHASE_DATA a Purchase is made from. A pending one has no order ID yet, as on a device. */
-    String data(String packageName) throws JSONException {
+    /**
+     * The INAPP_PURCHASE_DATA a Purchase is made from. A pending one has no order ID yet, as on a device.
+     * {@code update}: the pending change of this subscription, or null.
+     */
+    String data(String packageName, Purchase update) throws JSONException {
       JSONObject json = new JSONObject();
       if (!pending) json.put("orderId", String.format(java.util.Locale.ROOT, "GPA.3300-0000-0000-%05d", number));
       json.put("packageName", packageName).put("productId", productId).put("purchaseTime", time)
@@ -44,6 +51,10 @@ final class Purchases {
       if (type.equals("subs")) json.put("autoRenewing", true);
       if (accountId != null) json.put("obfuscatedAccountId", accountId);
       if (profileId != null) json.put("obfuscatedProfileId", profileId);
+      if (update != null) {
+        json.put("pendingPurchaseUpdate",
+            new JSONObject().put("productIds", new JSONArray().put(update.productId)).put("purchaseToken", update.token));
+      }
       return json.toString();
     }
   }
@@ -53,6 +64,8 @@ final class Purchases {
   private final List<Purchase> owned = new ArrayList<>();
   private int count;
   private String next = "ok";
+  /** The saved file did not read: the next save keeps it under another name rather than writing over it. */
+  private boolean unread;
 
   private Purchases(Gms gms) {
     this.gms = gms;
@@ -61,17 +74,25 @@ final class Purchases {
     if (file == null || !Files.exists(file)) return;
     try {
       JSONObject saved = new JSONObject(Files.readString(file, StandardCharsets.UTF_8));
-      count = saved.getInt("count");
+      int savedCount = saved.getInt("count");
       JSONArray list = saved.getJSONArray("purchases");
+      List<Purchase> read = new ArrayList<>();
       for (int i = 0; i < list.length(); i++) {
         JSONObject o = list.getJSONObject(i);
-        owned.add(new Purchase(o.getInt("number"), o.getString("productId"), o.getString("type"), o.getString("token"),
-            o.getLong("time"), o.getBoolean("pending"), o.getBoolean("acknowledged"),
-            o.has("accountId") ? o.getString("accountId") : null, o.has("profileId") ? o.getString("profileId") : null));
+        read.add(new Purchase(o.getInt("number"), o.getString("productId"), o.getString("type"), o.getString("token"),
+            o.getLong("time"), o.getBoolean("pending"), o.getBoolean("acknowledged"), string(o, "accountId"),
+            string(o, "profileId"), string(o, "replaces")));
       }
+      count = savedCount;
+      owned.addAll(read);
     } catch (IOException | JSONException e) {
-      gms.log("billing", file + " not read: " + e.getMessage());
+      unread = true;
+      gms.log("billing", file + " not read, so no purchases: " + e.getMessage());
     }
+  }
+
+  private static String string(JSONObject o, String name) throws JSONException {
+    return o.has(name) ? o.getString(name) : null;
   }
 
   static Purchases of(Gms gms) {
@@ -108,16 +129,36 @@ final class Purchases {
     return false;
   }
 
-  /** A new purchase, in place of {@code replaced} (a subscription's old token, or null). */
+  /**
+   * A new purchase, in place of {@code replaced} (a subscription's old token, or null): at once if it is paid; while it
+   * is pending the old one stays, until {@link #complete}.
+   */
   synchronized Purchase buy(String productId, String type, boolean pending, String accountId, String profileId,
       String replaced) {
     int number = ++count;
-    owned.removeIf(p -> p.token().equals(replaced));
+    if (!pending) owned.removeIf(p -> p.token().equals(replaced));
     Purchase purchase = new Purchase(number, productId, type, "apksim." + number + "." + hash(productId, number),
-        SimClock.currentTimeMillis(), pending, false, accountId, profileId);
+        SimClock.currentTimeMillis(), pending, false, accountId, profileId, pending ? replaced : null);
     owned.add(purchase);
     save();
     return purchase;
+  }
+
+  /** The pending change of the subscription with this token, or null. */
+  synchronized Purchase updateOf(String token) {
+    for (Purchase purchase : owned) if (token.equals(purchase.replaces())) return purchase;
+    return null;
+  }
+
+  /** A pending purchase is paid, and the subscription it replaces goes. Null if no pending purchase has the token. */
+  synchronized Purchase complete(String token) {
+    Purchase pending = byToken(token);
+    if (pending == null || !pending.pending()) return null;
+    Purchase paid = pending.withState(false, false);
+    owned.replaceAll(p -> p == pending ? paid : p);
+    owned.removeIf(p -> p.token().equals(pending.replaces()));
+    save();
+    return paid;
   }
 
   /** Puts the changed purchase where the one with its token is. */
@@ -158,7 +199,14 @@ final class Purchases {
       for (Purchase p : owned) {
         list.put(new JSONObject().put("number", p.number()).put("productId", p.productId()).put("type", p.type())
             .put("token", p.token()).put("time", p.time()).put("pending", p.pending())
-            .put("acknowledged", p.acknowledged()).putOpt("accountId", p.accountId()).putOpt("profileId", p.profileId()));
+            .put("acknowledged", p.acknowledged()).putOpt("accountId", p.accountId()).putOpt("profileId", p.profileId())
+            .putOpt("replaces", p.replaces()));
+      }
+      if (unread) {
+        Path kept = file.resolveSibling(file.getFileName() + ".bad-" + System.currentTimeMillis());
+        Files.move(file, kept);
+        unread = false;
+        gms.log("billing", "the unread purchases file is kept as " + kept);
       }
       Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
       Files.writeString(tmp, new JSONObject().put("count", count).put("purchases", list).toString(),

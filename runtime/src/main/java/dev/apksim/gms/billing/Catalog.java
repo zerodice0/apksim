@@ -20,7 +20,7 @@ import org.json.JSONObject;
  * The products the simulated Play Store sells: those of --billing (-Dapksim.billing.N) and of `gms billing product
  * add`. Held in memory only: what a run sells is what that launch was given.
  */
-final class Catalog {
+public final class Catalog {
   /** One product; {@code period} is a subscription's ISO 8601 billing period, null for a one-time product. */
   record Product(String id, String type, BigDecimal price, String currency, String title, String description,
       String period) {
@@ -53,11 +53,19 @@ final class Catalog {
 
   private Catalog() {}
 
-  static Catalog of(Gms gms) {
-    return gms.state(Catalog.class, () -> load(gms));
+  /**
+   * Reads --billing at launch (InstallState). An IllegalArgumentException says which one does not load and why: a bad
+   * launch option, so nothing of it is sold.
+   */
+  public static void readOptions(Gms gms) {
+    of(gms);
   }
 
-  private static Catalog load(Gms gms) {
+  static Catalog of(Gms gms) {
+    return gms.state(Catalog.class, Catalog::load);
+  }
+
+  private static Catalog load() {
     Catalog catalog = new Catalog();
     String option;
     for (int i = 0; (option = System.getProperty("apksim.billing." + i)) != null; i++) {
@@ -65,8 +73,10 @@ final class Catalog {
         String json = option.startsWith("{") || option.startsWith("[") ? option : Files.readString(Path.of(option));
         JSONArray list = json.trim().startsWith("[") ? new JSONArray(json) : new JSONObject(json).getJSONArray("products");
         for (int p = 0; p < list.length(); p++) catalog.put(product(list.getJSONObject(p)));
-      } catch (IOException | JSONException | IllegalArgumentException e) {
-        gms.log("billing", "--billing " + option + " not read: " + e.getMessage());
+      } catch (IOException e) {
+        throw new IllegalArgumentException("bad --billing " + option + ": " + e, e);
+      } catch (JSONException | IllegalArgumentException e) {
+        throw new IllegalArgumentException("bad --billing " + option + ": " + e.getMessage(), e);
       }
     }
     return catalog;
@@ -81,7 +91,14 @@ final class Catalog {
   /** Checked: an IllegalArgumentException says what is wrong. */
   static Product product(String id, String type, String price, String currency, String title, String description,
       String period) {
+    // (mcp's `device` tool takes the same IDs.)
+    if (!id.matches("[A-Za-z0-9_.]{1,150}")) {
+      throw new IllegalArgumentException("a product ID is letters, digits, _ and . (150 at most): " + id);
+    }
     if (!type.equals("inapp") && !type.equals("subs")) throw new IllegalArgumentException("type is inapp or subs: " + type);
+    if (type.equals("subs") && !period.matches("P([0-9]+[YMWD])+")) {
+      throw new IllegalArgumentException("period is an ISO 8601 period like P1M or P1Y: " + period);
+    }
     // Play's prices are whole millionths.
     if (!price.matches("[0-9]{1,9}(\\.[0-9]{1,6})?")) {
       throw new IllegalArgumentException("price is a number like 0.99: " + price);
