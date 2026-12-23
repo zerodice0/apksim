@@ -710,8 +710,14 @@ deadline and stops on the first error. The check counts taps across a timeout an
   on its own thread, so one can stream while another drives.
   The low-latency rate control drops frames it cannot fit in the bit rate (a status of noErr with
   `kVTEncodeInfo_FrameDropped`). That is not a failure: `H264Encoder.encode` gives an empty array, the session stays,
-  and the screen is encoded again 120 ms later if nothing newer comes. Treated as a failure, it reopened the encoder,
-  whose keyframe was over the budget again, so the next frame was dropped too: every frame a keyframe, 37 ms each, about
+  and the screen is encoded again 120 ms later if nothing newer comes (a dropped keyframe is asked for again). After a
+  large change the rate control can go on dropping for long (8 to 10 s at 100 kbps, a still screen turned dark), so a
+  still screen (or a keyframe of it) owed for 1 s goes as the first frame of a new encoder. Not in motion: restarting
+  after any 1 s of drops gave a keyframe a second at 100 kbps and nothing between. A session whose first frame is
+  dropped has given nothing to go on from, so it is replaced by an ordinary one, as after a failed first frame, and an ordinary session
+  that drops its first frame counts as a failure: an empty array never comes from an encoder that has given no frame.
+  `h264-drop-check.py` checks a stream at 100 kbps. Treated as a failure, every drop reopened the encoder, whose
+  keyframe was over the budget again, so the next frame was dropped too: every frame a keyframe, 37 ms each, about
   12 fps, until the tab left (a slow tab that the bit rate adaptor had stepped down to 1000-1500 kbps; `serve-check.py`'s
   pacing checks). Measured on an M1 Max, macOS 27.2 (2026-12-24), 822x1782: the low-latency session takes about 8 ms a
   frame for its first couple of hundred frames and about 16 ms after, so an H.264 stream holds about 60 fps there, for

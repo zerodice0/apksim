@@ -1,5 +1,7 @@
 package dev.apksim.composeapp
 
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.media.*
 import android.os.Build
 import android.os.Handler
@@ -75,7 +77,7 @@ class MediaCaptureTest {
       recorder.start()
       repeat(4) {
         val c = surface.lockCanvas(null)
-        c.drawColor(android.graphics.Color.RED)
+        c.drawColor(Color.RED)
         surface.unlockCanvasAndPost(c)
         android.os.SystemClock.sleep(40)
       }
@@ -86,9 +88,75 @@ class MediaCaptureTest {
       r.setDataSource(file.path)
       assertEquals("320", r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH))
       val picture = checkNotNull(r.getFrameAtTime(0))
-      assertTrue(android.graphics.Color.red(picture.getPixel(120, 80)) > 180)
+      assertTrue(Color.red(picture.getPixel(120, 80)) > 180)
       picture.recycle()
     } finally { r.release() }
+  }
+
+  /**
+   * Noise at a bit rate far too small for it, so an encoder with rate control leaves pictures out: the movie still ends
+   * on the last one drawn (red after green), and leaving pictures out does not start the encoder over (a keyframe for
+   * nearly every picture).
+   */
+  @Test fun aRecordingOverItsBitRateKeepsItsLastPicture() {
+    val file = File(context.cacheDir, "tight.mp4")
+    val random = java.util.Random(1)
+    fun noise(red: Boolean) = Bitmap.createBitmap(IntArray(1280 * 720) {
+      val strong = 128 + random.nextInt(128)
+      val weak = random.nextInt(64)
+      if (red) Color.rgb(strong, weak, weak) else Color.rgb(weak, strong, weak)
+    }, 1280, 720, Bitmap.Config.ARGB_8888)
+    val green = List(4) { noise(red = false) }
+    val last = noise(red = true)
+    val recorder = MediaRecorder()
+    try {
+      recorder.setVideoSource(MediaRecorder.VideoSource.SURFACE)
+      recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+      recorder.setVideoEncoder(MediaRecorder.VideoEncoder.H264)
+      recorder.setVideoSize(1280, 720)
+      recorder.setVideoFrameRate(30)
+      recorder.setVideoEncodingBitRate(128_000)
+      recorder.setOutputFile(file)
+      recorder.prepare()
+      val surface = recorder.surface
+      recorder.start()
+      for (picture in List(20) { green[it % green.size] } + last) {
+        val c = surface.lockCanvas(null)
+        c.drawBitmap(picture, 0f, 0f, null)
+        surface.unlockCanvasAndPost(c)
+        android.os.SystemClock.sleep(33)
+      }
+      recorder.stop()
+    } finally { recorder.release() }
+    var samples = 0
+    var keys = 0
+    val e = MediaExtractor()
+    try {
+      e.setDataSource(file.path)
+      e.selectTrack(0)
+      while (e.sampleTime >= 0) {
+        samples++
+        if (e.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) keys++
+        e.advance()
+      }
+    } finally { e.release() }
+    val r = MediaMetadataRetriever()
+    try {
+      r.setDataSource(file.path)
+      val ms = checkNotNull(r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)).toLong()
+      val picture = checkNotNull(r.getFrameAtTime(ms * 1000, MediaMetadataRetriever.OPTION_CLOSEST))
+      var reds = 0L
+      var greens = 0L
+      for (x in 0 until picture.width step 8) for (y in 0 until picture.height step 8) {
+        val p = picture.getPixel(x, y)
+        reds += Color.red(p)
+        greens += Color.green(p)
+      }
+      picture.recycle()
+      assertTrue("the last picture drawn is red; the movie ends on red $reds, green $greens ($samples samples)",
+        reds > greens)
+    } finally { r.release() }
+    assertTrue("$keys key frames in $samples samples", keys <= 2)
   }
 
   @Test fun httpHeadersAndMovieBytesReachAllThreeReaders() {

@@ -220,7 +220,9 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   images: interleaved cold vs warm first frame, standby idle RSS/PSS/cgroup memory and CPU, 2-4 concurrent sessions
   including tight cgroup memory limits, and pre-warmed cache volume mounts; by hand, not in CI), `still-frame-check.py PORT [--shots INSTANCE_DIR
   LOCAL_DIR]` (an instance's still frames: one after each settled screen, the PNG equal to `shot`, H.264 deltas after
-  it, none for a stream that did not ask; ci-smoke's app part), `still-page-check.py URL [--no-shot]` (the page's
+  it, none for a stream that did not ask; ci-smoke's app part), `h264-drop-check.py PORT` (a test app instance's H.264
+  stream at 100 kbps, where VideoToolbox drops frames: delta frames go on, `key` brings a keyframe, the stream ends on
+  the screen as it is, decoded with ffmpeg; Mac, by hand), `still-page-check.py URL [--no-shot]` (the page's
   still frames in Chrome: the canvas equal to `shot`, the H.264 page's PSNR beside it; Mac, by hand),
   `serve-audio-check.py URL APP_ID [--opus required] [--decode-exec CMD]` (a tab's sound, docs/serve.md "Sound": `u`
   messages for a tab that did not ask for Opus, `o` messages for one that did, their TOC bytes and 20 ms steps, the
