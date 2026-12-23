@@ -13,6 +13,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
@@ -24,6 +25,9 @@ import org.robolectric.util.ReflectionHelpers;
  * The Play services simulation of one Application (docs/internals/play-services.md). Robolectric's reset between tests
  * does not clear apksim's statics, so a module keeps what it holds in {@link #state}, which goes with the instance:
  * each launch and each test starts empty, as a new process.
+ *
+ * <p>This object's lock is never held while a module's code runs: the {@code credential} lookup comes in holding
+ * ServiceManager's lock, and a module's constructor may take that one (getSystemService).
  */
 public final class Gms {
   private static volatile Gms current;
@@ -31,8 +35,8 @@ public final class Gms {
   private final Application app;
   private final Path deviceDir;
   private final Handler main = new Handler(Looper.getMainLooper());
-  private final Map<Class<?>, Object> states = new HashMap<>();
-  private final Map<String, Object> instances = new HashMap<>();
+  private final Map<Class<?>, Object> states = new ConcurrentHashMap<>();
+  private final Map<String, Object> instances = new ConcurrentHashMap<>();
   private final List<Runnable> closing = new ArrayList<>();
   /** What `gms` reports, in the order first seen: counts by name. */
   private final Map<String, Integer> binds = new LinkedHashMap<>();
@@ -87,12 +91,17 @@ public final class Gms {
   }
 
   /**
-   * A module's state for this Application: made once, dropped with the instance. One that is Flushable is flushed with
-   * the slot's settings (periodically and at exit).
+   * A module's state for this Application: one is kept, dropped with the instance. One that is Flushable is flushed with
+   * the slot's settings (periodically and at exit). {@code make} runs with no lock held, so two first calls at once run
+   * it twice and one result is dropped: it only builds the object.
    */
-  public synchronized <T> T state(Class<T> key, Supplier<T> make) {
+  public <T> T state(Class<T> key, Supplier<T> make) {
     Object state = states.get(key);
-    if (state == null) states.put(key, state = make.get());  // not computeIfAbsent: make may ask for another state
+    if (state == null) {  // not computeIfAbsent: it locks while make runs, and make may ask for another state
+      Object made = make.get();
+      state = states.putIfAbsent(key, made);
+      if (state == null) state = made;
+    }
     return key.cast(state);
   }
 
@@ -136,7 +145,10 @@ public final class Gms {
     });
   }
 
-  /** A module's cleanup when the instance is closed (process death, restart, the next test, quit). */
+  /**
+   * A module's cleanup when a new Application replaces this one (the next test). restart and process-death keep the
+   * Application, and so the instance; quit just ends the process, without it.
+   */
   public synchronized void onClose(Runnable r) {
     closing.add(r);
   }
@@ -150,11 +162,7 @@ public final class Gms {
   public static void flush() {
     Gms gms = current;
     if (gms == null) return;
-    List<Object> states;
-    synchronized (gms) {
-      states = new ArrayList<>(gms.states.values());
-    }
-    for (Object state : states) {
+    for (Object state : gms.states.values()) {
       if (state instanceof java.io.Flushable f) {
         try {
           f.flush();
@@ -181,18 +189,20 @@ public final class Gms {
     GmsPackages.components(this);
   }
 
-  /** The one instance of a class of the table, loaded and made at first use. */
-  synchronized <T> T instance(String impl, Class<T> type) {
-    Object made = instances.get(impl);
-    if (made == null) {
+  /** The one instance of a class of the table, loaded and made at first use: with no lock held, as {@link #state}. */
+  <T> T instance(String impl, Class<T> type) {
+    Object instance = instances.get(impl);
+    if (instance == null) {
+      Object made;
       try {
         made = Class.forName(impl).getDeclaredConstructor().newInstance();
       } catch (ReflectiveOperationException e) {
         throw new IllegalStateException(impl, e);
       }
-      instances.put(impl, made);
+      instance = instances.putIfAbsent(impl, made);
+      if (instance == null) instance = made;
     }
-    return type.cast(made);
+    return type.cast(instance);
   }
 
   synchronized void bound(String key) {

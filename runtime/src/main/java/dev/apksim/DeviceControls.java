@@ -124,6 +124,11 @@ public final class DeviceControls {
     running = this;
   }
 
+  /** The `gms` command (main thread), here and in a test run (AdbShell.testRunControl). */
+  static String gms(String[] a) {
+    return GmsGate.on() ? dev.apksim.gms.GmsCommands.run(a) : "error: Play services simulation is off (--play-services sim)";
+  }
+
   /**
    * An FCM message the Play services simulation received, delivered as `push` delivers one (main thread). False without
    * a running instance (a test run), or an app without an FCM receiver.
@@ -653,7 +658,7 @@ public final class DeviceControls {
       }
       case "gms" -> {
         // gms [fcm|signin|billing ...]: the Play services simulation (--play-services sim, dev.apksim.gms).
-        return GmsGate.on() ? dev.apksim.gms.GmsCommands.run(a) : "error: Play services simulation is off (--play-services sim)";
+        return gms(a);
       }
       case "push" -> {
         // push key=value... | push {"data":{...},"notification":{"title":..,"body":..}}: an FCM message, delivered to

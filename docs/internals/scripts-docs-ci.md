@@ -11,6 +11,10 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   test app from a standby of STATE's own and checks what the standby's warm-up must not use up: the host's networks
   (`apksim://system-sources`: INTERNET, VALIDATED, Wi-Fi), an exact alarm and a job (the Settings tab's Background
   button) and, on the Mac, that the one Conscrypt library mapped is `work/runtime`'s.
+- `scripts/gms-check.py [off|sim|all]` (by hand) drives `testapks/gms-fixture` with `--play-services` off and sim, each
+  module cold and then warm, with its checks in `scripts/gms_checks/` (play-services.md "Checks").
+- `scripts/gms-fcm-real-check.py [pixel|robolectric]` (by hand, never in CI: every run registers an anonymous Android
+  device with Google) checks the `--fcm real` protocol code (`dev.apksim.gms.fcm`) against Google's servers.
 - `scripts/`: `setup.sh` (one-time; fetches Temurin 24 with `fetch-jdk.sh` and the released test app with
   `fetch-testapp.sh` when there is no JDK 24 or Android SDK; retries Gradle `deps` on HTTP 429 after
   20 and 60 seconds, as hosted Mac runners can hit Maven Central’s rate limit), `jdk.sh` (sourced: finds the JDK 24 every build script

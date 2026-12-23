@@ -10,6 +10,7 @@ import android.content.pm.PackageManager;
 import android.content.pm.Signature;
 import android.content.pm.SigningDetails;
 import android.content.pm.SigningInfo;
+import android.os.Process;
 import dev.apksim.GmsGate;
 import java.util.Base64;
 import java.util.HashSet;
@@ -49,13 +50,15 @@ final class GmsPackages {
   static final long VENDING_VERSION = 84731030L;
 
   static void add(Gms gms) {
-    PackageInfo services = info(GmsGate.GMS, "Google Play services", "25.47.30 (190400-000000000)", GMS_VERSION, 10010);
+    // Robolectric draws the app's uid from 10000-19999 in each process: the two packages must never share it.
+    int uid = Process.myUid() == 10010 || Process.myUid() == 10011 ? 10012 : 10010;
+    PackageInfo services = info(GmsGate.GMS, "Google Play services", "25.47.30 (190400-000000000)", GMS_VERSION, uid);
     // FCM's client asks whether Play services holds the permission its messages come with.
     services.requestedPermissions = new String[] {"com.google.android.c2dm.permission.SEND"};
     services.requestedPermissionsFlags = new int[] {PackageInfo.REQUESTED_PERMISSION_GRANTED};
     ShadowPackageManager pm = shadowOf(gms.app().getPackageManager());
     pm.addPackage(services);
-    pm.addPackage(info(GmsGate.VENDING, "Google Play Store", "47.3.10-31 [0] [PR] 000000000", VENDING_VERSION, 10011));
+    pm.addPackage(info(GmsGate.VENDING, "Google Play Store", "47.3.10-31 [0] [PR] 000000000", VENDING_VERSION, uid + 1));
     components(gms);
   }
 

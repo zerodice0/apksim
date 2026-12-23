@@ -2449,7 +2449,7 @@ final class AdbShell {
   }
 
   /** Control commands in a test run, where there is no Host or device controls: what a test's shell calls reach. */
-  private static String testRunControl(String[] a) {
+  private static String testRunControl(String[] a) throws Exception {
     switch (a[0]) {
       case "animscale" -> {
         DeviceControls.setAnimatorScale(app(), a.length < 2 ? 1f : Float.parseFloat(a[1]));
@@ -2497,6 +2497,9 @@ final class AdbShell {
       }
       case "camera" -> {
         return Cameras.command(a);  // until the next test's setup
+      }
+      case "gms" -> {
+        return onMain(() -> DeviceControls.gms(a));  // until the next test's setup
       }
       case "permission" -> {
         // `pm grant|revoke PKG NAME` in a test run: Robolectric's granted set, which the next test's setup resets.
