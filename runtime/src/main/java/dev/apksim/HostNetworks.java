@@ -16,10 +16,13 @@ import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.InterfaceAddress;
 import java.net.NetworkInterface;
+import java.net.SocketException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.List;
 import org.robolectric.shadows.ShadowNetwork;
 import org.robolectric.shadows.ShadowNetworkCapabilities;
 
@@ -34,6 +37,29 @@ final class HostNetworks {
   private HostNetworks() {}
 
   private static volatile Context pendingApp;
+
+  /** What install reads of one interface, so that the next install within {@link #SNAPSHOT_NANOS} asks the host nothing. */
+  private record Iface(String name, boolean up, boolean loopback, boolean pointToPoint, List<InterfaceAddress> addresses) {}
+
+  /**
+   * How long one reading of the host's interfaces serves. A test run installs the networks at every test's setup, and
+   * reading them takes 3-7 ms of CPU on a Mac with 30 interfaces: a tenth of a suite of short tests.
+   */
+  private static final long SNAPSHOT_NANOS = 1_000_000_000L;
+  private static List<Iface> snapshot;
+  private static long snapshotAt;
+
+  private static synchronized List<Iface> interfaces() throws SocketException {
+    if (snapshot == null || System.nanoTime() - snapshotAt >= SNAPSHOT_NANOS) {
+      List<Iface> read = new ArrayList<>();
+      for (NetworkInterface ni : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+        read.add(new Iface(ni.getName(), ni.isUp(), ni.isLoopback(), ni.isPointToPoint(), ni.getInterfaceAddresses()));
+      }
+      snapshot = read;
+      snapshotAt = System.nanoTime();
+    }
+    return snapshot;
+  }
 
   /** Arms lazy installation on first ConnectivityManager/WifiManager lookup (avoids ~200 android.net/wifi classes when unused). */
   static void arm(Context app) {
@@ -69,16 +95,16 @@ final class HostNetworks {
     int netId = 100;
     // A device's VPN network carries the underlying network's transports too (WIFI|VPN), and an app classifying the
     // last callback's transports must see Wi-Fi there (issue 347). The underlying one is the first non-tunnel network.
-    NetworkInterface underlying = null;
-    var interfaces = Collections.list(NetworkInterface.getNetworkInterfaces());
-    for (NetworkInterface ni : interfaces) {
+    Iface underlying = null;
+    List<Iface> interfaces = interfaces();
+    for (Iface ni : interfaces) {
       if (isDirect(ni)) { underlying = ni; break; }
     }
     NetworkInfo active = null;
     NetworkCapabilities activeCaps = null;
     LinkProperties activeLinks = null;
-    for (NetworkInterface ni : interfaces) {
-      if (!ni.isUp() || ni.isLoopback() || !hasIpv4(ni)) continue;
+    for (Iface ni : interfaces) {
+      if (!ni.up() || ni.loopback() || !hasIpv4(ni)) continue;
       boolean tunnel = isTunnel(ni);
       // Bridges and virtual adapters are not the way out.
       if (!tunnel && !isDirect(ni)) continue;
@@ -110,7 +136,7 @@ final class HostNetworks {
         // As ConnectivityService shows a Wi-Fi network to an app: its WifiInfo (location fields redacted) and signal;
         // a VPN network over it shows the underlying network's.
         InetAddress v4 = null;
-        for (InterfaceAddress a : (tunnel ? underlying : ni).getInterfaceAddresses()) {
+        for (InterfaceAddress a : (tunnel ? underlying : ni).addresses()) {
           if (a.getAddress() instanceof Inet4Address && !a.getAddress().isLinkLocalAddress()) v4 = a.getAddress();
         }
         caps.setTransportInfo(SimWifi.connected(false, v4));
@@ -121,12 +147,12 @@ final class HostNetworks {
       shadow.setNetworkCapabilities(network, caps);
 
       LinkProperties lp = new LinkProperties();
-      lp.setInterfaceName(ni.getName());
-      for (InterfaceAddress a : ni.getInterfaceAddresses()) {
+      lp.setInterfaceName(ni.name());
+      for (InterfaceAddress a : ni.addresses()) {
         if (a.getAddress().isLinkLocalAddress()) continue;
         LinkAddress address = new LinkAddress(a.getAddress(), a.getNetworkPrefixLength());
         lp.addLinkAddress(address);
-        lp.addRoute(new RouteInfo(address, null, ni.getName()));
+        lp.addRoute(new RouteInfo(address, null, ni.name()));
         if (!tunnel && a.getAddress() instanceof Inet4Address) lease(lp, a);
       }
       shadow.setLinkProperties(network, lp);
@@ -135,7 +161,7 @@ final class HostNetworks {
         activeCaps = caps;
         activeLinks = lp;
       }
-      if (Boolean.getBoolean("apksim.verbose")) System.err.println("[apksim] network " + ni.getName() + " as " + info.getTypeName());
+      if (Boolean.getBoolean("apksim.verbose")) System.err.println("[apksim] network " + ni.name() + " as " + info.getTypeName());
     }
     if (active != null) {
       shadow.setActiveNetworkInfo(active);
@@ -230,18 +256,18 @@ final class HostNetworks {
     return held > 0 ? Math.min(held, link) : link;
   }
 
-  private static boolean isTunnel(NetworkInterface ni) throws java.net.SocketException {
-    return ni.getName().startsWith("utun") || ni.isPointToPoint();
+  private static boolean isTunnel(Iface ni) {
+    return ni.name().startsWith("utun") || ni.pointToPoint();
   }
 
   /** Ethernet is en* on macOS and eth* on Linux (a container's eth0: without it the app saw no network at all there). */
-  private static boolean isDirect(NetworkInterface ni) throws java.net.SocketException {
-    return ni.isUp() && !ni.isLoopback() && hasIpv4(ni) && !isTunnel(ni)
-        && (ni.getName().startsWith("en") || ni.getName().startsWith("eth"));
+  private static boolean isDirect(Iface ni) {
+    return ni.up() && !ni.loopback() && hasIpv4(ni) && !isTunnel(ni)
+        && (ni.name().startsWith("en") || ni.name().startsWith("eth"));
   }
 
-  private static boolean hasIpv4(NetworkInterface ni) {
-    for (InterfaceAddress a : ni.getInterfaceAddresses()) {
+  private static boolean hasIpv4(Iface ni) {
+    for (InterfaceAddress a : ni.addresses()) {
       if (a.getAddress() instanceof Inet4Address && !a.getAddress().isLinkLocalAddress()) return true;
     }
     return false;

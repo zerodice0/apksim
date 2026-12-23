@@ -246,13 +246,12 @@ final class InstallState {
   }
 
   private static java.util.List<String> requested(android.content.Context context) {
-    try {
-      String[] r = context.getPackageManager().getPackageInfo(context.getPackageName(), android.content.pm.PackageManager.GET_PERMISSIONS)
-          .requestedPermissions;
-      return r == null ? java.util.List.of() : java.util.List.of(r);
-    } catch (android.content.pm.PackageManager.NameNotFoundException e) {
-      return java.util.List.of();
-    }
+    // The package manager's own record, only read: getPackageInfo copies the whole package, every component, through a
+    // Parcel, which each test's setup paid again (milliseconds on a large app).
+    android.content.pm.PackageInfo info = org.robolectric.Shadows.shadowOf(context.getPackageManager())
+        .getInternalMutablePackageInfo(context.getPackageName());
+    String[] r = info == null ? null : info.requestedPermissions;
+    return r == null ? java.util.List.of() : java.util.List.of(r);
   }
 
   /** What a permission request gets with no dialog shown (ShadowSimActivity.requestPermissions), or null when one would be. */

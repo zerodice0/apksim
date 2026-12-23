@@ -185,6 +185,15 @@ isolated tests. `/proc/stat` is summed over the CPUs in the affinity mask only. 
 through `wait_cpu`. Checked by `instrument-check.py`: every scenario (processes counted once, no figures for docker's
 client, `exec-docker`), `descriptors` (100 processes with at most 128 files open), `account`, `account-reap` (the CPU burnt against the CPU reported) and `limits` (made-up runs, and a container's
 files read on any system).
+**Where a run's time goes** (2026-12-23, the test app's 1,055 tests, a 10-core M1 Max with other work, load under 40):
+one process took ~105 s, over half of it the test thread waiting in real time because the test asks for it
+(`Thread.sleep`, latches, `runBlocking`: WorkManager's 10 s retry backoff is the longest test). `--workers 5` overlaps
+those waits (~29 s, ~25 s with `--timings`), and no split goes below the longest test (13 s); tests that need an
+earlier test's leftovers skip in a split they are cut apart by. Per-test setup no longer reads the host's interfaces
+(`HostNetworks`, one reading serves a second: 3-7 ms of CPU on a Mac with 30 interfaces) or copies the whole package
+for its requested permissions (`InstallState.requested`): 526 short tests went from 14.3 to 11.3 s, the whole suite
+from 112 to 104 s in one process.
+
 **Failure bundles** (`--bundles DIR`, also `instrument.py --bundles DIR`; `Bundles`, docs/plan.md phase 5): each
 failing test leaves `DIR/<class>/<method>-<8 hex of SHA-256("class#method")>/` with `failure.txt` (stack, settings,
 which capture point wrote it, how long each part took), `screen.png` (every window, drawn as UiAutomation's screenshot
