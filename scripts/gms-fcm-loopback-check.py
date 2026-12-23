@@ -10,7 +10,8 @@ proxy selector) changes none of it. MCS: login, a message and its ack, no second
 offline in the middle of an attempt, refusals by error code, a server's tiny heartbeat interval, and close(); the
 priority extras a message is delivered with. A proxy set for the JVM: checkin, register3 and MCS through an HTTP
 CONNECT proxy (the MCS port fallback too) and a SOCKS 5 one, the hosts `http.nonProxyHosts` leaves direct, and a proxy
-that asks for a password, given the default Authenticator's as HTTP Basic. The credential files: a damaged one is set
+that asks for a password, given the default Authenticator's or the system properties' (HTTP Basic, SOCKS 5's RFC 1929).
+The credential files: a damaged one is set
 aside; what `--fresh` and Wipe Data leave of a slot's (dev.apksim.Storage), so that the next token request asks for no
 new checkin; the deletion at Google of the tokens `--fresh` dropped; `gms fcm forget-device`'s deletion. The app's
 network tap, with a recording: the checkin, register3 and MCS connections are in it and none of the credentials or
@@ -447,10 +448,19 @@ public final class LoopbackCheck {
     }
 
     private String socks(InputStream in, OutputStream out) throws IOException {
-      byte[] hello = in.readNBytes(3);
-      if (hello.length != 3 || hello[0] != 5) return null;
+      byte[] hello = in.readNBytes(2);
+      if (hello.length != 2 || hello[0] != 5) return null;
+      byte[] methods = in.readNBytes(hello[1]);
       out.write(new byte[] {5, (byte) (wantsPassword ? 2 : 0)});
-      if (wantsPassword) return null;
+      if (wantsPassword) {
+        // RFC 1929, "apksim" and "secret"; a client with no password offered method 0 alone, and goes.
+        if (methods.length < 2) return null;
+        if (!Arrays.equals(in.readNBytes(15), "\001\006apksim\006secret".getBytes(StandardCharsets.US_ASCII))) {
+          out.write(new byte[] {1, 1});
+          return null;
+        }
+        out.write(new byte[] {1, 0});
+      }
       byte[] head = in.readNBytes(5);
       if (head.length != 5 || head[1] != 1 || head[3] != 3) return null;
       String host = new String(in.readNBytes(head[4]), StandardCharsets.US_ASCII);
@@ -511,19 +521,32 @@ public final class LoopbackCheck {
           proxy.wantsPassword = true;
           refused(() -> Register.register(https, device, DEVICE, APP, "1", Map.of()),
               kind + " proxy: one that asks for a password is not used without one, nor passed by");
-          if (!socks) {
-            Authenticator.setDefault(new Authenticator() {
-              @Override protected PasswordAuthentication getPasswordAuthentication() {
-                return getRequestorType() == RequestorType.PROXY && getRequestingPort() == proxy.port()
-                    ? new PasswordAuthentication("apksim", "secret".toCharArray()) : null;
-              }
-            });
-            Https signed = new Https(trust, (host, port) -> nothing(), JvmProxy.fromSystem());
-            Authenticator.setDefault(null); // taken with the properties: what the app sets later is not asked
-            answers.add(answer(200, "", "token=with-a-password\n".getBytes()));
-            check(Register.register(signed, device, DEVICE, APP, "1", Map.of()).equals("with-a-password"),
-                "HTTP proxy: the default Authenticator's password goes as Basic with the CONNECT");
-          }
+          Authenticator.setDefault(new Authenticator() {
+            @Override protected PasswordAuthentication getPasswordAuthentication() {
+              return getRequestingPort() == proxy.port() && getRequestorType() == (socks ? RequestorType.SERVER
+                  : RequestorType.PROXY) ? new PasswordAuthentication("apksim", "secret".toCharArray()) : null;
+            }
+          });
+          Https signed = new Https(trust, (host, port) -> nothing(), JvmProxy.fromSystem());
+          Authenticator.setDefault(null); // taken with the properties: what the app sets later is not asked
+          answers.add(answer(200, "", "token=with-a-password\n".getBytes()));
+          check(Register.register(signed, device, DEVICE, APP, "1", Map.of()).equals("with-a-password"),
+              kind + " proxy: the default Authenticator's password");
+
+          String user = socks ? "java.net.socks.username" : "https.proxyUser";
+          String password = socks ? "java.net.socks.password" : "https.proxyPassword";
+          System.setProperty(user, "apksim");
+          System.setProperty(password, "secret");
+          Https named = new Https(trust, (host, port) -> nothing(), JvmProxy.fromSystem());
+          System.setProperty(password, "wrong");
+          Https wrong = new Https(trust, (host, port) -> nothing(), JvmProxy.fromSystem());
+          System.clearProperty(user);
+          System.clearProperty(password);
+          answers.add(answer(200, "", "token=with-a-property\n".getBytes()));
+          check(Register.register(named, device, DEVICE, APP, "1", Map.of()).equals("with-a-property"),
+              kind + " proxy: " + user + " and " + password);
+          refused(() -> Register.register(wrong, device, DEVICE, APP, "1", Map.of()),
+              kind + " proxy: a wrong password is refused");
         }
       }
 
