@@ -13,6 +13,7 @@ import dev.apksim.DeviceControls;
 import dev.apksim.gms.Gms;
 import dev.apksim.net.Net;
 import java.io.IOException;
+import java.util.ArrayDeque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -37,6 +38,12 @@ public final class RealFcm {
   private Mcs mcs; // guarded by this
   /** `gms fcm disconnect`, a change of mode, or closed: no connection until `gms fcm connect`. Guarded by this. */
   private boolean held;
+  /** Messages that came before the app could take them, oldest first; the main thread's. */
+  private final ArrayDeque<Intent> waiting = new ArrayDeque<>();
+  /** This launch has replaced a refused device once, and does not again. */
+  private volatile boolean checkedInAnew;
+  /** What `gms fcm` reports until a login succeeds, or null. */
+  private volatile String error;
 
   static RealFcm of(Gms gms) {
     return gms.state(RealFcm.class, () -> new RealFcm(gms));
@@ -49,7 +56,7 @@ public final class RealFcm {
   }
 
   private synchronized Credentials store() {
-    if (store == null) store = new Credentials(gms.dir().resolve("private"));
+    if (store == null) store = new Credentials(gms.dir().resolve("private"), line -> gms.log("fcm", line));
     return store;
   }
 
@@ -77,14 +84,10 @@ public final class RealFcm {
   }
 
   /** Ends the connection and its thread, until {@link #allow}. */
-  void disconnect() {
-    Mcs open;
-    synchronized (this) {
-      held = true;
-      open = mcs;
-      mcs = null;
-    }
-    if (open != null) open.close();
+  synchronized void disconnect() {
+    held = true;
+    if (mcs != null) mcs.close();
+    mcs = null;
   }
 
   /** `gms fcm connect`: false for a slot that has no checked-in device to log in with. */
@@ -111,16 +114,16 @@ public final class RealFcm {
       if (Net.offline()) throw new IOException("the network is offline");
       Checkin.Device device = device();
       Credentials store = store();
-      Checkin.Result credentials = Checkin.ensure(store, device);
+      Checkin.Result credentials = Checkin.ensure(Https.GOOGLE, store, device);
       connect();
       Register.App app = app();
       boolean topic = extras.containsKey("gcm.topic");
       if (request.containsKey("delete")) {
-        Register.unregister(credentials, device, app, sender, extras);
+        Register.unregister(Https.GOOGLE, credentials, device, app, sender, extras);
         if (!topic) store.removeRegistration(pkg, sender);
         return IidService.result("unregistered", pkg);
       }
-      String token = Register.register(credentials, device, app, sender, extras);
+      String token = Register.register(Https.GOOGLE, credentials, device, app, sender, extras);
       if (!topic) {
         store.saveRegistration(new Credentials.Registration(pkg, sender, token, System.currentTimeMillis()));
         gms.log("fcm", "a token was issued for sender " + sender);
@@ -156,6 +159,8 @@ public final class RealFcm {
       s.append("; token ").append(r.token(), 0, Math.min(12, r.token().length())).append("… (sender ")
           .append(r.sender()).append(')');
     }
+    String problem = error;
+    if (problem != null) s.append("; error: ").append(problem);
     return s.toString();
   }
 
@@ -176,11 +181,15 @@ public final class RealFcm {
           }
         });
         gms.log("fcm", "a message from " + message.from());
-        gms.onMain(() -> deliver(receive, DELIVERY_TRIES));
+        gms.onMain(() -> {
+          waiting.add(receive);
+          if (waiting.size() == 1) deliver(DELIVERY_TRIES); // else a retry is pending, and takes it in turn
+        });
       }
 
       @Override
       public void connected() {
+        error = null;
         gms.log("fcm", "connected to Google's push server");
       }
 
@@ -197,23 +206,31 @@ public final class RealFcm {
   }
 
   /**
-   * As `push` delivers (main thread). Google hands a slot its queued messages at login, which can be before the launch
-   * has a running instance to take them: the message waits for it.
+   * Delivers the waiting messages in the order they came, as `push` does (main thread). Google hands a slot its queued
+   * messages at login, which can be before the launch has a running instance to take them: they wait for it.
    */
-  private void deliver(Intent receive, int tries) {
-    if (DeviceControls.receivePush(receive)) return;
-    if (tries == 0 || gms.app().getPackageManager().queryBroadcastReceivers(receive, 0).isEmpty()) {
+  private void deliver(int tries) {
+    for (Intent receive; (receive = waiting.peek()) != null; waiting.remove()) {
+      if (DeviceControls.receivePush(receive)) continue;
+      if (tries > 0 && !gms.app().getPackageManager().queryBroadcastReceivers(receive, 0).isEmpty()) {
+        new Handler(Looper.getMainLooper()).postDelayed(() -> deliver(tries - 1), 500);
+        return;
+      }
       gms.log("fcm", "a message was dropped: no running instance, or the app has no FCM receiver");
-      return;
     }
-    new Handler(Looper.getMainLooper()).postDelayed(() -> deliver(receive, tries - 1), 500);
   }
 
   /** The device's credentials no longer work: a new device, and the tokens of the old one are forgotten. */
   private void checkInAnew() {
+    if (checkedInAnew) {
+      error = "Google refuses this device's credentials, also after a new checkin at this launch: launch again";
+      gms.log("fcm", error);
+      return;
+    }
     try {
       Credentials store = store();
-      store.saveDevice(Checkin.request(device(), null));
+      store.saveDevice(Checkin.request(Https.GOOGLE, device(), null));
+      checkedInAnew = true;
       for (Credentials.Registration r : store.registrations()) store.removeRegistration(r.packageName(), r.sender());
       gms.log("fcm", "checked in as a new device; the old tokens receive nothing, the app gets a new one when it asks");
     } catch (IOException e) {

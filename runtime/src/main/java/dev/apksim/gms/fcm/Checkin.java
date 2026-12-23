@@ -2,12 +2,8 @@ package dev.apksim.gms.fcm;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.URI;
 import java.security.SecureRandom;
-import java.util.zip.GZIPInputStream;
+import java.util.Map;
 import java.util.zip.GZIPOutputStream;
 
 /**
@@ -19,11 +15,10 @@ import java.util.zip.GZIPOutputStream;
  * (Apache 2.0, commit 998388eba3cc2e09deae4a5387c962e3fc6770e4); no code is copied from it.
  */
 public final class Checkin {
-  private static final String URL = "https://android.clients.google.com/checkin";
+  private static final String HOST = "android.clients.google.com";
   /** The digest of no settings, which a first checkin sends. */
   private static final String INITIAL_DIGEST = "1-929a0dca0eee55513280171a8585da7dcd3700f8";
   private static final long REFRESH_AFTER_MILLIS = 7L * 24 * 60 * 60 * 1000;
-  private static final int TIMEOUT_MILLIS = 30_000;
 
   private Checkin() {}
 
@@ -48,12 +43,12 @@ public final class Checkin {
    * The saved device, checking in and saving first when there is none or it is over seven days old. A failed refresh
    * of a saved device returns the saved one: its credentials still work.
    */
-  public static Result ensure(Credentials store, Device device) throws IOException {
+  static Result ensure(Https https, Credentials store, Device device) throws IOException {
     synchronized (Checkin.class) { // not the store: its readers need not wait out a request
       Result saved = store.device();
       if (saved != null && System.currentTimeMillis() - saved.checkedInAtMillis() < REFRESH_AFTER_MILLIS) return saved;
       try {
-        Result fresh = request(device, saved);
+        Result fresh = request(https, device, saved);
         store.saveDevice(fresh);
         return fresh;
       } catch (IOException e) {
@@ -64,35 +59,19 @@ public final class Checkin {
   }
 
   /** One checkin round trip: a new device when {@code previous} is null, else a refresh of that one. */
-  public static Result request(Device device, Result previous) throws IOException {
+  static Result request(Https https, Device device, Result previous) throws IOException {
     ByteArrayOutputStream body = new ByteArrayOutputStream();
     try (GZIPOutputStream gzip = new GZIPOutputStream(body)) {
       gzip.write(encode(device, previous, System.currentTimeMillis()));
     }
-    HttpURLConnection connection = (HttpURLConnection) URI.create(URL).toURL().openConnection();
-    try {
-      connection.setConnectTimeout(TIMEOUT_MILLIS);
-      connection.setReadTimeout(TIMEOUT_MILLIS);
-      connection.setRequestMethod("POST");
-      connection.setDoOutput(true);
-      connection.setFixedLengthStreamingMode(body.size());
-      connection.setRequestProperty("Content-Type", "application/x-protobuffer");
-      connection.setRequestProperty("Content-Encoding", "gzip");
-      connection.setRequestProperty("Accept-Encoding", "gzip");
-      connection.setRequestProperty("User-Agent",
-          "Android-Checkin/2.0 (" + device.device() + " " + device.buildId() + "); gzip");
-      try (OutputStream out = connection.getOutputStream()) {
-        body.writeTo(out);
-      }
-      int status = connection.getResponseCode();
-      if (status != 200) throw new IOException("checkin failed: HTTP " + status);
-      try (InputStream in = connection.getInputStream()) {
-        InputStream plain = "gzip".equalsIgnoreCase(connection.getContentEncoding()) ? new GZIPInputStream(in) : in;
-        return decode(plain.readAllBytes(), previous);
-      }
-    } finally {
-      connection.disconnect();
-    }
+    Https.Response answer = https.post(HOST, "/checkin", Map.of(
+        "Content-Type", "application/x-protobuffer",
+        "Content-Encoding", "gzip",
+        "Accept-Encoding", "gzip",
+        "User-Agent", "Android-Checkin/2.0 (" + device.device() + " " + device.buildId() + "); gzip"),
+        body.toByteArray());
+    if (answer.status() != 200) throw new IOException("checkin failed: HTTP " + answer.status());
+    return decode(answer.body(), previous);
   }
 
   // CheckinRequest, by checkin.proto's field numbers.

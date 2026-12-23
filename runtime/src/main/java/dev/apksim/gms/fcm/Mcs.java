@@ -7,18 +7,14 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
-import java.security.GeneralSecurityException;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.BooleanSupplier;
-import javax.net.ssl.SSLContext;
-import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
 
 /**
@@ -53,6 +49,10 @@ public final class Mcs implements Closeable {
   private static final int CONNECT_TIMEOUT_MILLIS = 15_000;
   private static final long FIRST_BACKOFF_MILLIS = 5_000;
   private static final long MAX_BACKOFF_MILLIS = 5 * 60_000;
+  /** A server's heartbeat interval below this is raised to it. */
+  private static final int MIN_HEARTBEAT_MILLIS = 30_000;
+  /** The LoginResponse error code for credentials that do not fit: what a wrong security token gets. */
+  private static final int AUTHENTICATION_FAILED = 401;
 
   /** Called on the {@code apksim-gms-mcs} thread; none of these may block on the app's main thread. */
   public interface Listener {
@@ -66,8 +66,9 @@ public final class Mcs implements Closeable {
     default void disconnected(String reason, long retryInMillis) {}
 
     /**
-     * The server refused the device's credentials, {@code consecutive} times in a row. They are kept, and read again
-     * from the folder before each attempt: a caller that checks in anew saves them and the next login uses them.
+     * The server refused the device's credentials (error 401), {@code consecutive} times since the last login. They are
+     * kept, and read again from the folder before each attempt: a caller that checks in anew saves them and the next
+     * login uses them. A login refused for another reason is only retried.
      */
     default void loginRefused(int consecutive) {}
   }
@@ -102,12 +103,14 @@ public final class Mcs implements Closeable {
     }
   }
 
+  private final Https https;
   private final Credentials store;
   private final Listener listener;
   private final BooleanSupplier online;
   /** How long the connection may be quiet before a ping, and how long a ping may go unanswered. */
   private final int heartbeatMillis;
   private final int ackTimeoutMillis;
+  private final long firstBackoffMillis;
 
   private final Object lock = new Object();
   private Thread thread; // guarded by lock
@@ -122,21 +125,20 @@ public final class Mcs implements Closeable {
   private int received;
   private int ids;
 
-  public Mcs(Credentials store, Listener listener) {
-    this(store, listener, () -> true);
-  }
-
   /** ONLINE is asked before each connection attempt; going offline also needs {@link #reconnect} to drop one. */
   public Mcs(Credentials store, Listener listener, BooleanSupplier online) {
-    this(store, listener, online, 4 * 60_000, 60_000);
+    this(Https.GOOGLE, store, listener, online, 4 * 60_000, 60_000, FIRST_BACKOFF_MILLIS);
   }
 
-  Mcs(Credentials store, Listener listener, BooleanSupplier online, int heartbeatMillis, int ackTimeoutMillis) {
+  Mcs(Https https, Credentials store, Listener listener, BooleanSupplier online, int heartbeatMillis,
+      int ackTimeoutMillis, long firstBackoffMillis) {
+    this.https = https;
     this.store = store;
     this.listener = listener;
     this.online = online;
     this.heartbeatMillis = heartbeatMillis;
     this.ackTimeoutMillis = ackTimeoutMillis;
+    this.firstBackoffMillis = firstBackoffMillis;
   }
 
   /** Starts the thread; returns at once. Does nothing when started or closed already. */
@@ -167,21 +169,17 @@ public final class Mcs implements Closeable {
     }
   }
 
-  /** Ends the thread and the socket, for good. */
+  /**
+   * Ends the connection and the thread, for good. Returns at once, so the main thread may call it: a thread inside a
+   * name lookup or the listener ends when that returns.
+   */
   @Override
   public void close() {
-    Thread running;
     synchronized (lock) {
       closed = true;
+      connected = false;
       closeQuietly(socket);
       lock.notifyAll();
-      running = thread;
-    }
-    if (running == null || running == Thread.currentThread()) return;
-    try {
-      running.join(CONNECT_TIMEOUT_MILLIS);
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
     }
   }
 
@@ -201,9 +199,12 @@ public final class Mcs implements Closeable {
   }
 
   private void run() {
-    long backoff = FIRST_BACKOFF_MILLIS;
+    long backoff = firstBackoffMillis;
     int refused = 0;
     while (!isClosed()) {
+      synchronized (lock) {
+        retryNow = false; // a reconnect() asked before this attempt is this attempt
+      }
       if (!online.getAsBoolean()) {
         pause(1000);
         continue;
@@ -214,12 +215,12 @@ public final class Mcs implements Closeable {
         reason = "server closed the connection";
       } catch (LoginRefused e) {
         reason = e.getMessage();
-        listener.loginRefused(++refused);
-      } catch (IOException | GeneralSecurityException | RuntimeException e) {
+        if (e.code == AUTHENTICATION_FAILED) listener.loginRefused(++refused);
+      } catch (IOException | RuntimeException e) {
         reason = e.toString();
       }
       if (connected) {
-        backoff = FIRST_BACKOFF_MILLIS;
+        backoff = firstBackoffMillis;
         refused = 0;
       }
       connected = false;
@@ -229,7 +230,7 @@ public final class Mcs implements Closeable {
         asked = retryNow;
       }
       listener.disconnected(reason, asked ? 0 : backoff);
-      backoff = pause(backoff) ? FIRST_BACKOFF_MILLIS : Math.min(backoff * 2, MAX_BACKOFF_MILLIS);
+      backoff = pause(backoff) ? firstBackoffMillis : Math.min(backoff * 2, MAX_BACKOFF_MILLIS);
     }
   }
 
@@ -253,23 +254,22 @@ public final class Mcs implements Closeable {
   }
 
   private static final class LoginRefused extends IOException {
-    LoginRefused(String message) {
-      super(message);
+    private final int code;
+
+    LoginRefused(int code, String message) {
+      super("login refused: " + code + " " + message);
+      this.code = code;
     }
   }
 
   /** One connection, from dialling to its end: returns when the server says Close, else throws. */
-  private void session() throws IOException, GeneralSecurityException {
+  private void session() throws IOException {
     Checkin.Result device = store.device();
     if (device == null) throw new IOException("not checked in");
-    SSLContext tls = SSLContext.getInstance("TLS");
-    tls.init(null, null, null);
-    try (SSLSocket ssl = dial(tls)) {
+    try (SSLSocket ssl = dial()) {
       ssl.setSoTimeout(ackTimeoutMillis);
-      SSLParameters params = ssl.getSSLParameters();
-      params.setEndpointIdentificationAlgorithm("HTTPS");
-      ssl.setSSLParameters(params);
       ssl.startHandshake();
+      if (!online.getAsBoolean()) throw new IOException("offline");
       out = ssl.getOutputStream();
       received = 0;
       InputStream in = new BufferedInputStream(ssl.getInputStream());
@@ -303,7 +303,9 @@ public final class Mcs implements Closeable {
         switch (tag) {
           case LOGIN_RESPONSE -> {
             int interval = loggedIn(body);
-            quiet = interval > 0 ? Math.min(interval, heartbeatMillis) : heartbeatMillis;
+            quiet = interval > 0
+                ? Math.clamp(interval, Math.min(MIN_HEARTBEAT_MILLIS, heartbeatMillis), heartbeatMillis)
+                : heartbeatMillis;
             store.removePersistentIds(repeated);
             connected = true;
             listener.connected();
@@ -333,17 +335,18 @@ public final class Mcs implements Closeable {
   }
 
   /** TLS over a TCP socket close() can reach from the start, on the first port that answers. */
-  private SSLSocket dial(SSLContext tls) throws IOException {
+  private SSLSocket dial() throws IOException {
     IOException failure = null;
     for (int port : PORTS) {
-      Socket tcp = new Socket();
+      Socket tcp = Https.socket();
       synchronized (lock) {
-        if (closed) throw new IOException("closed");
+        // Not the next port once close(), reconnect() or going offline has ended the attempt on the last one.
+        if (closed || retryNow || !online.getAsBoolean()) throw new IOException("the connection attempt was called off");
         socket = tcp;
       }
       try {
-        tcp.connect(new InetSocketAddress(HOST, port), CONNECT_TIMEOUT_MILLIS);
-        return (SSLSocket) tls.getSocketFactory().createSocket(tcp, HOST, port, true);
+        tcp.connect(https.address(HOST, port), CONNECT_TIMEOUT_MILLIS);
+        return https.wrap(tcp, HOST, port);
       } catch (IOException e) {
         closeQuietly(tcp);
         failure = e;
@@ -388,7 +391,7 @@ public final class Mcs implements Closeable {
               default -> error.skip();
             }
           }
-          throw new LoginRefused("login refused: " + code + " " + message);
+          throw new LoginRefused(code, message);
         }
         case 7 -> {
           Proto.Reader config = r.message();

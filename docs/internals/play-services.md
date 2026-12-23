@@ -6,7 +6,8 @@ them, their screens started for a result, and Credential Manager's `credential` 
 Google's client classes (R8 renames them in an app): only the wire protocol, which R8 cannot rename (interface
 descriptors, transaction codes, SafeParcelable field numbers), and framework types.
 
-Nothing here reaches Google, and no result is a real one: there is no real account, signature or purchase.
+No result is a real one: there is no real account, signature or purchase. Nothing reaches Google either, except with
+`--fcm real` (see "FCM"), which registers with Google's push servers and receives from them.
 
 ## Switches
 
@@ -102,7 +103,7 @@ it must not wait for another thread, nor for a lock of the module's that a threa
 ### Root (`Gms`)
 
 ```java
-static void install(Application app, Path deviceDir);   // closes the last one, adds the packages, starts nothing
+static void install(Application app, Path deviceDir);   // closes the last one, adds the packages; see FCM for `real`
 static Gms current();                                    // or null
 Application app();
 Path dir();                       // <slot>.device/gms (0700, made at first use); null in a test run
@@ -374,6 +375,10 @@ keep them in memory.
 For trying an app by hand and for demos. **It is not deterministic** (delivery time, order and Google's answers are
 theirs): tests use `local` and `push`.
 
+The three connections have their own TLS (`Https`): the JDK's provider and trust store, the server's name checked, a
+direct socket. The app runs in the same JVM, but what it sets for its own HTTPS (default socket factory or verifier,
+security providers, cookies, proxy selector) reaches none of them; a proxy set for the JVM is not used either.
+
 The app needs a real Firebase project's values, as on a device: a request for a made-up project is refused
 (`FIS_AUTH_ERROR`). At the app's first token request (`apksim-gms-iid`):
 
@@ -391,14 +396,21 @@ and without a token request, nothing is opened. A message for the app's package 
 sends, with `from`, `google.message_id`, `google.sent_time`, `google.ttl`, `collapse_key`, the data and `rawData`; it is
 acked once posted to the main thread, where one that beat the launch (Google sends the queued ones at login) waits for
 the running instance, 30 s at most. `quit` ends the connection with the process; `restart`, `process-death` and `home`
-keep it, as Play services' outlives the app's process. When Google refuses the device's credentials three times in a
-row, the slot checks in as a new device and forgets its tokens: the app's cached token receives nothing until the library
-asks again (a new app version, or a week).
+keep it, as Play services' outlives the app's process. A message waiting for the launch is acked already, so a process
+that ends first loses it. When Google refuses the device's credentials (login error 401; another error is only retried)
+three times, the slot checks in as a new device and forgets its tokens: the app's cached token receives nothing until
+the library asks again (a new app version, or a week). A launch does that once; refused again, it keeps retrying and
+`gms fcm` shows the error.
 
 **Kept** in `<slot>.device/gms/private/` (0700, files 0600, renamed into place): `checkin.properties` (device ID and
 security token), `fcm-real.properties` (package, sender, time, **the token**), `mcs.properties` (received message IDs not
-yet acked). Recordings leave the folder out; nothing logs the token, the device ID or the security token. `--fresh`
-clears it: the next request is a new device.
+yet acked). The token is kept whole, unlike the design's "no token stored", so that a push can be tried by hand: the
+file is where to read what to send to. A damaged file is renamed to `NAME.corrupt`, said in the log, and counts as
+absent. `--fresh` clears the folder: the next request is a new device.
+
+Nothing apksim logs or `gms fcm` prints holds the whole token, the device ID or the security token, and recordings leave
+`private/` out. The app's own client library keeps the same token in its data
+(`shared_prefs/com.google.android.gms.appid.xml`), which a recording copies with the slot, as it does all app data.
 
 **The network switches.** The three connections are Play services', not the app's: they are not tapped, recorded or
 shaped.
@@ -416,7 +428,8 @@ shaped.
 `McsInputStream`, `McsOutputStream`, `McsConstants`, and Chromium's `mcs.proto` (BSD) through it. No code is copied; the
 protobuf is `Proto`'s own reader and writer. Google publishes none of these protocols and may change them.
 
-**Checks.** `scripts/gms_checks/fcm.py` (`off` and `local`, nothing reaches Google) and, by hand,
+**Checks.** `scripts/gms_checks/fcm.py` (`off` and `local`) and `scripts/gms-fcm-loopback-check.py` (checkin, register3,
+MCS and the credential files against TLS servers on the loopback), neither of which reaches Google; by hand,
 `scripts/gms-fcm-real-check.py`: the protocol classes and then the fixture against Google's servers.
 
 **Checked** (2026-12-23): checkin, login, heartbeat, reconnect, `network offline`/`online`, `disconnect`/`connect`; an

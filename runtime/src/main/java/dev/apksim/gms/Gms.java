@@ -53,7 +53,7 @@ public final class Gms {
   /**
    * Each launch and each test, from InstallState when the switch is on: closes the last Application's instance (its
    * threads and connections), adds the two packages and tells the last one's connections that they are disconnected.
-   * Starts nothing.
+   * Starts nothing, but for real FCM's connection in a slot that holds a registration.
    */
   public static synchronized void install(Application app, Path deviceDir) {
     Gms last = current;

@@ -1,10 +1,6 @@
 package dev.apksim.gms.fcm;
 
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -22,8 +18,7 @@ import java.util.Map;
  * {@code HttpFormClient} (Apache 2.0, commit 998388eba3cc2e09deae4a5387c962e3fc6770e4); no code is copied from it.
  */
 public final class Register {
-  private static final String URL = "https://android.clients.google.com/c2dm/register3";
-  private static final int TIMEOUT_MILLIS = 30_000;
+  private static final String HOST = "android.clients.google.com";
 
   private Register() {}
 
@@ -63,18 +58,18 @@ public final class Register {
    * {@code appid}, {@code gmp_app_id}, {@code Goog-Firebase-Installations-Auth}, {@code cliv}, ...); each is sent
    * as {@code X-KEY}. {@code sender}, {@code delete} and {@code app} among them are ignored.
    */
-  public static String register(Checkin.Result credentials, Checkin.Device device, App app, String sender,
+  static String register(Https https, Checkin.Result credentials, Checkin.Device device, App app, String sender,
       Map<String, String> extras) throws IOException {
-    Map<String, String> answer = post(credentials, device, app, form(credentials, app, sender, extras, false));
+    Map<String, String> answer = post(https, credentials, device, app, form(credentials, app, sender, extras, false));
     String token = answer.get("token");
     if (token == null || token.isEmpty()) throw new IOException("register3 answered without a token");
     return token;
   }
 
   /** Deletes what {@link #register} made. */
-  public static void unregister(Checkin.Result credentials, Checkin.Device device, App app, String sender,
+  static void unregister(Https https, Checkin.Result credentials, Checkin.Device device, App app, String sender,
       Map<String, String> extras) throws IOException {
-    Map<String, String> answer = post(credentials, device, app, form(credentials, app, sender, extras, true));
+    Map<String, String> answer = post(https, credentials, device, app, form(credentials, app, sender, extras, true));
     String done = answer.containsKey("deleted") ? answer.get("deleted") : answer.get("token");
     if (done == null
         || !(done.isEmpty() || done.equals(app.packageName()) || done.equals(sender))) {
@@ -101,7 +96,7 @@ public final class Register {
     return form;
   }
 
-  private static Map<String, String> post(Checkin.Result credentials, Checkin.Device device, App app,
+  private static Map<String, String> post(Https https, Checkin.Result credentials, Checkin.Device device, App app,
       Map<String, String> form) throws IOException {
     StringBuilder content = new StringBuilder();
     form.forEach((key, value) -> {
@@ -109,39 +104,21 @@ public final class Register {
       content.append(URLEncoder.encode(key, StandardCharsets.UTF_8)).append('=')
           .append(URLEncoder.encode(value, StandardCharsets.UTF_8));
     });
-    byte[] body = content.toString().getBytes(StandardCharsets.UTF_8);
-    HttpURLConnection connection = (HttpURLConnection) URI.create(URL).toURL().openConnection();
-    try {
-      connection.setConnectTimeout(TIMEOUT_MILLIS);
-      connection.setReadTimeout(TIMEOUT_MILLIS);
-      connection.setRequestMethod("POST");
-      connection.setDoOutput(true);
-      connection.setFixedLengthStreamingMode(body.length);
-      connection.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
-      connection.setRequestProperty("Authorization",
-          "AidLogin " + credentials.androidId() + ":" + credentials.securityToken());
-      connection.setRequestProperty("app", app.packageName());
-      connection.setRequestProperty("User-Agent",
-          "Android-GCM/1.5 (" + device.device() + " " + device.buildId() + ")");
-      try (OutputStream out = connection.getOutputStream()) {
-        out.write(body);
-      }
-      int status = connection.getResponseCode();
-      String text = "";
-      try (InputStream in = status < 400 ? connection.getInputStream() : connection.getErrorStream()) {
-        if (in != null) text = new String(in.readAllBytes(), StandardCharsets.UTF_8);
-      }
-      Map<String, String> answer = new LinkedHashMap<>();
-      for (String line : text.split("\n")) {
-        int eq = line.indexOf('=');
-        if (eq > 0) answer.put(line.substring(0, eq).trim(), line.substring(eq + 1).trim());
-      }
-      String error = answer.get("Error");
-      if (error != null) throw new Rejected(error);
-      if (status != 200) throw new IOException("register3 failed: HTTP " + status);
-      return answer;
-    } finally {
-      connection.disconnect();
+    Https.Response response = https.post(HOST, "/c2dm/register3", Map.of(
+        "Content-Type", "application/x-www-form-urlencoded",
+        "Authorization", "AidLogin " + credentials.androidId() + ":" + credentials.securityToken(),
+        "app", app.packageName(),
+        "User-Agent", "Android-GCM/1.5 (" + device.device() + " " + device.buildId() + ")"),
+        content.toString().getBytes(StandardCharsets.UTF_8));
+    Map<String, String> answer = new LinkedHashMap<>();
+    for (String line : new String(response.body(), StandardCharsets.UTF_8).split("\n")) {
+      int eq = line.indexOf('=');
+      if (eq > 0) answer.put(line.substring(0, eq).trim(), line.substring(eq + 1).trim());
     }
+    // Before the status: a refusal may come as 401.
+    String error = answer.get("Error");
+    if (error != null) throw new Rejected(error);
+    if (response.status() != 200) throw new IOException("register3 failed: HTTP " + response.status());
+    return answer;
   }
 }
