@@ -1272,7 +1272,14 @@ test server can read it. It deliberately does not imitate a Google token: a serv
 was written to read it.
 
 **State** (`IntegrityService.State`): the verdicts and opt-ins, `next`, the providers and the last request, in memory,
-gone with the Application.
+gone with the Application. `restart` keeps the Application, so it is how a request made at an activity's start gets a
+verdict other than the default: there is no launch option for one.
+
+`next error` takes the codes of both `IntegrityErrorCode` and `StandardIntegrityErrorCode` and hands the number to
+whichever request is next, without checking that its API defines it (`-17` means something else in each).
+
+The token's `nonce` is base64url with padding, as `Base64.URL_SAFE | NO_WRAP` encodes the bytes; whether Google's payload
+pads it has not been compared, so a server under test should compare decoded bytes.
 
 **Not done:** `-5` (app not installed) and the other environment errors on their own (only by `next error`).
 

@@ -143,8 +143,8 @@ Most rows below depend on four pieces. Building them once makes the rest mostly 
 ## Out of scope (or a separate project)
 
 - Other system apps (Settings, Photos, Maps, Messages), iCloud/Google account sync, real Play Services (the opt-in
-  `--play-services sim` covers fused location, FCM, Google sign-in and Play Billing), CarPlay / Android Auto, paired
-  watch.
+  `--play-services sim` covers fused location, activity recognition, FCM, Google sign-in, Play Billing and Play
+  Integrity, none with real results), CarPlay / Android Auto, paired watch.
 
 ## Rough order
 

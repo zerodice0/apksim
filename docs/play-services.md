@@ -443,8 +443,9 @@ The JSON has the shape of the payload Google decodes a token to. With nothing se
  "accountDetails": {"appLicensingVerdict": "LICENSED"}}
 ```
 
-A classic request's token has `nonce`, in base64url with padding. A standard request's has `requestHash` instead, left out
-when the app set none. `appIntegrity`'s package, version code and certificate digest (SHA-256, base64url without padding)
+A classic request's token has `nonce`, in base64url with padding. Whether a real payload pads it has not been compared, so
+have your server compare the nonce's decoded bytes, not the string. A standard request's token has `requestHash` instead,
+left out when the app set none. `appIntegrity`'s package, version code and certificate digest (SHA-256, base64url without padding)
 are those of the APK you run; as Google documents, all three are left out only with `UNEVALUATED`.
 
 | Command | Does |
@@ -518,12 +519,21 @@ library, a token or exception shows one dialog, and only `-3`, `-6` and `-15` (`
 `GET_…INTEGRITY` dialogs.
 
 `next error` answers one request: a classic one, a prepare or a standard one, whichever comes first. So to fail a standard
-`request`, give it after the prepare. A nonce under 16 or of 500 bytes and more, and a request hash of 500 bytes and
-more, fail with the code Google documents for them.
+`request`, give it after the prepare. It takes either API's code and does not check which one the request belongs to, so
+give one the next request's API defines: `-17` is `CLIENT_TRANSIENT_ERROR` in `IntegrityErrorCode` (classic) but
+`REQUEST_HASH_TOO_LONG` in `StandardIntegrityErrorCode`, `-4`, `-10`, `-11` and `-13` are classic only, and `-18` and
+`-19` standard only.
+
+A classic nonce under 16 bytes (`-10`) or of 500 bytes and more (`-11`), counted after base64 decoding, and a request
+hash of 500 bytes (UTF-8) and more (`-17`) fail.
 
 A standard token provider expires 24 hours after its prepare, on the app's clock (`clock`, `--clock`), or with `expire`:
 its requests then fail with `INTEGRITY_TOKEN_PROVIDER_INVALID` (`-19`). Google publishes no lifetime, so the 24 hours are
 apksim's. Everything `gms integrity` sets lasts until the app quits.
+
+A request the app makes as it starts, before your command arrives, gets the defaults: no launch option or saved option
+sets a verdict. Set it, then `restart`, which starts the activities again and keeps what you set (`Application.onCreate`
+does not run again). An instrumented test runs `apksim gms …` before it starts the activity.
 
 ## Tests, browser sessions and recordings
 
