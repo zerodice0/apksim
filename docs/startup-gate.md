@@ -166,6 +166,8 @@ gh variable set MAC_RUNNER --body '["self-hosted","apksim-mac"]'   # use the Mac
 gh variable delete MAC_RUNNER                                      # back to macos-15
 ```
 
+(`STARTUP_GATE_RUNNER`, the variable's former name, still sends `startup-gate` alone while `MAC_RUNNER` is unset.)
+
 The Mac jobs: `ci.yml`'s `startup-gate` and `mac-native`, `release.yml`'s `package` (on pull requests, `main` and tags)
 and `corpus.yml`'s nightly `mac-imports`. `release.yml`'s `notarize` and `tap` stay on GitHub's runners: they hold the
 signing certificate and the tap's deploy key. One runner takes one job at a time, so the jobs queue behind each other
@@ -219,14 +221,15 @@ Setting the Mac up, once:
 
 What a job does differently there (`.github/actions/self-hosted-mac`, first; `scripts/runner-cleanup.sh`, last):
 `HOME` and `CFFIXED_USER_HOME` are a folder of the job's own, so the user's saved apksim options, state and training
-folders are neither read nor written; Gradle's cache and the JDK are kept in the runner's tool folder, with no Gradle
-daemon; `MACOSX_DEPLOYMENT_TARGET` is 15.0, so a release built there runs where one from `macos-15` does (`package`
-checks `minos`; the SDK is the Mac's own, newer one); `canvas-check.py` uses a canvas menu of its own, apart from the
-user's instances; and whatever still runs from the job's checkout or temporary folder is killed at the end, standbys
-included, never by name. Spotlight is left alone (on `macos-15` the job turns indexing off). Launches there are ~3.5
-times faster than on `macos-15`, so the gate takes a fraction of the time; other heavy work on the Mac (emulators,
-builds) makes batches noisier, which the gate turns into extra batches or an inconclusive result rather than a false
-failure.
+folders are neither read nor written; `APKSIM_REAL_HOME` is the account's home, which the launcher's app sandbox then
+protects as it does `HOME` (no writes, no reads of keys, keychains, documents); Gradle's cache and the JDK are kept in
+the runner's tool folder, with no Gradle daemon; `MACOSX_DEPLOYMENT_TARGET` is 15.0, so a release built there runs
+where one from `macos-15` does (`package` checks `minos`; the SDK is the Mac's own, newer one); `canvas-check.py` uses
+a canvas menu of its own, apart from the user's instances; and whatever still runs from the job's checkout or temporary
+folder is killed at the end, standbys included, never by name. Spotlight is left alone (on `macos-15` the job turns
+indexing off). Launches there are ~3.5 times faster than on `macos-15`, so the gate takes a fraction of the time; other
+heavy work on the Mac (emulators, builds) makes batches noisier, which the gate turns into extra batches or an
+inconclusive result rather than a false failure.
 
 ## Running it locally
 

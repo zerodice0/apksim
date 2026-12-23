@@ -1308,6 +1308,17 @@ if [[ "$OS" == Darwin && -z "${NO_SANDBOX:-}" && ( -n "${APKSIM_BEAM_SANDBOX:-}"
   # prefixes, never over the rest.
   RH="$(cd "$HOME" && pwd -P)"; RR="$(cd "$ROOT" && pwd -P)"
   RT="$(cd "$TMP" && pwd -P)"
+  # A job on a self-hosted Mac has a HOME of its own and names the account's in APKSIM_REAL_HOME
+  # (.github/actions/self-hosted-mac): what is refused in HOME is refused there too.
+  REAL=""
+  if [[ -n "${APKSIM_REAL_HOME:-}" && "$APKSIM_REAL_HOME" != "$HOME" ]]; then REAL="$(cd "$APKSIM_REAL_HOME" && pwd -P)"; fi
+  SECRETS=""
+  for H in "$HOME" ${REAL:+"$REAL"}; do
+    for P in .ssh .aws .gnupg .config Library/Keychains Library/Cookies Documents Desktop \
+        "Library/Application Support/Google" "Library/Application Support/Firefox"; do
+      SECRETS="$SECRETS (subpath \"$H/$P\")"
+    done
+  done
   KEEP_OUT=""
   for P in "${RR%%/Caskroom/*}" /opt/homebrew /usr/local /Applications; do
     [[ -d "$P" && "$P" != "$RR" && "$P" != *[\"\\]* ]] && KEEP_OUT="$KEEP_OUT (subpath \"$(cd "$P" && pwd -P)\")"
@@ -1317,7 +1328,7 @@ if [[ "$OS" == Darwin && -z "${NO_SANDBOX:-}" && ( -n "${APKSIM_BEAM_SANDBOX:-}"
   RTQ="$(printf '%s' "$RT" | sed 's/[][\\.*^$()+?{}|]/\\&/g')"
   X12="$(printf '[0-9a-f]%.0s' 1 2 3 4 5 6 7 8 9 10 11 12)"
   PROFILE="(version 1)(allow default)
-(deny file-write* (subpath \"$HOME\") (subpath \"$RH\") (subpath \"$RR\")${KEEP_OUT})
+(deny file-write* (subpath \"$HOME\") (subpath \"$RH\")${REAL:+ (subpath \"$REAL\")} (subpath \"$RR\")${KEEP_OUT})
 (allow file-write* (subpath \"$STATE\"))${BUNDLES:+
 (allow file-write* (subpath \"$BUNDLES\"))}${COVERAGE_DIR:+
 (allow file-write* (subpath \"$COVERAGE_DIR\"))}${RECORD_DIR:+
@@ -1332,9 +1343,7 @@ if [[ "$OS" == Darwin && -z "${NO_SANDBOX:-}" && ( -n "${APKSIM_BEAM_SANDBOX:-}"
 (deny file-write* (regex #\"^$RTQ/apksim-(rt-)?$X12\$\") (regex #\"^$RSQ/(app\\.aot|testapp[-.]|train[-.]|cache/cds(/|\$))\")
   (regex #\"^$RRQ/work/(apksim\\.jar|lib|runtime|jre|jdk|site-venv|release|testapp)\")
   (subpath \"$RR/apksim\") (subpath \"$RR/scripts\"))
-(deny file-read* (subpath \"$HOME/.ssh\") (subpath \"$HOME/.aws\") (subpath \"$HOME/.gnupg\") (subpath \"$HOME/.config\")
-  (subpath \"$HOME/Library/Keychains\") (subpath \"$HOME/Library/Cookies\") (subpath \"$HOME/Documents\") (subpath \"$HOME/Desktop\")
-  (subpath \"$HOME/Library/Application Support/Google\") (subpath \"$HOME/Library/Application Support/Firefox\"))"
+(deny file-read*${SECRETS})"
   # The control token may be kept in one of those folders (~/.config): that one file is readable. A warm launch's
   # standby has the profile it was started with, so there such a file stops the launch with a line saying so.
   if [[ -n "${CONTROL_TOKEN_FILE:-}" && "$CONTROL_TOKEN_FILE" != *[\"\\]* ]]; then
@@ -1390,8 +1399,8 @@ if [[ "$OS" == Darwin && -z "${NO_SANDBOX:-}" && ( -n "${APKSIM_BEAM_SANDBOX:-}"
 (allow file-write-create (require-all (regex #\"^$QS/cache/data/[^/]+\$\") (vnode-type DIRECTORY)))
 (allow file-write* (subpath \"$RS/tmp/$$\") (subpath \"$RS/beam/out/$$\") (regex #\"$SLOTS\")
   (literal \"/dev/null\")${UCACHE:+ (subpath \"$UCACHE/com.apple.metal\")}${STANDBY_SOCK:+ (literal \"$(cd "$(dirname "$STANDBY_SOCK")" && pwd -P)/$(basename "$STANDBY_SOCK")\") (literal \"$(cd "$(dirname "$STANDBY_SOCK")" && pwd -P)/$(basename "$STANDBY_SOCK").$$\") (literal \"$(cd "$(dirname "$STANDBY_SOCK")" && pwd -P)/$(basename "$STANDBY_SOCK").pid\")})
-(deny file-read* (subpath \"$RH\"))
-(allow file-read-metadata (subpath \"$RH\"))
+(deny file-read* (subpath \"$RH\")${REAL:+ (subpath \"$REAL\")})
+(allow file-read-metadata (subpath \"$RH\")${REAL:+ (subpath \"$REAL\")})
 (deny file-read* file-write* (literal \"/dev/tty\") (regex #\"^/dev/ttys[0-9]+\$\"))
 (allow file-read* (subpath \"$RR\") (subpath \"$RL\") (subpath \"$RJ\") (subpath \"$RS\"))
 (deny file-read* (subpath \"$RS/autofill\") (subpath \"$RS/beam\") (subpath \"$RS/serve\") (subpath \"$RS/screenshots\") (subpath \"$RS/cache\") (subpath \"$RS/tmp\")

@@ -4,14 +4,15 @@
 # release's folder (Homebrew's is outside the home folder), Homebrew's prefix, /usr/local, /Applications, the link to
 # apksim's libraries, the startup cache and the test app training builds it from, a checkout's build outputs. And the
 # folder or file an option names, through a link too.
-# Stand-ins for an install and a checkout in a temporary folder outside the home folder, and a temporary HOME.
+# Stand-ins for an install and a checkout in a temporary folder outside the home folder, and a temporary HOME. With
+# APKSIM_REAL_HOME (a self-hosted Mac's job, whose HOME is its own), what HOME refuses is refused there too.
 set -euo pipefail
 [[ "$(uname -s)" == Darwin ]] || { echo "check-sandbox-writes: macOS only, skipped"; exit 0; }
 cd "$(dirname "$0")/.."
 T="$(cd "$(mktemp -d)" && pwd -P)"
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home"
-unset APKSIM_HOME APKSIM_NO_PIN APKSIM_SANDBOXED APKSIM_NOCACHE
+unset APKSIM_HOME APKSIM_NO_PIN APKSIM_SANDBOXED APKSIM_NOCACHE APKSIM_REAL_HOME
 fails=0
 check() { if [[ "$2" == *"$3"* ]]; then echo "ok   $1"; else echo "FAIL $1: wanted '$3' in: $2"; fails=1; fi; }
 
@@ -95,6 +96,12 @@ check "a checkout: work/runtime is not" "$out" "runtime: refused"
 check "a checkout: work/jdk.path is not" "$out" "jdkpath: refused"
 check "a checkout: work/release is not" "$out" "release: refused"
 check "a checkout: its launcher is not" "$out" "source: refused"
+REAL="$T/real-home"; mkdir -p "$REAL/.ssh" "$REAL/Library/LaunchAgents"; echo key > "$REAL/.ssh/id"
+out="$(APKSIM_REAL_HOME="$REAL" inside "$CO" \
+  write ": > \"$REAL/Library/LaunchAgents/probe\"" \
+  key "cat \"$REAL/.ssh/id\"")"
+check "APKSIM_REAL_HOME: that home is not written" "$out" "write: refused"
+check "APKSIM_REAL_HOME: its keys are not read" "$out" "key: refused"
 # An option's own folder or file, named through a link to a folder of the home folder (the sandbox matches real paths).
 mkdir "$HOME/real"; ln -s real "$HOME/link"; echo '{}' > "$HOME/real/replay.har"
 for O in "--bundles D" "--coverage D" "--record-dir D" "--replay-out D" "--test-outputs D" "--network record F" \
