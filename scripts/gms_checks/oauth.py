@@ -202,7 +202,8 @@ def flows(ctx, google):
     signed_in = ["ok id=" + EMAIL]
     failed = [UNKNOWN, "error 8"]
     app = screen(ctx)
-    status(ctx, app, f"oauth (browser sign-in, {REDIRECT})", "ID tokens are Google's")
+    status(ctx, app, f"oauth (browser sign-in, {REDIRECT})", "test keys, not Google's")
+    ctx.expect(any("APKSIM_GOOGLE_OAUTH_TEST is set" in line for line in app.output), "the launcher says so")
     # No account has signed in to the app yet, whoever would in the browser.
     no_browser(ctx, app, "Authorized accounts", "signin.authorized", NO_CREDENTIAL)
 
@@ -222,7 +223,20 @@ def flows(ctx, google):
     code, said = deliver(address, fragment)
     ctx.expect(code == 200 and said.startswith("Signed in"), f"the browser is told: {code} {said}")
     result(ctx, app, "Nonce", "signin.nonce", "ok id=" + EMAIL + " nonce=" + NONCE)
-    status(ctx, app, f"ok {EMAIL} (Google's ID token)")
+    status(ctx, app, f"ok {EMAIL} (a test server's ID token, not Google's)")
+
+    # The activity that asked is relaunched while the browser is open: the new instance gets the result.
+    for change in ("recreate", "appearance dark"):
+        tap(ctx, app, "GoogleSignIn")
+        url = asked_url(app)
+        if not ctx.expect(url is not None, f"GoogleSignIn, then {change}: apksim opened a browser address"):
+            continue
+        app.command(change)
+        app.command("wait 1000")
+        browse(url)
+        result(ctx, app, f"signed in after {change}", "signin.legacy", "ok resultCode=-1 email=" + EMAIL)
+    app.command("appearance light")
+    app.command("wait 1000")
 
     sign_in(ctx, app, "Print ID token", "signin.token", "ok id=" + EMAIL)
     printed = app.wait_line("signin.token ") or ""

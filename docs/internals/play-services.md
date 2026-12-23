@@ -827,7 +827,8 @@ different on purpose:
 12501 for a hosted domain the account is not in has no evidence from a device (a hosted domain alone was not compared):
 it is what backing out of a screen with no matching account gives.
 
-Which accounts have signed in is kept in `<slot>.device/gms/signin.properties` (`--fresh` empties it; in memory in a
+Which accounts have signed in is kept in `<slot>.device/gms/signin.properties`, a real sign-in's in
+`gms/private/signin.properties` (`--fresh` empties both; in memory in a
 test run). A recording copies that file and `signin-account.properties`, emails included: use a made-up address.
 `--instrument` runs answer both ways (the old one's screen as described under "Where it hooks").
 
@@ -884,11 +885,17 @@ prefers the code flow to the implicit one, and could restrict it; the token pass
 wiped from the history entry); no `serverAuthCode` (a code would be tied to this redirect URI, which the app's server
 does not exchange with) and no access token.
 
-**The loopback** listens on `127.0.0.1` and `::1` only while a sign-in waits, on `apksim-gms-oauth` threads. An answer
-with another `state` is rejected (400) and the sign-in goes on waiting. One waits at a time: a new one cancels the last.
-The token is checked before the app gets it: RS256 against the keys at `https://www.googleapis.com/oauth2/v3/certs`
-(fetched at each sign-in, with the JDK's trust store and no proxy of the app's), `iss`, `aud`, `nonce`, `exp` on the
-computer's clock, `email` and `sub`. apksim logs the authorization URL and never the token.
+**The loopback** listens on `127.0.0.1`, and on `::1` where an interface has it, only while a sign-in waits, on
+`apksim-gms-oauth` threads; a port it cannot bind there fails the sign-in, whatever the reason, since whoever holds it
+would get the browser's answer. An answer with another `state` is rejected (400) and the sign-in goes on waiting. One
+waits at a time: a new one cancels the last. The time limit does not end a sign-in whose answer is being checked, and the
+browser is told when its sign-in had already ended. The token is checked before the app gets it: RS256 against the keys
+at `https://www.googleapis.com/oauth2/v3/certs` (fetched at each sign-in by `fcm.Https`, so that nothing the app set for
+its HTTPS applies; the network tap lists the request and the conditions apply to it), `iss`, `aud`, `nonce`, `exp` on
+the computer's clock, `email` and `sub`. apksim logs the authorization URL and the account's email, never the token.
+
+**Waiting.** The app's activities may be relaunched while the browser is open (`recreate`, a rotation, a new locale):
+`ActivityResults` knows a requester by its `ActivityController`, so the new instance gets the result, as on a device.
 
 | Case | `CommonStatusCodes` (`GoogleSignIn`) | Credential Manager |
 |---|---|---|
@@ -908,8 +915,10 @@ request (`silentSignIn` still answers from the library's saved account).
 **Checks.** `scripts/gms_checks/oauth.py` runs both APIs against a fake Google in the script:
 `APKSIM_GOOGLE_OAUTH_TEST=http://127.0.0.1:PORT` (`-Dapksim.googleOAuthTest`) replaces the authorization endpoint with
 `PORT/auth` and the keys with `PORT/certs` and opens no browser, so the script requests the logged URL itself.
-`APKSIM_GOOGLE_OAUTH_TIMEOUT` (`-Dapksim.googleOAuthTimeout`) shortens the 300 s. **Not checked against Google itself**
-(docs/play-services.md "A real Google sign-in" has the steps).
+`APKSIM_GOOGLE_OAUTH_TIMEOUT` (`-Dapksim.googleOAuthTimeout`) shortens the 300 s. With the first set, the launcher says
+so, and `gms signin` and the log call the tokens a test server's. **Not checked against Google itself** (docs/play-services.md
+"A real Google sign-in" has the steps): neither the registration of the redirect URI, the consent screen, the relay page
+in a real browser, the fetch of the keys, nor what a server or Firebase Auth makes of the token.
 
 ### Passwords and passkeys
 

@@ -85,7 +85,9 @@ public final class CredentialService implements GmsSystemService {
           return List.of();
         case "executeGetCredential":
           get(gms, (GetCredentialRequest) args[0], (IGetCredentialCallback) args[1]);
-          return null;  // no cancellation signal: the answer is already on its way
+          // No cancellation signal: a simulated answer is already on its way, and a sign-in in the browser
+          // (--google-account oauth) waits on whatever the app cancels.
+          return null;
         case "executePrepareGetCredential":
           IPrepareGetCredentialCallback prepare = (IPrepareGetCredentialCallback) args[1];
           answer(gms, () -> prepare.onError(GetCredentialException.TYPE_UNKNOWN,

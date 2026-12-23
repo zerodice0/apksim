@@ -2,6 +2,7 @@ package dev.apksim.gms.signin;
 
 import dev.apksim.HostOs;
 import dev.apksim.gms.Gms;
+import dev.apksim.gms.fcm.Https;
 import dev.apksim.net.Net;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
@@ -9,7 +10,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.math.BigInteger;
 import java.net.HttpURLConnection;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.NetworkInterface;
 import java.net.Proxy;
 import java.net.Socket;
 import java.net.URI;
@@ -32,8 +35,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.StringJoiner;
 import java.util.function.Consumer;
-import javax.net.ssl.HttpsURLConnection;
-import javax.net.ssl.SSLContext;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -49,7 +50,8 @@ final class GoogleOAuth {
   static final int DEFAULT_PORT = 8642;
   private static final String PATH = "/apksim-oauth";
   private static final String AUTHORIZATION = "https://accounts.google.com/o/oauth2/v2/auth";
-  private static final String KEYS = "https://www.googleapis.com/oauth2/v3/certs";
+  private static final String KEYS_HOST = "www.googleapis.com";
+  private static final String KEYS_PATH = "/oauth2/v3/certs";
   private static final int TIMEOUT_SECONDS = 300;
   private static final int MAX_REQUEST_BYTES = 64 << 10;
   /** CommonStatusCodes. */
@@ -80,6 +82,8 @@ final class GoogleOAuth {
     final String nonce;
     final Consumer<Accounts.Outcome> then;
     volatile boolean done;
+    /** An answer with this sign-in's state is being checked: the time limit no longer ends it. */
+    volatile boolean answered;
 
     Pending(int port, Ask ask, Consumer<Accounts.Outcome> then) {
       this.port = port;
@@ -88,14 +92,15 @@ final class GoogleOAuth {
       this.then = then;
     }
 
-    /** Gives the sign-in its answer, on the main thread, once. */
-    void finish(Accounts.Outcome outcome) {
+    /** Gives the sign-in its answer, on the main thread, once: false when it already had one. */
+    boolean finish(Accounts.Outcome outcome) {
       synchronized (GoogleOAuth.this) {
-        if (done) return;
+        if (done) return false;
         done = true;
         if (pending == this) pending = null;
       }
       gms.onMain(() -> then.accept(outcome));
+      return true;
     }
   }
 
@@ -112,6 +117,11 @@ final class GoogleOAuth {
       gms.onClose(oauth::close);
       return oauth;
     });
+  }
+
+  /** The checks' fake Google (APKSIM_GOOGLE_OAUTH_TEST), or null: then everything a sign-in trusts is Google's. */
+  static String testServer() {
+    return System.getProperty("apksim.googleOAuthTest");
   }
 
   static String redirectUri(int port) {
@@ -153,18 +163,16 @@ final class GoogleOAuth {
     try (Selector selector = Selector.open()) {
       List<ServerSocketChannel> servers = new ArrayList<>(2);
       try {
-        // "localhost" is either, as the browser resolves it.
+        // "localhost" is either, as the browser resolves it. Where there is an IPv6 loopback it must be apksim's too:
+        // whatever else holds the port there would get the browser's answer.
         servers.add(listen(selector, "127.0.0.1", p.port));
-        try {
+        if (NetworkInterface.getByInetAddress(InetAddress.getByName("::1")) != null) {
           servers.add(listen(selector, "::1", p.port));
-        } catch (IOException e) {
-          // No IPv6 loopback; but another process on this port there would get the browser's answer.
-          if (String.valueOf(e.getMessage()).contains("in use")) throw e;
         }
         if (p.done) return;
         open(p);
         while (!p.done) {
-          if (System.nanoTime() >= deadline) {
+          if (!p.answered && System.nanoTime() >= deadline) {
             p.finish(canceled("no answer from the browser in " + seconds + " s"));
             break;
           }
@@ -203,6 +211,9 @@ final class GoogleOAuth {
         } catch (InterruptedException interrupted) {
           throw e;
         }
+      } catch (RuntimeException e) {
+        server.close();
+        throw e;
       }
     }
   }
@@ -222,7 +233,7 @@ final class GoogleOAuth {
     StringJoiner encoded = new StringJoiner("&");
     query.forEach((name, value) -> encoded.add(name + "=" + URLEncoder.encode(value, StandardCharsets.UTF_8)));
     // A check's fake Google on the loopback, which also stands for the browser.
-    String test = System.getProperty("apksim.googleOAuthTest");
+    String test = testServer();
     String url = (test == null ? AUTHORIZATION : test + "/auth") + "?" + encoded;
     // Said even with -Dapksim.quiet: where no browser opens, this is how the person gets there.
     System.err.println("[apksim] gms: signin: sign in with Google in your browser: " + url);
@@ -263,9 +274,11 @@ final class GoogleOAuth {
           status = 400;
           body = "This is not the sign-in apksim is waiting for.";
         } else {
+          p.answered = true;
           Accounts.Outcome outcome = outcome(p, form);
-          p.finish(outcome);
-          body = outcome.kind() == Accounts.Kind.OK ? "Signed in. You can close this tab and go back to your app."
+          // Canceled meanwhile (a newer sign-in): the app has had that answer.
+          body = !p.finish(outcome) ? "This sign-in has already ended. You can close this tab."
+              : outcome.kind() == Accounts.Kind.OK ? "Signed in. You can close this tab and go back to your app."
               : "Not signed in: " + outcome.why() + ". You can close this tab.";
         }
       } else {
@@ -313,7 +326,7 @@ final class GoogleOAuth {
       return new Accounts.Outcome(Accounts.Kind.OK, account(p, form.getOrDefault("id_token", "")), 0, null);
     } catch (IOException e) {
       return failed(NETWORK_ERROR, "Google's keys were not read: " + e.getMessage());
-    } catch (GeneralSecurityException | JSONException | IllegalArgumentException e) {
+    } catch (GeneralSecurityException | JSONException | RuntimeException e) {
       return failed(INTERNAL_ERROR, "the ID token is not Google's for this request: " + e.getMessage());
     }
   }
@@ -370,16 +383,14 @@ final class GoogleOAuth {
     throw new GeneralSecurityException("signed with a key Google does not list");
   }
 
-  /** Google's public keys, over TLS the app has no say in: the JDK's trust store, no proxy of the app's. */
-  private static String fetchKeys() throws IOException, GeneralSecurityException {
-    String test = System.getProperty("apksim.googleOAuthTest");
-    var url = URI.create(test == null ? KEYS : test + "/certs").toURL();
-    HttpURLConnection connection = (HttpURLConnection) url.openConnection(Proxy.NO_PROXY);
-    if (connection instanceof HttpsURLConnection https) {
-      SSLContext context = SSLContext.getInstance("TLS", "SunJSSE");
-      context.init(null, null, null);
-      https.setSSLSocketFactory(context.getSocketFactory());
-    }
+  /**
+   * Google's public keys, fetched as apksim's other requests to Google are ({@link Https}): nothing the app set for its
+   * HTTPS applies. A check's fake Google is plain HTTP on the loopback.
+   */
+  private static String fetchKeys() throws IOException {
+    String test = testServer();
+    if (test == null) return new String(Https.GOOGLE.get(KEYS_HOST, KEYS_PATH), StandardCharsets.UTF_8);
+    HttpURLConnection connection = (HttpURLConnection) URI.create(test + "/certs").toURL().openConnection(Proxy.NO_PROXY);
     connection.setConnectTimeout(15_000);
     connection.setReadTimeout(15_000);
     connection.setInstanceFollowRedirects(false);
