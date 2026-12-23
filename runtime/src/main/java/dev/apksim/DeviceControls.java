@@ -32,7 +32,9 @@ import org.robolectric.android.controller.ActivityController;
  * What a simulator's hardware menu does: appearance, locale, text size, animation speed, memory warnings, the Home
  * and Lock buttons, and opening URLs. Each is a control command (see {@link #run}) and, on a Mac, a menu item.
  */
-final class DeviceControls {
+public final class DeviceControls {
+  /** The running instance's, for the FCM messages the Play services simulation receives. */
+  private static DeviceControls running;
   private final Application app;
   private final ArrayDeque<ActivityController<? extends Activity>> stack;
   private int w;
@@ -119,6 +121,15 @@ final class DeviceControls {
     this.permissions = new Permissions(app);
     this.keyboard = new SoftKeyboard(app);
     if (System.getProperty("apksim.location") != null) location();  // --location: the fix is there before the first activity reads it
+    running = this;
+  }
+
+  /**
+   * An FCM message the Play services simulation received, delivered as `push` delivers one (main thread). False without
+   * a running instance (a test run), or an app without an FCM receiver.
+   */
+  public static boolean receivePush(Intent receive) {
+    return running != null && running.deliver(receive) != null;
   }
 
   /** Launch options (--appearance, --locale, --font-scale), applied before the first activity starts. */
@@ -175,15 +186,22 @@ final class DeviceControls {
     intent.putExtra("google.message_id", "apksim-" + System.nanoTime());
     intent.putExtra("google.sent_time", System.currentTimeMillis());
     intent.putExtra("from", "apksim");
+    String receiver = deliver(intent);
+    if (receiver == null) return "the app has no FCM receiver (com.google.android.c2dm.intent.RECEIVE)";
+    return "pushed through " + receiver + ": " + data;
+  }
+
+  /** Sends the RECEIVE broadcast to the app's FCM receiver, its messaging service bound first; null without one. */
+  private String deliver(Intent intent) {
     List<android.content.pm.ResolveInfo> handlers = app.getPackageManager().queryBroadcastReceivers(intent, 0);
-    if (handlers.isEmpty()) return "the app has no FCM receiver (com.google.android.c2dm.intent.RECEIVE)";
+    if (handlers.isEmpty()) return null;
     intent.setClassName(app.getPackageName(), handlers.get(0).activityInfo.name);
     // FCM passes the message on by binding to the app's messaging service with this intent.
     Intent bind = new Intent("com.google.firebase.MESSAGING_EVENT").setPackage(app.getPackageName());
     List<android.content.pm.ResolveInfo> service = app.getPackageManager().queryIntentServices(bind, 0);
     if (!service.isEmpty()) background().bindable(bind, new android.content.ComponentName(app.getPackageName(), service.get(0).serviceInfo.name));
     app.sendBroadcast(intent);
-    return "pushed through " + handlers.get(0).activityInfo.name + ": " + data;
+    return handlers.get(0).activityInfo.name;
   }
 
   private BackgroundWork background() {
@@ -632,6 +650,10 @@ final class DeviceControls {
         }
         ClipData clip = cm.getPrimaryClip();
         return clip == null || clip.getItemCount() == 0 ? "(empty)" : String.valueOf(clip.getItemAt(0).coerceToText(app));
+      }
+      case "gms" -> {
+        // gms [fcm|signin|billing ...]: the Play services simulation (--play-services sim, dev.apksim.gms).
+        return GmsGate.on() ? dev.apksim.gms.GmsCommands.run(a) : "error: Play services simulation is off (--play-services sim)";
       }
       case "push" -> {
         // push key=value... | push {"data":{...},"notification":{"title":..,"body":..}}: an FCM message, delivered to

@@ -8,6 +8,7 @@ option	value	cli	serve	beam	mcp	note
 --avd	value	yes	no: writes outside the state folder (an AVD's shim does)	no: opens a port	no: opens a port	the AVD of apksim avd (implies --adb emulator)
 --avd-path	value	yes	no: writes outside the state folder (an AVD's shim does)	no: opens a port	no: opens a port	the AVD's folder, as its NAME.ini names it
 --avd-wipe	value	yes	no: writes outside the state folder (an AVD's shim does)	no: opens a port	no: opens a port	the AVD's last Wipe Data: erases the app's data once per id
+--billing	value	yes	no: reads a host file; `gms billing product add` adds a product	no: reads a host file; `gms billing product add` adds a product	no: reads a host file; `gms billing product add` adds a product	
 --biometrics	value	yes	yes	yes	yes	
 --ble	value	yes	no: reads a host file	no: reads a host file	no: reads a host file	
 --bluetooth	value	yes	yes	yes	yes	
@@ -33,6 +34,7 @@ option	value	cli	serve	beam	mcp	note
 --device-profile	value	yes	no: reads a host file	no: reads a host file	no: reads a host file	
 --engine	value	yes	no: a session's streaming and controls are apksim's own	no: a session's streaming, sandbox and controls are apksim's own	no: its tools use commands only apksim answers	the user's own Android CLI (docs/droidsim-engine.md)
 --exit-after-first-frame	flag	yes	no: a one-shot script mode	no: a one-shot script mode	no: a one-shot script mode	
+--fcm	value	yes	no: real keeps a connection to Google's push servers with device credentials in the slot; `gms fcm mode local` turns local on	no: the beam sandbox has no network; `gms fcm mode local` turns local on	no: real opens a connection to Google's push servers; `gms fcm mode local` turns local on	
 --feature	value	yes	yes	yes	yes	
 --float-on-top	flag	yes	no: places the Mac window	no: places the Mac window	no: places the Mac window	
 --fold	value	yes	yes	yes	no: undecided	
@@ -40,6 +42,7 @@ option	value	cli	serve	beam	mcp	note
 --forward-link	flag	yes	no: the beam agent's own	server-only	no: the beam agent's own	
 --fresh	flag	yes	server-only	server-only	server-only	
 --gles	value	yes	no: undecided	no: undecided	no: undecided	
+--google-account	value	yes	yes	yes	yes	a simulated account, given inline
 --header	value	yes	no: serve passes download headers in POST /api/apps	no: beam never downloads from CLI URLs	no: carries credentials	
 --header-file	value	yes	no: internal, a warm launch's client passes it for --header	no: internal, reads a host file	no: internal, reads a host file	
 --headless	flag	yes	server-only	no: beam runs a hidden window	server-only	
@@ -75,6 +78,7 @@ option	value	cli	serve	beam	mcp	note
 --no-sandbox	flag	yes	no: loosens the sandbox	no: loosens the sandbox	no: loosens the sandbox	
 --peer	value	yes	no: names a host file	no: names a host file	no: names a host file	for a system that runs several apps (docs/multi-app.md)
 --permissions	value	yes	yes	yes	yes	as a session option on serve and beam
+--play-services	value	yes	yes	yes	yes	sim runs in the process: no host file, port or network
 --pooled	flag	yes	no: test runs only	no: test runs only	no: test runs only	
 --prepare	flag	yes	no: fills the caches, runs nothing	no: fills the caches, runs nothing	no: fills the caches, runs nothing	with --instrument, the pair's
 --precise-waits	value	yes	no: test runs only	no: test runs only	no: test runs only	

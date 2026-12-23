@@ -91,6 +91,8 @@ final class ActivityResults {
     Request r = new Request(requester, intent);
     String action = String.valueOf(intent.getAction());
     if (action.equals("android.content.pm.action.REQUEST_PERMISSIONS")) return;  // Permissions answers these
+    // --play-services sim: the screens of Play services and the Play Store (sign-in, a purchase).
+    if (GmsGate.on() && dev.apksim.gms.GmsActivities.start(requester, intent, (code, data) -> deliver(r, code, data))) return;
     boolean picker = action.equals(Intent.ACTION_OPEN_DOCUMENT) || action.equals(Intent.ACTION_GET_CONTENT)
         || action.equals(Intent.ACTION_PICK) || action.equals("android.provider.action.PICK_IMAGES");
     if (picker && !SimWindow.isHeadless() && picking == null) {

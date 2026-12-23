@@ -246,6 +246,8 @@ Common options (each is listed with its values in the README, "Devices and launc
                                 With --instrument, type --window MODE to watch the tests.
   --float-on-top                keep the Mac window above other apps' windows (Window > Float on Top)
   --network record|replay FILE, --network-profile offline|3g|lossy
+  --play-services off|sim       a stand-in for Google Play services and the Play Store (default off), and with sim:
+                                --fcm off|local|real, --google-account EMAIL[,NAME], --billing FILE|JSON
   --ui-inspect names,recompositions,attributes   the `ui` inspection's switches on from the first screen (docs/ui-inspection.md)
   --record-profile FILE, --record-startup-profile FILE   a Baseline Profile of what this run executes (docs/baseline-profile.md)
   --rec CHANNELS                flight recorder: input,logcat,net,db,screen or all (docs/flight-recorder.md)
@@ -788,6 +790,24 @@ while [[ -z "${SERVE:-}" && $# -gt 1 ]]; do
       [[ -f "$H" || "$H" == week || "$H" == [{[]* ]] || { echo "--health takes a JSON file or a preset (week): $H" >&2; exit 2; }
       [[ -f "$H" && "$H" != /* ]] && H="$PWD/$H"
       EXTRA+=("-Dapksim.health.${HEALTH_N:-0}=$H"); HEALTH_N=$((${HEALTH_N:-0} + 1)); shift 2 ;;
+    # A stand-in for Google Play services and the Play Store (dev.apksim.gms, docs/internals/play-services.md), off unless
+    # asked. The three below need it (checked after the options, in any order).
+    --play-services) [[ "$2" == off || "$2" == sim ]] || { echo "--play-services takes off or sim" >&2; exit 2; }
+      PLAY_SERVICES="$2"; shift 2 ;;
+    # FCM with it: off (default), local (tokens made here, messages by `push`) or real (Google's push servers).
+    --fcm) [[ "$2" == off || "$2" == local || "$2" == real ]] || { echo "--fcm takes off, local or real" >&2; exit 2; }
+      FCM="$2"; shift 2 ;;
+    # The simulated Google account: EMAIL[,NAME].
+    --google-account)
+      [[ "$2" =~ ^[^@,[:space:]]+@[^@,[:space:]]+(,.*)?$ ]] || { echo "--google-account takes EMAIL[,NAME]" >&2; exit 2; }
+      GOOGLE_ACCOUNT="$2"; shift 2 ;;
+    # The products the simulated Play Store sells: a JSON file or inline JSON. Repeatable; a file is passed as an absolute
+    # path, as --health's is.
+    --billing)
+      H="$2"
+      [[ -f "$H" || "$H" == [{[]* ]] || { echo "--billing takes a JSON file or inline JSON: $H" >&2; exit 2; }
+      [[ -f "$H" && "$H" != /* ]] && H="$PWD/$H"
+      EXTRA+=("-Dapksim.billing.${BILLING_N:-0}=$H"); BILLING_N=$((${BILLING_N:-0} + 1)); shift 2 ;;
     # Simulated cameras (Cameras.java): off (default), fake (camera features, a back and a front camera in CameraManager,
     # a moving test pattern at 30 fps) or fake=IMAGE (that still image instead).
     --camera) [[ "$2" =~ ^(off|fake|fake=.+)$ ]] || { echo "--camera takes off|fake|fake=IMAGE" >&2; exit 2; }; EXTRA+=("-Dapksim.camera=$2"); shift 2 ;;
@@ -893,6 +913,7 @@ while [[ -z "${SERVE:-}" && $# -gt 1 ]]; do
       # The folder is resolved on its own: a missing one must stop here, not become "/" (and a sandbox rule for it).
       NET_DIR="$(cd "$(dirname "$3")" 2>/dev/null && pwd -P)" || { echo "no folder $(dirname "$3") for $3" >&2; exit 2; }
       NET_FILE="$NET_DIR/$(basename "$3")"
+      NET_MODE="$2"
       [[ "$2" == replay && ! -f "$NET_FILE" ]] && { echo "no recording at $3" >&2; exit 2; }
       # Recording, the sandbox lets the app write the recording and its temporary file, nothing else beside them.
       if [[ "$2" == record ]]; then
@@ -965,6 +986,23 @@ if [[ -n "${ENGINE:-}" ]]; then
 fi
 if [[ -n "${PROFILE_STARTUP_FILE:-}${PROFILE_HOT:-}" && -z "${PROFILE_FILE:-}" ]]; then
   echo "--record-startup-profile and --profile-hot go with --record-profile FILE" >&2; exit 2
+fi
+# The Play services simulation is only ever asked for by name: its own options do not turn it on.
+if [[ "${PLAY_SERVICES:-off}" != sim ]]; then
+  [[ "${FCM:-off}" == off ]] || { echo "--fcm $FCM needs --play-services sim" >&2; exit 2; }
+  [[ -z "${GOOGLE_ACCOUNT:-}" ]] || { echo "--google-account needs --play-services sim" >&2; exit 2; }
+  [[ -z "${BILLING_N:-}" ]] || { echo "--billing needs --play-services sim" >&2; exit 2; }
+else
+  EXTRA+=("-Dapksim.playServices=sim")
+  [[ "${FCM:-off}" == off ]] || EXTRA+=("-Dapksim.fcm=$FCM")
+  [[ -z "${GOOGLE_ACCOUNT:-}" ]] || EXTRA+=("-Dapksim.googleAccount=$GOOGLE_ACCOUNT")
+  # Real FCM registers a device with Google and keeps a connection: not where there is no slot to keep the registration
+  # in, or nothing may leave the process.
+  if [[ "${FCM:-off}" == real ]]; then
+    [[ -z "${TEST_RUN:-}" ]] || { echo "--fcm real is for running an app, not --instrument (use --fcm local)" >&2; exit 2; }
+    [[ "${NET_MODE:-}" != replay ]] || { echo "--fcm real cannot go with --network replay: nothing leaves a replayed run" >&2; exit 2; }
+    [[ -z "${NO_NET:-}" ]] || { echo "--fcm real needs the network (--no-network)" >&2; exit 2; }
+  fi
 fi
 if [[ -n "${PROFILE_FILE:-}" && -n "${TEST_RUN:-}" ]]; then
   echo "--record-profile records a run of the app, not --instrument (docs/baseline-profile.md)" >&2; exit 2
@@ -1135,7 +1173,7 @@ if [[ -n "$STANDBY_ON" && -x "$CLIENT" && -z "${APKSIM_NOCACHE:-}" && -z "${APKS
     case "$e" in
       -Dapksim.activity=*|-Dapksim.noActivity=*|-Dapksim.peer.*|-Dapksim.screenshot=*|-Dapksim.exitAfterFirstFrame=*|-Dapksim.control=*|-Dapksim.controlBind=*|-Dapksim.controlTokenFile=*|-Dapksim.adb=*|-Dapksim.adbServerPort=*|-Dapksim.consoleTokenFile=*|-Dapksim.avdName=*|-Dapksim.avdPath=*|-Dapksim.avdWipe=*) ;;
       -Dapksim.device=*|-Dapksim.fold=*|-Dapksim.deviceKind=*|-Dapksim.skinShape=*|-Dapksim.skin=*|-Dapksim.skinsDir=*|-Dapksim.skinsShared=*|-Dapksim.appearance=*|-Dapksim.locale=*|-Dapksim.timezone=*|-Dapksim.fontScale=*|-Dapksim.permissions=*|-Dapksim.clock=*) ;;
-      -Dapksim.serial=*|-Dapksim.features=*|-Dapksim.skipLibraries=*|-Dapksim.moveSharedData=*|-Dapksim.nativeFallthrough=*|-Dapksim.build.*|-Dapksim.bluetooth=*|-Dapksim.wifi=*|-Dapksim.cellular=*|-Dapksim.wifiSignal=*|-Dapksim.sensors=*|-Dapksim.location=*|-Dapksim.sysfs.*|-Dapksim.ble.*|-Dapksim.health.*|-Dapksim.camera=*|-Dapksim.cameraSizes=*|-Dapksim.setting.*) ;;
+      -Dapksim.serial=*|-Dapksim.features=*|-Dapksim.skipLibraries=*|-Dapksim.moveSharedData=*|-Dapksim.nativeFallthrough=*|-Dapksim.build.*|-Dapksim.bluetooth=*|-Dapksim.wifi=*|-Dapksim.cellular=*|-Dapksim.wifiSignal=*|-Dapksim.sensors=*|-Dapksim.location=*|-Dapksim.sysfs.*|-Dapksim.ble.*|-Dapksim.health.*|-Dapksim.playServices=*|-Dapksim.fcm=*|-Dapksim.googleAccount=*|-Dapksim.billing.*|-Dapksim.camera=*|-Dapksim.cameraSizes=*|-Dapksim.setting.*) ;;
       # Seeds and broadcasts travel twice in the hand-off's argv (macOS limits it): large ones launch cold.
       -Dapksim.sdcard.*|-Dapksim.dataFile.*|-Dapksim.broadcast.*) SDCARD_BYTES=$((${SDCARD_BYTES:-0} + ${#e})); ((SDCARD_BYTES <= 49152)) || { WARM_OK=""; COLD_OPT="seeds and broadcasts over 48 KB"; } ;;
       -Dapksim.timeout=*|-Dapksim.anrTimeout=*|-Dapksim.maxFps=*|-Dapksim.video=*|-Dapksim.audio=*|-Dapksim.animScale=*|-Dapksim.tabRelay=*|-Dapksim.forwardLink=*) ;;

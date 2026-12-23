@@ -155,14 +155,14 @@ public final class KnownGaps {
   }
 
   /**
-   * A PackageManager lookup of {@code packageName} threw NameNotFoundException (the caller rethrows it unchanged). The
-   * Maps SDK looks for the Play Store and then Play services before it asks them for its renderer, and a map that
-   * finds neither draws nothing and throws nothing the app sees: so a lookup of either that fails under a frame of the
-   * SDK's own package is the app's first use of Google Maps. Any other package, and a lookup nobody from the SDK made
-   * (an app's own Play services check), is none, and costs only the name comparison; the stack is read only for the
-   * two packages, and not again once said.
+   * A PackageManager lookup of {@code packageName} that threw NameNotFoundException (the caller rethrows it unchanged),
+   * or one that found the stand-in of --play-services sim. The Maps SDK looks for the Play Store and then Play services
+   * before it asks them for its renderer, and a map that gets none (there is none either way) draws nothing and throws
+   * nothing the app sees: so a lookup of either under a frame of the SDK's own package is the app's first use of Google
+   * Maps. Any other package, and a lookup nobody from the SDK made (an app's own Play services check), is none, and
+   * costs only the name comparison; the stack is read only for the two packages, and not again once said.
    */
-  public static void packageMissing(String packageName) {
+  public static void playServicesLookup(String packageName) {
     if (!PLAY_SERVICES.equals(packageName) && !PLAY_STORE.equals(packageName)) return;
     if ((";" + System.getProperty(USED, "")).contains(";google-maps=")) return;
     boolean fromMaps = StackWalker.getInstance().walk(

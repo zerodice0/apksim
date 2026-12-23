@@ -349,6 +349,7 @@ final class SlotDevice {
    */
   static synchronized void flush() {
     if (LazyBinderServices.healthInitialized()) dev.apksim.health.Health.flush();  // Health Connect's records, kept beside these (health.store)
+    if (GmsGate.on()) dev.apksim.gms.Gms.flush();  // the Play services simulation's, in gms/ beside them
     if (dir == null) return;
     Map<String, String> now;
     try {

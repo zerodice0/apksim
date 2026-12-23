@@ -24,7 +24,8 @@ import org.robolectric.shadows.ShadowApplicationPackageManager;
  * whatever the manifest asks for). It also stamps the app's install
  * times ({@link #stampInstallTime}) and populates the app's own signing certificates lazily from its APK for
  * {@code GET_SIGNATURES}, {@code GET_SIGNING_CERTIFICATES} and {@code hasSigningCertificate} (issue 800). A
- * getPackageInfo that fails for Play services or the Play Store is reported to KnownGaps (the Maps SDK's check).
+ * getPackageInfo that fails for Play services or the Play Store (or finds --play-services sim's stand-in) is reported
+ * to KnownGaps (the Maps SDK's check).
  */
 @Implements(value = ApplicationPackageManager.class, isInAndroidSdk = false)
 public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
@@ -39,9 +40,10 @@ public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
     try {
       pi = super.getPackageInfo(packageName, flags);
     } catch (PackageManager.NameNotFoundException e) {
-      dev.apksim.KnownGaps.packageMissing(packageName);
+      dev.apksim.KnownGaps.playServicesLookup(packageName);
       throw e;
     }
+    if (dev.apksim.GmsGate.on()) dev.apksim.KnownGaps.playServicesLookup(packageName);
     applySignatures(packageName, Integer.toUnsignedLong(flags), pi);
     return pi;
   }
@@ -65,9 +67,10 @@ public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
     try {
       pi = super.getPackageInfo(packageName, flags);
     } catch (PackageManager.NameNotFoundException e) {
-      dev.apksim.KnownGaps.packageMissing(packageName);
+      dev.apksim.KnownGaps.playServicesLookup(packageName);
       throw e;
     }
+    if (dev.apksim.GmsGate.on()) dev.apksim.KnownGaps.playServicesLookup(packageName);
     long flagBits = flags instanceof PackageManager.PackageInfoFlags pif ? pif.getValue() : 0L;
     applySignatures(packageName, flagBits, pi);
     return pi;

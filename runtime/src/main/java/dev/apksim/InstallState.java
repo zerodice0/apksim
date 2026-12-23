@@ -33,6 +33,8 @@ final class InstallState {
     else HostNetworks.arm(app);
     standInBrowser(app);  // before the providers: AndroidX Startup initializers may look for a browser
     standInWebView(app);  // and for the WebView's version (crash reporters, device info)
+    // --play-services sim: Play services and the Play Store, before the providers (Firebase's initializes in one).
+    if (GmsGate.on()) dev.apksim.gms.Gms.install(app, SlotDevice.currentDir());
     MediaStoreProvider.install(app);  // a system provider: there before the app's own start
     installProviders(app);
   }

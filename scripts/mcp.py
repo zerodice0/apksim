@@ -32,7 +32,7 @@ SERVER_INFO = {"name": "apksim", "title": "apksim", "version": "1"}
 LAUNCH_OPTIONS = {"--activity", "--build", "--setting", "--feature", "--timezone", "--clock", "--anim-scale", "--serial",
                   "--bluetooth", "--status-bar", "--nav-bar", "--max-fps", "--video", "--audio", "--biometrics", "--camera",
                   "--network-profile", "--wifi", "--cellular", "--wifi-signal", "--device", "--sdcard-file", "--data-file", "--appearance", "--locale", "--font-scale",
-                  "--permissions", "--ui-inspect"}
+                  "--permissions", "--ui-inspect", "--play-services", "--google-account"}
 LAUNCH_FLAGS = {"--soft-keyboard", "--no-relaunch-on-exit"}
 # Device controls: setting -> allowed first words/values. Values are checked against SAFE (no spaces, no paths).
 DEVICE = {"appearance": r"dark|light|toggle", "locale": r"[A-Za-z]{2,3}([-_][A-Za-z0-9]{2,8})*",
@@ -40,7 +40,14 @@ DEVICE = {"appearance": r"dark|light|toggle", "locale": r"[A-Za-z]{2,3}([-_][A-Z
           "network": r"online|offline|3g|lossy|wifi (on|off|toggle|signal -[0-9]{1,3}|signal level [0-4])|cellular (on|off|toggle)", "permission": r"(allow|deny|reset)|(grant|revoke) [A-Za-z0-9_.]+",
           "timezone": r"[A-Za-z0-9_/+:-]+", "animscale": r"[0-9.]+|toggle", "bluetooth": r"on|off|toggle",
           "device": r"phone|foldable|tablet|desktop|tv|watch|watch-small|watch-large|pixel-10-pro-fold|galaxy-s25|galaxy-s25-plus|galaxy-s25-ultra|galaxy-a56|galaxy-z-fold7|galaxy-z-flip7|galaxy-z-trifold|[0-9]+x[0-9]+(@[0-9]+(\.[0-9]+)?)?", "lock": r"", "unlock": r"",
-          "home": r"", "resume": r"", "recreate": r""}
+          "home": r"", "resume": r"", "recreate": r"",
+          # The Play services simulation (launch option --play-services sim): "" reports it. The one setting whose words
+          # are free text in places (a name, a title): it goes to the control command as one line.
+          "gms": r"|fcm( mode (off|local)| disconnect| connect)?"
+                 r"|signin( account (none|[^ @]+@[^ @]+( [^\r\n]{1,80})?)| next (ok|cancel|error [0-9]{1,5}))?"
+                 r"|billing( product (add [A-Za-z0-9_.]{1,150} (inapp|subs) [0-9]{1,9}(\.[0-9]{1,6})? [A-Z]{3}( [^\r\n]{1,80})?"
+                 r"|remove [A-Za-z0-9_.]{1,150})| next (ok|cancel|pending|error -?[0-9]{1,3})| purchases"
+                 r"| (refund|complete) [A-Za-z0-9_.-]{1,200}| clear)?"}
 KEYS = re.compile(r"^[A-Za-z0-9_]{1,24}$")
 ANSWER_LINES = 30  # most changed nodes an action's answer lists before pointing at `nodes`
 
@@ -1090,7 +1097,9 @@ TOOLS = [
     ("open_url", "Open a deep link in the app.", S({"url": STR}, ["url"])),
     ("device", "Change the device: appearance dark|light, locale fr-FR, fontscale 1.3, rotate left|right|portrait|landscape, "
               "network online|offline|3g|lossy, permission allow|deny|grant NAME|revoke NAME|reset, timezone, animscale, "
-              "bluetooth, device phone|tablet|..., lock, unlock, home, resume, recreate.", S(
+              "bluetooth, device phone|tablet|..., lock, unlock, home, resume, recreate, gms (Play services simulation: "
+              "fcm mode local, signin account EMAIL [NAME]|none, signin next ok|cancel|error CODE, billing product "
+              "add ID inapp|subs PRICE CURRENCY [TITLE], billing next ok|cancel|pending|error CODE, billing purchases).", S(
         {"setting": {"type": "string", "enum": sorted(DEVICE)}, "value": STR}, ["setting"])),
     ("nodes", "The screen as compact lines: ref \"label\" click|field. text filters by substring; selector lists its "
               "matches with #tag, role and actions.", S({"text": STR, "selector": SEL, "bounds": {"type": "boolean"}})),
