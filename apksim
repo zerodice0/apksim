@@ -224,10 +224,8 @@ refuse_engine() {
   done
   return 0
 }
-case "${1:-}" in
-  --version) if [[ -f "$ROOT/work/release" ]]; then echo "apksim $(< "$ROOT/work/release")"; else echo "apksim (source checkout $ROOT)"; fi; exit 0 ;;
-  -h|--help)
-    cat <<'EOF'
+usage() {
+  cat <<'EOF'
 Usage: apksim [options] APP.apk      (or a set of splits: APP.apks, APP.xapk, APP.apkm, or a folder of APKs)
        apksim serve [--port N] [--bind ADDR] [--token FILE] [--max N] [--idle S] [--apps DIR|FILE]...
        apksim beam [--port N] [--max N]    run browser sessions' apps on this Mac; beam saved|run ID: kept ones (docs/beam.md)
@@ -286,7 +284,10 @@ Common options (each is listed with its values in the README, "Devices and launc
 
 Full reference: https://github.com/aglose/apksim#devices-and-launch-options
 EOF
-    exit 0 ;;
+}
+case "${1:-}" in
+  --version) if [[ -f "$ROOT/work/release" ]]; then echo "apksim $(< "$ROOT/work/release")"; else echo "apksim (source checkout $ROOT)"; fi; exit 0 ;;
+  -h|--help) usage; exit 0 ;;
   # Builds the startup cache now, in the foreground (an installed release otherwise builds it in the background on
   # its first launch).
   --train) shift; exec "$ROOT/scripts/train.sh" "$@" ;;
@@ -560,6 +561,7 @@ EXTRA=()
 BILLING=()  # --billing's values, numbered once all options are read: a later `--billing none` drops them
 STANDBY_SOCK=""
 if [[ "${1:-}" == --standby ]]; then
+  (($# >= 2)) || { usage >&2; exit 2; }
   STANDBY_SOCK="$2"; shift 2
   set -- "$@" /dev/null  # no APK yet
   # Claim the slot: exec below keeps this PID for the JVM.
@@ -921,7 +923,8 @@ while [[ -z "${SERVE:-}" && $# -gt 1 ]]; do
     --replay-out) mkdir -p "$2" && REPLAY_OUT="$(cd "$2" && pwd -P)"; EXTRA+=("-Dapksim.replay.out=$REPLAY_OUT"); shift 2 ;;
     # Run a test APK (androidTest build) against the app, as `am instrument -w -r [-e KEY VALUE]...` would.
     --instrument) TEST_APK="$(cd -P "$(dirname "$2")" && pwd)/$(basename "$2")"; EXTRA+=("-Dapksim.instrument=$TEST_APK"); TEST_RUN=1; shift 2 ;;
-    -e) EXTRA+=("-Dapksim.instrument.$2=$3"); shift 3 ;;
+    -e) (($# >= 3)) || { usage >&2; exit 2; }
+      EXTRA+=("-Dapksim.instrument.$2=$3"); shift 3 ;;
     # A pre-warmed test process (instrument.py --isolate's pool): boots, then reads the test's -e pairs from stdin.
     --pooled) EXTRA+=("-Dapksim.pooled=true"); shift ;;
     # A long-lived test process (instrument.py --workers): boots, then reads one part of the suite after another from stdin.
@@ -959,6 +962,7 @@ while [[ -z "${SERVE:-}" && $# -gt 1 ]]; do
     # Record and replay the app's HTTP(S), and network conditions (docs/network.md).
     --network)
       [[ "$2" == record || "$2" == replay ]] || { echo "--network takes record FILE or replay FILE" >&2; exit 2; }
+      (($# >= 3)) || { usage >&2; exit 2; }
       # The folder is resolved on its own: a missing one must stop here, not become "/" (and a sandbox rule for it).
       NET_DIR="$(cd "$(dirname "$3")" 2>/dev/null && pwd -P)" || { echo "no folder $(dirname "$3") for $3" >&2; exit 2; }
       NET_FILE="$NET_DIR/$(basename "$3")"
@@ -1360,6 +1364,8 @@ fi
 [[ -n "${APKSIM_LOGCAT:-}" ]] && EXTRA+=("-Dapksim.logcat=true")
 # A bare word that is no file (`apksim version`, a mistyped subcommand) is not an APK path: say so before a launch, a
 # standby or the background training starts (a path with a slash or a .apk name still goes on to the JVM's own error).
+# No APK: no argument at all, or options that used them all.
+(($#)) || { usage >&2; exit 2; }
 if [[ -n "${1:-}" && ! -e "$1" && "$1" != */* && "$1" != *.apk ]]; then
   echo "apksim: '$1' is not a command or a file (apksim --help; --version prints the version)" >&2; exit 2
 fi
