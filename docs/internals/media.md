@@ -116,7 +116,10 @@ frame); MediaStore's columns and thumbnails use the same code (`MediaFacts`; sto
 Recording and synchronisation (issue 940):
 - `ShadowSimMediaRecorder` writes MP4 or 3GP through `Mp4Writer`. A path or an open file descriptor works.
   The recorder's input Surface takes Camera2 frames from `FakeCamera`, Canvas posts, or pictures a decoder
-  releases to it. `H264Encoder` encodes them. Pause time is taken out. The microphone is still absent, so
+  releases to it. `H264Encoder` encodes them. On the Mac a picture that does not fit in the bit rate is left out and
+  the one before stays up meanwhile (serve-and-beam.md "Code notes", `FrameStream`); if it is the last one the app
+  drew, `stop` writes it after all, as the keyframe of a new encoder. `MediaCaptureTest#aRecordingOverItsBitRate...`
+  checks both. Pause time is taken out. The microphone is still absent, so
   an audio track is AAC-LC silence (mono or stereo), generated at stop from the elapsed recording time.
   An audio recording still says so through `KnownGaps`. No legacy Camera, EGL input, file rollover or size
   and duration callbacks. `ShadowSimCamcorderProfile` gives both profile APIs the fake cameras' listed
