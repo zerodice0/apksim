@@ -210,6 +210,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   skill a user's repository copies),
   `playout-check.cjs` (Node, CI quick-checks job via `run-quick-checks.py`, serve.html's decoded queue under simulated network jitter,
   startup and idle feedback, a slower display, delayed stills, a hidden tab, clock changes, resizing and teardown),
+  `gms-panel-check.cjs` (Node, the same job: serve.html's Play services panel on a fake DOM; `gms_panel.py` gives its
+  answer patterns to `serve-check.py` and `gms-check.py`, play-services.md),
   `serve-check.py` (a running `apksim serve` driven as a browser tab, see
   "apksim serve"; `check_still`: still frames, docs/serve.md "Stream"), `netem-check.py` (measures `apksim serve` VP9 and
   H.264 streams, adaptive vs pinned bitrate, across `tc netem` RTT/loss/bandwidth grids in two Docker containers on a

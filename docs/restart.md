@@ -76,7 +76,7 @@ connections stay open, and the picture continues.
 
 The session keeps the network inspector's rules and `logcat on` itself and gives them to the new instance before its
 first activity (`d {"restart": N, "kept": {"rules": R, "logcat": true}}`; rule ids are new; `/ws?keeprules=0` keeps no rules).
-The rest of what the tab set over the socket that no launch option carries is the tab's to send again: `sysfs` values, a rotation other than the link's. The link's deep link
+What `gms` messages set is kept by the instance itself (the `--play-services sim` row above). The rest of what the tab set over the socket that no launch option carries is the tab's to send again: `sysfs` values, a rotation other than the link's. The link's deep link
 (`open=`) is not opened again.
 
 If the new instance cannot start, the session ends as any other does, saying `the app restarted its process and could
@@ -88,7 +88,7 @@ within a minute`. A real device (`serve`'s device sessions) restarts the app its
 `scripts/restart-check.py APK` (the test app, whose `apksim://exit?kind=restart|restart-kill` screen does the
 hand-off): a plain launch cold and from a standby (same control port, launcher activity, a new process, the same data
 slot with a file written before the restart, `--fresh` not applied again, the loop guard, `--no-relaunch-on-exit`),
-then a serve session and, on a Mac, a beam session (`d {"restart":1}`, frames and the first-frame line again on the
+what `gms` set with `--play-services sim` (cold and from a standby), then a serve session and, on a Mac, a beam session (`d {"restart":1}`, frames and the first-frame line again on the
 same socket, a new instance, input after it). `ci-smoke.sh` runs the cold case in the Linux image without a control
 channel (`exit_kind=restart-once`: the launch after the restart finds the file the first one wrote and exits 7) and
 `restart-check.py --serve-url` against its server.

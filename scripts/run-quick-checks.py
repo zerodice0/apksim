@@ -48,6 +48,7 @@ CHECKS = [
     ("Launch selection check", ["scripts/launch-priority-check.sh"]),
     ("serve pacing check", ["scripts/check-pacer.sh"]),
     ("Browser frame playout under simulated jitter", ["node", "scripts/playout-check.cjs"]),
+    ("serve's Play services panel", ["node", "scripts/gms-panel-check.cjs"]),
     ("serve adaptive bitrate check", ["scripts/check-bitrate.sh"]),
     ("control channel gate check", ["scripts/check-control-auth.sh"]),
     ("virtual audio output check", ["scripts/check-virtual-out.sh"]),

@@ -2334,7 +2334,8 @@ public final class Serve {
         // Whether this session has the inspector, and whether a session could (a page offers the switch only where it works).
         // What a `shell` message may run here (issue 397): "off", "limited" or "full"; and whether an adb device comes.
         + ",\"maxBroadcasts\":" + dev.apksim.BroadcastSpec.COUNT_MAX + ",\"shell\":" + Http.q(x.shellMode()) + (beam ? ",\"adb\":" + x.wantsAdb() : "")
-        + ",\"playServices\":" + x.playServices()
+        // Whether the page shows the Play services panel, and its push form (a tab's `push` passes Session.check).
+        + ",\"playServices\":" + x.playServices() + ",\"tabPush\":" + (Session.check("push k=v") != null)
         + ",\"audio\":" + Http.q(x.audioStreamState()) + ",\"inspect\":" + x.inspecting() + ",\"inspectAllowed\":" + x.inspectAllowed()
         // --allow-share: the key of this session's view-only link (`?join=ID&key=KEY`), for its own tab alone.
         + ((shareKey != null) ? ",\"share\":" + Http.q(shareKey) + ",\"maxViewers\":" + maxViewers : "")

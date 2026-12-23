@@ -1723,7 +1723,8 @@ final class Session {
    * the instance said so and exited). A device starts a new process; so does this: a new instance with the session's
    * options as they are now, in the same data slot, for the same tab and viewers, whose connections stay open. The tab
    * hears `d {"restart": N}` now and the usual first-frame line when the app is back; what it set over the socket
-   * since the start that a launch option does not carry is kept by the session (the inspector's rules, logcat: issue 710) or is its to send again. More than three
+   * since the start that a launch option does not carry is kept by the session (the inspector's rules, logcat: issue 710), by the
+   * instance (`gms`: dev.apksim.gms.RestartState) or is its to send again. More than three
    * restarts within a minute, or a launch that fails, end the session saying so.
    */
   private void restart(Process old) {
@@ -2845,6 +2846,9 @@ final class Session {
     }
     if (replaying) {
       if (text.startsWith("rec save")) ws.sendText("r rec: error: wait for replay to finish");
+      // Said, not dropped: the page's Play services panel waits for each answer before it sends its next command.
+      String word = text.split(" ", 2)[0];
+      if (word.equals("gms") || word.equals("push")) ws.sendText("r refused: " + word + " (wait for replay to finish)");
       return;
     }
     if (text.startsWith("y ")) {

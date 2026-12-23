@@ -187,6 +187,10 @@ def check():
             s.ws.send("home")
             assert s.pump(15, lambda: any(t.startswith("i ") for t in s.texts))
             session = next(json.loads(t[2:])["id"] for t in s.texts if t.startswith("i "))
+            # The Play services panel waits for an answer to each command: a replay says no rather than dropping them.
+            for word in ("gms", "push"):
+                s.ws.send(word + " x")
+                assert s.pump(15, lambda: f"r refused: {word} (wait for replay to finish)" in s.texts), s.texts[-4:]
             if network == "recorded":
                 rejected("/ws?inspect=" + session, "wait for replay to finish")
                 if single:

@@ -1,0 +1,175 @@
+// Run serve.html's Play services panel (docs/serve.md "Play services panel") on a fake DOM and a fake socket: its
+// command queue, what it reads from `gms` answers, refusals, a replay, focus and the form fields. No browser or server.
+// The answers here have the shape of GMS_REPLY, which serve-check.py and gms-check.py match against real ones.
+const assert = require("node:assert/strict");
+const vm = require("node:vm");
+const path = require("node:path");
+const html = require("node:fs").readFileSync(path.join(__dirname,
+  "../runtime/src/main/resources/dev/apksim/serve/serve.html"), "utf8");
+const page = html.split("<script>")[1].split("</script>")[0];
+const panel = page.slice(page.indexOf("// The panel's `gms` (and `push`) commands"), page.indexOf("function onText(t)"));
+
+function tab() {
+  const sent = [], ids = new Map();
+  const document = { activeElement: null };
+  class Element {
+    constructor(tag, id = "") {
+      Object.assign(this, { tag, id, value: "", textContent: "", hidden: false, disabled: false, required: false, open: false,
+        validity: "", className: "", dataset: {}, attributes: {}, children: [], listeners: {} });
+    }
+    append(...c) { this.children.push(...c); }
+    replaceChildren(...c) {
+      if (this.querySelectorAll("button").includes(document.activeElement)) document.activeElement = null;
+      this.children = c;
+    }
+    querySelectorAll() { return this.children.flatMap(c => [...(c.tag === "button" ? [c] : []), ...c.querySelectorAll()]); }
+    querySelector() { return this.children[0]; }  // a group's summary
+    after(b) { ids.set(b.id, b); }
+    focus() { document.activeElement = this; }
+    setAttribute(k, v) { this.attributes[k] = v; }
+    setCustomValidity(v) { this.validity = v; }
+    addEventListener(name, fn) { this.listeners[name] = fn; }
+  }
+  const $ = id => { if (!ids.has(id)) ids.set(id, new Element("input", id)); return ids.get(id); };
+  const groups = ["account", "billing", "push", "integrity", "activity"].map(name => {
+    const d = new Element("details"), summary = new Element("summary");
+    d.dataset.gms = name; summary.textContent = name; d.children = [summary];
+    return d;
+  });
+  Object.assign(document, { createElement: tag => new Element(tag), querySelectorAll: () => groups });
+  const env = { $, document, ws: { readyState: 1 }, ended: false, send: cmd => sent.push(cmd) };
+  const api = vm.runInNewContext(panel + "({ answer: gmsAnswer, session: gmsSession, replies: GMS_REPLY })", env);
+  const settle = () => new Promise(done => setImmediate(done));
+  return {
+    $, document, sent, api,
+    group: name => groups.find(d => d.dataset.gms === name),
+    async open(name) { const d = this.group(name); d.open = true; d.listeners.toggle(); await settle(); },
+    async reply(line, handled = true) { assert.equal(api.answer(line), handled, line); await settle(); },
+    async submit(form) { $(form).onsubmit({ preventDefault() {} }); await settle(); },
+    async click(element) { element.focus(); element.onclick(); await settle(); },
+    async change(id, value) {
+      $(id).value = value;
+      $("gmsCard").listeners.input({ target: $(id) });
+      $(id).listeners.input?.();
+      $(id).onchange?.();
+      await settle();
+    },
+    rows: id => $(id).children.map(li => [li.children[0].textContent, ...li.children.slice(1).map(b => b.textContent)]),
+  };
+}
+
+const ACCOUNT = "gms: google account kim@example.com (Kim, next door), next error 7, last: GoogleSignIn -> ok; ID tokens are fake";
+const billing = next => `gms: simulated Play Store (no money moves; purchase signatures are empty, so a server's check fails); products: coins inapp 0.99 USD, pro.m subs 4.50 EUR; next purchase: ${next}; purchases: 2`;
+const PURCHASES = "gms: apksim.1.ab coins inapp pending; apksim.2.cd pro.m subs acknowledged";
+const INTEGRITY = "gms: simulated Play Integrity (test tokens; Google rejects them); verdict device=MEETS_DEVICE_INTEGRITY app=PLAY_RECOGNIZED licensing=LICENSED; next: ok; last request: none";
+
+(async () => {
+  // One command at a time, each answered before the next; the answers into the lists and menus.
+  let t = tab();
+  t.api.session(true, false);
+  assert.equal(t.$("gmsCard").hidden, false);
+  assert.equal(t.$("gmsPushForm").hidden, true, "no push form where the server takes no push");
+  assert.equal(t.$("gmsPushNote").hidden, false);
+  await t.open("account");
+  await t.open("billing");
+  assert.deepEqual(t.sent, ["gms signin"], "one in flight");
+  await t.reply("open: ok", false);  // another command's answer is the page's to log
+  await t.reply(ACCOUNT);
+  assert.equal(t.$("gmsAccountNow").textContent,
+    "Account: kim@example.com (Kim, next door). Next sign-in: error 7. Last request: GoogleSignIn -> ok.");
+  assert.deepEqual([t.$("gmsSigninNext").value, t.$("gmsSigninCode").value, t.$("gmsSigninCode").hidden, t.$("gmsSigninCode").disabled],
+    ["error", "7", false, false]);
+  assert.deepEqual(t.sent, ["gms signin", "gms billing"]);
+  await t.reply(billing("ok"));
+  assert.deepEqual(t.rows("gmsProducts"), [["coins inapp 0.99 USD", "Remove"], ["pro.m subs 4.50 EUR", "Remove"]]);
+  assert.deepEqual([t.$("gmsBillingCode").hidden, t.$("gmsBillingCode").disabled, t.$("gmsBillingCode").required], [true, true, false]);
+  await t.reply(PURCHASES);
+  assert.deepEqual(t.rows("gmsPurchases"), [["coins inapp pending", "Complete", "Refund"], ["pro.m subs acknowledged", "Refund"]]);
+
+  // A row's button sends its token; the keyboard's place stays in the list, then on Refresh.
+  t.sent.length = 0;
+  await t.click(t.$("gmsPurchases").children[0].children[1]);
+  assert.deepEqual(t.sent, ["gms billing complete apksim.1.ab"]);
+  await t.reply("gms: ok: completed apksim.1.ab");
+  assert.equal(t.$("gmsSaid").textContent, "ok: completed apksim.1.ab");
+  await t.reply(billing("ok"));
+  await t.reply("gms: apksim.1.ab coins inapp unacknowledged");
+  assert.equal(t.document.activeElement, t.$("gmsPurchases").children[0].children[1], "focus on the button now there");
+  await t.click(t.document.activeElement);
+  assert.equal(t.sent.at(-1), "gms billing refund apksim.1.ab");
+  await t.reply("gms: ok: refunded apksim.1.ab");
+  await t.reply(billing("ok"));
+  await t.reply("gms: no purchases");
+  assert.equal(t.document.activeElement, t.$("gmsBillingRefresh"), "no button left: the group's Refresh");
+
+  // A choice not sent yet stays through another form's command; Refresh and the form's own command drop it.
+  await t.open("integrity");
+  await t.reply(INTEGRITY);
+  await t.change("gmsLicensing", "UNLICENSED");
+  await t.change("gmsIntegrityCode", "-50");
+  assert.notEqual(t.$("gmsIntegrityCode").validity, "", "a code the instance does not take");
+  await t.change("gmsIntegrityCode", "-100");
+  assert.equal(t.$("gmsIntegrityCode").validity, "");
+  await t.submit("gmsIntegrityForm");
+  await t.reply("gms: ok");
+  await t.reply(INTEGRITY);
+  assert.equal(t.$("gmsLicensing").value, "UNLICENSED", "kept");
+  await t.click(t.$("gmsIntegrityRefresh"));
+  await t.reply(INTEGRITY);
+  assert.equal(t.$("gmsLicensing").value, "LICENSED", "Refresh reads all again");
+  await t.change("gmsBillingNext", "error");
+  assert.deepEqual([t.$("gmsBillingCode").hidden, t.$("gmsBillingCode").disabled, t.$("gmsBillingCode").required], [false, false, true]);
+  await t.change("gmsBillingCode", "0");
+  assert.notEqual(t.$("gmsBillingCode").validity, "", "0 is ok, not an error");
+  await t.change("gmsBillingNext", "pending");
+  assert.equal(t.$("gmsBillingCode").disabled, true, "a hidden code cannot hold the form back");
+  t.$("gmsProductId").value = "gems"; t.$("gmsProductType").value = "inapp"; t.$("gmsProductPrice").value = "2";
+  t.$("gmsProductCurrency").value = "USD";
+  await t.submit("gmsProductForm");
+  await t.reply("gms: ok: added gems");
+  await t.reply(billing("ok"));
+  await t.reply("gms: no purchases");
+  assert.equal(t.$("gmsBillingNext").value, "pending", "kept through Add product");
+  await t.submit("gmsBillingForm");
+  assert.equal(t.sent.at(-1), "gms billing next pending");
+  await t.reply("gms: ok: the next purchase is pending");
+  await t.reply(billing("pending"));
+  await t.reply("gms: no purchases");
+
+  // "Go live from here": refused while it replays, without holding the queue; read again when it is over.
+  t = tab();
+  t.api.session(true, false);
+  await t.open("activity");
+  await t.reply("refused: gms (wait for replay to finish)");
+  assert.match(t.$("gmsSaid").textContent, /Wait for the replay/);
+  await t.open("integrity");
+  assert.deepEqual(t.sent, ["gms activity", "gms integrity"], "the queue goes on");
+  await t.reply("refused: gms (wait for replay to finish)");
+  t.sent.length = 0;
+  await t.reply("replay complete, live input enabled", false);
+  assert.equal(t.$("gmsSaid").textContent, "");
+  await t.reply(INTEGRITY);  // the groups in their order
+  await t.reply("gms: activity RUNNING 80; 0 update requests, 0 transition requests");
+  assert.deepEqual(t.sent, ["gms integrity", "gms activity"]);
+  assert.equal(t.$("gmsActivity").value, "RUNNING");
+
+  // An app's restart: the session answers what was owed, and the next command goes out.
+  await t.click(t.$("gmsActivityRefresh"));
+  await t.open("account");
+  await t.reply("gms: error: the app restarted its process");
+  assert.equal(t.sent.at(-1), "gms signin");
+
+  // Push, where the server takes it: a refused message leaves the form; an answer is said.
+  t = tab();
+  t.api.session(true, true);
+  assert.equal(t.$("gmsPushForm").hidden, false);
+  assert.equal(t.$("gmsPushNote").hidden, true);
+  t.$("gmsPushTitle").value = "Hi"; t.$("gmsPushData").value = "a=1\nb=x=y";
+  await t.submit("gmsPushForm");
+  assert.equal(t.sent.at(-1), 'push {"data":{"a":"1","b":"x=y"},"notification":{"title":"Hi","body":""}}');
+  await t.reply("refused: push {\"data\"...");
+  assert.equal(t.$("gmsPushForm").hidden, false);
+  await t.submit("gmsPushForm");
+  await t.reply("push: ok: pushed through the app's receiver");
+  assert.equal(t.$("gmsSaid").textContent, "ok: pushed through the app's receiver");
+})().catch(e => { console.error(e); process.exitCode = 1; });

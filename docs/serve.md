@@ -180,7 +180,7 @@ the Mac with the test app), instead of a new session.
   docs/restart.md) is launched again for the same session: the tab gets `d {"restart": N}`, then `p first frame after
   N ms` and frames again on the same socket; viewers stay connected. The inspector's rules (every client's, forwards
   included, as the session last made them) and `logcat on` are kept by the session and given to the new instance before
-  its first activity starts (issue 710): `d {"restart": N, "kept": {"rules": 3, "logcat": true}}` says so (`kept` is left
+  its first activity starts (issue 710; what `gms` messages set is kept by the instance: docs/restart.md): `d {"restart": N, "kept": {"rules": 3, "logcat": true}}` says so (`kept` is left
   out when there was nothing). Rule ids are new and hit counts start from 0 (`inspect rule list`); a forward whose target
   is no longer allowed is dropped (`kept.rules` counts those applied; the tab also gets the new list as `n r rule [...]`). A client that sends them again gets the same set. `/ws?keeprules=0` starts a session
   that keeps no rules (logcat stays as the tab last set it). A fourth restart within a minute, or a launch
@@ -482,13 +482,16 @@ did since (a purchase, a token request) shows after Refresh:
 |---|---|---|
 | Google account | the account, the next sign-in, the last request | use an account or none; let the next sign-in succeed, be cancelled or fail |
 | Purchases | the products, the next purchase, the purchases | add a product (ID, type, price, currency, title) or remove one; choose the next purchase's outcome; complete a pending purchase; refund a purchase |
-| Push messages | the FCM mode and the start of the token | send a message (title, body, data) with `push` |
+| Push messages | the FCM mode and the start of the token | send a message (title, body, data) with `push`, where the server takes it from a tab |
 | Play Integrity | the verdict (in the menus), the next and last request | set the verdict; fail the next request with a code |
 | Activity recognition | the activity and the registrations | set the activity and its confidence |
 
 The card sends the same `gms ...` messages a client of the socket may (one at a time, each answered `r gms: ...`), so the
-server's rules apply ("Input"). A server that does not take `push` from a tab answers it `r refused: push ...`: the
-button is then disabled and the card says why.
+server's rules apply ("Input"). While "Go live from here" replays a recording they are refused (`r refused: gms (wait
+for replay to finish)`); the card says so and reads its open groups again when the replay is over.
+
+A tab cannot send `push` yet: a session's `i` message says `"tabPush": false`, and the "Push messages" group shows the
+token and a line saying so instead of the message form.
 
 ### Adding apps at run time
 

@@ -1,9 +1,12 @@
 package dev.apksim.gms;
 
+import dev.apksim.GmsGate;
+import dev.apksim.gms.fcm.RealFcm;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -24,8 +27,12 @@ public final class RestartState {
 
   private RestartState() {}
 
-  /** As the app's process ends to be launched again. Always writes, so that a file left by an earlier exit is not run. */
-  public static void save() {
+  /**
+   * As the app's process ends to be launched again. Always writes, so that a file left by an earlier exit is not run; the
+   * file is renamed into place, so that a half-written command is never run. One save at a time: two threads may end the
+   * process.
+   */
+  public static synchronized void save() {
     Gms gms = Gms.current();
     Path dir = gms == null ? null : gms.dir();
     if (dir == null) return;
@@ -33,22 +40,40 @@ public final class RestartState {
     for (Object state : gms.states()) {
       if (state instanceof Holder holder) commands.addAll(holder.restartCommands());
     }
+    Path file = dir.resolve(FILE);
+    Path temp = dir.resolve(FILE + ".tmp");
     try {
-      Files.write(dir.resolve(FILE), commands, StandardCharsets.UTF_8);
+      Files.write(temp, commands, StandardCharsets.UTF_8);
+      Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
     } catch (IOException e) {
       gms.log("state", "not kept across the app's restart: " + e);
+      try {
+        Files.deleteIfExists(temp);
+        Files.deleteIfExists(file);
+      } catch (IOException again) {
+        gms.log("state", "an earlier restart's state is left: " + again);
+      }
     }
   }
 
-  /** In a launch that is an app's restart, after the launch options are read. */
+  /**
+   * In a launch that is an app's restart, after the launch options are read: the commands, then real FCM's connection,
+   * which Gms.install leaves to this so that a `gms fcm disconnect` or `mode` comes first.
+   */
   public static void restore() {
     Gms gms = Gms.current();
     Path dir = gms == null ? null : gms.dir();
-    if (dir == null || !Files.exists(dir.resolve(FILE))) return;
+    if (dir == null) return;
+    run(gms, dir.resolve(FILE));
+    if ("real".equals(GmsGate.fcm())) RealFcm.resume(gms);
+  }
+
+  private static void run(Gms gms, Path file) {
+    if (!Files.exists(file)) return;
     List<String> commands;
     try {
-      commands = Files.readAllLines(dir.resolve(FILE), StandardCharsets.UTF_8);
-      Files.delete(dir.resolve(FILE));
+      commands = Files.readAllLines(file, StandardCharsets.UTF_8);
+      Files.delete(file);
     } catch (IOException e) {
       gms.log("state", "not restored after the app's restart: " + e);
       return;

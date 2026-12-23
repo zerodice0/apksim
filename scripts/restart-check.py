@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks that an app restarting its own process is launched again (docs/restart.md, issue 658).
 
-    scripts/restart-check.py APK [--apksim ./apksim] [--only plain|serve|beam]
+    scripts/restart-check.py APK [--apksim ./apksim] [--only plain|gms|serve|beam]
     scripts/restart-check.py --serve-url URL [--token FILE] [--app ID]      a running server's session only
 
 APK is the test app (testapks/composeapp), whose `apksim://exit?kind=restart` screen starts its launcher activity and
@@ -12,6 +12,9 @@ restart the same control port answers, the app is at its launcher activity in a 
 JVM; a cold one: the same PID, a new JVM start), in the same data slot with a file written before the restart still
 there (so `--fresh` did not empty it again); `restart-kill` (Process.killProcess) does the same; the fourth restart
 within a minute ends the instance with its exit line; `--no-relaunch-on-exit` ends it at the first.
+
+gms: cold and, on a Mac, from a standby with `--play-services sim`: what `gms` commands set holds after the restart
+(docs/restart.md "Play services").
 
 serve: a session whose app restarts gets `d {"restart": 1}`, frames again and a first-frame line, takes input, and
 ends as usual. beam (macOS): the same through an agent of its own (a state folder of its own, removed at the end).
@@ -103,20 +106,59 @@ class Launch:
         self.f.close()
 
 
+def standby(apksim, apk, out, env):
+    """For a warm launch: a standby for it, and one for the launch after the restart (instances start the next one after
+    their first frame). False when the launch that starts it did not come up."""
+    pre = Launch(apksim, apk, out, "plain-warm-pre", env)
+    ok = pre.up()
+    time.sleep(4)
+    pre.quit()
+    check(ok is not None, "warm: the launch that starts a standby came up")
+    time.sleep(3)
+    return ok is not None
+
+
+def gms_state(apksim, apk, out, warm):
+    """What `gms` set holds in the process a restarting app gets (--play-services sim, docs/restart.md)."""
+    how = "warm" if warm else "cold"
+    env = {} if warm else {"APKSIM_STANDBY": "0"}
+    if warm and not standby(apksim, apk, out, env):
+        return
+    a = Launch(apksim, apk, out, "gms-" + how, env, ["--fresh", "--play-services", "sim"])
+    try:
+        port = a.up()
+        check(port is not None, f"{how}, Play services: the app is up ({a.log})")
+        if port is None:
+            return
+        if warm:
+            time.sleep(3)
+        for command in ["gms signin account tab@example.com Tab Person", "gms signin next cancel", "gms billing next pending",
+                        "gms billing product add gems inapp 2.00 USD Gems",
+                        "gms integrity verdict device=MEETS_BASIC_INTEGRITY", "gms integrity next error -3",
+                        "gms activity RUNNING 80", "gms activity TILTING", "gms fcm mode local"]:
+            answer = ctl(port, command) or ""
+            check(answer != "" and not answer.startswith("error"), f"{how}: `{command}` ({answer})")
+        check((ctl(port, RESTART) or "").startswith("opening"), f"{how}, Play services: the restart screen opens")
+        check(until(lambda: len(a.ports()) >= 2, 60) and a.up(2) == port, f"{how}, Play services: it restarts on {port}")
+        for command, parts in [("gms signin", ["tab@example.com (Tab Person), next cancel"]),
+                               ("gms billing", ["gems inapp 2.00 USD", "next purchase: pending"]),
+                               ("gms integrity", ["device=MEETS_BASIC_INTEGRITY", "next: error -3"]),
+                               ("gms activity", ["activity TILTING 100"]), ("gms fcm", ["fcm local"])]:
+            answer = ctl(port, command) or ""
+            check(all(p in answer for p in parts), f"{how}: after the restart `{command}` still says {parts} ({answer[:200]})")
+        # The activity transitions start from, under TILTING, is restored too.
+        check("after the app's restart: gms activity RUNNING -> ok" in a.text(), f"{how}: the activity under TILTING is set again")
+        if warm:
+            check(a.text().count("[apksim] handoff") >= 2, "warm, Play services: both launches came from a standby")
+    finally:
+        a.quit()
+
+
 def plain(apksim, apk, out, warm):
     how = "warm" if warm else "cold"
     env = {} if warm else {"APKSIM_STANDBY": "0"}
-    if warm:
-        # A standby for the launch, and one for the launch after the restart: instances start the next one after their
-        # first frame.
-        pre = Launch(apksim, apk, out, "plain-warm-pre", env)
-        ok = pre.up()
-        time.sleep(4)
-        pre.quit()
-        if not ok:
-            check(False, "warm: the launch that starts a standby came up")
-            return
-        time.sleep(3)
+    if warm and not standby(apksim, apk, out, env):
+        return
     a = Launch(apksim, apk, out, "plain-" + how, env, ["--fresh"])
     try:
         port = a.up()
@@ -294,7 +336,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("apk", nargs="?")
     ap.add_argument("--apksim", default=os.path.join(os.path.dirname(HERE), "apksim"))
-    ap.add_argument("--only", choices=["plain", "serve", "beam"])
+    ap.add_argument("--only", choices=["plain", "gms", "serve", "beam"])
     ap.add_argument("--out", help="where the logs go (default: a temporary folder)")
     ap.add_argument("--serve-url", help="check a session of this running server instead")
     ap.add_argument("--token", help="that server's token file")
@@ -315,6 +357,10 @@ def main():
             plain(a.apksim, apk, out, False)
             if mac:
                 plain(a.apksim, apk, out, True)
+        if a.only in (None, "gms"):
+            gms_state(a.apksim, apk, out, False)
+            if mac:
+                gms_state(a.apksim, apk, out, True)
         if a.only in (None, "serve"):
             serve(a.apksim, apk, out)
         if a.only in (None, "beam") and mac:
