@@ -295,9 +295,10 @@ An `--jvm -Xmx` of 32 GB or more still turns the cache off (31 GB keeps it).
 
 `.github/workflows/ci.yml` runs on pushes to `main` and on pull requests, on `ubuntu-latest` (a change to docs alone
 skips the build and the tests, and a newer push cancels the older run): it fetches the libraries (`gradle deps`),
-compiles the runtime with JDK 24 (`scripts/build.sh` takes `JAVA_HOME` on Linux), builds the test app and the image
-(`scripts/docker-build.sh`) in its `build` job, then runs `quick-checks` (`scripts/run-quick-checks.py`) and seven
-`linux` legs (`app`, `serve`, `device-replay`, `crawl`, `affected`, `tests`, `tests-extra`) side by side, splitting
+compiles the runtime with JDK 24 (`scripts/build.sh` takes `JAVA_HOME` on Linux), builds the test app (or takes its
+APKs from the Actions cache) and the image (`scripts/docker-build.sh`) in its `build` job, with `quick-checks`
+(`scripts/run-quick-checks.py`) beside it, then runs seven `linux` legs (`app`, `serve`, `device-replay`, `crawl`,
+`affected`, `tests`, `tests-extra`) side by side, splitting
 `scripts/ci-smoke.sh` with `SMOKE_PARTS` (`app`, `device`, `replay`, `crawl`, `serve`). The smoke test checks the first
 frame, then over the control channel switches to Trips, renames a trip (a SQLite write) and checks the list shows the
 new name, and goes on from there. Screenshots and logs are uploaded as each leg's `smoke-LEG` artifact. `build-arm64`

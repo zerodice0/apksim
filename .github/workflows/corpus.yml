@@ -159,6 +159,7 @@ jobs:
       - uses: ./.github/actions/linux-build
         with:
           test-app: 'false'
+          flatten: 'false'  # the runtime only goes into the image
       - name: Downloaded APKs
         id: apks
         uses: actions/cache/restore@v4

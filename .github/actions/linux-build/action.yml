@@ -7,6 +7,8 @@
 # list, the JDK or the ISO week (the runner image's SDK moves under it) changes. A new input of that build from outside
 # testapks/composeapp belongs in the cache key. The runtime's Gradle files are in the key too: a run that restores the
 # APKs does not write the Gradle home cache, so a change to the runtime's libraries has to miss once to be kept there.
+# For the same reason the APKs are saved at the end of the job, and only of one that succeeded, after the Gradle home
+# cache (post steps run in reverse): a job cancelled in between leaves neither, so the next run builds and keeps both.
 name: linux-build
 description: Fetch the libraries, compile the runtime and build the test app on a Linux runner
 inputs:
@@ -32,7 +34,7 @@ inputs:
 outputs:
   test-app-cached:
     description: "'true' when the test app's APKs came from the cache"
-    value: ${{ steps.testapp.outputs.cache-hit }}
+    value: ${{ steps.testapp.outputs.cache-hit == 'true' || steps.testapp-only.outputs.cache-hit == 'true' }}
 runs:
   using: composite
   steps:
@@ -59,9 +61,17 @@ runs:
           echo testapks/composeapp/app/build-t28/outputs/apk
           echo END
         } >> "$GITHUB_OUTPUT"
-    - name: Restore the test app's APKs
+    # Before setup-gradle, so that its save of the APKs, at the end of the job, follows the Gradle home cache's.
+    - name: Cache the test app's APKs
       id: testapp
-      if: inputs.test-app != 'false'
+      if: inputs.test-app == 'true'
+      uses: actions/cache@v4
+      with:
+        path: ${{ steps.key.outputs.paths }}
+        key: ${{ steps.key.outputs.key }}
+    - name: Restore the test app's APKs
+      id: testapp-only
+      if: inputs.test-app == 'cache'
       uses: actions/cache/restore@v4
       with:
         path: ${{ steps.key.outputs.paths }}
@@ -73,7 +83,7 @@ runs:
         # Written on the default branch only, as by default, and not by a run that did not build the test app: the
         # action drops what a run did not use before saving, which would leave the next build to download it again.
         cache-read-only: >-
-          ${{ github.ref != format('refs/heads/{0}', github.event.repository.default_branch)
+          ${{ (github.event.repository != null && github.ref_name != github.event.repository.default_branch)
           || (inputs.test-app == 'true' && steps.testapp.outputs.cache-hit == 'true') }}
     - name: Fetch the runtime's libraries
       if: inputs.runtime == 'true'
@@ -140,9 +150,3 @@ runs:
       env:
         JAVA_HOME: ${{ env.JAVA_HOME_17_X64 }}
       run: ./gradlew -q -Papksim.targetSdk=28 :app:assembleDebug :app:assembleDebugAndroidTest
-    - name: Save the test app's APKs
-      if: inputs.test-app == 'true' && steps.testapp.outputs.cache-hit != 'true'
-      uses: actions/cache/save@v4
-      with:
-        path: ${{ steps.key.outputs.paths }}
-        key: ${{ steps.testapp.outputs.cache-primary-key }}

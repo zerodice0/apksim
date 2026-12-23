@@ -10,7 +10,8 @@ difference map. It builds on [screenshot tests](snapshots.md) (`scripts/snapshot
    else `main`, else `master`, so repositories on either work), builds it and the Linux image, and records goldens
    from it with `snapshot.py --update`. They are an artifact for one day, never committed, and kept in the Actions cache
    by the default branch's commit, the spec, the workflow and the ISO week (the image's apt packages move by the week):
-   a later push to the same pull request takes them from there and builds nothing.
+   a later push to the same pull request takes them from there and builds nothing. A recording in which a capture
+   failed is compared but not cached, so the next run records again.
 2. `candidate` job: builds the pull request the same way and runs `snapshot.py` against those goldens.
 3. `visual-diff.py report` turns the run into `report.md` (also the job summary) and `summary.json`, and gathers
    `changes/SCREEN/COMBINATION-{baseline,candidate,diff}.png`. The `visual-diff` artifact holds only that, plus the

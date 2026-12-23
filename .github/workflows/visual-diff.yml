@@ -48,7 +48,7 @@ jobs:
       # The baseline of this default-branch commit, drawn by this spec and this workflow, as an earlier run left it.
       # The key is made before the default branch is checked out: the files are the pull request's.
       - id: cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: |
             base/goldens
@@ -83,11 +83,29 @@ jobs:
         if: steps.record.outputs.available == 'true'
         run: scripts/docker-build.sh apksim:visual --allow network.host --cache-from "type=registry,ref=ghcr.io/${{ github.repository }}-candidate:buildcache-amd64"
       - name: Record the baseline
+        id: goldens
         if: steps.record.outputs.available == 'true'
         run: |
           cp testapks/composeapp/app/build/outputs/apk/debug/app-debug.apk base/app.apk && cp "$SPEC" base/spec.json
-          docker run --rm -v "$PWD/base:/work" --entrypoint snapshot.py apksim:visual spec.json --apk app.apk --goldens goldens --update --out record > base/record.log 2>&1 || test $? -eq 1 || { cat base/record.log; exit 1; }
+          status=0
+          docker run --rm -v "$PWD/base:/work" --entrypoint snapshot.py apksim:visual spec.json --apk app.apk --goldens goldens --update --out record > base/record.log 2>&1 || status=$?
+          # 1: some captures failed. The others are still compared, but this baseline is not kept (below).
+          [ "$status" -le 1 ] || { cat base/record.log; exit 1; }
+          echo "status=$status" >> "$GITHUB_OUTPUT"
           tail -3 base/record.log
+      # Only a whole baseline: a capture that failed has no golden, and a candidate's change to that screen would not
+      # count for as long as the cache answered.
+      - name: Keep the baseline
+        if: >-
+          steps.cache.outputs.cache-hit != 'true'
+          && (steps.record.outputs.available == 'false' || steps.goldens.outputs.status == '0')
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            base/goldens
+            base/available.txt
+            base/branch.txt
+          key: ${{ steps.cache.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@v4
         with:
           name: baseline
