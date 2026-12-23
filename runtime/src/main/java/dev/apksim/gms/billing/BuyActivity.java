@@ -35,11 +35,11 @@ public final class BuyActivity implements GmsActivity {
     Purchases.Purchase purchase = owned.buy(productId, intent.getStringExtra("type"), outcome.equals("pending"),
         intent.getStringExtra("accountId"), intent.getStringExtra("profileId"), intent.getStringExtra("replaced"));
     try {
-      result.putExtra("INAPP_PURCHASE_DATA", purchase.data(gms.app().getPackageName(), null));
+      String data = purchase.data(gms.app().getPackageName(), null);
+      result.putExtra("INAPP_PURCHASE_DATA", data).putExtra("INAPP_DATA_SIGNATURE", PurchaseKey.of(gms).sign(data));
     } catch (JSONException e) {
       throw new IllegalStateException(e);
     }
-    result.putExtra("INAPP_DATA_SIGNATURE", "");
     request.finish(Activity.RESULT_OK, result);
   }
 }

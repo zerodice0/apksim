@@ -5,8 +5,10 @@ import android.icu.util.Currency;
 import dev.apksim.gms.Gms;
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -18,7 +20,8 @@ import org.json.JSONObject;
 
 /**
  * The products the simulated Play Store sells: those of --billing (-Dapksim.billing.N) and of `gms billing product
- * add`. Held in memory only: what a run sells is what that launch was given.
+ * add`. The added ones are kept in {@code <slot>.device/gms/billing-products.json}, so a later launch sells them too and
+ * --fresh has none; where both name an ID, a launch sells --billing's.
  */
 public final class Catalog {
   /** One product; {@code period} is a subscription's ISO 8601 billing period, null for a one-time product. */
@@ -49,37 +52,69 @@ public final class Catalog {
     }
   }
 
+  private final Gms gms;
+  /** Where the added products are saved; null in a test run, which keeps them in memory. */
+  private final Path file;
+  /** What is sold: --billing's and the added ones. */
   private final Map<String, Product> products = new LinkedHashMap<>();
+  /** The products of `gms billing product add`: what {@link #file} holds. */
+  private final Map<String, Product> added = new LinkedHashMap<>();
+  /** The saved file did not read: the next save keeps it under another name rather than writing over it. */
+  private boolean unread;
 
-  private Catalog() {}
+  private Catalog(Gms gms) {
+    this.gms = gms;
+    readBillingOptions();
+    Path dir = gms.dir();
+    file = dir == null ? null : dir.resolve("billing-products.json");
+    if (file != null && Files.exists(file)) readSaved();
+  }
 
   /**
-   * Reads --billing at launch (InstallState). An IllegalArgumentException says which one does not load and why: a bad
-   * launch option, so nothing of it is sold.
+   * Reads --billing and --billing-key at launch (InstallState). An IllegalArgumentException says which one does not load
+   * and why: a bad launch option, so nothing of it is used.
    */
   public static void readOptions(Gms gms) {
     of(gms);
+    PurchaseKey.of(gms);
   }
 
   static Catalog of(Gms gms) {
-    return gms.state(Catalog.class, Catalog::load);
+    return gms.state(Catalog.class, () -> new Catalog(gms));
   }
 
-  private static Catalog load() {
-    Catalog catalog = new Catalog();
+  private void readBillingOptions() {
     String option;
     for (int i = 0; (option = System.getProperty("apksim.billing." + i)) != null; i++) {
       try {
         String json = option.startsWith("{") || option.startsWith("[") ? option : Files.readString(Path.of(option));
         JSONArray list = json.trim().startsWith("[") ? new JSONArray(json) : new JSONObject(json).getJSONArray("products");
-        for (int p = 0; p < list.length(); p++) catalog.put(product(list.getJSONObject(p)));
+        for (int p = 0; p < list.length(); p++) {
+          Product product = product(list.getJSONObject(p));
+          products.put(product.id(), product);
+        }
       } catch (IOException e) {
         throw new IllegalArgumentException("bad --billing " + option + ": " + e, e);
       } catch (JSONException | IllegalArgumentException e) {
         throw new IllegalArgumentException("bad --billing " + option + ": " + e.getMessage(), e);
       }
     }
-    return catalog;
+  }
+
+  /** The products an earlier launch added. One that --billing also has is sold as --billing says. */
+  private void readSaved() {
+    try {
+      JSONArray list = new JSONObject(Files.readString(file, StandardCharsets.UTF_8)).getJSONArray("products");
+      List<Product> saved = new ArrayList<>();
+      for (int i = 0; i < list.length(); i++) saved.add(product(list.getJSONObject(i)));
+      for (Product product : saved) {
+        added.put(product.id(), product);
+        products.putIfAbsent(product.id(), product);
+      }
+    } catch (IOException | JSONException | IllegalArgumentException e) {
+      unread = true;
+      gms.log("billing", file + " not read, so no added products: " + e.getMessage());
+    }
   }
 
   private static Product product(JSONObject o) throws JSONException {
@@ -107,12 +142,27 @@ public final class Catalog {
     return new Product(id, type, new BigDecimal(price), currency, title, description, type.equals("subs") ? period : null);
   }
 
-  synchronized void put(Product product) {
+  /** `gms billing product add`: sold from now on, in place of one with the same ID, and saved. */
+  synchronized void add(Product product) {
     products.put(product.id(), product);
+    added.put(product.id(), product);
+    save();
   }
 
+  /** False if no product has the ID. One of --billing's is back at the next launch. */
   synchronized boolean remove(String id) {
-    return products.remove(id) != null;
+    if (products.remove(id) == null) return false;
+    if (added.remove(id) != null) save();
+    return true;
+  }
+
+  /** Removes every product, as {@link #remove} does one, and says how many there were. */
+  synchronized int clear() {
+    int n = products.size();
+    products.clear();
+    added.clear();
+    save();
+    return n;
   }
 
   /** The product of this ID and type, or null. */
@@ -123,5 +173,29 @@ public final class Catalog {
 
   synchronized List<Product> all() {
     return new ArrayList<>(products.values());
+  }
+
+  /** Written as purchases are (Purchases.save): renamed into place, an unread file kept under another name. */
+  private void save() {
+    if (file == null) return;
+    try {
+      JSONArray list = new JSONArray();
+      for (Product p : added.values()) {
+        list.put(new JSONObject().put("id", p.id()).put("type", p.type()).put("price", p.price().toPlainString())
+            .put("currency", p.currency()).put("title", p.title()).put("description", p.description())
+            .putOpt("period", p.period()));
+      }
+      if (unread) {
+        Path kept = file.resolveSibling(file.getFileName() + ".bad-" + System.currentTimeMillis());
+        Files.move(file, kept);
+        unread = false;
+        gms.log("billing", "the unread products file is kept as " + kept);
+      }
+      Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
+      Files.writeString(tmp, new JSONObject().put("products", list).toString(), StandardCharsets.UTF_8);
+      Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+    } catch (IOException | JSONException e) {
+      gms.log("billing", "added products not saved: " + e.getMessage());
+    }
   }
 }

@@ -46,7 +46,7 @@ DEVICE = {"appearance": r"dark|light|toggle", "locale": r"[A-Za-z]{2,3}([-_][A-Z
           "gms": r"|fcm( mode (off|local)| disconnect| connect)?"
                  r"|signin( account (none|[^ @]+@[^ @]+( [^\r\n]{1,80})?)| next (ok|cancel|error [0-9]{1,5}))?"
                  r"|billing( product (add [A-Za-z0-9_.]{1,150} (inapp|subs) [0-9]{1,9}(\.[0-9]{1,6})? [A-Z]{3}( [^\r\n]{1,80})?"
-                 r"|remove [A-Za-z0-9_.]{1,150})| next (ok|cancel|pending|error -?[0-9]{1,3})| purchases"
+                 r"|remove [A-Za-z0-9_.]{1,150}|clear)| next (ok|cancel|pending|error -?[0-9]{1,3})| purchases"
                  r"| (refund|complete) [A-Za-z0-9_.-]{1,200}| clear)?"}
 KEYS = re.compile(r"^[A-Za-z0-9_]{1,24}$")
 ANSWER_LINES = 30  # most changed nodes an action's answer lists before pointing at `nodes`
@@ -1099,7 +1099,7 @@ TOOLS = [
               "network online|offline|3g|lossy, permission allow|deny|grant NAME|revoke NAME|reset, timezone, animscale, "
               "bluetooth, device phone|tablet|..., lock, unlock, home, resume, recreate, gms (Play services simulation: "
               "fcm mode local, signin account EMAIL [NAME]|none, signin next ok|cancel|error CODE, billing product "
-              "add ID inapp|subs PRICE CURRENCY [TITLE], billing next ok|cancel|pending|error CODE, billing purchases).", S(
+              "add ID inapp|subs PRICE CURRENCY [TITLE]|remove ID|clear, billing next ok|cancel|pending|error CODE, billing purchases).", S(
         {"setting": {"type": "string", "enum": sorted(DEVICE)}, "value": STR}, ["setting"])),
     ("nodes", "The screen as compact lines: ref \"label\" click|field. text filters by substring; selector lists its "
               "matches with #tag, role and actions.", S({"text": STR, "selector": SEL, "bounds": {"type": "boolean"}})),

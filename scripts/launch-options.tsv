@@ -9,6 +9,7 @@ option	value	cli	serve	beam	mcp	note
 --avd-path	value	yes	no: writes outside the state folder (an AVD's shim does)	no: opens a port	no: opens a port	the AVD's folder, as its NAME.ini names it
 --avd-wipe	value	yes	no: writes outside the state folder (an AVD's shim does)	no: opens a port	no: opens a port	the AVD's last Wipe Data: erases the app's data once per id
 --billing	value	yes	no: reads a host file; a tab cannot send `gms` commands, so no products are added	no: reads a host file; a tab cannot send `gms` commands, so no products are added	no: reads a host file; `gms billing product add` adds a product	
+--billing-key	value	yes	no: reads a private key file of the host	no: reads a private key file of the host	no: reads a private key file of the host	signs the simulated purchases
 --biometrics	value	yes	yes	yes	yes	
 --ble	value	yes	no: reads a host file	no: reads a host file	no: reads a host file	
 --bluetooth	value	yes	yes	yes	yes	

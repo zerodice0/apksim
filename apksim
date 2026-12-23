@@ -247,7 +247,8 @@ Common options (each is listed with its values in the README, "Devices and launc
   --float-on-top                keep the Mac window above other apps' windows (Window > Float on Top)
   --network record|replay FILE, --network-profile offline|3g|lossy
   --play-services off|sim       a stand-in for Google Play services and the Play Store (default off), and with sim:
-                                --fcm off|local|real, --google-account EMAIL[,NAME], --billing FILE|JSON
+                                --fcm off|local|real, --google-account EMAIL[,NAME], --billing FILE|JSON,
+                                --billing-key FILE (RSA private key that signs the purchases)
   --ui-inspect names,recompositions,attributes   the `ui` inspection's switches on from the first screen (docs/ui-inspection.md)
   --record-profile FILE, --record-startup-profile FILE   a Baseline Profile of what this run executes (docs/baseline-profile.md)
   --rec CHANNELS                flight recorder: input,logcat,net,db,screen or all (docs/flight-recorder.md)
@@ -593,6 +594,7 @@ if [[ -z "${SERVE:-}" && -z "$STANDBY_SOCK" && $# -gt 1 ]]; then
   fi
 fi
 ENGINE=""  # not one from the environment: only --engine chooses another
+BILLING_KEY=""  # likewise: a private key file only --billing-key names
 while [[ -z "${SERVE:-}" && $# -gt 1 ]]; do
   case "$1" in
     # The activity to start instead of the first MAIN/LAUNCHER one: PKG/.Act, .Act, a full or simple class name;
@@ -808,6 +810,12 @@ while [[ -z "${SERVE:-}" && $# -gt 1 ]]; do
       [[ -f "$H" || "$H" == [{[]* ]] || { echo "--billing takes a JSON file or inline JSON: $H" >&2; exit 2; }
       [[ -f "$H" && "$H" != /* ]] && H="$PWD/$H"
       EXTRA+=("-Dapksim.billing.${BILLING_N:-0}=$H"); BILLING_N=$((${BILLING_N:-0} + 1)); shift 2 ;;
+    # The RSA private key (PEM or PKCS#8 DER) purchases are signed with; without it their signatures are empty.
+    --billing-key)
+      H="$2"
+      [[ -f "$H" ]] || { echo "--billing-key takes a PEM or PKCS#8 DER private key file: $H" >&2; exit 2; }
+      [[ "$H" != /* ]] && H="$PWD/$H"
+      BILLING_KEY="$H"; shift 2 ;;
     # Simulated cameras (Cameras.java): off (default), fake (camera features, a back and a front camera in CameraManager,
     # a moving test pattern at 30 fps) or fake=IMAGE (that still image instead).
     --camera) [[ "$2" =~ ^(off|fake|fake=.+)$ ]] || { echo "--camera takes off|fake|fake=IMAGE" >&2; exit 2; }; EXTRA+=("-Dapksim.camera=$2"); shift 2 ;;
@@ -987,15 +995,37 @@ fi
 if [[ -n "${PROFILE_STARTUP_FILE:-}${PROFILE_HOT:-}" && -z "${PROFILE_FILE:-}" ]]; then
   echo "--record-startup-profile and --profile-hot go with --record-profile FILE" >&2; exit 2
 fi
+# The folders of a home that a sandboxed instance may not read (the sandbox profile below refuses them).
+PRIVATE_DIRS=(.ssh .aws .gnupg .config Library/Keychains Library/Cookies Documents Desktop
+  "Library/Application Support/Google" "Library/Application Support/Firefox")
+# So an instance could not read a --billing-key kept there: said here, with what to do, rather than by its failed read.
+# (The profile's rules: HOME as given and the resolved APKSIM_REAL_HOME, matched against the file's resolved path.)
+if [[ -n "$BILLING_KEY" && "$OS" == Darwin && -z "${NO_SANDBOX:-}" && -z "${APKSIM_NOCACHE:-}" ]]; then
+  KEY_REAL="$BILLING_KEY"
+  if [[ -L "$KEY_REAL" ]]; then KEY_REAL="$(readlink -f "$KEY_REAL")" || KEY_REAL="$BILLING_KEY"; fi
+  KEY_REAL="$(cd "${KEY_REAL%/*}/" && pwd -P)/${KEY_REAL##*/}"
+  REAL_KEY_HOME=""
+  if [[ -n "${APKSIM_REAL_HOME:-}" ]]; then REAL_KEY_HOME="$(cd "$APKSIM_REAL_HOME" && pwd -P)"; fi
+  for H in "$HOME" ${REAL_KEY_HOME:+"$REAL_KEY_HOME"}; do
+    for P in "${PRIVATE_DIRS[@]}"; do
+      if [[ "$KEY_REAL" == "$H/$P/"* ]]; then
+        echo "--billing-key: apksim's sandbox does not let an instance read files under ~/$P: move $KEY_REAL to another folder" >&2
+        exit 2
+      fi
+    done
+  done
+fi
 # The Play services simulation is only ever asked for by name: its own options do not turn it on.
 if [[ "${PLAY_SERVICES:-off}" != sim ]]; then
   [[ "${FCM:-off}" == off ]] || { echo "--fcm $FCM needs --play-services sim" >&2; exit 2; }
   [[ -z "${GOOGLE_ACCOUNT:-}" ]] || { echo "--google-account needs --play-services sim" >&2; exit 2; }
   [[ -z "${BILLING_N:-}" ]] || { echo "--billing needs --play-services sim" >&2; exit 2; }
+  [[ -z "${BILLING_KEY:-}" ]] || { echo "--billing-key needs --play-services sim" >&2; exit 2; }
 else
   EXTRA+=("-Dapksim.playServices=sim")
   [[ "${FCM:-off}" == off ]] || EXTRA+=("-Dapksim.fcm=$FCM")
   [[ -z "${GOOGLE_ACCOUNT:-}" ]] || EXTRA+=("-Dapksim.googleAccount=$GOOGLE_ACCOUNT")
+  [[ -z "${BILLING_KEY:-}" ]] || EXTRA+=("-Dapksim.billingKey=$BILLING_KEY")
   # Real FCM registers a device with Google and keeps a connection: not where there is no slot to keep the registration
   # in, or nothing may leave the process.
   if [[ "${FCM:-off}" == real ]]; then
@@ -1073,11 +1103,13 @@ for a in "${ORIG[@]}"; do
 done
 [[ -n "${HEADERS_FILE:-}" ]] && CLIENT_ARGS=(--header-file "$HEADERS_FILE" "${CLIENT_ARGS[@]+"${CLIENT_ARGS[@]}"}")
 # A bundle's repro.sh repeats this launch: its arguments (unit separators between them), folder and launcher; a
-# --header's value is left out (it is a credential: repro.sh is uploaded with CI artifacts).
+# --header's value is left out (it is a credential: repro.sh is uploaded with CI artifacts), and --billing-key with the
+# private key file it names (repro.sh says so in a comment: Bundles.repro).
 if [[ -n "${BUNDLES:-}" ]]; then
   REDACTED=(); PREV=""
   for a in "${ORIG[@]}"; do
-    if [[ "$PREV" == --header ]]; then REDACTED+=("${a%%:*}: REDACTED")
+    if [[ "$a" == --billing-key || "$PREV" == --billing-key ]]; then :
+    elif [[ "$PREV" == --header ]]; then REDACTED+=("${a%%:*}: REDACTED")
     elif [[ "$PREV" == --header-file ]]; then REDACTED+=("REDACTED")
     else REDACTED+=("$a"); fi
     PREV="$a"
@@ -1173,7 +1205,7 @@ if [[ -n "$STANDBY_ON" && -x "$CLIENT" && -z "${APKSIM_NOCACHE:-}" && -z "${APKS
     case "$e" in
       -Dapksim.activity=*|-Dapksim.noActivity=*|-Dapksim.peer.*|-Dapksim.screenshot=*|-Dapksim.exitAfterFirstFrame=*|-Dapksim.control=*|-Dapksim.controlBind=*|-Dapksim.controlTokenFile=*|-Dapksim.adb=*|-Dapksim.adbServerPort=*|-Dapksim.consoleTokenFile=*|-Dapksim.avdName=*|-Dapksim.avdPath=*|-Dapksim.avdWipe=*) ;;
       -Dapksim.device=*|-Dapksim.fold=*|-Dapksim.deviceKind=*|-Dapksim.skinShape=*|-Dapksim.skin=*|-Dapksim.skinsDir=*|-Dapksim.skinsShared=*|-Dapksim.appearance=*|-Dapksim.locale=*|-Dapksim.timezone=*|-Dapksim.fontScale=*|-Dapksim.permissions=*|-Dapksim.clock=*) ;;
-      -Dapksim.serial=*|-Dapksim.features=*|-Dapksim.skipLibraries=*|-Dapksim.moveSharedData=*|-Dapksim.nativeFallthrough=*|-Dapksim.build.*|-Dapksim.bluetooth=*|-Dapksim.wifi=*|-Dapksim.cellular=*|-Dapksim.wifiSignal=*|-Dapksim.sensors=*|-Dapksim.location=*|-Dapksim.sysfs.*|-Dapksim.ble.*|-Dapksim.health.*|-Dapksim.playServices=*|-Dapksim.fcm=*|-Dapksim.googleAccount=*|-Dapksim.billing.*|-Dapksim.camera=*|-Dapksim.cameraSizes=*|-Dapksim.setting.*) ;;
+      -Dapksim.serial=*|-Dapksim.features=*|-Dapksim.skipLibraries=*|-Dapksim.moveSharedData=*|-Dapksim.nativeFallthrough=*|-Dapksim.build.*|-Dapksim.bluetooth=*|-Dapksim.wifi=*|-Dapksim.cellular=*|-Dapksim.wifiSignal=*|-Dapksim.sensors=*|-Dapksim.location=*|-Dapksim.sysfs.*|-Dapksim.ble.*|-Dapksim.health.*|-Dapksim.playServices=*|-Dapksim.fcm=*|-Dapksim.googleAccount=*|-Dapksim.billing.*|-Dapksim.billingKey=*|-Dapksim.camera=*|-Dapksim.cameraSizes=*|-Dapksim.setting.*) ;;
       # Seeds and broadcasts travel twice in the hand-off's argv (macOS limits it): large ones launch cold.
       -Dapksim.sdcard.*|-Dapksim.dataFile.*|-Dapksim.broadcast.*) SDCARD_BYTES=$((${SDCARD_BYTES:-0} + ${#e})); ((SDCARD_BYTES <= 49152)) || { WARM_OK=""; COLD_OPT="seeds and broadcasts over 48 KB"; } ;;
       -Dapksim.timeout=*|-Dapksim.anrTimeout=*|-Dapksim.maxFps=*|-Dapksim.video=*|-Dapksim.audio=*|-Dapksim.animScale=*|-Dapksim.tabRelay=*|-Dapksim.forwardLink=*) ;;
@@ -1354,8 +1386,7 @@ if [[ "$OS" == Darwin && -z "${NO_SANDBOX:-}" && ( -n "${APKSIM_BEAM_SANDBOX:-}"
   if [[ -n "${APKSIM_REAL_HOME:-}" && "$APKSIM_REAL_HOME" != "$HOME" ]]; then REAL="$(cd "$APKSIM_REAL_HOME" && pwd -P)"; fi
   SECRETS=""
   for H in "$HOME" ${REAL:+"$REAL"}; do
-    for P in .ssh .aws .gnupg .config Library/Keychains Library/Cookies Documents Desktop \
-        "Library/Application Support/Google" "Library/Application Support/Firefox"; do
+    for P in "${PRIVATE_DIRS[@]}"; do
       SECRETS="$SECRETS (subpath \"$H/$P\")"
     done
   done

@@ -1029,6 +1029,10 @@ public final class Bundles {
     String shown = sel.replace("\r", "\\r").replace("\n", "\\n");
     StringBuilder b = new StringBuilder("#!/bin/sh\n# Runs ").append(shown).append(" alone, as the run that wrote this bundle ran it.\n");
     if (argv == null) b.append("# The launch's own arguments were not recorded: fill in the app APK and options.\n");
+    // (The launcher leaves the option out of apksim.argv: it names a private key file.)
+    if (System.getProperty("apksim.billingKey") != null) {
+      b.append("# --billing-key was left out: add it to sign the simulated purchases as that run did.\n");
+    }
     String cwd = System.getProperty("apksim.cwd", System.getProperty("user.dir"));
     b.append("cd ").append(quote(cwd)).append(" || exit 1\nexec ").append(quote(System.getProperty("apksim.launcherScript", "./apksim")));
     for (String s : args) b.append(' ').append(quote(s));

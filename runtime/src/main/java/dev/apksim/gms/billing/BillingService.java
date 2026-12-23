@@ -2,6 +2,7 @@ package dev.apksim.gms.billing;
 
 import android.app.PendingIntent;
 import android.content.Intent;
+import android.content.res.Resources;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Parcel;
@@ -13,6 +14,7 @@ import dev.apksim.gms.GmsCall;
 import dev.apksim.gms.GmsService;
 import dev.apksim.gms.Wire;
 import java.util.ArrayList;
+import java.util.Locale;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -20,15 +22,16 @@ import org.json.JSONObject;
 /**
  * The Play Store's InAppBillingService as Play Billing Library 9.2.1's proxy calls it (docs/internals/play-services.md
  * has the transaction table). Every argument is an int, a String, a Bundle or a callback binder; answers are Bundles
- * with RESPONSE_CODE. Nothing here is a real purchase: no money moves and the signatures are empty.
+ * with RESPONSE_CODE. Nothing here is a real purchase: no money moves, and a signature is empty or made with the
+ * developer's own --billing-key, never Play's.
  */
 public final class BillingService implements GmsService {
   static final int OK = 0;
   static final int USER_CANCELED = 1;
+  static final int BILLING_UNAVAILABLE = 3;
   static final int ITEM_UNAVAILABLE = 4;
   static final int DEVELOPER_ERROR = 5;
   static final int ITEM_ALREADY_OWNED = 7;
-  static final int ITEM_NOT_OWNED = 8;
   static final int FEATURE_NOT_SUPPORTED = -2;
 
   /** The action of the PendingIntent a purchase is started with (GmsTable's billing screen). */
@@ -36,7 +39,9 @@ public final class BillingService implements GmsService {
 
   /**
    * The API version the initialize call is answered with. The library turns features on by it: 26 is what
-   * QueryPurchasesParams' suspended subscriptions need. (27 and 28 add features that are not simulated.)
+   * QueryPurchasesParams' suspended subscriptions need. isFeatureSupported answers from this number alone, so it says OK
+   * for alternative billing and external offers too, as it does on a device with a Play Store this new; their calls are
+   * refused. (27 and 28 add features that are not simulated.)
    */
   private static final int API_VERSION = 26;
 
@@ -107,19 +112,42 @@ public final class BillingService implements GmsService {
       }
       // In-app messages (1201), billing config (1301), alternative billing (1401-1601) and external offers
       // (1701-1901): the same arguments as initialize, each with a callback that takes one Bundle. The first two are
-      // two-way calls.
+      // two-way calls. Only the config is answered with data; a refused in-app message call reaches the app as "no action
+      // needed". The alternative billing availability query (1401) answers what devices answered an app that has no
+      // alternative billing.
       case 1201, 1301, 1401, 1501, 1601, 1701, 1801, 1901 -> {
         data.readInt();
         data.readString();
         bundle(data);
         if (!oneway) reply.writeNoException();
-        callback(gms, data.readStrongBinder(), result(FEATURE_NOT_SUPPORTED));
+        callback(gms, data.readStrongBinder(), switch (code) {
+          case 1301 -> config();
+          case 1401 -> result(BILLING_UNAVAILABLE);
+          default -> result(FEATURE_NOT_SUPPORTED);
+        });
       }
       default -> {
         return false;
       }
     }
     return true;
+  }
+
+  /**
+   * getBillingConfigAsync's answer: the country of the simulated device's locale (--locale and `locale` set it; the
+   * app's own Locale.setDefault does not), else of the default Locale, else US.
+   */
+  private static Bundle config() {
+    String country = Resources.getSystem().getConfiguration().getLocales().get(0).getCountry();
+    if (country.length() != 2) country = Locale.getDefault().getCountry();
+    if (country.length() != 2) country = "US";  // none, or a region of several countries (es-419)
+    Bundle out = result(OK);
+    try {
+      out.putString("BILLING_CONFIG", new JSONObject().put("countryCode", country).toString());
+    } catch (JSONException e) {
+      throw new IllegalStateException(e);
+    }
+    return out;
   }
 
   /** The products asked for that the catalog has, and the others as UnfetchedProducts. */
@@ -171,13 +199,15 @@ public final class BillingService implements GmsService {
     ArrayList<String> data = new ArrayList<>();
     ArrayList<String> signatures = new ArrayList<>();
     String packageName = gms.app().getPackageName();
+    PurchaseKey key = PurchaseKey.of(gms);
     try {
       Purchases owned = Purchases.of(gms);
       for (Purchases.Purchase purchase : owned.all()) {
         if (!purchase.type().equals(type)) continue;
         ids.add(purchase.productId());
-        data.add(purchase.data(packageName, owned.updateOf(purchase.token())));
-        signatures.add("");
+        String json = purchase.data(packageName, owned.updateOf(purchase.token()));
+        data.add(json);
+        signatures.add(key.sign(json));
       }
     } catch (JSONException e) {
       throw new IllegalStateException(e);
@@ -192,8 +222,8 @@ public final class BillingService implements GmsService {
   private static int acknowledge(Gms gms, String token) {
     Purchases owned = Purchases.of(gms);
     Purchases.Purchase purchase = owned.byToken(token);
-    if (purchase == null) return ITEM_NOT_OWNED;
-    if (purchase.pending()) return DEVELOPER_ERROR;
+    // (Devices answer a token they do not know DEVELOPER_ERROR too.)
+    if (purchase == null || purchase.pending()) return DEVELOPER_ERROR;
     owned.update(purchase.withState(false, true));
     return OK;
   }
@@ -202,10 +232,9 @@ public final class BillingService implements GmsService {
   private static int consume(Gms gms, String token) {
     Purchases owned = Purchases.of(gms);
     Purchases.Purchase purchase = owned.byToken(token);
-    if (purchase == null) return ITEM_NOT_OWNED;
-    if (purchase.pending() || purchase.type().equals("subs")) return DEVELOPER_ERROR;
+    if (purchase == null || purchase.pending() || purchase.type().equals("subs")) return DEVELOPER_ERROR;
     // (The library runs calls on a pool: of two at once for one token, one consumes it.)
-    return owned.remove(token) ? OK : ITEM_NOT_OWNED;
+    return owned.remove(token) ? OK : DEVELOPER_ERROR;
   }
 
   static Bundle result(int code) {
