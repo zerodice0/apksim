@@ -2621,7 +2621,7 @@ public final class Serve {
       }
       if (own == null) throw new IOException("it is open on this Mac (apksim beam run): quit it first");
       try (OutputStream f = new java.io.BufferedOutputStream(Files.newOutputStream(zip, java.nio.file.StandardOpenOption.CREATE_NEW))) {
-        SlotPack.pack(state, slot, pkg, f);
+        SlotPack.copy(state, slot, pkg, f);
       }
       long changedAt = BeamStore.changed(store.saved(id));  // under the slot's lock: no run is writing it now
       String name = seedFrom(zip, apk, agent.importing::add, agent.importing::remove);

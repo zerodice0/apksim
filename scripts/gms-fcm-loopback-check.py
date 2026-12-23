@@ -13,7 +13,8 @@ CONNECT proxy (the MCS port fallback too) and a SOCKS 5 one, the hosts `http.non
 that asks for a password, given the default Authenticator's or the system properties' (HTTP Basic, SOCKS 5's RFC 1929).
 The credential files: a damaged one is set
 aside; what `--fresh` and Wipe Data leave of a slot's (dev.apksim.Storage), so that the next token request asks for no
-new checkin; the deletion at Google of the tokens `--fresh` dropped; `gms fcm forget-device`'s deletion. The app's
+new checkin; the deletion at Google of the tokens `--fresh` dropped; `gms fcm forget-device`'s deletion; that a slot
+packed for another machine (dev.apksim.serve.SlotPack) leaves `gms/private` out. The app's
 network tap, with a recording: the checkin, register3 and MCS connections are in it and none of the credentials or
 tokens, also with `--network-redact -authorization`, and so is a TLS handshake that fails; an inspector rule leaves the
 connections open, none of their failures are the app's, the network conditions slow and drop them, and `--network-host`
@@ -33,6 +34,7 @@ package dev.apksim.gms.fcm;
 import dev.apksim.FreshSlot;
 import dev.apksim.net.Net;
 import java.io.BufferedInputStream;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -67,6 +69,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.zip.GZIPOutputStream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
@@ -97,6 +101,7 @@ public final class LoopbackCheck {
     proxies(server, trust, dir);
     credentials(dir.resolve("damaged"));
     fresh(server, trust, dir.resolve("slot.device"));
+    moved(dir.resolve("state"));
     tap(server, trust, dir); // last: it turns the network layer on
     System.exit(0);
   }
@@ -673,6 +678,30 @@ public final class LoopbackCheck {
     store.saveDevice(device);
     FreshSlot.launch(slot, true, true);
     check(store.device() == null, "Wipe Data takes the registration too");
+  }
+
+  // ------------------------------------------------------------------ a slot moved to another machine
+
+  private static void moved(Path state) throws Exception {
+    Path slot = Files.createDirectories(state.resolve("cache/data/a.b/serve-0"));
+    Files.writeString(slot.resolve("app.txt"), "app");
+    Path gms = Files.createDirectories(slot.resolveSibling("serve-0.device").resolve("gms"));
+    Files.writeString(gms.resolve("signin-account.properties"), "x=y");
+    Path secrets = gms.resolve("private");
+    Files.createDirectories(secrets.resolve("device"));
+    for (String name : new String[] {"fcm-real.properties", "device/checkin.properties", "passwords.json", "passkeys.json"}) {
+      Files.writeString(secrets.resolve(name), "secret");
+    }
+    ByteArrayOutputStream zip = new ByteArrayOutputStream();
+    dev.apksim.serve.SlotPack.pack(state, slot, "a.b", zip);
+    List<String> names = new ArrayList<>();
+    try (ZipInputStream in = new ZipInputStream(new ByteArrayInputStream(zip.toByteArray()))) {
+      for (ZipEntry e; (e = in.getNextEntry()) != null; ) names.add(e.getName());
+    }
+    check(names.contains("slot/app.txt") && names.contains("device/gms/signin-account.properties"),
+        "a moved slot takes the app's data and the account: " + names);
+    check(names.stream().noneMatch(n -> n.startsWith("device/gms/private")),
+        "a moved slot leaves gms/private (tokens, passwords, passkeys) behind");
   }
 
   private static String mode(Path path) throws IOException {

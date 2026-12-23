@@ -925,8 +925,14 @@ reaches Google; `scripts/check-inspector-rules.sh` checks that a paused capture 
 **Checked** (2026-12-23): checkin, login, heartbeat, reconnect, `network offline`/`online`, `disconnect`/`connect`; an
 app with a real project's values got a token and the next launch of its slot connected with no request.
 
-**Not done:** proxy authentication other than Basic and RFC 1929. Moving a slot to a beam host (`SlotPack`) takes
-`gms/private` along, as it did before.
+**Not done:** proxy authentication other than Basic and RFC 1929.
+
+**Secrets stay on their machine.** A slot packed for another one (`SlotPack.pack`: a tab's "With its data" move, and
+a checkpoint's `data.zip`) leaves out `<slot>.device/gms/private`, as a recording's copy of the slot does: real FCM's
+registration and tokens, saved passwords and passkeys' private keys. The app's own data goes as it is, its Firebase
+library's copy of the token among it, so the moved app asks for no token until it has a reason to and a push to the old
+one does not arrive. A saved session reopened or copied on the same machine (`SlotPack.copy`) keeps the folder: its
+copy is written back over the saved slot. `scripts/gms-fcm-loopback-check.py` checks what a move leaves out.
 
 ## Google sign-in
 

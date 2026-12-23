@@ -157,8 +157,9 @@ project). So a token request goes through with made-up values and offline, and `
 - It sends Google the simulated device's `Build` values (model, manufacturer, fingerprint and the like), SDK level,
   locale and time zone. For a token it also sends the app's package name, signing certificate SHA-1 and version, the
   sender ID and what the app's library asks with, its Firebase installation ID and auth token among it.
-- The device's credentials and your app's token are kept in the slot's `gms/private` folder, which recordings leave
-  out. The app's own Firebase library keeps the same token in the app's data, and that does go into a `.apkrec`.
+- The device's credentials and your app's token are kept in the slot's `gms/private` folder, which recordings and a
+  move of the data to another machine leave out. The app's own Firebase library keeps the same token in the app's data,
+  and that does go into a `.apkrec`.
 - `--fresh` forgets your app's token, not the device: the next token request asks for a new token for the same device.
   Erasing the slot (`ctl.py erase`, or Wipe Data of an AVD) and `gms fcm forget-device` forget the device too, on this
   computer only: Google keeps it, and the next token request registers another one.
@@ -313,7 +314,7 @@ error (`GetCredentialUnknownException`, or status 8); `network offline` is statu
     recording copies, and the app may send the token on, which the network tap shows. A token lasts an hour.
   - apksim prints your email in `gms signin` and in its log (each sign-in's `ok EMAIL` line; the sign-in address, when
     the app names your account).
-  - apksim keeps which accounts have signed in to the app in the slot's `gms/private` folder, which recordings leave out.
+  - apksim keeps which accounts have signed in to the app in the slot's `gms/private` folder, which recordings and moves to another machine leave out.
 - It cannot be combined with `--instrument`, `--network replay` or `--no-network`, and `apksim serve` and `beam` refuse
   it, since the browser would open on the server.
 
@@ -346,9 +347,9 @@ password or passkey that the request allows, and `gms signin next cancel|error C
 | `gms signin password list` | Lists the IDs, the passwords masked |
 | `gms signin passkey list`, `gms signin passkey clear` | Lists the passkeys (site, user, credential ID), or removes them |
 
-Both are kept in the data slot, readable by your user alone, until `--fresh`, and are left out of recordings. apksim's
-log and recordings show the password of a `gms signin password` command as `*`; what your app logs itself is not
-changed.
+Both are kept in the data slot, readable by your user alone, until `--fresh`, and are left out of recordings and of a
+move of the data to another machine (`apksim beam`'s "With its data"). apksim's log and recordings show the password of
+a `gms signin password` command as `*`; what your app logs itself is not changed.
 
 A passkey is a real P-256 key pair, and its answers are WebAuthn's JSON, so a test server can verify them: attestation
 `none`, algorithm ES256, a signature counter of 0, and the origin `android:apk-key-hash:` followed by the base64url

@@ -27,6 +27,8 @@ import java.util.zip.ZipOutputStream;
  * files, databases, preferences) and its `.device` folder (its /sdcard and Settings values, SlotDevice) as one zip,
  * `slot/...` and `device/...`, with the package in a `package` entry. Packed by the server once its instance has quit
  * (so what it wrote is flushed), unpacked by the agent into a slot of its own before the instance there starts.
+ * A pack for another machine leaves out `device/gms/private` (real FCM's device registration and tokens, saved
+ * passwords, passkeys' private keys), as a recording does; a {@link #copy} that stays on this one takes it.
  * Unpacking takes what a site sent: only regular files under those two roots, no absolute or `..` paths, no links, at
  * most {@link #MAX_FILES} files and {@link #MAX_BYTES} in all, into folders made fresh for it.
  */
@@ -77,10 +79,23 @@ public final class SlotPack {
   }
 
   public static void pack(Path state, Path slot, String pkg, OutputStream out) throws IOException {
-    pack(state, slot, pkg, out, new Progress());
+    write(state, slot, pkg, out, new Progress(), false);
   }
 
   static void pack(Path state, Path slot, String pkg, OutputStream out, Progress progress) throws IOException {
+    write(state, slot, pkg, out, progress, false);
+  }
+
+  /**
+   * As {@link #pack}, but with the secrets: a saved session's data copied on this machine ({@code Serve.copySaved}),
+   * whose copy is written back over the saved slot, which would lose them otherwise.
+   */
+  static void copy(Path state, Path slot, String pkg, OutputStream out) throws IOException {
+    write(state, slot, pkg, out, new Progress(), true);
+  }
+
+  private static void write(Path state, Path slot, String pkg, OutputStream out, Progress progress, boolean secrets)
+      throws IOException {
     Path base = state.toAbsolutePath().normalize();
     Path rel = base.relativize(slot.toAbsolutePath().normalize());
     if (rel.getNameCount() < 2 || rel.startsWith("..")) throw new IOException("not a data slot under the state folder");
@@ -98,8 +113,8 @@ public final class SlotPack {
         z.closeEntry();
         long[] used = {1, 0, 0};  // entries (the package one counted, as unpack counts it), bytes, entries listed
         String name = rel.getFileName().toString();
-        add(z, parent, name, "slot/", 0, used, progress);
-        add(z, parent, name + ".device", "device/", 0, used, progress);
+        add(z, parent, name, "slot/", 0, used, progress, secrets);
+        add(z, parent, name + ".device", "device/", 0, used, progress, secrets);
       } finally {
         for (SecureDirectoryStream<Path> d : open) d.close();
       }
@@ -107,7 +122,7 @@ public final class SlotPack {
   }
 
   private static void add(ZipOutputStream z, SecureDirectoryStream<Path> parent, String name, String prefix, int depth, long[] used,
-      Progress progress)
+      Progress progress, boolean secrets)
       throws IOException {
     if (depth > MAX_DEPTH) throw new IOException("folders nested too deep to move");  // as unpack counts them
     SecureDirectoryStream<Path> d;
@@ -128,6 +143,7 @@ public final class SlotPack {
       }
       names.sort(null);
       for (Path n : names) {
+        if (!secrets && prefix.equals("device/gms/") && n.toString().equals("private")) continue;
         BasicFileAttributes at;
         try {
           at = d.getFileAttributeView(n, BasicFileAttributeView.class, LinkOption.NOFOLLOW_LINKS).readAttributes();
@@ -142,7 +158,7 @@ public final class SlotPack {
           progress.files = used[0];
           z.putNextEntry(new ZipEntry(entry + "/"));
           z.closeEntry();
-          add(z, d, n.toString(), entry + "/", depth + 1, used, progress);
+          add(z, d, n.toString(), entry + "/", depth + 1, used, progress, secrets);
         } else if (at.isRegularFile()) {
           if (depth == 0 && prefix.equals("slot/") && n.toString().equals(".lock")) continue;  // the slot's own lock
           if (++used[0] > MAX_FILES) throw new IOException("the app's data has more than " + (MAX_FILES - 1) + " files and folders to move");
