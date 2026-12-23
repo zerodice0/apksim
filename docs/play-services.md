@@ -104,8 +104,9 @@ Sign-in is answered without an account chooser, for both Credential Manager (Sig
 | `gms signin next error CODE` | an error with this status code |
 | `gms signin next ok` | with the account again |
 
-`gms signin` shows the account and the last request. The account of `gms signin account` is kept in the data slot
-until `--fresh`; `--google-account` wins over it.
+`gms signin` shows the account and the last request, and `gms signin jwks` the public key of the ID tokens
+([below](#verifying-the-id-token)). The account of `gms signin account` is kept in the data slot until `--fresh`;
+`--google-account` wins over it.
 
 **Easy to take for a fault:**
 
@@ -128,11 +129,7 @@ until `--fresh`; `--google-account` wins over it.
   `GetCredentialCancellationException`. A device with accounts does this too. apksim answers `NoCredentialException` at
   once.
 
-**The ID token is fake.** It carries the account's claims, but anything that checks its signature rejects it: Google's
-token check, Firebase Auth's `signInWithCredential`, your server's Google library. You can test the app's request,
-cancel and error handling and what it shows of the account. To go further, point the app at a test server or the
-Firebase Auth emulator, or answer its server calls with `--network replay`. There is no server auth code, access token,
-`hd` claim, photo or One Tap.
+There is no server auth code, access token, `hd` claim, photo or One Tap.
 
 ### Passwords and passkeys
 
@@ -159,6 +156,55 @@ has another one than a release build.
 
 **Not the same as on a device:** the site's Digital Asset Links file is not checked, so an app that is not listed there
 can use passkeys here and cannot on a device. There is no security key or another device's passkey.
+
+### Verifying the ID token
+
+**The ID token is fake.** It carries the account's claims (`aud` is your web client ID, `iat` and `exp` follow the
+app's clock) and an RS256 signature made with apksim's test key, not Google's. **Google's token check, Firebase Auth's
+`signInWithCredential` and a server that trusts Google's keys still reject it.** A test server that you configure to
+trust the test key accepts it, and so does one that only decodes it, or the Firebase Auth emulator.
+
+The key is made once for each computer and kept in `~/.config/apksim/gms-signin-key.pem` (`$APKSIM_CONFIG_DIR` or
+`$XDG_CONFIG_HOME/apksim` when set), a PKCS#8 PEM file with mode 0600. It stays the same across data slots and
+`--fresh`, so a server is configured once, and recordings do not contain it. Delete the file to get a new key.
+
+- **Apps that apksim runs on a Mac can read this file**, with or without `--play-services sim`, and could send it
+  anywhere. Never let a server that trusts this key be reachable by others, or hold real data.
+- **In a container** the key is made inside it, so each `docker run --rm` has a new one, and `gms-jwks` in another
+  container prints another. Mount a folder and name it with `APKSIM_CONFIG_DIR`, or take the JWKS from the running
+  instance with `gms signin jwks`.
+- When an instance cannot read or make the file (a `beam` session, a read-only home), it warns on stderr and signs with
+  a temporary key that only its own `gms signin jwks` gives.
+
+The public half, as a JWKS:
+
+```bash
+apksim gms-jwks > jwks.json        # no app needed
+adb shell apksim gms signin jwks   # or `gms signin jwks` on the control channel
+```
+
+The issuer (`iss`) is Google's `https://accounts.google.com`, so that a test server changes only where it takes the
+keys from and keeps its other checks. The `kid` is the key's thumbprint, which is none of Google's, so a production
+server does not accept a token by mistake. **Configure only test servers this way:** whoever has the key file can sign
+a token for any account.
+
+With Python's `google-auth` (and `pyjwt`), serve `jwks.json` over HTTP (`python3 -m http.server --bind 127.0.0.1
+8765`) and give its address as the certificates URL. `verify_oauth2_token` has no such parameter, and `verify_token`
+does not check the issuer:
+
+```python
+from google.auth.transport import requests
+from google.oauth2 import id_token
+
+claims = id_token.verify_token(token, requests.Request(), audience=WEB_CLIENT_ID,
+                               certs_url="http://127.0.0.1:8765/jwks.json")
+assert claims["iss"] == "https://accounts.google.com"
+```
+
+Most general JWT libraries take a JWKS URL or file too. **Google's Java and Node libraries mostly do not:**
+`GoogleIdTokenVerifier` (google-api-java-client) and Node's `OAuth2Client` expect Google's X.509 certificates, so you
+cannot just point them at the JWKS. Configure the public key (its `n` and `e`) directly, or verify with a general JWT
+library in the test server. google-auth-library-java's `TokenVerifier.setCertificatesLocation` does take a JWKS.
 
 ## Purchases (Play Billing)
 
@@ -268,5 +314,5 @@ the call itself (`isAlternativeBillingOnlyAvailableAsync`, `isExternalOfferAvail
 
 ## When to use a device
 
-Keep a real device, or an emulator with Google Play, for anything whose answer has to come from Google: a Google sign-in your
-server verifies, a purchase, Play Integrity, or a map (or run the map with `--engine droidsim`).
+Keep a real device, or an emulator with Google Play, for anything whose answer has to come from Google: a sign-in your
+production server verifies, a purchase, Play Integrity, or a map (or run the map with `--engine droidsim`).

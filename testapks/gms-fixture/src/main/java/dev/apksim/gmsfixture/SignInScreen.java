@@ -96,6 +96,7 @@ final class SignInScreen extends Screen {
       if (task.isSuccessful()) Report.line("signin.revoke", "ok");
       else Report.failure("signin.revoke", task.getException());
     }));
+    activity.button("Print ID token", () -> credential("signin.token", googleId(false, NONCE)));
   }
 
   private void keys() {
@@ -223,7 +224,8 @@ final class SignInScreen extends Screen {
                   .equals(GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL)) {
                 try {
                   GoogleIdTokenCredential id = GoogleIdTokenCredential.createFrom(credential.getData());
-                  Report.line(item, "ok id=" + id.getId() + nonce(id.getIdToken()));
+                  Report.line(item, "ok id=" + id.getId() + nonce(id.getIdToken())
+                      + (item.equals("signin.token") ? " token=" + id.getIdToken() : ""));
                 } catch (RuntimeException | JSONException e) {
                   Report.failure(item, e);
                 }

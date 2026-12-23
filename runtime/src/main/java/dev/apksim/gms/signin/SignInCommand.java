@@ -5,17 +5,18 @@ import dev.apksim.gms.GmsCommand;
 import java.util.Arrays;
 
 /**
- * `gms signin [account EMAIL [NAME]|none] [next ok|cancel|error CODE] [password ...] [passkey ...]`: the simulated
- * account, the next answer, and the saved passwords and passkeys.
+ * `gms signin [account EMAIL [NAME]|none] [next ok|cancel|error CODE] [password ...] [passkey ...] [jwks]`: the
+ * simulated account, the next answer, the saved passwords and passkeys, and the ID tokens' public key.
  */
 public final class SignInCommand implements GmsCommand {
   private static final String USAGE = "error: usage: gms signin [account EMAIL [NAME...]|none | next ok|cancel|error CODE"
-      + " | password add ID PASSWORD|remove ID|clear|list | passkey list|clear]";
+      + " | password add ID PASSWORD|remove ID|clear|list | passkey list|clear | jwks]";
 
   @Override
   public String run(Gms gms, String[] args) {
     Accounts accounts = Accounts.of(gms);
     if (args.length == 1) return accounts.status();
+    if (args.length == 2 && args[1].equals("jwks")) return IdToken.keys(gms).jwks();
     if (args.length < 3) return USAGE;
     switch (args[1]) {
       case "account" -> {

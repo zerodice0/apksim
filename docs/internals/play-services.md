@@ -232,11 +232,11 @@ interface GmsSystemService { IBinder binder(Gms gms); }               // at the 
 
 `gms NAME ...` goes to the table's command class (`GmsCommands`); a missing class answers
 `error: gms NAME: no implementation in this build`. Errors start with `error:`. Recordings keep the commands with a
-third word (`gms fcm mode local`, `gms signin next cancel`), not the queries (`gms`, `gms signin`, `gms billing
-purchases`, `gms signin password|passkey list`). What may be a password of `gms signin password`, in a refused or
-mistyped command too, is as many `*` in a recording (a replay saves that placeholder), in the `[apksim] control` log
-line (`FlightRecorder.withoutPassword`) and in the answer of mcp's `device`: all three go to others. mcp's `device` tool
-takes `gms` with the words listed in `DEVICE` (scripts/mcp.py).
+third word (`gms fcm mode local`, `gms signin next cancel`), not the queries (`gms`, `gms signin`, `gms signin
+jwks`, `gms billing purchases`, `gms signin password|passkey list`). What may be a password of `gms signin password`,
+in a refused or mistyped command too, is as many `*` in a recording (a replay saves that placeholder), in the
+`[apksim] control` log line (`FlightRecorder.withoutPassword`) and in the answer of mcp's `device`: all three go to
+others. mcp's `device` tool takes `gms` with the words listed in `DEVICE` (scripts/mcp.py).
 
 Robolectric registers a do-nothing `credential` binder on API 34+ (a Credential Manager request to it is never
 answered, which is what an app sees with the switch off). `Gms.install` removes it once `CredentialService` exists, so
@@ -563,14 +563,31 @@ Which accounts have signed in is kept in `<slot>.device/gms/signin.properties` (
 test run). A recording copies that file and `signin-account.properties`, emails included: use a made-up address.
 `--instrument` runs answer Credential Manager, but start no GoogleSignIn screen.
 
-**The ID token is fake.** It is a JWT of the account's claims (`iss` `https://accounts.google.com`, `aud` the server
-client ID, `sub`, `email`, `name`, `nonce`, `iat`, `exp` an hour on the app's clock) whose signature is fixed bytes.
-**Whatever verifies the signature rejects it** (Google's tokeninfo, Firebase Auth's `signInWithCredential`, an app
-server's Google library). A server that only decodes the payload, or Firebase Auth's emulator, may accept it, as that
-account. `gms signin` and the log line of a sign-in that gave one out say it is fake. What can be tried against real
-services is the app's side of the flow: the request, cancel and error handling, what it shows of the account. Past
-that, point the app at a test server or the emulator, or answer its server's calls with `--network replay`. There is no
-`serverAuthCode`, access token or photo, and no One Tap (`beginSignIn`), `AuthorizationClient` or account chooser.
+**The ID token is fake** (`IdToken`, `TestKeys`). It is a JWT of the account's claims (`iss`
+`https://accounts.google.com`, `aud` the server client ID, `sub`, `email`, `name`, `nonce`, `iat`, `exp` an hour on the
+app's clock) signed RS256 with a test key of apksim's, so that a developer's test server can run its whole verification
+with only the key source changed. **Whatever verifies it against Google's keys rejects it** (Google's tokeninfo,
+Firebase Auth's `signInWithCredential`, an app server's Google library as configured). `gms signin`, and the log line of
+a sign-in that gave one out, say it is fake. `serverAuthCode`, access tokens, photos, One Tap (`beginSignIn`),
+`AuthorizationClient` and the account chooser are not simulated.
+
+- **Issuer.** Google's, not one of apksim's own: a server's issuer check stays as in production. A production server
+  still rejects the token, since its `kid` (the key's RFC 7638 thumbprint) is none of Google's.
+- **The key** is one per computer: `gms-signin-key.pem` in the user's settings folder (`$APKSIM_CONFIG_DIR`, else
+  `$XDG_CONFIG_HOME/apksim`, else `~/.config/apksim`), RSA 2048, PKCS#8 PEM, 0600. Not in the state folder, which is
+  per checkout and which apps may write, nor in a slot, so `--fresh` keeps it and a recording never has it. The
+  launcher names the file (`-Dapksim.gmsKey`) and, on a Mac, makes it before the sandbox, which refuses the write and
+  allows reading this one file in `~/.config`. The allow rule is in every launch's profile, because a standby's is
+  fixed before its options are known: an app run without the simulation can read the test key too. The sandbox matches
+  resolved paths, so the launcher turns the file's name into its real path (`resolve_gms_key`) for both the rule and
+  the property, with builtins only unless the key file is itself a link. A beam instance
+  cannot (its profile denies the home folder). Elsewhere (Linux) the instance makes it at the first use.
+- **Temporary key.** Where the file cannot be read or made (beam, a read-only home, a damaged file), the instance signs
+  with a key of its own and logs it: sign-in still answers, and `gms signin jwks` gives that key.
+- **JWKS:** `gms signin jwks` (one line; not recorded, as a query; MCP's `device` tool has it) and `apksim gms-jwks`
+  (`TestKeys.main` on a plain JVM; never a temporary key). apksim serves no JWKS URL: the developer serves the file.
+- **Replay.** On another computer the signature differs, so a recorded request that carries a token does not match
+  byte for byte there.
 
 ### Passwords and passkeys
 
