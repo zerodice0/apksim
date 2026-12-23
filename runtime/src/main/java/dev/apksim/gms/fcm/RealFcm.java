@@ -10,7 +10,9 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import dev.apksim.DeviceControls;
+import dev.apksim.GmsGate;
 import dev.apksim.gms.Gms;
+import dev.apksim.gms.RestartState;
 import dev.apksim.net.Net;
 import java.io.IOException;
 import java.util.ArrayDeque;
@@ -29,7 +31,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * is delivered as {@code push} delivers one. Its logs and status never hold a token, the device ID or its security
  * token.
  */
-public final class RealFcm {
+public final class RealFcm implements RestartState.Holder {
   /** Logins refused in a row before the device is checked in anew. */
   private static final int REFUSALS_BEFORE_CHECKIN = 3;
   /** How long a message waits for the launch to finish, in half seconds. */
@@ -174,6 +176,12 @@ public final class RealFcm {
       }
     });
     return " (asking Google to delete its tokens; `gms fcm` says how that went)";
+  }
+
+  /** A `gms fcm disconnect` holds through an app's restart; after `gms fcm mode` there is no connection to hold. */
+  @Override
+  public synchronized List<String> restartCommands() {
+    return held && "real".equals(GmsGate.fcm()) ? List.of("gms fcm disconnect") : List.of();
   }
 
   /** `gms fcm connect`: false for a slot that has no checked-in device to log in with. */

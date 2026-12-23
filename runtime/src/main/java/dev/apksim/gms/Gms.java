@@ -68,7 +68,10 @@ public final class Gms {
       services.remove("credential");
     }
     if (deviceDir != null) dev.apksim.gms.adid.AdvertisingId.keepSeed(gms);
-    if ("real".equals(dev.apksim.GmsGate.fcm())) dev.apksim.gms.fcm.RealFcm.resume(gms);
+    // In an app's restart RestartState.restore connects, after what `gms fcm` had set.
+    if ("real".equals(dev.apksim.GmsGate.fcm()) && System.getProperty("apksim.restart") == null) {
+      dev.apksim.gms.fcm.RealFcm.resume(gms);
+    }
     // Last: these are the app's callbacks, and one that binds again at once must find the new instance.
     if (last != null) GmsBinds.disconnect(last, gms);
   }

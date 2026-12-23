@@ -12,6 +12,8 @@ import tempfile
 from urllib.parse import quote
 import zipfile
 
+import gms_panel
+
 ROOT = Path(__file__).resolve().parents[2]
 PRODUCT = "gms_fixture_fake_product"
 BASIC = "gms_fixture_fake_sub_basic"
@@ -102,6 +104,8 @@ def purchase_and_restore(ctx):
     ctx.expect('billing.purchases code=0 message="" purchases=' + BOUGHT in app.lines(), f"restored: {app.lines()}")
     answer = app.command("gms billing purchases")
     ctx.expect(answer.endswith(f" {PRODUCT} inapp unacknowledged"), f"`gms billing purchases`: {answer}")
+    row = gms_panel.patterns()["purchase"].search(answer)  # serve's panel takes the token and the state from it
+    ctx.expect(row is not None and row.group(3) == "unacknowledged", f"the panel reads the purchase: {answer}")
     acknowledge_and_consume(ctx, app)
     app.quit()
 

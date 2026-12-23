@@ -116,7 +116,11 @@ final class Activities implements RestartState.Holder {
 
   @Override
   public List<String> restartCommands() {
-    return current == STILL && confidence == 100 ? List.of() : List.of("gms activity " + NAMES[current] + " " + confidence);
+    List<String> commands = new ArrayList<>();
+    // TILTING and UNKNOWN leave the activity transitions start from as it was: set that one first.
+    if (tracked != STILL && tracked != current) commands.add("gms activity " + NAMES[tracked]);
+    if (current != STILL || confidence != 100) commands.add("gms activity " + NAMES[current] + " " + confidence);
+    return commands;
   }
 
   void set(int type, int confidence) {

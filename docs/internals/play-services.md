@@ -54,9 +54,16 @@ admits them all in a recording's "Go live from here" journal. A session on a rea
 
 The page's panel (serve.html `#gmsCard`, docs/serve.md "Play services panel") is shown when the `i` message says
 `"playServices": true` (`Session.playServices`: the app's last `--play-services` is `sim`, and no real device). It adds
-no protocol: it sends `gms ...` and `push ...` one at a time and reads `r gms: ...`, parsing the commands' own answers
-(`gms billing`, `gms billing purchases`, `gms integrity`, `gms activity`, `gms signin`): **a change to the shape of one
-of those answers breaks the panel's lists and menus** (serve-check.py does not run the page).
+no protocol: it sends `gms ...` and `push ...` one at a time and reads `r gms: ...`, so **every such message has to be
+answered**: during "Go live from here"'s replay the session refuses them rather than dropping them, and the page reads
+again at `r replay complete, ...`. The push form is there when `tabPush` is true (`Session.check("push k=v")`).
+
+It reads the commands' own answers with the patterns of `GMS_REPLY` in serve.html (`gms signin`, `gms billing`, `gms
+billing purchases`, `gms integrity`, `gms activity`): **a change to the shape of one of those answers breaks the panel's
+lists and menus**. `serve-check.py` and `gms-check.py`'s billing module match a real instance's answers against the same
+patterns (`scripts/gms_panel.py`), and `scripts/gms-panel-check.cjs` (a quick check, Node) runs the panel's code on a
+fake DOM: the queue, refusals, the replay, focus after a list is redrawn, and the unsent form choices it keeps. The
+page in a real browser is not checked in CI.
 
 mcp takes `--play-services`, `--google-account` (`oauth` too: the browser is the user's own, and nothing signs
 in without them), `--fcm` (`off` or `local`) and `--billing` (inline JSON, at most 16 KB
@@ -72,12 +79,14 @@ loads and no thread starts.
 An app that restarts its own process gets a new instance (host.md "An app's restart"), from its launch options again. A
 device's Play services is another process and keeps what it held, so the exiting instance (`Restarts.exiting`, the
 `self` and `session` modes) writes the `gms` commands that set the memory-only state again to
-`<slot>.device/gms/restart-state`, and the restarted launch runs them (`InstallState`, after `--billing` is read, before
-the providers) and deletes the file. The instance does it, not the serve session: only it knows whether a `next` answer
+`<slot>.device/gms/restart-state` (renamed into place), and the restarted launch runs them (`InstallState`, after
+`--billing` is read, before the providers) and deletes the file. Real FCM's connection, which `Gms.install` opens in any
+other launch, is opened after them. The instance does it, not the serve session: only it knows whether a `next` answer
 was used, and the app's startup code already sees the state. A module's state says what it holds by implementing
 `RestartState.Holder`: **a new `gms` setting that is only in memory must be added to its state's `restartCommands`**.
 Today: `signin account` (it holds over `--google-account`) and `next`, `billing next` and the products added or removed
-at this launch (they hold over `--billing`), `integrity verdict` and `next`, `activity`, `fcm mode`. Purchases,
+at this launch (they hold over `--billing`), `integrity verdict` and `next`, `activity` (and, under TILTING or UNKNOWN,
+the one transitions start from), `fcm mode`, and real FCM's `fcm disconnect` (checked by no test: it needs real FCM). Purchases,
 passwords, passkeys, added products and the local token are in the data slot already. Registrations the app made
 (geofences, activity updates, mock mode) are not kept: the new process registers its own.
 

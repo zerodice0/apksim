@@ -105,7 +105,8 @@ dd { font-weight: 550; margin: 0; text-align: right; }
 .gms form:not(.row) { display: flex; flex-direction: column; gap: 8px; }
 .gms input, .gms textarea { min-width: 0; background: var(--bg); }
 .gms textarea { font: inherit; color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px; width: 100%; resize: vertical; }
-.gms input[type=number] { flex: 0 1 76px; }
+.gms input[type=number] { flex: 0 1 76px; width: 76px; }
+.gms label { display: flex; flex: 0 1 auto; align-items: center; gap: 6px; }
 .gms .row button { flex: 0 1 auto; }
 .gms ul { list-style: none; padding: 0; margin-bottom: 0; }
 .gms li span { margin-right: auto; min-width: 0; }
@@ -258,7 +259,7 @@ apksim beam install</pre>
     <!-- `apksim serve` with an app that runs with the Play services stand-in (docs/serve.md "Play services"). -->
     <div class="card" id="gmsCard" hidden>
       <h2>Play services (simulated)</h2>
-      <div class="hint">Test answers only: nothing reaches Google.</div>
+      <div class="hint">Test answers only: no real account, purchase or verdict.</div>
       <details class="gms" data-gms="account">
         <summary>Google account</summary>
         <div class="gmsNow" id="gmsAccountNow"></div>
@@ -269,7 +270,7 @@ apksim beam install</pre>
         </form>
         <form id="gmsSigninForm" class="row">
           <select id="gmsSigninNext" aria-label="Next sign-in"><option value="ok">Next sign-in succeeds</option><option value="cancel">Next is cancelled</option><option value="error">Next fails</option></select>
-          <input id="gmsSigninCode" type="number" min="0" max="99999" value="8" hidden aria-label="Sign-in error status code">
+          <input id="gmsSigninCode" type="number" min="0" max="99999" value="8" hidden disabled aria-label="Sign-in error status code">
           <button>Set</button>
         </form>
       </details>
@@ -287,7 +288,7 @@ apksim beam install</pre>
         </form>
         <form id="gmsBillingForm" class="row">
           <select id="gmsBillingNext" aria-label="Next purchase"><option value="ok">Next purchase succeeds</option><option value="cancel">Next is cancelled</option><option value="pending">Next is pending</option><option value="error">Next fails</option></select>
-          <input id="gmsBillingCode" type="number" min="-999" max="999" value="6" hidden aria-label="Purchase error response code">
+          <input id="gmsBillingCode" type="number" min="-999" max="999" value="6" hidden disabled aria-label="Purchase error response code">
           <button>Set</button>
         </form>
         <ul id="gmsPurchases" aria-label="Purchases"></ul>
@@ -300,8 +301,8 @@ apksim beam install</pre>
           <div class="row"><input id="gmsPushBody" type="text" placeholder="Body" aria-label="Notification body" autocomplete="off"></div>
           <div class="row"><textarea id="gmsPushData" rows="2" placeholder="key=value, one a line" aria-label="Data, one key=value a line" autocapitalize="off" spellcheck="false"></textarea></div>
           <div class="row"><button id="gmsPush">Send push</button></div>
-          <div class="hint" id="gmsPushNote"></div>
         </form>
+        <div class="hint" id="gmsPushNote" role="status" hidden>This server does not take push messages from a tab.</div>
       </details>
       <details class="gms" data-gms="integrity">
         <summary>Play Integrity</summary>
@@ -313,7 +314,7 @@ apksim beam install</pre>
           <div class="row"><button>Set verdict</button></div>
         </form>
         <form id="gmsIntegrityForm" class="row">
-          <input id="gmsIntegrityCode" type="number" min="-100" max="-1" value="-3" required aria-label="Integrity error code">
+          <label>Error code <input id="gmsIntegrityCode" type="number" min="-100" max="-1" value="-3" required></label>
           <button>Fail next request</button><button type="button" id="gmsIntegrityOk">Clear</button>
         </form>
       </details>
@@ -322,7 +323,7 @@ apksim beam install</pre>
         <div class="gmsNow" id="gmsActivityNow"></div>
         <form id="gmsActivityForm" class="row">
           <select id="gmsActivity" aria-label="Activity"><option>STILL</option><option>WALKING</option><option>RUNNING</option><option>ON_BICYCLE</option><option>IN_VEHICLE</option><option>ON_FOOT</option><option>TILTING</option><option>UNKNOWN</option></select>
-          <input id="gmsConfidence" type="number" min="0" max="100" value="100" required aria-label="Confidence">
+          <label>Confidence <input id="gmsConfidence" type="number" min="0" max="100" value="100" required></label>
           <button>Set</button>
         </form>
       </details>
@@ -966,6 +967,16 @@ $("shellLine").onkeydown = e => { e.stopPropagation(); if (e.key === "Enter") ru
 // ---------------------------------------------------------------- Play services (--play-services sim)
 // The panel's `gms` (and `push`) commands go one at a time: an `r` line names no command, only its first word, so the
 // next `r gms: …` (or `r refused: gms…`) is the answer to the one in flight.
+// scripts/gms-panel-check.cjs runs this part of the page on a fake DOM. The answers it reads, matched against a real
+// instance's by scripts/serve-check.py and gms-check.py (scripts/gms_panel.py), one pattern a line:
+const GMS_REPLY = {
+  signin: /^google account (.*), next (ok|cancel|error \d+), last: (.*?); /,
+  billing: /; products: (.*); next purchase: (ok|cancel|pending|error -?\d+); purchases: \d+$/,
+  product: /^([A-Za-z0-9_.]+) (?:inapp|subs) \d+(?:\.\d+)? [A-Z]{3}$/,
+  purchase: /^([A-Za-z0-9_.-]+) ([A-Za-z0-9_.]+ (?:inapp|subs) (pending|acknowledged|unacknowledged))$/,
+  integrity: /verdict device=(\S+) app=(\S+) licensing=(\S+); next: (ok|error -\d+); last request: (.*)$/,
+  activity: /^activity ([A-Z_]+) (\d+); (.*)$/,
+};
 let gmsQueue = [], gmsBusy = null;
 function gmsSend(cmd) { return new Promise(done => { gmsQueue.push({ cmd, done }); gmsNext(); }); }
 function gmsNext() {
@@ -974,17 +985,26 @@ function gmsNext() {
   gmsBusy = gmsQueue.shift();
   send(gmsBusy.cmd);
 }
+// An `r` line: true when it answered the panel's command, so is not logged.
 function gmsAnswer(body) {
+  // "Go live from here": the server refused what the panel asked during the replay; read it now.
+  if (body === "replay complete, live input enabled") { $("gmsSaid").textContent = ""; gmsRefresh(); return false; }
   if (!gmsBusy) return false;
   const word = gmsBusy.cmd.split(" ")[0], refused = body.startsWith("refused: " + word);
   if (!refused && !body.startsWith(word + ": ")) return false;
   const done = gmsBusy.done;
   gmsBusy = null;
-  done(refused ? null : body.slice(word.length + 2));  // null: the server does not take it from a tab
+  if (refused) {
+    $("gmsSaid").textContent = body.includes("wait for replay") ? "Wait for the replay to finish: the controls work after it."
+      : "The server refused that command.";
+  }
+  done(refused ? null : body.slice(word.length + 2));
   gmsNext();
   return true;
 }
 function gmsRows(list, rows) {
+  const buttons = () => [...list.querySelectorAll("button")];
+  const at = buttons().indexOf(document.activeElement);
   list.replaceChildren(...rows.map(([text, ...actions]) => {  // actions: [label, command]
     const li = document.createElement("li"), span = document.createElement("span");
     span.textContent = text;
@@ -997,89 +1017,121 @@ function gmsRows(list, rows) {
     }
     return li;
   }));
+  // A keyboard user's place: the button now where the focused one was, else the group's Refresh.
+  if (at >= 0) (buttons()[Math.min(at, buttons().length - 1)] || $("gmsBillingRefresh")).focus();
+}
+// A value the user changed and has not sent stays through the reads that follow other commands.
+const gmsEdited = new Set(), gmsFields = {};  // control ids; the ids of each group's forms
+$("gmsCard").addEventListener("input", e => { if (e.target.id) gmsEdited.add(e.target.id); });
+function gmsPut(id, value) { if (!gmsEdited.has(id)) $(id).value = value; }
+// The codes the instance takes (IntegrityCommand, SignInCommand; BillingCommand: not 0, which is `ok`).
+const GMS_CODES = {
+  gmsSigninCode: [/^[0-9]{1,5}$/, "A code is 0 to 99999."],
+  gmsBillingCode: [/^-?[1-9][0-9]{0,2}$/, "A code is -999 to 999, not 0."],
+  gmsIntegrityCode: [/^-([1-9]|1[0-9]|100)$/, "A code is -1 to -19, or -100."],
+};
+function gmsCheckCode(id) { const [ok, why] = GMS_CODES[id]; $(id).setCustomValidity(ok.test($(id).value) ? "" : why); }
+for (const id in GMS_CODES) $(id).addEventListener("input", () => gmsCheckCode(id));
+// A code is asked for only with "Next fails"; hidden, it is also disabled, so that it cannot hold the form back.
+function gmsCodeFor(select, code) {
+  const on = $(select).value === "error";
+  $(code).hidden = !on; $(code).disabled = !on; $(code).required = on;
+  if (on) gmsCheckCode(code);
+}
+for (const [next, code] of [["gmsSigninNext", "gmsSigninCode"], ["gmsBillingNext", "gmsBillingCode"]]) {
+  $(next).onchange = () => gmsCodeFor(next, code);
 }
 // A "next answer" menu shows what the instance has now: an answer is used up by the app's request.
 function gmsNextShown(select, code, next) {
+  if (gmsEdited.has(select)) return;
   const [kind, value] = next.split(" ");
   $(select).value = kind;
-  if (value) $(code).value = value;
-  $(code).hidden = kind !== "error";
+  if (value) gmsPut(code, value);
+  gmsCodeFor(select, code);
 }
 const gmsShow = {
   async account() {
-    const r = await gmsSend("gms signin"), m = r && r.match(/^google account (.*?), next (.*?), last: (.*?); /);
+    const r = await gmsSend("gms signin"), m = r && r.match(GMS_REPLY.signin);
     if (m) gmsNextShown("gmsSigninNext", "gmsSigninCode", m[2]);
     $("gmsAccountNow").textContent = m ? "Account: " + m[1] + ". Next sign-in: " + m[2] + ". Last request: " + m[3] + "." : r || "";
   },
   async billing() {
-    const r = await gmsSend("gms billing"), m = r && r.match(/; products: (.*); next purchase: (.*); purchases: \d+$/);
+    const r = await gmsSend("gms billing"), m = r && r.match(GMS_REPLY.billing);
     if (m) gmsNextShown("gmsBillingNext", "gmsBillingCode", m[2]);
     $("gmsBillingNow").textContent = m ? "Next purchase: " + m[2] + "." : r || "";
-    gmsRows($("gmsProducts"), m ? (m[1] === "none" ? [["No products"]] : m[1].split(", ").map(p => [p, ["Remove", "gms billing product remove " + p.split(" ")[0]]])) : []);
-    const p = await gmsSend("gms billing purchases");
-    gmsRows($("gmsPurchases"), !p || p.startsWith("error") ? [] : p === "no purchases" ? [["No purchases"]] : p.split("; ").map(line => {
-      const [token, ...rest] = line.split(" ");
-      const complete = rest[rest.length - 1] === "pending" ? [["Complete", "gms billing complete " + token]] : [];
-      return [rest.join(" "), ...complete, ["Refund", "gms billing refund " + token]];
+    gmsRows($("gmsProducts"), !m ? [] : m[1] === "none" ? [["No products"]] : m[1].split(", ").map(line => {
+      const p = line.match(GMS_REPLY.product);
+      return p ? [line, ["Remove", "gms billing product remove " + p[1]]] : [line];
+    }));
+    const all = await gmsSend("gms billing purchases");
+    gmsRows($("gmsPurchases"), !all || all.startsWith("error") ? [] : all === "no purchases" ? [["No purchases"]] : all.split("; ").map(line => {
+      const p = line.match(GMS_REPLY.purchase);
+      if (!p) return [line];
+      const complete = p[3] === "pending" ? [["Complete", "gms billing complete " + p[1]]] : [];
+      return [p[2], ...complete, ["Refund", "gms billing refund " + p[1]]];
     }));
   },
   async push() { const r = await gmsSend("gms fcm"); $("gmsFcmNow").textContent = r || ""; },
   async integrity() {
-    const r = await gmsSend("gms integrity"), m = r && r.match(/verdict device=(\S+) app=(\S+) licensing=(\S+); next: (.*?); last request: (.*)$/);
-    if (m) { $("gmsDevice").value = m[1]; $("gmsApp").value = m[2]; $("gmsLicensing").value = m[3]; }
+    const r = await gmsSend("gms integrity"), m = r && r.match(GMS_REPLY.integrity);
+    if (m) { gmsPut("gmsDevice", m[1]); gmsPut("gmsApp", m[2]); gmsPut("gmsLicensing", m[3]); }
     $("gmsIntegrityNow").textContent = m ? "Next request: " + m[4] + ". Last: " + m[5] + "." : r || "";
   },
   async activity() {
-    const r = await gmsSend("gms activity"), m = r && r.match(/^activity (\S+) (\d+); (.*)$/);
-    if (m) { $("gmsActivity").value = m[1]; $("gmsConfidence").value = m[2]; }
+    const r = await gmsSend("gms activity"), m = r && r.match(GMS_REPLY.activity);
+    if (m) { gmsPut("gmsActivity", m[1]); gmsPut("gmsConfidence", m[2]); }
     $("gmsActivityNow").textContent = m ? m[1] + " " + m[2] + ". " + m[3] + "." : r || "";
   },
 };
 const gmsGroups = [...document.querySelectorAll("#gmsCard details")];
 // Read when a group opens and by its Refresh button, not on a timer: what the app did since shows only then.
 for (const d of gmsGroups) {
-  d.addEventListener("toggle", () => { if (d.open) gmsShow[d.dataset.gms](); });
-  const b = document.createElement("button"), summary = d.querySelector("summary");
+  const group = d.dataset.gms, b = document.createElement("button"), summary = d.querySelector("summary");
+  d.addEventListener("toggle", () => { if (d.open) gmsShow[group](); });
   b.type = "button"; b.className = "gmsRefresh"; b.textContent = "Refresh";
+  b.id = "gms" + group[0].toUpperCase() + group.slice(1) + "Refresh";
   b.setAttribute("aria-label", "Refresh " + summary.textContent);
-  b.onclick = () => gmsShow[d.dataset.gms]();
+  // Refresh reads everything again, the user's unsent choices in this group included.
+  b.onclick = () => { for (const id of gmsFields[group] || []) gmsEdited.delete(id); gmsShow[group](); };
   summary.after(b);
 }
 // A new session, one taken back after a reload, or the app's restart: the open groups as the instance has them now.
 function gmsRefresh() { for (const d of gmsGroups) if (d.open) gmsShow[d.dataset.gms](); }
-function gmsSession(on) {
-  gmsQueue = []; gmsBusy = null;
+// `push`: whether this server takes it from a tab (the `i` message's tabPush).
+function gmsSession(on, push) {
+  gmsQueue = []; gmsBusy = null; gmsEdited.clear();
   $("gmsCard").hidden = !on;
-  $("gmsSaid").textContent = ""; $("gmsPushNote").textContent = ""; $("gmsPush").disabled = false;
+  $("gmsSaid").textContent = "";
+  $("gmsPushForm").hidden = !push; $("gmsPushNote").hidden = !!push;
   if (on) gmsRefresh();
 }
 async function gmsDo(cmd, group) {
   const r = await gmsSend(cmd);
-  $("gmsSaid").textContent = r === null ? "The server refused that command." : r;
+  if (r !== null) $("gmsSaid").textContent = r;  // a refusal is said by gmsAnswer
   gmsShow[group]();
 }
-// A code is asked for only with "Next fails".
-for (const [next, code] of [["gmsSigninNext", "gmsSigninCode"], ["gmsBillingNext", "gmsBillingCode"]]) {
-  $(next).onchange = () => { $(code).hidden = $(next).value !== "error"; };
+// A form of `group`, whose `fields` are read into the command and are no longer unsent choices once it is.
+function gmsForm(id, group, fields, run) {
+  (gmsFields[group] ||= []).push(...fields);
+  $(id).onsubmit = e => { e.preventDefault(); for (const f of fields) gmsEdited.delete(f); run(); };
 }
-const gmsForm = (id, run) => { $(id).onsubmit = e => { e.preventDefault(); run(); }; };
-gmsForm("gmsAccountForm", () => gmsDo("gms signin account " + ($("gmsEmail").value.trim() + " " + $("gmsName").value.replace(/\s+/g, " ").trim()).trim(), "account"));
+gmsForm("gmsAccountForm", "account", [], () => gmsDo("gms signin account " + ($("gmsEmail").value.trim() + " " + $("gmsName").value.replace(/\s+/g, " ").trim()).trim(), "account"));
 $("gmsNoAccount").onclick = () => gmsDo("gms signin account none", "account");
-gmsForm("gmsSigninForm", () => {
+gmsForm("gmsSigninForm", "account", ["gmsSigninNext", "gmsSigninCode"], () => {
   const next = $("gmsSigninNext").value;
   gmsDo("gms signin next " + next + (next === "error" ? " " + $("gmsSigninCode").value : ""), "account");
 });
-gmsForm("gmsBillingForm", () => {
+gmsForm("gmsBillingForm", "billing", ["gmsBillingNext", "gmsBillingCode"], () => {
   const next = $("gmsBillingNext").value;
   gmsDo("gms billing next " + next + (next === "error" ? " " + $("gmsBillingCode").value : ""), "billing");
 });
-gmsForm("gmsProductForm", () => gmsDo(["gms billing product add", $("gmsProductId").value, $("gmsProductType").value,
+gmsForm("gmsProductForm", "billing", [], () => gmsDo(["gms billing product add", $("gmsProductId").value, $("gmsProductType").value,
   $("gmsProductPrice").value, $("gmsProductCurrency").value, $("gmsProductTitle").value.replace(/\s+/g, " ").trim()].join(" ").trim(), "billing"));
-gmsForm("gmsVerdictForm", () => gmsDo("gms integrity verdict device=" + $("gmsDevice").value + " app=" + $("gmsApp").value + " licensing=" + $("gmsLicensing").value, "integrity"));
-gmsForm("gmsIntegrityForm", () => gmsDo("gms integrity next error " + $("gmsIntegrityCode").value, "integrity"));
+gmsForm("gmsVerdictForm", "integrity", ["gmsDevice", "gmsApp", "gmsLicensing"], () => gmsDo("gms integrity verdict device=" + $("gmsDevice").value + " app=" + $("gmsApp").value + " licensing=" + $("gmsLicensing").value, "integrity"));
+gmsForm("gmsIntegrityForm", "integrity", ["gmsIntegrityCode"], () => gmsDo("gms integrity next error " + $("gmsIntegrityCode").value, "integrity"));
 $("gmsIntegrityOk").onclick = () => gmsDo("gms integrity next ok", "integrity");
-gmsForm("gmsActivityForm", () => gmsDo("gms activity " + $("gmsActivity").value + " " + $("gmsConfidence").value, "activity"));
-gmsForm("gmsPushForm", async () => {
+gmsForm("gmsActivityForm", "activity", ["gmsActivity", "gmsConfidence"], () => gmsDo("gms activity " + $("gmsActivity").value + " " + $("gmsConfidence").value, "activity"));
+gmsForm("gmsPushForm", "push", [], async () => {
   const message = {}, data = {}, title = $("gmsPushTitle").value, body = $("gmsPushBody").value;
   for (const line of $("gmsPushData").value.split("\n").filter(l => l.trim())) {
     const at = line.indexOf("=");
@@ -1090,10 +1142,7 @@ gmsForm("gmsPushForm", async () => {
   if (title || body) message.notification = { title, body };
   if (!message.data && !message.notification) { $("gmsSaid").textContent = "Give the message a title, a body or data."; return; }
   const r = await gmsSend("push " + JSON.stringify(message));
-  if (r === null) {  // a server that does not let a tab send `push`
-    $("gmsPush").disabled = true;
-    $("gmsPushNote").textContent = "This server does not take push messages from a tab.";
-  } else $("gmsSaid").textContent = r;
+  if (r !== null) $("gmsSaid").textContent = r;
 });
 function onText(t) {
   const kind = t[0], body = t.slice(2);
@@ -1118,7 +1167,7 @@ function onText(t) {
     $("moveDataBox").hidden = typeof i.keep === "boolean" || $("runOn").hidden;  // a server session's move to this Mac
     $("macRow").hidden = typeof i.keep !== "boolean";
     if (typeof i.keep === "boolean" && prefFit() === "fill") setFill(true);
-    gmsSession(i.playServices === true && !viewer);
+    gmsSession(i.playServices === true && !viewer, i.tabPush === true);
     // Issue 397: adb shell commands in this session ("limited": am start, am broadcast, settings; "full": any).
     $("shellCard").hidden = !(i.shell === "limited" || i.shell === "full");
     $("shellHint").textContent = i.shell === "full" ? "Any adb shell command, run in this session's app on this Mac."
