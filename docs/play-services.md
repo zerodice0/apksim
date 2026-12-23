@@ -11,9 +11,9 @@ apksim --play-services sim app.apk
 apksim --play-services sim --fcm local --google-account test@example.com --billing products.json --control 7400 app.apk
 ```
 
-**Nothing it answers comes from Google.** There is no real account, Google signature, purchase or delivery receipt, and
-nothing is sent to Google. The one exception is `--fcm real`, which you ask for separately
-([Real push messages](#real-push-messages)).
+**Nothing the stand-in answers comes from Google.** There is no real account, Google signature, purchase or delivery
+receipt, and the stand-in sends Google nothing; your app's own network requests go out as they do without it. The one
+exception is `--fcm real`, which you ask for separately ([Real push messages](#real-push-messages)).
 
 | Option | Values | Default | What it does |
 |---|---|---|---|
@@ -21,12 +21,12 @@ nothing is sent to Google. The one exception is `--fcm real`, which you ask for 
 | `--fcm` | `off`, `local`, `real` | `off` | How the app gets a push registration token |
 | `--google-account` | `EMAIL[,NAME]` or `none` | none | The account Google sign-in answers with |
 | `--billing` | a JSON file or inline JSON, repeatable, or `none` | none | The products the Play Store sells |
-| `--billing-key` | an RSA private key file (PEM or PKCS#8 DER) | none | [Signs the purchases](#signed-purchases) |
+| `--billing-key` | an RSA private key file (PEM or PKCS#8 DER), or `none` | none | [Signs the purchases](#signed-purchases) |
 
-The last four need `--play-services sim`. `none` drops an account or products given earlier on the line, by a [saved
-option](saved-options.md) for one. The `gms` control command shows and changes the stand-in while the app runs: send it
-over the [control channel](https://apksim.dev/latest/automation/) (`--control PORT`) or as `adb shell apksim gms`
-(`--adb PORT`). `gms` alone reports what the app has connected to and what was refused.
+The last four need `--play-services sim`. `none` drops an account, products or key given earlier on the line, by a
+[saved option](saved-options.md) for one. The `gms` control command shows and changes the stand-in while the app runs:
+send it over the [control channel](https://apksim.dev/latest/automation/) (`--control PORT`) or as
+`adb shell apksim gms` (`--adb PORT`). `gms` alone reports what the app has connected to and what was refused.
 
 ## What works
 
@@ -411,8 +411,9 @@ version and certificate in `appIntegrity`. A standard token provider never expir
     inside a title). A product that cannot be sold is refused as the app is added.
 
   A session's own tab may send `gms` commands over its socket and is answered `r gms: …`: `gms`, `gms fcm`,
-  `gms fcm mode off|local`, and the `gms signin …` and `gms billing …` commands above. `gms fcm mode real`, `connect`
-  and `disconnect` are refused, a view-only link sends nothing, and a session on a real device has no stand-in.
+  `gms fcm mode off|local`, `gms fcm forget-device`, and the `gms signin …`, `gms billing …`, `gms integrity …` and
+  `gms activity …` commands above. `gms fcm mode real`, `connect` and `disconnect` are refused, a view-only link sends
+  nothing, and a session on a real device has no stand-in.
 
   A tab cannot send `push`, so there `--fcm local` can be tried only as far as the token. The exception is a beam
   session with the full adb shell (`apksim beam config allow-adb on`, and a session that asked for adb): `apksim push …`
@@ -424,10 +425,12 @@ version and certificate in `appIntegrity`. A standard token provider never expir
   with them. An option you give to `replay` wins over the recorded one; [saved options](saved-options.md) do not change
   these. The account's email is in the recording, so use a made-up one. `--fcm real` is replayed as `--fcm local`, with
   a line saying so; with `--live-network` it is not restored, so add `--fcm real` if you mean to register with Google
-  again (the recording does not carry the registration). Products added with `gms billing product add` and the account
-  chosen with `gms signin account` are in the data slot, which the recording carries (a recorded `--google-account`
-  wins over that account). Not restored from before the point a replay starts: `gms signin next`, and a removal or
-  replacement of one of `--billing`'s products.
+  again (the recording does not carry the registration). `--billing-key` is not recorded: give it to `replay` again if
+  the app checks signatures. Purchases, products added with `gms billing product add` and the account chosen with
+  `gms signin account` are in the data slot, which the recording carries (a recorded `--google-account` wins over that
+  account). Not restored from before the point a replay starts: what `gms signin next`, `gms billing next`,
+  `gms integrity` or `gms activity` set, geofences and mock mode, and a removal or replacement of one of `--billing`'s
+  products.
 - **Saved passwords and passkeys** are not in a recording. A replay that reads one saved before the recording's start
   finds no credential. A `gms signin password add` in a recording keeps the ID, not the password.
 

@@ -4,8 +4,11 @@ and nothing for a recording made without the simulation (or one older than this)
 import json
 import os
 from pathlib import Path
+import tempfile
 import time
 import zipfile
+
+from gms_checks.billing import key_pair
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "work/gms-check"
@@ -86,28 +89,31 @@ def replay(ctx, bundle, options=()):
 def saved_options(ctx, bundle, recorded):
     """defaults.conf has its own Play services options: a replay takes the recording's, absent ones included."""
     defaults = CONFIG / "defaults.conf"
-    defaults.write_text("".join(line + "\n" for line in SAVED))
-    try:
-        app = replay(ctx, bundle)
-        answer = state(app)
-        ctx.expect(answer == recorded, f"saved options do not add to the recorded ones: {answer}")
-        app.quit()
+    # A saved --billing-key too: its file is outside what the sandbox refuses, so only the replay's plan leaves it out.
+    with tempfile.TemporaryDirectory() as folder:
+        key, _ = key_pair(Path(folder), "replay-saved-key")
+        defaults.write_text("".join(line + "\n" for line in [*SAVED, f"--billing-key {key}"]))
+        try:
+            app = replay(ctx, bundle)
+            answer = state(app)
+            ctx.expect(answer == recorded, f"saved options do not add to the recorded ones: {answer}")
+            app.quit()
 
-        bare = edited(bundle, "bare", lambda device: device.update(playServices={"fcm": "off"}))
-        app = replay(ctx, bare)
-        answer = state(app)
-        ctx.expect(answer["gms fcm"] == "fcm off" and answer["gms signin"].startswith("google account none,")
-                   and "products: none;" in answer["gms billing"], f"nor fill in what was not recorded: {answer}")
-        app.quit()
+            bare = edited(bundle, "bare", lambda device: device.update(playServices={"fcm": "off"}))
+            app = replay(ctx, bare)
+            answer = state(app)
+            ctx.expect(answer["gms fcm"] == "fcm off" and answer["gms signin"].startswith("google account none,")
+                       and "products: none;" in answer["gms billing"], f"nor fill in what was not recorded: {answer}")
+            app.quit()
 
-        # --no-network: should the saved --fcm real get through, the launcher refuses it and nothing reaches Google.
-        real = edited(bundle, "live", lambda device: device["playServices"].update(fcm="real"))
-        app = replay(ctx, real, ["--live-network", "--no-network"])
-        answer = app.command("gms fcm")
-        ctx.expect(answer == "fcm off", "--live-network leaves --fcm real out, saved or recorded: " + answer)
-        app.quit()
-    finally:
-        defaults.unlink()
+            # --no-network: should the saved --fcm real get through, the launcher refuses it and nothing reaches Google.
+            real = edited(bundle, "live", lambda device: device["playServices"].update(fcm="real"))
+            app = replay(ctx, real, ["--live-network", "--no-network"])
+            answer = app.command("gms fcm")
+            ctx.expect(answer == "fcm off", "--live-network leaves --fcm real out, saved or recorded: " + answer)
+            app.quit()
+        finally:
+            defaults.unlink()
 
 
 def run(ctx):

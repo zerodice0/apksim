@@ -271,7 +271,7 @@ Common options (each is listed with its values in the README, "Devices and launc
   --network record|replay FILE, --network-profile offline|3g|lossy
   --play-services off|sim       a stand-in for Google Play services and the Play Store (default off), and with sim:
                                 --fcm off|local|real, --google-account EMAIL[,NAME]|none, --billing FILE|JSON|none,
-                                --billing-key FILE (RSA private key that signs the purchases)
+                                --billing-key FILE|none (RSA private key that signs the purchases)
   --ui-inspect names,recompositions,attributes   the `ui` inspection's switches on from the first screen (docs/ui-inspection.md)
   --record-profile FILE, --record-startup-profile FILE   a Baseline Profile of what this run executes (docs/baseline-profile.md)
   --rec CHANNELS                flight recorder: input,logcat,net,db,screen or all (docs/flight-recorder.md)
@@ -845,12 +845,18 @@ while [[ -z "${SERVE:-}" && $# -gt 1 ]]; do
         BILLING+=("$H")
       fi
       shift 2 ;;
-    # The RSA private key (PEM or PKCS#8 DER) purchases are signed with; without it their signatures are empty.
+    # The RSA private key (PEM or PKCS#8 DER) purchases are signed with; without it their signatures are empty. none drops
+    # an earlier one.
     --billing-key)
       H="$2"
-      [[ -f "$H" ]] || { echo "--billing-key takes a PEM or PKCS#8 DER private key file: $H" >&2; exit 2; }
-      [[ "$H" != /* ]] && H="$PWD/$H"
-      BILLING_KEY="$H"; shift 2 ;;
+      if [[ "$H" == none ]]; then
+        BILLING_KEY=""
+      else
+        [[ -f "$H" ]] || { echo "--billing-key takes a PEM or PKCS#8 DER private key file, or none: $H" >&2; exit 2; }
+        [[ "$H" != /* ]] && H="$PWD/$H"
+        BILLING_KEY="$H"
+      fi
+      shift 2 ;;
     # Simulated cameras (Cameras.java): off (default), fake (camera features, a back and a front camera in CameraManager,
     # a moving test pattern at 30 fps) or fake=IMAGE (that still image instead).
     --camera) [[ "$2" =~ ^(off|fake|fake=.+)$ ]] || { echo "--camera takes off|fake|fake=IMAGE" >&2; exit 2; }; EXTRA+=("-Dapksim.camera=$2"); shift 2 ;;

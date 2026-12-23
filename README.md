@@ -102,7 +102,7 @@ Save the moments before a bug in an <code>.apkrec</code> file. Inspect taps, log
 - [Record HTTP traffic](https://apksim.dev/latest/network/) to HAR, replay it offline or simulate latency and packet loss.
 - [Crawl an APK](https://apksim.dev/latest/crawl/) to map screens, compare builds and find regressions.
 - Script [BLE peripherals, Health Connect data and multi-device scenes](https://apksim.dev/latest/agents-ble-scenes/) or embed [shared display surfaces](https://apksim.dev/latest/shared-surfaces/) in a Mac app.
-- Try fused location, FCM, Google sign-in, Play Billing and Play Integrity against [simulated Google Play services](docs/play-services.md) with `--play-services sim` (off by default).
+- Try fused location and geofences, activity recognition, FCM, Google sign-in, passwords and passkeys, Play Billing and Play Integrity against [simulated Google Play services](docs/play-services.md) with `--play-services sim` (off by default).
 
 See the [full feature list](https://apksim.dev/latest/features/) and [configuration reference](https://apksim.dev/latest/configuration-reference/).
 
@@ -154,7 +154,7 @@ Read [system design](https://apksim.dev/latest/system-design/) and [how it was b
 Use a real device for release verification. Check the [compatibility guide](https://apksim.dev/latest/limitations/) before relying on device-specific behavior.
 
 - All apps run on Android 17, and apksim simulates the camera and sensors. Flutter apps are currently unsupported.
-- There are no real Google Play services. The opt-in [simulation](docs/play-services.md) gives test results only: no real account, purchase or integrity check, and no Google Maps.
+- There are no real Google Play services. The opt-in [simulation](docs/play-services.md) gives test results only: no real account, purchase or integrity check, and no Google Maps. Only `--fcm real`, asked for separately, talks to Google, for real push messages.
 - Each app has [one process](https://apksim.dev/latest/limitations/#one-process-per-app). Activities, services and receivers share statics and native libraries even when declared with `android:process`. Providers declared in a separate process are skipped.
 - Native libraries must match the host ABI. On Apple Silicon, use `arm64-v8a` and generally 16 KB page alignment.
 - Split APKs can run from a `.apks`, `.xapk` or `.apkm` archive or a folder of APKs. Isolated splits and on-demand delivery are unsupported.

@@ -48,6 +48,7 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.security.KeyStore;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.BlockingQueue;
@@ -391,11 +392,16 @@ public final class LoopbackCheck {
     for (String left : new String[] {"checkin.properties.corrupt", "device/checkin.properties1.tmp"}) {
       Files.writeString(secrets.resolve(left), "securityToken=987654321");
     }
+    // Sign-in's, in the same folder (dev.apksim.gms.signin.PrivateList).
+    String[] signIn = {"passwords.json", "passwords.json.corrupt", "passkeys.json", "passkeys.json1.tmp"};
+    for (String name : signIn) Files.writeString(secrets.resolve(name), "[]");
     int before = store.generation();
     check(store.forgetDevice() && store.device() == null && store.registrations().isEmpty()
         && store.persistentIds().isEmpty() && !store.forgetDevice(), "forget-device deletes the device and its tokens");
     check(!Files.exists(secrets.resolve("checkin.properties.corrupt"))
         && !Files.exists(secrets.resolve("device/checkin.properties1.tmp")), "and damaged and half-written files");
+    check(Arrays.stream(signIn).allMatch(name -> Files.exists(secrets.resolve(name))),
+        "passwords.json and passkeys.json stay after forget-device");
     check(!store.saveDevice(device, before)
         && !store.saveRegistration(new Credentials.Registration("a.b", "1", "t", 1), before)
         && store.device() == null && store.registrations().isEmpty(),

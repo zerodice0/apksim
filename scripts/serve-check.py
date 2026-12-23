@@ -710,6 +710,23 @@ def play_services_check(url, token, apk, a):
             s.pump(15, until=lambda: any(t.startswith("r gms: ") for t in s.texts[n:]))
             reply = next((t for t in s.texts[n:] if t.startswith("r gms: ")), "")
             check(said in reply, f"`{command}` in the tab says {said!r} ({reply!r})")
+
+        def answer(command):
+            n = len(s.texts)
+            s.ws.send(command)
+            s.pump(15, until=lambda: any(t.startswith(("r gms: ", "r refused")) for t in s.texts[n:]))
+            return next((t for t in s.texts[n:] if t.startswith(("r gms: ", "r refused"))), "")
+
+        for command in ["gms integrity", "gms activity STILL", "gms signin passkey list", "gms billing product clear"]:
+            reply = answer(command)
+            check(reply.startswith("r gms: ") and not reply.startswith("r gms: error"), f"`{command}` is taken ({reply!r})")
+        secret = "tab-check-secret"
+        reply = answer(f"gms signin password add tab-check {secret}")
+        check(reply.startswith("r gms: ") and not reply.startswith("r gms: error") and secret not in reply,
+              f"`gms signin password add` is taken, without the password in the answer ({reply!r})")
+        reply = answer(f"gms signin password add tab-check {secret} more")
+        check(reply.startswith("r refused: gms signin") and secret not in reply,
+              f"a malformed `gms signin password add` is refused without the password ({reply!r})")
     s.ws.s.close()
 
 
