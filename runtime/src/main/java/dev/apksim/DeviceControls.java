@@ -151,6 +151,7 @@ public final class DeviceControls {
 
   /** The `gms` command (main thread), here and in a test run (AdbShell.testRunControl). */
   static String gms(String[] a) {
+    if (GmsGate.real()) return RealGms.command(org.robolectric.RuntimeEnvironment.getApplication(), a);
     return GmsGate.on() ? dev.apksim.gms.GmsCommands.run(a) : "error: Play services simulation is off (--play-services sim)";
   }
 

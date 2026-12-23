@@ -1074,6 +1074,34 @@ To move off SafetyNet, see [Play Integrity](#play-integrity).
 - **Saved passwords and passkeys** are not in a recording. A replay that reads one saved before the recording's start
   finds no credential. A `gms signin password add` in a recording keeps the ID, not the password.
 
+## Google's own Play services (`--play-services real`)
+
+A separate, experimental mode: instead of a stand-in, Google's own APKs run in apksim as apps, from a set you take off
+your own device. Nothing here is simulated, so what they do reaches Google: check-in registers this simulator as a new
+Android device, and a sign-in signs your account in on it. So far Google Play services starts, checks in and gets a GSF
+ID, and shows Google's sign-in screen. Signing in is not finished: the account is not stored, and the Play Store and
+purchases do not run yet.
+
+Take the APKs off your device (`adb shell pm path PACKAGE` lists each package's files; `adb pull` them into a folder
+named for the package): `com.google.android.gms`, `com.google.android.gsf` and `com.android.vending`. Never commit or
+share them. Then, once:
+
+```bash
+scripts/gms-real-setup.py   # the org.apache.http.legacy library a device has (AOSP's, from Maven Central)
+```
+
+and start Play services (a window; `--headless` works for the checks):
+
+```bash
+apksim --play-services real --no-activity --control 7400 \
+  --peer gapps/com.google.android.gsf/GoogleServicesFramework.apk gapps/com.google.android.gms
+```
+
+`gms id` (over the control channel) prints the GSF ID once check-in has succeeded, a few seconds after start. An
+uncertified device's account sign-in needs that ID registered at <https://www.google.com/android/uncertified>. `gms
+signin` opens Google's sign-in screen, where you type your own password. The registration is for this data slot: keep
+it (`--fresh` starts a new device, which needs its own ID and registration).
+
 ## When to use a device
 
 Keep a real device, or an emulator with Google Play, for anything whose answer has to come from Google: a purchase,

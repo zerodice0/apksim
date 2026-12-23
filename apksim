@@ -1652,8 +1652,9 @@ fi
 # already running keeps what it started with).
 # --play-services real: the org.apache.http.legacy shared library a device gives the apps that name it (Google's own do,
 # and Play services' check-in uses it). scripts/gms-real-setup.py makes it; docs/play-services.md.
-if [[ "${PLAY_SERVICES:-off}" == real && -f "$STATE/real/org.apache.http.legacy.jar" ]]; then
-  CP="$CP:$STATE/real/org.apache.http.legacy.jar"
+if [[ "${PLAY_SERVICES:-off}" == real ]]; then
+  if [[ -f "$STATE/real/org.apache.http.legacy.jar" ]]; then CP="$CP:$STATE/real/org.apache.http.legacy.jar"
+  else echo "[apksim] --play-services real: no org.apache.http.legacy library (scripts/gms-real-setup.py)" >&2; fi
 fi
 AOT=()
 if [[ "${APKSIM_APK_AOT:-}" == build && -z "${APKSIM_BEAM_SANDBOX:-}" && -n "${APKSIM_APK_AOT_JAR:-}" && -f "$APKSIM_APK_AOT_JAR" && ! -L "$APKSIM_APK_AOT_JAR" ]]; then
