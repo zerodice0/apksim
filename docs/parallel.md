@@ -785,7 +785,7 @@ What a job on a fresh machine is missing, and what each part is worth. Sizes are
 | `cache/framework` (resource table, font map) | any launch | under a second | 20 MB, 5 MB | with `app.aot` |
 | `cache/classes` (translated classes) | `apksim --prepare`, `instrument.py` | 4 CPU-s (5.5 for a large app) | 112 MB, 30 MB (a large app: 168 MB) | no: about as long to download as to make, and stale at every build |
 | `cache/APP.apk-KEY` (libraries, inflated DEX) | the same | in the above | 57 MB, 26 MB | no, the same |
-| `cache/shaders` (Mac: linked GL programs) | launches that draw with GLES (Flutter) | a Flutter app's first launch, about 3.5 s more than the next | 0.4 MB for a small Flutter app | Mac: yes for such an app, on the same macOS build and Mac model (not measured on a CI runner) |
+| `cache/shaders` (Mac: linked GL programs) | launches that draw with GLES (Flutter) | a Flutter app's first launch, about 3.5 s more than the next | 0.4 MB for a small Flutter app | Mac: yes for such an app, between runners with the same emulator GLES library build, macOS build and Mac model (not measured on a CI runner) |
 | `cache/data`, `tmp`, `run` (app data, scratch) | launches | | | never: one job's app state in the next |
 
 **A Linux job in the image** needs nothing: the image was trained as it was built. Run one `instrument.py` in one container
