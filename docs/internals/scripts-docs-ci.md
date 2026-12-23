@@ -14,11 +14,13 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
 - `scripts/gms-check.py [off|sim|all]` drives `testapks/gms-fixture` with `--play-services` off and sim, each module
   cold and then warm on a Mac (cold only on Linux), with its checks in `scripts/gms_checks/` (play-services.md
   "Checks"). `ci-smoke.sh`'s device part runs it in the image when the fixture's APK was built
-  (`testapks/gms-fixture/build.sh`, which needs an Android SDK), then `gms-fcm-loopback-check.py` on the host if the host
-  has a build (the image has no javac), and skips both otherwise; `SMOKE_GMS=required` makes a missing APK fail.
-- `scripts/gms-fcm-loopback-check.py` (a few seconds, after `build.sh`; needs only the JDK) checks the `--fcm real`
-  protocol code (`dev.apksim.gms.fcm`) against TLS servers of its own on the loopback: TLS isolation from the app's
-  settings, checkin, register3 and its refusals, MCS delivery, port fallback, offline, login errors, damaged files.
+  (`testapks/gms-fixture/build.sh`, which needs an Android SDK) and skips it otherwise; `SMOKE_GMS=required` makes a
+  missing APK fail. **CI does not run it: no workflow builds the fixture yet**, which is a follow-up (cached, as
+  `flutter-apks` builds the Flutter fixture). It took 138 s in the arm64 image on an M1 Max (217 checks, limit 900 s).
+- `scripts/gms-fcm-loopback-check.py` (`quick-checks`; a few seconds, after `build.sh`; needs only the JDK) checks the
+  `--fcm real` protocol code (`dev.apksim.gms.fcm`) against TLS servers of its own on the loopback: TLS isolation from
+  the app's settings, checkin, register3 and its refusals, MCS delivery, port fallback, offline, login errors, damaged
+  files.
 - `scripts/gms-fcm-real-check.py [pixel|robolectric]` (by hand, never in CI: every run registers an anonymous Android
   device with Google) checks the same code and then the fixture under `--fcm real` against Google's servers.
 - `scripts/`: `setup.sh` (one-time; fetches Temurin 24 with `fetch-jdk.sh` and the released test app with

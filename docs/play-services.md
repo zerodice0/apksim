@@ -1,9 +1,10 @@
 # Google Play services (simulated)
 
 apksim has no Google Play services and no Play Store. By default an app sees exactly that: it is told Play services are
-unusable, and fused location, FCM registration, Google sign-in and Play Billing fail. `--play-services sim` turns on a
-stand-in built into apksim. Your unmodified APK and the Google client libraries inside it talk to it, so you can try
-the app's side of those flows with results you choose.
+unusable, and fused location, FCM registration, the older `GoogleSignIn` and Play Billing fail with an error. A
+Credential Manager request (Sign in with Google) gets no answer at all, so an app that waits for it keeps waiting.
+`--play-services sim` turns on a stand-in built into apksim. Your unmodified APK and the Google client libraries inside
+it talk to it, so you can try the app's side of those flows with results you choose.
 
 ```bash
 apksim --play-services sim app.apk
@@ -63,11 +64,21 @@ instance that was started without `--fcm`. Use `local` and `push` in tests.
 
 ### Real push messages
 
-`--fcm real` is for trying an app by hand and for demos. **Before using it, know what it does:** apksim registers an
-anonymous Android device with Google's servers (one for each data slot, no account), keeps its credentials and your
-app's token in the slot's `gms/private` folder, and connects to `mtalk.google.com`. Google publishes none of these
-protocols, may change them or refuse the registration, and its terms are yours to judge. `--fresh` erases the
-registration.
+`--fcm real` is for trying an app by hand and for demos. **Before using it, know what it does:**
+
+- apksim registers an anonymous Android device (no account) with Google's servers, one for each data slot, and connects
+  to `mtalk.google.com`.
+- It sends Google the simulated device's `Build` values (model, manufacturer, fingerprint and the like), SDK level,
+  locale and time zone. For a token it also sends the app's package name, signing certificate SHA-1 and version, the
+  sender ID and what the app's library asks with, its Firebase installation ID and auth token among it.
+- The device's credentials and your app's token are kept in the slot's `gms/private` folder, which recordings leave
+  out. The app's own Firebase library keeps the same token in the app's data, and that does go into a `.apkrec`.
+- `--fresh` forgets the registration on this computer only. Google keeps the old device, and the next token request
+  registers another one, so a script that always passes `--fresh` registers a new device on every run.
+- Google publishes none of these protocols, may change them or refuse the registration, and its terms are yours to
+  judge.
+
+Also:
 
 - The app needs a real Firebase project's configuration, as on a device. Sending a message needs your own sender:
   the Firebase console or your server with the project's credentials.
@@ -90,7 +101,15 @@ Sign-in is answered without an account chooser, for both Credential Manager (Sig
 | `gms signin next error CODE` | an error with this status code |
 | `gms signin next ok` | with the account again |
 
-`gms signin` shows the account and the last request. Passwords and passkeys find no credential.
+`gms signin` shows the account and the last request.
+
+**Not simulated, or easy to take for a fault:**
+
+- A request with `filterByAuthorizedAccounts=true` finds no credential, even with an account set, until the app has
+  signed in with that account once, as on a device.
+- A hosted domain and an account name the app asks for are ignored, and `revokeAccess` fails with `INTERNAL_ERROR`.
+- Passwords and passkeys find no credential.
+- An account set with `gms signin account` lasts until the app quits; `--google-account` gives it at every launch.
 
 **The ID token is fake.** It carries the account's claims, but anything that checks its signature rejects it: Google's
 token check, Firebase Auth's `signInWithCredential`, your server's Google library. You can test the app's request,
@@ -126,19 +145,26 @@ adds one while the app runs. With no products, every query answers "not found". 
 purchase, and the Google Play Developer API does not know its token. A real payment, purchase or refund cannot be tested
 here.
 
+**Not simulated:** billing configuration (`getBillingConfigAsync`), alternative billing and external offers answer
+`FEATURE_NOT_SUPPORTED`, although `isFeatureSupported` says they are supported, and there are no in-app messages.
+Products added with `gms billing product add` last until the app quits; `--billing` gives them at every launch.
+
 ## Tests, browser sessions and recordings
 
-- **Determinism.** Apart from `--fcm real`, the same steps give the same answers: the account's ID follows from its
-  email, a local token from the install, order IDs and purchase tokens from the order of purchases, and times from the
-  app's clock.
+- **Determinism.** Apart from `--fcm real`, the account's ID follows from its email, and order IDs and purchase tokens
+  from the order of purchases. A local token stays the same only while the install does: `--fresh` or a new data slot
+  gives another. Times follow the app's clock, which is the computer's unless `--clock` sets it.
 - **Instrumented tests** (`--instrument`) take the same options, and a test can run `gms` commands through
   `UiAutomation.executeShellCommand("apksim gms …")`. Every test starts with an empty stand-in. Credential Manager is
   answered and products can be queried, but the `GoogleSignIn` screen and purchase flows are not started in a test run.
 - **`apksim serve` and `apksim beam`** accept `--play-services` and `--google-account`, not `--fcm` or `--billing`, and
-  their tabs do not take `gms` commands.
+  their tabs do not take `gms` commands. The exception is a beam session with the full adb shell
+  (`apksim beam config allow-adb on`, and a session that asked for adb): `apksim gms …` works there.
 - **MCP** sessions accept `--play-services` and `--google-account`, and run `gms` commands with the `device` tool
   (`gms fcm mode local`, `gms billing product add …`).
-- **Replays** do not remember the options: pass the same ones to `apksim replay`.
+- **Replays** do not remember the options: pass the same ones to `apksim replay`, except `--fcm real`. A replay answers
+  from the recording and refuses it: give `--fcm local` instead, or add `--live-network` (the recording does not carry
+  the registration).
 
 ## When to use a device
 
