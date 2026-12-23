@@ -40,6 +40,7 @@ dependencies {
   implementation("androidx.credentials:credentials-play-services-auth:1.6.0")
   implementation("com.google.android.libraries.identity.googleid:googleid:1.2.0")
   implementation("com.android.billingclient:billing:9.2.1")
+  implementation("com.google.android.play:integrity:1.7.0")
   androidTestImplementation("androidx.test:runner:1.7.0")
   androidTestImplementation("androidx.test:core:1.7.0")
 }

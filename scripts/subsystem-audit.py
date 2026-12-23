@@ -30,7 +30,9 @@ STATUS = {
     'play-location': ('simulated', '--play-services sim', 'with the opt-in stand-in FusedLocationProviderClient gets the simulated '
                       'location; without it the client fails as with no Play Services (docs/play-services.md)'),
     'play-services': ('partial', '--play-services sim', 'no real Play Services: an opt-in stand-in answers location, FCM tokens, '
-                      'Google sign-in and Play Billing with test results and refuses other modules (docs/play-services.md)'),
+                      'Google sign-in, Play Billing and Play Integrity with test results and refuses other modules (docs/play-services.md)'),
+    'play-integrity': ('partial', '--play-services sim, gms integrity', 'with the opt-in stand-in classic and standard requests '
+                       'get an unsigned test token that Google rejects, never a real verdict (docs/play-services.md)'),
     'firebase': ('partial', 'push, --fcm', 'FCM messages are delivered by `push`, and --play-services sim --fcm local|real gives '
                  'the app a registration token; other Firebase services reach the network only'),
     'ble': ('simulated', '--ble FILE|PRESET, ble', 'scripted peripherals through the framework scanner and GATT'),
@@ -70,6 +72,8 @@ RULES = {
     'play-location': [('t', r'^Lcom/google/android/gms/location/(FusedLocationProviderClient|LocationServices|SettingsClient|LocationCallback|LocationRequest)$'),
                       ('s', r'^com\.google\.android\.gms\.location\.internal\.|IGoogleLocationManagerService')],
     'play-services': [('t', r'^Lcom/google/android/gms/'), ('s', r'^com\.google\.android\.gms\.common\.(GoogleApiAvailability|internal\.IGmsServiceBroker)$|IGmsServiceBroker')],
+    'play-integrity': [('t', r'^Lcom/google/android/play/core/integrity/'),
+                       ('s', r'^com\.google\.android\.play\.core\.(expressintegrityservice\.|integrityservice\.|integrity\.protocol\.)')],
     'firebase': [('t', r'^Lcom/google/firebase/'), ('s', r'^com\.google\.firebase\.(MESSAGING_EVENT|iid|messaging)'), ('a', r'^com\.google\.firebase\.')],
     'ble': [('t', r'^Landroid/bluetooth/le/'), ('t', r'^Landroid/bluetooth/(BluetoothGatt\w*)$'),
             ('m', r'^Landroid/bluetooth/BluetoothDevice;->connectGatt'), ('u', r'^android\.hardware\.bluetooth_le$')],

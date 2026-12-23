@@ -23,8 +23,8 @@ scripts/scene.py testapks/composeapp/scenes/board.json  # several instances, one
     service records to answer with: AndroidX's `HealthConnectClient` finds it available, asks for its permissions as
     runtime permissions, and reads, writes, aggregates and follows changes of every record type, in a running instance
     (kept with the data slot) and in a test run. See [the Health Connect guide](health-connect.md).
-- **Google Play services:** `--play-services sim` answers the app's own fused location, FCM, Google sign-in and Play
-    Billing libraries with results the `gms` command chooses, none of them real. See
+- **Google Play services:** `--play-services sim` answers the app's own fused location, FCM, Google sign-in, Play
+    Billing and Play Integrity libraries with results the `gms` command chooses, none of them real. See
     [the Google Play services guide](play-services.md).
 - **Scenes:** `scripts/scene.py` runs different roles, each its own instance with its own APK, device and options,
     through one ordered script whose steps wait on one another's state, against one shared server. See

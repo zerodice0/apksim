@@ -48,7 +48,10 @@ DEVICE = {"appearance": r"dark|light|toggle", "locale": r"[A-Za-z]{2,3}([-_][A-Z
                  r"| password (add [^ \r\n]{1,100} [^ \r\n]{1,100}|remove [^ \r\n]{1,100}|clear|list)| passkey (list|clear))?"
                  r"|billing( product (add [A-Za-z0-9_.]{1,150} (inapp|subs) [0-9]{1,9}(\.[0-9]{1,6})? [A-Z]{3}( [^\r\n]{1,80})?"
                  r"|remove [A-Za-z0-9_.]{1,150}|clear)| next (ok|cancel|pending|error -?[0-9]{1,3})| purchases"
-                 r"| (refund|complete) [A-Za-z0-9_.-]{1,200}| clear)?"}
+                 r"| (refund|complete) [A-Za-z0-9_.-]{1,200}| clear)?"
+                 r"|integrity( verdict( device=(MEETS_DEVICE_INTEGRITY|MEETS_BASIC_INTEGRITY|none)"
+                 r"| app=(PLAY_RECOGNIZED|UNRECOGNIZED_VERSION|UNEVALUATED)| licensing=(LICENSED|UNLICENSED|UNEVALUATED))+"
+                 r"| next (ok|error -[0-9]{1,3}))?"}
 KEYS = re.compile(r"^[A-Za-z0-9_]{1,24}$")
 ANSWER_LINES = 30  # most changed nodes an action's answer lists before pointing at `nodes`
 
@@ -1104,7 +1107,7 @@ TOOLS = [
               "fcm mode local, signin account EMAIL [NAME]|none, signin next ok|cancel|error CODE, signin password add "
               "ID PASSWORD|remove ID|clear|list, signin passkey list|clear, signin jwks, billing product "
               "add ID inapp|subs PRICE CURRENCY [TITLE]|remove ID|clear, billing next ok|cancel|pending|error CODE, "
-              "billing purchases).", S(
+              "billing purchases, integrity verdict device=.. app=.. licensing=.., integrity next error CODE).", S(
         {"setting": {"type": "string", "enum": sorted(DEVICE)}, "value": STR}, ["setting"])),
     ("nodes", "The screen as compact lines: ref \"label\" click|field. text filters by substring; selector lists its "
               "matches with #tag, role and actions.", S({"text": STR, "selector": SEL, "bounds": {"type": "boolean"}})),

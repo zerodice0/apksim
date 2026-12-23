@@ -32,6 +32,13 @@ final class GmsTable {
         "com.google.android.gms.auth.api.signin.RevocationBoundService", 91, "dev.apksim.gms.signin.SignInService"),
     new Service("billing", GmsGate.VENDING, "com.android.vending.billing.InAppBillingService.BIND",
         "com.google.android.finsky.billingservice.InAppBillingService", DIRECT, "dev.apksim.gms.billing.BillingService"),
+    new Service("integrity", GmsGate.VENDING, "com.google.android.play.core.integrityservice.BIND_INTEGRITY_SERVICE",
+        "com.google.android.finsky.integrityservice.IntegrityService", DIRECT,
+        "dev.apksim.gms.integrity.IntegrityService"),
+    new Service("integrity-standard", GmsGate.VENDING,
+        "com.google.android.play.core.expressintegrityservice.BIND_EXPRESS_INTEGRITY_SERVICE",
+        "com.google.android.finsky.expressintegrityservice.ExpressIntegrityService", DIRECT,
+        "dev.apksim.gms.integrity.IntegrityService$Standard"),
   };
 
   static final Screen[] SCREENS = {
@@ -51,6 +58,7 @@ final class GmsTable {
       case "fcm" -> "dev.apksim.gms.fcm.FcmCommand";
       case "signin" -> "dev.apksim.gms.signin.SignInCommand";
       case "billing" -> "dev.apksim.gms.billing.BillingCommand";
+      case "integrity" -> "dev.apksim.gms.integrity.IntegrityCommand";
       default -> null;
     };
   }
