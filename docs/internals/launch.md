@@ -430,6 +430,13 @@ before the hand-off and after the first frame (`jcmd` cannot attach inside the s
   Conscrypt's native library (OkHttp's start asks for it) loads on a thread of its own as the first test environment
   is set up (`SimRunner.conscryptAhead`; not earlier: it reads android.os.Build, which must initialize inside the
   sandbox). docs/perf-plan.md is the plan for memory, launch and run time, with what was done and measured.
+- **Conscrypt's library** (macOS): Conscrypt's own loader unpacks its dylib from the jar into the temp folder under a
+  new name in every JVM, and macOS checks the code signature of a file it has not loaded before: ~100 ms in every cold
+  launch and standby boot, holding dyld's lock, so the framework's native runtime waited behind it. `scripts/build.sh`
+  unpacks it once into `work/runtime` (renamed over, never rewritten in place, and left alone when unchanged), and
+  apksim's copy of `org.conscrypt.NativeCryptoJni`, ahead of the jar on the class path, loads that file (else it loads
+  as Conscrypt does). Cold first frame under load (10 rounds each, 2026-12-23): test app 1256 -> 1076 ms, a large R8
+  app 1458 -> 1310 ms. Re-copy the class at a Conscrypt upgrade.
   Host's runner is built ahead on `apksim-init-runner`, and Robolectric reads the app's manifest while it builds it
   (`getChildren`): one that got there before `AppInfo.load` named the APK kept the standby warm-up's empty manifest,
   and the app ran with Robolectric's default Application, theme and data folder and none of its own resources ("No

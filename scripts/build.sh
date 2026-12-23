@@ -44,6 +44,18 @@ CERT_STAMP="${CERT_STAMP%% *}"
 if [[ "$(cat "$ROOT/work/runtime/cacerts/.stamp" 2>/dev/null || true)" != "$CERT_STAMP" ]]; then
   "$JDK/bin/java" -XX:+UseSerialGC -XX:TieredStopAtLevel=1 "$CERT_SCRIPT" "$ROOT/work/runtime/cacerts" "$CERT_SCRIPT" "$CERT_STORE" >/dev/null
 fi
+# Conscrypt's native library for this Mac, unpacked once here for org.conscrypt.NativeCryptoJni (apksim's copy): Conscrypt
+# would unpack a new copy in every JVM, and macOS checks a new file's code signature on its first load (~100 ms a launch).
+# Renamed over, never rewritten in place, and left alone when unchanged, so the check stays cached.
+if [[ "$(uname -s)" == Darwin ]]; then
+  CONSCRYPT_LIB="libconscrypt_openjdk_jni-osx-$([[ "$(uname -m)" == arm64 ]] && echo aarch_64 || echo x86_64).dylib"
+  unzip -p "$ROOT"/work/runtime/lib/conscrypt-openjdk-uber-*.jar "META-INF/native/$CONSCRYPT_LIB" > "$ROOT/work/runtime/$CONSCRYPT_LIB.new"
+  if cmp -s "$ROOT/work/runtime/$CONSCRYPT_LIB.new" "$ROOT/work/runtime/$CONSCRYPT_LIB"; then
+    rm "$ROOT/work/runtime/$CONSCRYPT_LIB.new"
+  else
+    mv -f "$ROOT/work/runtime/$CONSCRYPT_LIB.new" "$ROOT/work/runtime/$CONSCRYPT_LIB"
+  fi
+fi
 # The launcher runs the JDK it was built with (it reads this with a builtin: no fork per launch).
 # A JDK inside this folder (setup's work/jdk-24) is recorded relative to it, so moving the folder keeps it.
 if [[ "$(uname -s)" == Darwin ]]; then printf '%s\n' "${JDK#"$ROOT/"}" > "$ROOT/work/jdk.path"; fi
