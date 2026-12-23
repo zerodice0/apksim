@@ -135,12 +135,17 @@ public class ShadowSimAudioTrack extends ShadowAudioTrack {
   /** Writes bytes already in a direct buffer to stream [o] (taken with use()); returns the bytes taken. */
   private int write(long o, ByteBuffer direct, int offset, int bytes, boolean blocking) {
     boolean tap = AudioTap.wanted();  // muted or not: a tab hears what the Mac would play
-    long queued = tap ? oPending(o) : 0;  // before the write: what plays ahead of it
-    long at = tap ? System.currentTimeMillis() * 1000L : 0;  // before a write that may block for room
-    int n = oWrite(o, direct, offset, bytes - bytes % frameBytes, blocking);
-    STATS.addAndGet(1, n / frameBytes);
-    if (tap && n > 0) tap(direct, offset, n, queued, at);
-    return n;
+    if (tap) AudioTap.writing(trackId, true);
+    try {
+      long queued = tap ? oPending(o) : 0;  // before the write: what plays ahead of it
+      long at = tap ? System.currentTimeMillis() * 1000L : 0;  // before a write that may block for room
+      int n = oWrite(o, direct, offset, bytes - bytes % frameBytes, blocking);
+      STATS.addAndGet(1, n / frameBytes);
+      if (tap && n > 0) tap(direct, offset, n, queued, at);
+      return n;
+    } finally {
+      if (tap) AudioTap.writing(trackId, false);
+    }
   }
 
   /** Copies what was just written to the tab's audio stream, as 16-bit PCM at the volume it plays at (issue 532). */

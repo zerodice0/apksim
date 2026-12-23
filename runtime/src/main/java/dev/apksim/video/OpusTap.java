@@ -4,6 +4,8 @@ import java.util.Base64;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -29,7 +31,9 @@ import java.util.function.IntFunction;
  * {@link #END_US} past the time of its last sample, so that the end reaches the page well within its 120 ms. END_US is
  * more than {@link #JOIN_US}: on the Mac a playing track writes in bursts up to 340 ms apart, and a burst comes up to
  * 35 ms after the time its previous one's samples end (its own time moving by as much; 35 of 223 gaps came after it,
- * median 14 ms); a write later than JOIN_US past that is a new start on the page anyway. A track released, or not heard from for {@link #IDLE_NS}, has its
+ * median 14 ms); a write later than JOIN_US past that is a new start on the page anyway. A track has not gone quiet
+ * while a write of it is under way ({@link #writing}) or chunks wait in the queue: a thread held up on a busy machine
+ * would otherwise end the stream in the middle of the sound. A track released, or not heard from for {@link #IDLE_NS}, has its
  * encoder closed, and a chunk of a released track still in the queue is dropped. A stream whose encoding fails is
  * closed and dropped (its next chunk opens another), so one track's failure never silences the others or the thread.
  */
@@ -63,6 +67,8 @@ final class OpusTap {
   private static final LinkedBlockingQueue<Chunk> QUEUE = new LinkedBlockingQueue<>();
   private static final AtomicInteger QUEUED = new AtomicInteger();
   private static final AtomicInteger FAILURES = new AtomicInteger();
+  /** Tracks with a write under way: its time is taken and its chunk not yet offered. */
+  private static final Set<Integer> WRITING = ConcurrentHashMap.newKeySet();
   private static Thread thread;
   private static volatile Consumer<String> out;
   /** Opens a stream's encoder (OpusTapCheck puts a stand-in here). */
@@ -87,6 +93,15 @@ final class OpusTap {
       return;
     }
     QUEUE.offer(new Chunk(track, rate, channels, pcm, frames, presented));
+  }
+
+  /**
+   * The track's writer is about to take a write's time and hand it over ([under] true), or has done so (false). In
+   * between, a track that has written nothing for a while has not ended: a chunk is still to come, at a time taken then.
+   */
+  static void writing(int track, boolean under) {
+    if (under) WRITING.add(track);
+    else WRITING.remove(track);
   }
 
   /** The app released the track ({@link ShadowSimAudioTrack}), its writes all done: its stream ends and its encoder is closed, in turn. */
@@ -137,8 +152,9 @@ final class OpusTap {
       for (Iterator<Stream> it = streams.values().iterator(); it.hasNext(); ) {
         Stream s = it.next();
         try {
-          if (s.partialDue(nowUs, nowNs)) s.end();
-          waitNs = Math.max(500_000L, Math.min(waitNs, s.untilDueNs(nowUs, nowNs)));
+          // WRITING before the queue: a writer not in it has offered its chunk (still queued, then) or takes its time later.
+          if (!s.partialDue(nowUs, nowNs)) waitNs = Math.max(500_000L, Math.min(waitNs, s.untilDueNs(nowUs, nowNs)));
+          else if (!WRITING.contains(s.track) && QUEUE.isEmpty()) s.end();
           if (nowNs - s.lastInputNs > IDLE_NS) {
             s.end();
             s.close();

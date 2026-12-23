@@ -548,7 +548,12 @@ lookahead: more than 648 in the padded frame, or a sound ending on a frame bound
 6.5 ms, which came out ahead of the track's next sound) when the track pauses, stops or is flushed
 (`ShadowSimAudioTrack` → `AudioTap.ended` → `OpusTap.end`; ExoPlayer stops its track after its last write, so the
 test app's clip ends 150-240 ms ahead of its time), and otherwise once the track has written nothing for 25 ms and
-what it wrote has played 40 ms ago (`END_US`; the thread's poll wakes when that is due). Until 2026-12 a partial
+what it wrote has played 40 ms ago (`END_US`; the thread's poll wakes when that is due). Neither is judged while a
+write of the track is under way (`ShadowSimAudioTrack.write`, from before it takes the chunk's time to when the chunk
+is offered, `OpusTap.writing`) or while chunks wait in the queue: a writer or the encoding thread held up on a busy
+machine is not a quiet track. Without it such a stall ended the stream in the middle of the sound, 7 ms or more of
+padding and the next stream's 6.5 ms lookahead put where the track's own times ran on unbroken (what failed
+`serve-audio-check.py` in CI: the next stream 6 ms after the last packet, no gap in the raw-PCM watch). Until 2026-12 a partial
 frame waited until its first sample was 80 ms past its time: the end of every sound reached the tab 86-109 ms after
 its time (`serve-audio-check.py`, 4 runs on a Mac), so with 40 ms each way (`--link-delay 40`) 2 of 152 packets came
 after the page's 120 ms in each run; now an end waits at most about 67 ms (20 of frame, 40, the lookahead), and
