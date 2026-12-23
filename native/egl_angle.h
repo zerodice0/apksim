@@ -28,6 +28,8 @@ void egl_angle_link_program(void (*link)(unsigned), unsigned program);
 // metaldefer.c: hooks ANGLE's Metal device (once), and while on for a thread, a library compiled there is compiled aside.
 void apksim_metal_defer_install(void *device);
 void apksim_metal_defer(int on);
+// A file holding what this thread's glLinkProgram made (the cache's entry): removed if Metal refuses one of its sources.
+void apksim_metal_defer_file(const char *path);
 #endif
 // glFlush under the lock, for the calls that then wait for the GPU without it.
 void gles_flush_locked(void);

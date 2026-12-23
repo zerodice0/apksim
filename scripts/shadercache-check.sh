@@ -1,6 +1,7 @@
 #!/bin/bash
 # The GL shader cache's two callbacks (native/shadercache.c), called directly: store and load, the size alone for a small
-# buffer, another key, damaged files, which library builds share a folder, and a folder that cannot be opened. Mac only
+# buffer, another key, what its watcher is told, damaged files, which library builds share a folder, and a folder that
+# cannot be opened. Mac only
 # (Linux has no such cache); needs no build, no ANGLE and no app. Part of native-loader-check.sh (ci.yml's `mac-native`).
 #   scripts/shadercache-check.sh
 set -euo pipefail

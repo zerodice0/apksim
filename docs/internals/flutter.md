@@ -965,7 +965,8 @@ whose 1-minute load was 28-85 (other work ran), before against after; "1st" afte
 Into a standby (the default), the fixture's first frame went from 3664 ms to 297 ms (medians of 6, load 30-70).
 
 The first launch ("1st" above) followed: a link no longer waits for Metal to compile (rendering.md "GLES", "A link does
-not wait for Metal"), so the programs' shaders compile ten at a time and only a draw waits for its own. Medians of
+not wait for Metal"), so the programs' shaders compile ten at a time and only a draw waits for its own. (A shader Metal
+refuses then links, with an empty info log and a `glValidateProgram` that succeeds, and fails its draws.) Medians of
 interleaved launches from an empty `cache/shaders`, before against after, same machine:
 
 | Launch | before | after | runs, load |
