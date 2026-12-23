@@ -105,8 +105,8 @@ over the 20 releases to 0.82), most of it the image legs (10-14 min; crawl the l
 release tag is on the docs commit 1-7 min (median ~2.4) after the last code merge, so nothing that waits for a build
 started at the merge, let alone its legs, can be much faster; a build started *by* the merge can.
 - **Candidates.** A push to `main` builds the release as version `0.0.0-ci.SHA7`: `apks` (the test app, once;
-  `linux-build` caches its APKs by the files of `testapks/composeapp`, the action, the task list, the JDK and the ISO
-  week, so a tag's or a push's test app can be one built earlier that week from the same files),
+  `linux-build` caches its APKs by the files of `testapks/composeapp`, the action, the runtime's Gradle files, the task list,
+  the JDK and the ISO week, so a tag's or a push's test app can be one built earlier that week from the same files),
   `image` per architecture, pushed as `ghcr.io/aglose/apksim-candidate:ARCH` (a tag each push moves) with the digest
   in the `candidate-ARCH` artifact, and `package` (the tarball, checked as an installed copy as before; the `dist`
   artifact). Artifacts are kept 7 days. No legs on `main`: ci.yml checks every change, and the legs run on what is
