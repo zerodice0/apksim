@@ -452,7 +452,8 @@ Only these are accepted, each with one plain value (no value starting with `-` e
 `--build`, `--setting`, `--sdcard-file` (a file written to `/sdcard` before the app starts: `PATH=text:TEXT` or `PATH=BASE64`,
 inline, at most 64 KB a file and 72 KB in all, `..` refused), `--data-file` (the same into the app's own data folder, `PATH` under `files/`, `cache/`, `shared_prefs/` or `databases/`; shares those limits; written again when the app restarts itself), `--broadcast` (`ACTION;es:K=V;ez:K=true`, also `ei`, `el`, `ef`: one broadcast to the app's own package after `Application.onCreate`, before the first activity, for debug flag-override receivers; no `;` or spaces inside a value, 64 at most of 1024 characters each; the `i` message says `maxBroadcasts`), `--sysfs` (`/sys/PATH=VALUE`: a hardware state file the app reads, in the instance's own scratch folder; a plain path under `/sys/` without `.`/`..` segments, a value of at most 128 characters, 8 at most; a tab changes it with `sysfs /sys/PATH VALUE` and `sysfs clear /sys/PATH`, then `key CAMERA` for the app to re-read), `--feature`, `--timezone`, `--clock`, `--anim-scale`, `--serial`, `--bluetooth`, `--wifi`, `--cellular`, `--wifi-signal`,
 `--status-bar`, `--nav-bar`, `--max-fps`, `--video`, `--audio`, `--biometrics`, `--camera` (`off` or `fake`, not
-`fake=IMAGE`: no host files), `--network-profile`, `--device`, `--skin` (a stored skin's name, never a path; an unknown
+`fake=IMAGE`: no host files), `--play-services`, `--google-account`, `--fcm` (`off` or `local`) and `--billing` (inline
+JSON, not a file: [play-services.md](play-services.md)), `--network-profile`, `--device`, `--skin` (a stored skin's name, never a path; an unknown
 one is refused naming the known ones: see "Skins"), and the flags
 `--soft-keyboard`, `--no-relaunch-on-exit` (an app that restarts its own process ends the session instead of being
 launched again for the same tab, which is the default: docs/restart.md) and `--move-shared-data` (macOS: load a 4 KB-aligned native library whose data shares a page with its
@@ -745,6 +746,7 @@ The tab sends commands in the control channel's own words, and serve passes on o
 | A page's script tapping an element by its text | `tap-text TEXT` (answered `tapped X,Y` or `not found: TEXT`) |
 | Locale, text size | `locale xx-YY`, `fontscale N` |
 | Mute audio, blank video, animation speed | `audio on\|mute`, `video on\|blank` (new codecs only), `animscale 0\|0.5\|1\|1.5\|2\|5\|10\|toggle`; not `audio off` / `video off`, which change the decoder list and are launch-only |
+| A script's choices for the simulated Play services | `gms ...` (an app with `--play-services sim`: the account, products, the next outcome; not real FCM: [play-services.md](play-services.md)) |
 
 Anything else (`shot FILE`, `record`, `pick FILE`, `quit`, ...) never reaches an instance from a tab: those read or
 write files on the machine.

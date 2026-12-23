@@ -294,6 +294,7 @@ def main():
     ap.add_argument("--vp9", choices=["required", "optional", "skip"], default="optional",
                     help="the VP9 multi-codec check: required fails when codec=vp9,h264 does not negotiate vp9")
     ap.add_argument("--crash-app", help="id of an app that crashes at start (test app: -- --activity .CrashActivity)")
+    ap.add_argument("--sim-apk", help="an APK file to upload and run with the Play services stand-in on (the test app's)")
     ap.add_argument("--crash-rec", action="store_true",
                     help="the crash app records (--rec input in its options) on a server with --allow-rec: the end message must name the crash bundle (issue 516)")
     ap.add_argument("--rejoin", action="store_true",
@@ -404,6 +405,23 @@ def main():
                                                                   "options": ["--move-shared-data"]}).encode())
     check(status == 200, f"a URL add with --move-shared-data is accepted ({status} {body[:80]!r})")
 
+    # The Play services stand-in's options: no real FCM (a device with Google for every session) and no --billing file (a
+    # path on this machine), at most 16 KB of products, each one the instance can sell.
+    def add(options):
+        return http(url, "/api/apps", token, data=json.dumps({"url": "https://example.invalid/a.apk", "options": options}).encode())
+
+    product = {"id": "coins", "price": "0.99", "currency": "USD"}
+    for what, options in [("--fcm real", ["--fcm", "real"]),
+                          ("a --billing file", ["--billing", "/etc/hosts"]),
+                          ("a --billing value of two lines", ["--billing", "[]\n"]),
+                          ("a --billing value over 16 KB", ["--billing", json.dumps([dict(product, title="x" * 16384)])]),
+                          ("a --billing product without a price", ["--billing", json.dumps([{"id": "coins", "currency": "USD"}])]),
+                          ("a --billing list of numbers", ["--billing", "[1]"])]:
+        status, body = add(options)
+        check(status == 400 and options[0].encode() in body, f"a URL add with {what} is refused ({status} {body[:100]!r})")
+    status, body = add(["--fcm", "local", "--billing", json.dumps({"products": [product]})])
+    check(status == 200, f"a URL add with --fcm local and inline products is accepted ({status} {body[:100]!r})")
+
     # A custom device in a URL add is checked strictly (it comes from the API): sizes and names outside the rules are refused.
     for bad in ["1280x720@5", "1280x720@1.555", "100x100", "9000x720", "1280x720@4", "1280x720 -x", "x", "1280x720px", "$(id)", "phone2"]:
         status, body = http(url, "/api/apps", token, data=json.dumps({"url": "https://example.invalid/a.apk",
@@ -475,6 +493,16 @@ def main():
     s.ws.send("network failures clear")
     s.pump(0.5)
     check(any(t.startswith("r refused: network") for t in s.texts[texts:]), "`network failures clear` is refused (the count is the instance's)")
+    # The Play services stand-in's command: passed on (this app runs without it, and the instance says so), but never
+    # real FCM.
+    texts = len(s.texts)
+    s.ws.send("gms")
+    real = ["gms fcm mode real", "gms  fcm  mode  real", "gms fcm connect"]
+    for c in real:
+        s.ws.send(c)
+    s.pump(1.5)
+    check(any(t.startswith("r gms: ") for t in s.texts[texts:]), "`gms` is answered by the instance")
+    check(sum(t.startswith("r refused: gms") for t in s.texts[texts:]) == len(real), f"real FCM's commands are refused ({real})")
     # The page's display pace (docs/beam.md "Phase 1b"): taken without a reply, and the instance then paces to it.
     texts = len(s.texts)
     s.ws.send("vsync 8333 -1200")
@@ -593,6 +621,9 @@ def main():
                                   "kbPerFrame": round(kb), "shaderFps": round(shader_fps), "shaderKb": round(shader_kb),
                                   "shaderEncodeMs": round(shader_enc, 1), "rssMb": s.stats.get("rssMb"), "heapMb": s.stats.get("heapMb"),
                                   "dragMBps": round(drag_mb_s, 2)}))
+    if a.sim_apk:
+        with open(a.sim_apk, "rb") as f:
+            play_services_check(url, token, f.read(), a)
     if a.device_size:
         custom_device_check(url, token, app, a)
     if a.app_default_size:
@@ -653,6 +684,33 @@ def signin_check(s):
         s.pump(0.2)
     check(tapped.startswith("r tap-text: tapped"), f"`tap-text` finds the signed-in screen's Account button ({tapped!r})")
     s.after(["back", "back", "back"], 2.0)
+
+
+def play_services_check(url, token, apk, a):
+    """An app added with the Play services stand-in on: its tab's `gms` commands show the FCM mode and the products."""
+    status, body = http(url, "/api/upload", token, data=apk, headers={"X-Filename": "sim.apk"})
+    check(status == 200, f"the Play services app's upload is stored ({status} {body[:80]!r})")
+    if status != 200:
+        return
+    _, body = http(url, "/api/apps/" + json.loads(body)["id"], token)
+    billing = json.dumps([{"id": "coins", "price": "0.99", "currency": "USD"}])
+    status, body = http(url, "/api/apps", token, data=json.dumps({
+        "url": "https://example.invalid/sim.apk", "sha256": json.loads(body).get("sha256"),
+        "options": ["--play-services", "sim", "--fcm", "local", "--billing", billing]}).encode())
+    check(status == 200 and json.loads(body).get("state") == "ready", f"an app with the stand-in on is added ({status} {body[:80]!r})")
+    if status != 200:
+        return
+    s = Session(url, token, json.loads(body)["id"], a.device)
+    got = s.pump(a.first_frame_timeout, until=lambda: len(s.frames) > 0)
+    check(got, "the Play services app's first frame")
+    if got:
+        for command, said in [("gms", "play services sim, fcm local"), ("gms billing", "coins inapp 0.99 USD")]:
+            n = len(s.texts)
+            s.ws.send(command)
+            s.pump(15, until=lambda: any(t.startswith("r gms: ") for t in s.texts[n:]))
+            reply = next((t for t in s.texts[n:] if t.startswith("r gms: ")), "")
+            check(said in reply, f"`{command}` in the tab says {said!r} ({reply!r})")
+    s.ws.s.close()
 
 
 def custom_device_check(url, token, app, a):

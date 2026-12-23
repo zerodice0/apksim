@@ -2,6 +2,7 @@ package dev.apksim.gms.billing;
 
 import android.icu.text.NumberFormat;
 import android.icu.util.Currency;
+import dev.apksim.BillingSpec;
 import dev.apksim.gms.Gms;
 import java.io.IOException;
 import java.math.BigDecimal;
@@ -102,9 +103,9 @@ public final class Catalog {
           products.put(product.id(), product);
         }
       } catch (IOException e) {
-        throw new IllegalArgumentException("bad --billing " + option + ": " + e, e);
+        throw bad(option, e.toString(), e);
       } catch (JSONException | IllegalArgumentException e) {
-        throw new IllegalArgumentException("bad --billing " + option + ": " + e.getMessage(), e);
+        throw bad(option, e.getMessage(), e);
       }
     }
   }
@@ -125,6 +126,12 @@ public final class Catalog {
     }
   }
 
+  /** The reason first, the value cut short after it: a tab's log line and its end message show only the start. */
+  private static IllegalArgumentException bad(String option, String why, Exception cause) {
+    String value = option.length() > 80 ? option.substring(0, 80) + "..." : option;
+    return new IllegalArgumentException("bad --billing: " + why + " (in " + value + ")", cause);
+  }
+
   private static Product product(JSONObject o) throws JSONException {
     String id = o.getString("id");
     return product(id, o.optString("type", "inapp"), o.getString("price"), o.getString("currency"),
@@ -134,19 +141,8 @@ public final class Catalog {
   /** Checked: an IllegalArgumentException says what is wrong. */
   static Product product(String id, String type, String price, String currency, String title, String description,
       String period) {
-    // (mcp's `device` tool takes the same IDs.)
-    if (!id.matches("[A-Za-z0-9_.]{1,150}")) {
-      throw new IllegalArgumentException("a product ID is letters, digits, _ and . (150 at most): " + id);
-    }
-    if (!type.equals("inapp") && !type.equals("subs")) throw new IllegalArgumentException("type is inapp or subs: " + type);
-    if (type.equals("subs") && !period.matches("P([0-9]+[YMWD])+")) {
-      throw new IllegalArgumentException("period is an ISO 8601 period like P1M or P1Y: " + period);
-    }
-    // Play's prices are whole millionths.
-    if (!price.matches("[0-9]{1,9}(\\.[0-9]{1,6})?")) {
-      throw new IllegalArgumentException("price is a number like 0.99: " + price);
-    }
-    if (!currency.matches("[A-Z]{3}")) throw new IllegalArgumentException("currency is an ISO 4217 code: " + currency);
+    String why = BillingSpec.refusal(id, type, price, currency, period);
+    if (why != null) throw new IllegalArgumentException(why);
     return new Product(id, type, new BigDecimal(price), currency, title, description, type.equals("subs") ? period : null);
   }
 

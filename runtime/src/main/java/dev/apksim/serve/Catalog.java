@@ -50,7 +50,8 @@ final class Catalog {
   static final Set<String> LAUNCH_OPTIONS = Set.of("--activity", "--build", "--setting", "--feature", "--timezone",
       "--clock", "--anim-scale", "--serial", "--bluetooth", "--status-bar", "--nav-bar", "--max-fps", "--video",
       "--audio", "--biometrics", "--camera", "--network-profile", "--wifi", "--cellular", "--wifi-signal", "--device", "--rec", "--sdcard-file", "--data-file", "--broadcast", "--skin",
-      "--device-kind", "--fold", "--sysfs", "--network-host", "--network-trust", "--play-services", "--google-account");
+      "--device-kind", "--fold", "--sysfs", "--network-host", "--network-trust", "--play-services", "--google-account", "--fcm",
+      "--billing");
   /**
    * The addresses a `--network-host` may point at (issue 429): the server's `--network-host-allow` list, or on the agent
    * the Mac's owner's (`apksim beam config allow-host`, read at every check). None by default.
@@ -61,6 +62,8 @@ final class Catalog {
   static final int NETWORK_HOST_MAX = 8;
   /** The most characters of a `--network-trust inline:` value (a certificate chain's DER, base64: a few KB). */
   static final int NETWORK_TRUST_MAX = 12000;
+  /** The most characters of a `--billing` value (the products as JSON). */
+  static final int BILLING_MAX = 16 * 1024;
   /**
    * This process is `apksim beam`'s agent: a --skin it does not have is dropped, not refused, since a site's start may
    * name its server's skin (which the page draws) and the error would list the visitor's own skins to any page.
@@ -192,6 +195,36 @@ final class Catalog {
     configured.put(id, new App(id, name, path, url, false, launch));
   }
 
+  /**
+   * Why inline `--billing` JSON holds no products the instance can sell (an array, or `{"products": [...]}`), or null.
+   * Checked as the app is added: an instance that refuses its products ends every session of that app.
+   */
+  private static String billingRefusal(String v) {
+    Object json;
+    try {
+      json = Json.parse(v);
+    } catch (IOException | RuntimeException e) {
+      return "not JSON: " + e.getMessage();
+    }
+    if (!((json instanceof Map<?, ?> m ? m.get("products") : json) instanceof List<?> products)) {
+      return "an array of products, or {\"products\": [...]}";
+    }
+    for (int i = 0; i < products.size(); i++) {
+      if (!(products.get(i) instanceof Map<?, ?> p)) return "product " + (i + 1) + " is not an object";
+      String why = dev.apksim.BillingSpec.refusal(field(p, "id", null), field(p, "type", "inapp"), field(p, "price", null),
+          field(p, "currency", null), field(p, "period", "P1M"));
+      if (why != null) return "product " + (i + 1) + ": " + why;
+    }
+    return null;
+  }
+
+  /** A product's field as the instance's org.json reads it (a number as its digits), or {@code fallback} when absent. */
+  private static String field(Map<?, ?> product, String name, String fallback) {
+    if (!product.containsKey(name)) return fallback;
+    Object v = product.get(name);
+    return v instanceof Double d && Double.isFinite(d) ? java.math.BigDecimal.valueOf(d).toPlainString() : String.valueOf(v);
+  }
+
   /** The options as given, if every one is allowed ({@link #LAUNCH_OPTIONS}) with a plain value; else the reason. */
   static List<String> launchOptions(List<String> given) throws IOException {
     List<String> out = new ArrayList<>();
@@ -245,6 +278,22 @@ final class Catalog {
         out.add(v);
         continue;
       }
+      if (o.equals("--billing")) {
+        // The products themselves, never a file: a path would name one of this machine's. Longer than a plain value may
+        // be, and without control characters (a line break would split it in the .ref files).
+        if (v == null || v.length() > BILLING_MAX || v.chars().anyMatch(c -> c < 0x20 || c == 0x7f)
+            || !v.startsWith("[") && !v.startsWith("{")) {
+          throw new IOException("--billing takes the products as one line of JSON, at most " + BILLING_MAX + " characters, not a file");
+        }
+        String why = billingRefusal(v);
+        if (why != null) throw new IOException("--billing: " + why);
+        // The same budget of arguments as the file seeds: all of them travel on the launch's command line.
+        seedArgChars += v.getBytes(StandardCharsets.UTF_8).length + 32;
+        if (seedArgChars > dev.apksim.SdcardSeeds.ARG_CHARS_MAX) throw new IOException("--billing: too much inline data for one launch");
+        out.add(o);
+        out.add(v);
+        continue;
+      }
       // One argument each (no shell is involved), but never something the launcher would read as an option.
       if (v == null || v.isEmpty() || v.startsWith("-") && !v.matches("-?\\d+(\\.\\d+)?") || v.length() > 300
           || v.chars().anyMatch(c -> c < 0x20 || c == 0x7f)) {
@@ -269,6 +318,10 @@ final class Catalog {
       }
       if (o.equals("--camera") && !v.matches("off|fake")) {
         throw new IOException("--camera takes off or fake (no image file here)");
+      }
+      if (o.equals("--fcm") && !v.matches("off|local")) {
+        throw new IOException("--fcm takes off or local here: real would register a device with Google for every session"
+            + " and keep a connection to its push servers");
       }
       if (o.equals("--broadcast")) {
         try {

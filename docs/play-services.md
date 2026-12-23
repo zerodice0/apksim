@@ -302,9 +302,22 @@ the call itself (`isAlternativeBillingOnlyAvailableAsync`, `isExternalOfferAvail
 - **Instrumented tests** (`--instrument`) take the same options, and a test can run `gms` commands through
   `UiAutomation.executeShellCommand("apksim gms …")`. Every test starts with an empty stand-in. Credential Manager is
   answered and products can be queried, but the `GoogleSignIn` screen and purchase flows are not started in a test run.
-- **`apksim serve` and `apksim beam`** accept `--play-services` and `--google-account`, not `--fcm`, `--billing` or
-  `--billing-key`, and their tabs do not take `gms` commands. The exception is a beam session with the full adb shell
-  (`apksim beam config allow-adb on`, and a session that asked for adb): `apksim gms …` works there.
+- **`apksim serve` and `apksim beam`** accept `--play-services`, `--google-account`, `--fcm` and `--billing` as an app's
+  launch options (a catalog line, a URL add or a beam start), not `--billing-key`, with two differences from the command
+  line:
+  - `--fcm` takes `off` or `local`. `real` is refused: every session has its own data slot, so each one would register
+    another device with Google and keep a connection to its push servers.
+  - `--billing` takes the JSON itself, never a file, since a path would name a file on the server. It is one line of at
+    most 16,384 characters. A catalog line is split at spaces, so write it there without any (`\u0020` stands for one
+    inside a title). A product that cannot be sold is refused as the app is added.
+
+  A session's own tab may send `gms` commands over its socket and is answered `r gms: …`: `gms`, `gms fcm`,
+  `gms fcm mode off|local`, and the `gms signin …` and `gms billing …` commands above. `gms fcm mode real`, `connect`
+  and `disconnect` are refused, a view-only link sends nothing, and a session on a real device has no stand-in.
+
+  A tab cannot send `push`, so there `--fcm local` can be tried only as far as the token. The exception is a beam
+  session with the full adb shell (`apksim beam config allow-adb on`, and a session that asked for adb): `apksim push …`
+  works there.
 - **MCP** sessions accept `--play-services` and `--google-account`, and run `gms` commands with the `device` tool
   (`gms fcm mode local`, `gms billing product add …`).
 - **Replays** restore the options: a recording made with `--play-services sim` keeps it, the `--fcm` mode,

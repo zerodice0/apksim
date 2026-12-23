@@ -1132,7 +1132,8 @@ python3 "$ROOT/scripts/serve-audio-check.py" "http://127.0.0.1:$SERVE_PORT" "$AP
   --decode-exec "docker exec -i $SERVE_NAME" | tee "$OUT/serve-audio-check.log"
 serve_lane_primary() {
   python3 "$ROOT/scripts/serve-check.py" "http://127.0.0.1:$SERVE_PORT" --token "$OUT/serve.token" --max-upload-mb 64 \
-    --allow-origin https://dash.example --device-size hd720=1280x720@1.5 --h264 required --vp9 required --rejoin | tee "$OUT/serve-check.log"
+    --allow-origin https://dash.example --device-size hd720=1280x720@1.5 --h264 required --vp9 required --rejoin \
+    --sim-apk "$OUT/app.apk" | tee "$OUT/serve-check.log"
   # An app that restarts its own process comes back for the same tab (docs/restart.md).
   python3 "$ROOT/scripts/restart-check.py" --serve-url "http://127.0.0.1:$SERVE_PORT" --token "$OUT/serve.token" | tee "$OUT/restart-check.log"
   # Issue 336: a web link the app opens (a browser sign-in) reaches the tab, and its final address comes back as `open URL`.
