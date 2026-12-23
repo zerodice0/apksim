@@ -1,9 +1,11 @@
 package dev.apksim.gmsfixture;
 
+import com.android.billingclient.api.AcknowledgePurchaseParams;
 import com.android.billingclient.api.BillingClient;
 import com.android.billingclient.api.BillingClientStateListener;
 import com.android.billingclient.api.BillingFlowParams;
 import com.android.billingclient.api.BillingResult;
+import com.android.billingclient.api.ConsumeParams;
 import com.android.billingclient.api.PendingPurchasesParams;
 import com.android.billingclient.api.ProductDetails;
 import com.android.billingclient.api.Purchase;
@@ -11,8 +13,12 @@ import com.android.billingclient.api.QueryProductDetailsParams;
 import com.android.billingclient.api.QueryPurchasesParams;
 import com.android.billingclient.api.UnfetchedProduct;
 import java.util.List;
+import java.util.function.Consumer;
 
-/** Connects, then asks for a one-time product (a fake ID) and the purchases; the flow starts from its button. */
+/**
+ * Connects, then asks for a one-time product (a fake ID) and the purchases; the flow, and acknowledging or consuming
+ * what it bought, start from buttons.
+ */
 final class BillingScreen extends Screen {
   private static final String PRODUCT = "gms_fixture_fake_product";
 
@@ -29,6 +35,8 @@ final class BillingScreen extends Screen {
     activity.button("queryProductDetails", this::queryProducts);
     activity.button("launchBillingFlow", this::launchFlow);
     activity.button("queryPurchases", this::queryPurchases);
+    activity.button("acknowledgePurchase", this::acknowledge);
+    activity.button("consumeAsync", this::consume);
     try {
       client = BillingClient.newBuilder(activity)
           .setListener((result, purchases) ->
@@ -121,6 +129,30 @@ final class BillingScreen extends Screen {
               Report.line("billing.purchases", describe(result) + " purchases=" + describe(purchases)));
     } catch (RuntimeException e) {
       Report.failure("billing.purchases", e);
+    }
+  }
+
+  private void acknowledge() {
+    withFirstPurchase("billing.acknowledge", token -> client.acknowledgePurchase(
+        AcknowledgePurchaseParams.newBuilder().setPurchaseToken(token).build(),
+        result -> Report.line("billing.acknowledge", describe(result))));
+  }
+
+  private void consume() {
+    withFirstPurchase("billing.consume", token -> client.consumeAsync(
+        ConsumeParams.newBuilder().setPurchaseToken(token).build(),
+        (result, consumed) -> Report.line("billing.consume", describe(result))));
+  }
+
+  /** The first purchase's token, or one no purchase has when nothing is owned. */
+  private void withFirstPurchase(String item, Consumer<String> then) {
+    try {
+      client.queryPurchasesAsync(
+          QueryPurchasesParams.newBuilder().setProductType(BillingClient.ProductType.INAPP).build(),
+          (result, purchases) -> then.accept(
+              purchases.isEmpty() ? "no-such-token" : purchases.get(0).getPurchaseToken()));
+    } catch (RuntimeException e) {
+      Report.failure(item, e);
     }
   }
 
