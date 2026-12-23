@@ -44,6 +44,9 @@ typedef struct {
 static const char magic[4] = {'A', 'P', 'K', 'S'};
 
 static char folder[1000];  // empty: no cache
+static void (*used)(const char *path);  // apksim_shader_cache_watch
+
+void apksim_shader_cache_watch(void (*watcher)(const char *path)) { used = watcher; }
 
 static uint64_t fnv(uint64_t h, const void *p, size_t n) {
   const unsigned char *b = p;
@@ -187,6 +190,7 @@ void apksim_shader_cache_set(const void *key, long key_size, const void *value, 
   int failed = close(fd) || wrote != (ssize_t)(sizeof h + (size_t)key_size + (size_t)value_size);
   // Renamed into place: another process reads the old entry or the whole new one.
   if (failed || rename(temp, path)) unlink(temp);
+  else if (used) used(path);
 }
 
 // EGL's contract: the value's size, its bytes copied only when the caller's buffer holds them; 0 for none. An entry that is
@@ -216,5 +220,6 @@ long apksim_shader_cache_get(const void *key, long key_size, void *value, long v
     unlink(path);
     return 0;
   }
+  if (used) used(path);
   return size;
 }

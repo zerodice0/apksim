@@ -31,6 +31,14 @@ static int hit(void) {
 
 static void store(void) { apksim_shader_cache_set(key, sizeof key, value, sizeof value); }
 
+// What apksim_shader_cache_watch is told.
+static int watched;
+static char watched_file[1200];
+static void watch(const char *path) {
+  watched++;
+  snprintf(watched_file, sizeof watched_file, "%s", path);
+}
+
 // The one folder the cache has made so far, and the one entry's path in it.
 static void paths(char *folder, size_t folder_size, char *entry, size_t entry_size) {
   const char *base = getenv("APKSIM_SHADER_CACHE_DIR");
@@ -95,6 +103,15 @@ int main(int argc, char **argv) {
   other[19] ^= 1;
   check(apksim_shader_cache_get(other, sizeof other, NULL, 0) == 0, "another key is a miss");
   check(hit(), "another key's miss leaves the entry");
+
+  apksim_shader_cache_watch(watch);
+  store();
+  check(watched == 1 && !strcmp(watched_file, entry), "the watcher is told a stored entry's file");
+  watched_file[0] = 0;
+  check(hit() && watched > 1 && !strcmp(watched_file, entry), "and a served one's");
+  watched = 0;
+  check(apksim_shader_cache_get(other, sizeof other, NULL, 0) == 0 && !watched, "a miss tells it nothing");
+  apksim_shader_cache_watch(NULL);
 
   damaged(entry, "a short file is removed", 100, 0);
   damaged(entry, "an empty file is removed", 0, 0);

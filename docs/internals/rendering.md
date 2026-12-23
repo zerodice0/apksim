@@ -197,6 +197,7 @@ everything again. A binary carries the source it was first translated to, which 
 - A short or altered file is removed and its program compiled and stored again (checked with 40 of 67 files cut, flipped,
   overwritten or emptied). A folder of more than 4096 files is emptied. Deleting the folder is always safe; `--fresh`
   keeps it (it is the device's cache, not the app's data).
+- The entry of a program whose shaders Metal refuses is removed (below, "A link does not wait for Metal").
 - `scripts/shadercache-check.sh` (in `native-loader-check.sh`, so ci.yml's `mac-native`) calls the two callbacks
   directly: store and load, the size alone for a small buffer, another key, a damaged file, a library copied elsewhere or
   rebuilt, a folder that cannot be opened. Not checked there: that ANGLE is given them.
@@ -210,10 +211,21 @@ class at `eglInitialize`; while a thread is in `glLinkProgram` it answers with a
 Metal's asynchronous compile (10 at a time on an M1 Max), and the first message to the stand-in (ANGLE asks for the
 function at the program's first draw) waits for that compile. A program loaded from the cache above goes the same way.
 - One difference from a device: a source Metal refuses (a fault in ANGLE's translator, after the GLSL compiler accepted
-  the shader) has `GL_LINK_STATUS` true, and its draws get `GL_INVALID_OPERATION` with Metal's error printed (checked by
-  handing Metal a broken source: no crash, the other programs draw). Without the stand-in the link itself failed.
+  the shader) has `GL_LINK_STATUS` true with an empty info log, `glValidateProgram` succeeds too, and its draws get
+  `GL_INVALID_OPERATION` with Metal's error printed. Without the stand-in the link itself failed. So an app that picks a
+  simpler shader when a link fails does not, and a `glGetProgramBinary` of such a program answers a binary that
+  `glProgramBinary` then refuses.
+- A refused source has no functions in its stand-in (no other library is compiled in its place: that compile can fail
+  too), and the cache files its link stored or loaded are removed, so that the next launch translates the program again
+  (the translator's output differs between processes). `glLinkProgram`'s wrapper asks for `GL_LINK_STATUS` itself:
+  ANGLE stores a program at its next query, not in the link. A process that ends before Metal answers leaves the file;
+  the launch that loads it removes it.
 - `glProgramBinary` is not deferred, nor is a library ANGLE would compile outside `glLinkProgram`. The specialised
   functions and pipeline states ANGLE makes at a first draw are compiled there, as before.
+- `scripts/metaldefer-check.sh` (in `native-loader-check.sh`, so ci.yml's `mac-native`) calls `metaldefer.c` and
+  `shadercache.c` on the Mac's Metal device. Not checked there: ANGLE (that it asks only for functions, and when it
+  stores). By hand, through `egl_angle.c` over the SDK's ANGLE with a source spoiled on its way to Metal: the draw gets
+  `GL_INVALID_OPERATION` and no entry is left, also with every compile failing.
 - Checked: `scripts/flutter-fixture-check.py` (release) and `GlesTest` (9, from an empty `cache/shaders`). Times:
   flutter.md "The first screen: shader programs".
 

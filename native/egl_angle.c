@@ -375,6 +375,7 @@ static void install_shader_cache(EGLDisplay d) {
   char library[1200];
   snprintf(library, sizeof library, "%s/" GLES_FILE, description);
   if (!set_funcs || !apksim_shader_cache_open(library)) return;
+  apksim_shader_cache_watch(apksim_metal_defer_file);
   set_funcs(d, apksim_shader_cache_set, apksim_shader_cache_get);
   L.eglGetError();  // the set's error is not the app's eglInitialize's
 }
@@ -401,12 +402,19 @@ static EGLBoolean w_eglInitialize(EGLDisplay d, EGLint *major, EGLint *minor) {
 }
 
 void egl_angle_link_program(void (*link)(unsigned), unsigned program) {
+#ifdef __APPLE__
+  static void *volatile fn;
+  void (*query)(unsigned, unsigned, int *) = (void (*)(unsigned, unsigned, int *))cached_real(&fn, "glGetProgramiv");
+#endif
   egl_angle_lock();
 #ifdef __APPLE__
   apksim_metal_defer(1);
 #endif
   link(program);
 #ifdef __APPLE__
+  // ANGLE stores the program at its next query, not in the link: asked here, so that the file is known to be this link's.
+  int status;
+  if (query) query(program, 0x8B82 /* GL_LINK_STATUS */, &status);
   apksim_metal_defer(0);
 #endif
   egl_angle_unlock();
