@@ -945,6 +945,25 @@ Surface" describe each).
   `android.app.Fragment` hears `onStop` before its `SurfaceView`'s `surfaceDestroyed` (a device stops the windows before it stops the
   fragments; androidx Fragments, stopped from the activity's `onStop`, are in order).
 
+## The first screen: shader programs (2026-12-23)
+
+A release app's first screen took 3.5-5 s here while its Dart `frame 1` came after under 1 s: Impeller links all its
+pipelines' programs (67 in the fixture) before the first frame, and the main thread waits in `nativeSurfaceCreated` for the
+raster thread. Each `glLinkProgram` took 15-100 ms, in Metal's `newLibraryWithSource`, on the second launch as on the
+first. Now the programs are cached (rendering.md "GLES", "Linked programs are cached on disk"): `glLinkProgram` sums to
+about 10 ms on a launch after the first.
+
+`first-frame`, medians of 7 interleaved `--fresh --exit-after-first-frame` launches, `APKSIM_STANDBY=0`, on an M1 Max
+whose 1-minute load was 28-85 (other work ran), before against after; "1st" after removing `cache/shaders`:
+
+| App (engine) | before 1st | before 2nd | after 1st | after 2nd | after, never run, the fixture's programs cached |
+|---|---|---|---|---|---|
+| fixture release (Flutter 3.35) | 4668 ms | 4568 ms | 4660 ms | 927 ms | |
+| trudido (Dart 3.9.2) | 4726 ms | 4513 ms | 4599 ms | 1069 ms | 1175 ms |
+| localsend (Dart 3.11.5) | 4963 ms | 4675 ms | 4809 ms | 1106 ms | 1608 ms |
+
+Into a standby (the default), the fixture's first frame went from 3664 ms to 297 ms (medians of 6, load 30-70).
+
 ## Order and estimates
 
 A, B and C's release half start at once. With one session per track: the diagnostic profile build draws its home
