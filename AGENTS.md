@@ -94,6 +94,7 @@ comment that sends you to AGENTS.md for something not in this file means these n
 - `open-work.md`: "Open work": what is left, and perf ideas measured and not kept.
 - `hwui-gpu-spike.md`: the HWUI-on-GPU spike's go/no-go (2026-12-13): replayed frames on Skia CPU, Metal and ANGLE,
   what a rebuilt `libandroid_runtime` needs, two bugs in the shipped one.
+- `play-services-real.md`: `--play-services real`: Google's own APKs as apps; what broke and where it is answered.
 - `play-services.md`: `--play-services sim` (`dev.apksim.gms`): what it answers, the contracts its API modules build on
   (bind, broker, SafeParcel, screens, commands), `scripts/gms-check.py`.
 - `webview.md`: `android.webkit.WebView` over the Mac's WKWebView (`dev.apksim.web`, `native/webview.m`): the page's

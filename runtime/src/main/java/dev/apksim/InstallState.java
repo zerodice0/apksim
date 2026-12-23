@@ -28,6 +28,7 @@ final class InstallState {
     }
     grantInstallPermissions(app);
     ShadowSimBroadcastReceiver.installed(app);
+    if (GmsGate.real()) RealGms.grantPrivileged(app);
     launchPeers(app);
     if (TestActivities.testRun() || dev.apksim.net.Net.offline() || Radios.custom()) hostNetworks(app);
     else HostNetworks.arm(app);

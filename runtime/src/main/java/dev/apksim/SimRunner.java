@@ -557,6 +557,8 @@ public class SimRunner extends RobolectricTestRunner {
           "dev.apksim.ShadowRealGmsSliceManager", false);
       org.robolectric.internal.bytecode.LazyShadows.add(builder, "libcore.io.IoUtils",
           "dev.apksim.ShadowRealGmsIoUtils", false);
+      org.robolectric.internal.bytecode.LazyShadows.add(builder, "android.app.PendingIntent",
+          "dev.apksim.ShadowRealGmsPendingIntent", false);
     }
     boolean testRun = System.getProperty("apksim.instrument") != null;
     boolean realTimeClock = Boolean.getBoolean("apksim.realtimeClock");

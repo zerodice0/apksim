@@ -1,16 +1,29 @@
 package dev.apksim;
 
+import android.accounts.AccountManager;
+import android.accounts.IAccountAuthenticator;
+import android.accounts.IAccountAuthenticatorResponse;
+import android.app.Application;
+import android.content.ComponentName;
 import android.content.Context;
+import android.content.Intent;
+import android.content.ServiceConnection;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.os.Binder;
+import android.os.Bundle;
+import android.os.Handler;
 import android.os.IBinder;
 import android.os.IInterface;
+import android.os.Looper;
+import android.os.RemoteException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.HashMap;
 import java.util.Map;
 import org.robolectric.Shadows;
+import org.robolectric.shadows.ShadowApplication;
 
 /**
  * --play-services real: what Google's own Play services, Play Store and Services Framework need of a device that an app
@@ -52,6 +65,23 @@ final class RealGms {
     }
   }
 
+  /**
+   * Google's apps are privileged system apps on a device: they hold every permission they ask for, and AccountManager's
+   * (ACCOUNT_MANAGER, which AccountManagerService holds when it calls their authenticators; here apksim calls them).
+   */
+  static void grantPrivileged(Application app) {
+    String pkg = app.getPackageName();
+    if (!GmsGate.GMS.equals(pkg) && !GmsGate.VENDING.equals(pkg) && !"com.google.android.gsf".equals(pkg)) return;
+    try {
+      String[] asked = app.getPackageManager().getPackageInfo(pkg, PackageManager.GET_PERMISSIONS).requestedPermissions;
+      var shadow = (ShadowApplication) org.robolectric.shadow.api.Shadow.extract(app);
+      if (asked != null) shadow.grantPermissions(asked);
+      shadow.grantPermissions("android.permission.ACCOUNT_MANAGER");
+    } catch (PackageManager.NameNotFoundException e) {
+      // The running app is installed.
+    }
+  }
+
   private static boolean plainSockets;
 
   /**
@@ -90,6 +120,85 @@ final class RealGms {
     pi.packageName = "android";
     pi.applicationInfo = ai;
     pm.installPackage(pi);
+  }
+
+  private static final String AUTHENTICATOR = "com.google.android.gms.auth.account.authenticator.GoogleAccountAuthenticatorService";
+
+  /**
+   * The `gms` command under --play-services real, on the Play services instance: {@code gms id} prints the GSF ID that
+   * its check-in got (to register an uncertified device with), {@code gms signin} starts Google's own add-account screen
+   * as Settings does (the authenticator's addAccount).
+   */
+  static String command(Context app, String[] a) {
+    if (!app.getPackageName().equals(GmsGate.GMS)) return "error: gms: run it on the Google Play services instance";
+    String sub = a.length > 1 ? a[1] : "id";
+    switch (sub) {
+      case "id" -> {
+        String id = app.getSharedPreferences("Checkin", Context.MODE_PRIVATE).getString("android_id", null);
+        return id == null ? "error: no GSF ID yet (check-in has not succeeded; `logcat on` shows it)"
+            : "GSF ID " + id + " (register it at https://www.google.com/android/uncertified)";
+      }
+      case "signin" -> {
+        signIn(app);
+        return "ok";
+      }
+      default -> {
+        return "error: gms id|signin";
+      }
+    }
+  }
+
+  /** AccountManagerService's part of adding an account: bind the authenticator, ask it, start the screen it answers with. */
+  private static void signIn(Context app) {
+    Handler main = new Handler(Looper.getMainLooper());
+    Intent service = new Intent("android.accounts.AccountAuthenticator").setClassName(GmsGate.GMS, AUTHENTICATOR);
+    boolean bound = app.bindService(service, new ServiceConnection() {
+      @Override
+      public void onServiceConnected(ComponentName name, IBinder binder) {
+        // On a binder thread on a device: Play services' authenticator blocks on services of its own there.
+        new Thread(() -> {
+          try {
+            IAccountAuthenticator.Stub.asInterface(binder)
+                .addAccount(authenticatorResponse(app, main), "com.google", null, null, new Bundle());
+          } catch (RemoteException | RuntimeException e) {
+            System.err.println("[apksim] gms signin: " + e);
+          }
+        }, "apksim-gms-signin").start();
+      }
+
+      @Override
+      public void onServiceDisconnected(ComponentName name) {}
+    }, Context.BIND_AUTO_CREATE);
+    if (!bound) System.err.println("[apksim] gms signin: the authenticator service did not bind");
+  }
+
+  /** The response AccountManagerService hands an authenticator: the screen it answers with is started. */
+  private static IAccountAuthenticatorResponse authenticatorResponse(Context app, Handler main) {
+    Binder binder = new Binder();
+    IAccountAuthenticatorResponse response = (IAccountAuthenticatorResponse) Proxy.newProxyInstance(
+        IAccountAuthenticatorResponse.class.getClassLoader(), new Class<?>[] {IAccountAuthenticatorResponse.class},
+        (proxy, method, args) -> {
+          switch (method.getName()) {
+            case "onResult" -> {
+              Bundle result = (Bundle) args[0];
+              Intent screen = result == null ? null : result.getParcelable(AccountManager.KEY_INTENT, Intent.class);
+              if (screen == null) System.err.println("[apksim] gms signin: " + result);
+              else main.post(() -> app.startActivity(screen.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)));
+              return null;
+            }
+            case "onError" -> {
+              System.err.println("[apksim] gms signin: error " + args[0] + ": " + args[1]);
+              return null;
+            }
+            case "asBinder" -> { return binder; }
+            case "hashCode" -> { return System.identityHashCode(proxy); }
+            case "equals" -> { return proxy == args[0]; }
+            case "toString" -> { return "gms signin response"; }
+            default -> { return null; }
+          }
+        });
+    binder.attachInterface(response, "android.accounts.IAccountAuthenticatorResponse");
+    return response;
   }
 
   /** A binder for a system service Robolectric has none for, or null. */
