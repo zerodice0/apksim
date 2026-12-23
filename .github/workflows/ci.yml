@@ -1,5 +1,6 @@
-# `build` builds the runtime, the test app and the Linux image once (with a GHCR BuildKit cache); `quick-checks` runs
-# the fast, image-free checks (the DEX translator on R8 and D8 fixtures, call sites, pacing...) in parallel alongside
+# `build` builds the runtime, the test app and the Linux image once (the test app's APKs from a cache when nothing they
+# are built from changed; the image's layers from a GHCR BuildKit cache); `quick-checks`, started beside it, runs the
+# fast, image-free checks (the DEX translator on R8 and D8 fixtures, call sites, pacing...). After `build`,
 # seven `linux` legs that load that image and run, side by side, the test app headless in it (scripts/ci-smoke.sh, split
 # by SMOKE_PARTS: app, serve, device+replay, crawl), test-impact selection and balanced shards (scripts/affected-check.py),
 # and its androidTest suite with --instrument (JUnit XML in the artifacts). `linux-smoke`, the required check, passes
@@ -125,7 +126,7 @@ jobs:
           python3 scripts/visual-conformance-check.py
 
   # The runtime, the test app and the image, once; the image goes to the legs as an artifact (~0.5 GB with zstd).
-  # Quick checks run in their own job (`quick-checks`) alongside the `linux` legs so they never block the image legs.
+  # Quick checks run in their own job (`quick-checks`), beside this one, so they never block the image legs.
   build:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}  # also when `changes` failed: then it is a code change
@@ -139,13 +140,9 @@ jobs:
       - name: Build the runtime and the test app (debug, androidTest, uiserver, peer, probe, minified)
         uses: ./.github/actions/linux-build
         with:
-          extra-app-tasks: ':app:assembleMinified'
-      # The same app targeting SDK 28 (app/build-t28/, docs/conformance.md): the `tests-extra` leg runs the target-dependent classes on it.
-      - name: Build the test app for target 28
-        working-directory: testapks/composeapp
-        env:
-          JAVA_HOME: ${{ env.JAVA_HOME_17_X64 }}
-        run: ./gradlew -q -Papksim.targetSdk=28 :app:assembleDebug :app:assembleDebugAndroidTest
+          extra-app-tasks: ':app:assembleMinified'  # `quick-checks` asks for the same cache entry: keep the two alike
+          target28: 'true'
+          flatten: 'false'
       - uses: actions/upload-artifact@v4
         with:
           name: testapp
@@ -165,15 +162,15 @@ jobs:
         run: echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin || true
       - name: Build the image
         env:
+          APKSIM_IMAGE_TAR: ${{ runner.temp }}/image.tar  # nothing runs the image here: no load into Docker
           CACHE_REF: ghcr.io/${{ github.repository }}-candidate:buildcache-amd64
           WRITE_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: |
           args=(--cache-from "type=registry,ref=$CACHE_REF")
           if [ "$WRITE_CACHE" = true ]; then args+=(--cache-to "type=registry,ref=$CACHE_REF,mode=max,ignore-error=true"); fi
           scripts/docker-build.sh apksim:ci "${args[@]}"
-      - name: Save the image
-        shell: bash  # -o pipefail: a failed save or a truncated download must fail here
-        run: docker save apksim:ci | zstd -T0 -1 -q -o "$RUNNER_TEMP/image.tar.zst"
+      - name: Compress the image
+        run: zstd -T0 -1 -q --rm "$RUNNER_TEMP/image.tar" -o "$RUNNER_TEMP/image.tar.zst"
       - uses: actions/upload-artifact@v4
         with:
           name: image
@@ -182,22 +179,35 @@ jobs:
           retention-days: 1
 
   # Fast, image-free checks (DEX translator, call sites, H2/tap, crawler unit checks, stub census...) run in parallel
-  # across 4 cores alongside the `linux` legs so they do not delay building or starting the Docker image legs.
+  # across 4 cores without delaying the Docker image legs. Started beside `build`, so it does not ask for a runner when
+  # the legs do: with the test app's cached APKs, or, when they changed, after waiting for `build`'s testapp artifact.
   quick-checks:
-    needs: [changes, build]
-    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && needs.build.result == 'success' }}
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
+    permissions:
+      actions: read    # scripts/ci-wait-artifact.sh
+      contents: read
     steps:
       - uses: actions/checkout@v4
+      - name: Build the runtime, with the test app's cached APKs
+        id: build
+        uses: ./.github/actions/linux-build
+        with:
+          test-app: cache
+          extra-app-tasks: ':app:assembleMinified'  # as `build`, whose cache entry this is
+          target28: 'true'
+      - name: Wait for the test app
+        if: steps.build.outputs.test-app-cached != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci-wait-artifact.sh testapp build
       - uses: actions/download-artifact@v4
+        if: steps.build.outputs.test-app-cached != 'true'
         with:
           name: testapp
           path: testapks/composeapp
-      - name: Build the runtime
-        uses: ./.github/actions/linux-build
-        with:
-          test-app: 'false'
       - name: Quick checks
         run: python3 scripts/run-quick-checks.py -j 4
 
@@ -785,6 +795,7 @@ jobs:
         uses: ./.github/actions/linux-build
         with:
           test-app: 'false'
+          flatten: 'false'
       - name: Wait for the test app
         env:
           GH_TOKEN: ${{ github.token }}
@@ -801,17 +812,17 @@ jobs:
         run: echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin || true
       - name: Build the image
         env:
+          APKSIM_IMAGE_TAR: ${{ runner.temp }}/image.tar
           CACHE_REF: ghcr.io/${{ github.repository }}-candidate:buildcache-arm64
           WRITE_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: |
           args=(--platform linux/arm64 --cache-from "type=registry,ref=$CACHE_REF")
           if [ "$WRITE_CACHE" = true ]; then args+=(--cache-to "type=registry,ref=$CACHE_REF,mode=max,ignore-error=true"); fi
           scripts/docker-build.sh apksim:ci "${args[@]}"
-      - name: Save the image
-        shell: bash
+      - name: Compress the image
         run: |
           command -v zstd >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q zstd; }
-          docker save apksim:ci | zstd -T0 -1 -q -o "$RUNNER_TEMP/image.tar.zst"
+          zstd -T0 -1 -q --rm "$RUNNER_TEMP/image.tar" -o "$RUNNER_TEMP/image.tar.zst"
       - uses: actions/upload-artifact@v4
         with:
           name: image-arm64

@@ -2,6 +2,7 @@
 # Builds the apksim image (default tag apksim:latest; release.yml publishes it as ghcr.io/aglose/apksim) for linux/amd64,
 # or for linux/arm64 with `--platform linux/arm64` (native on Apple Silicon and arm64 runners, no Rosetta).
 # Only the files the image needs go into the build context, not work/cache. Needs a Docker engine (Colima with --vz-rosetta on a Mac) and buildx.
+# With APKSIM_IMAGE_TAR=FILE the image is written to FILE, for `docker load`, instead of being loaded into Docker.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TAG="${1:-apksim:latest}"
@@ -54,10 +55,17 @@ APT_WEEK=()
 if [[ " $* " != *"APT_CACHE_WEEK="* ]]; then
   APT_WEEK=(--build-arg "APT_CACHE_WEEK=${APT_CACHE_WEEK:-$(date -u +%G-W%V)}")
 fi
+OUTPUT=(--load)
+if [[ -n "${APKSIM_IMAGE_TAR:-}" ]]; then
+  OUTPUT=(--output "type=docker,dest=$APKSIM_IMAGE_TAR")
+  # New layers uncompressed, as `docker save` gives them: the caller compresses the file as a whole. Not beside
+  # --cache-to, which would then push those layers to the registry uncompressed.
+  [[ " $* " == *" --cache-to "* ]] || OUTPUT[1]+=",compression=uncompressed"
+fi
 attempts=1
 [[ -n "${CI:-}" ]] && attempts=3
 for i in $(seq 1 "$attempts"); do
-  if "${BUILD[@]}" "$@" ${APT_WEEK[@]+"${APT_WEEK[@]}"} ${NETWORK[@]+"${NETWORK[@]}"} --load ${PLATFORM[@]+"${PLATFORM[@]}"} -t "$TAG" -f "$ROOT/docker/Dockerfile" "$CTX"; then
+  if "${BUILD[@]}" "$@" ${APT_WEEK[@]+"${APT_WEEK[@]}"} ${NETWORK[@]+"${NETWORK[@]}"} "${OUTPUT[@]}" ${PLATFORM[@]+"${PLATFORM[@]}"} -t "$TAG" -f "$ROOT/docker/Dockerfile" "$CTX"; then
     break
   fi
   if [[ "$i" -eq "$attempts" ]]; then

@@ -3,18 +3,35 @@
 # (the image trains its startup cache on the test app; CI runs its suite). On an arm64 runner it skips the test app:
 # Google's Android build tools (aapt2) exist for x86_64 Linux only, so arm64 jobs take the APKs from an x86_64 job
 # (`test-app: false`).
+# The test app's APKs are cached: they are built again only when a file of testapks/composeapp, this file, the task
+# list, the JDK or the ISO week (the runner image's SDK moves under it) changes. A new input of that build from outside
+# testapks/composeapp belongs in the cache key.
 name: linux-build
 description: Fetch the libraries, compile the runtime and build the test app on a Linux runner
 inputs:
   test-app:
-    description: Build the test app (x86_64 runners only)
+    description: >-
+      'true' builds the test app or restores its cached APKs (x86_64 runners only), 'cache' only restores them
+      (the `test-app-cached` output says whether it did), 'false' leaves the test app out
     default: 'true'
   runtime:
     description: Fetch the libraries and compile the runtime (release.yml's `apks` builds only the test app)
     default: 'true'
+  flatten:
+    description: >-
+      Flatten the framework jar beside the runtime (scripts/build.sh). 'false' where the runtime only goes into an
+      image, whose build flattens it again
+    default: 'true'
   extra-app-tasks:
     description: Extra Gradle tasks to include in the test app build (e.g. ':app:assembleMinified')
     default: ''
+  target28:
+    description: Also build the test app targeting SDK 28 (app/build-t28/)
+    default: 'false'
+outputs:
+  test-app-cached:
+    description: "'true' when the test app's APKs came from the cache"
+    value: ${{ steps.testapp.outputs.cache-hit }}
 runs:
   using: composite
   steps:
@@ -25,9 +42,38 @@ runs:
         java-version: |
           17
           24
+    - name: Key of the test app's APKs
+      id: key
+      if: inputs.test-app != 'false'
+      shell: bash
+      env:
+        HASH: ${{ hashFiles('testapks/composeapp/**', '.github/actions/linux-build/action.yml') }}
+        TASKS: t28=${{ inputs.target28 }} ${{ inputs.extra-app-tasks }}
+      run: |
+        {
+          # .../Java_Temurin-Hotspot_jdk/VERSION/x64
+          echo "key=testapp-v1-$(date -u +%G-W%V)-jdk$(basename "$(dirname "$JAVA_HOME_17_X64")")-$HASH-$TASKS"
+          echo 'paths<<END'
+          printf 'testapks/composeapp/%s/build/outputs/apk\n' app uiserver peer probe webrtc
+          echo testapks/composeapp/app/build-t28/outputs/apk
+          echo END
+        } >> "$GITHUB_OUTPUT"
+    - name: Restore the test app's APKs
+      id: testapp
+      if: inputs.test-app != 'false'
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ steps.key.outputs.paths }}
+        key: ${{ steps.key.outputs.key }}
     - uses: gradle/actions/setup-gradle@v4
+      if: inputs.runtime == 'true' || (inputs.test-app == 'true' && steps.testapp.outputs.cache-hit != 'true')
       with:
         gradle-version: 8.14.2
+        # Written on the default branch only, as by default, and not by a run that did not build the test app: the
+        # action drops what a run did not use before saving, which would leave the next build to download it again.
+        cache-read-only: >-
+          ${{ github.ref != format('refs/heads/{0}', github.event.repository.default_branch)
+          || (inputs.test-app == 'true' && steps.testapp.outputs.cache-hit == 'true') }}
     - name: Fetch the runtime's libraries
       if: inputs.runtime == 'true'
       shell: bash
@@ -46,9 +92,10 @@ runs:
         fetch deps
         for a in work/lib/*.aar; do unzip -p "$a" classes.jar > "${a%.aar}.jar"; done
     - name: Compile the runtime and build the test app
-      if: inputs.runtime == 'true' && inputs.test-app == 'true'
+      if: inputs.runtime == 'true' && inputs.test-app == 'true' && steps.testapp.outputs.cache-hit != 'true'
       shell: bash
       env:
+        APKSIM_SKIP_FLATTEN: ${{ inputs.flatten == 'true' && '0' || '1' }}
         EXTRA_APP_TASKS: ${{ inputs.extra-app-tasks }}
       run: |
         # scripts/build.sh uses JDK 24 on runtime/ and work/, while ./gradlew uses JDK 17 on testapks/composeapp/.
@@ -70,14 +117,31 @@ runs:
         cat "$TMP_BUILD/app.log"
         exit "$status"
     - name: Compile the runtime
-      if: inputs.runtime == 'true' && inputs.test-app != 'true'
+      if: inputs.runtime == 'true' && (inputs.test-app != 'true' || steps.testapp.outputs.cache-hit == 'true')
       shell: bash
+      env:
+        APKSIM_SKIP_FLATTEN: ${{ inputs.flatten == 'true' && '0' || '1' }}
       run: scripts/build.sh
     - name: Build the test app
-      if: inputs.runtime != 'true' && inputs.test-app == 'true'
+      if: inputs.runtime != 'true' && inputs.test-app == 'true' && steps.testapp.outputs.cache-hit != 'true'
       shell: bash
       working-directory: testapks/composeapp
       env:
         JAVA_HOME: ${{ env.JAVA_HOME_17_X64 }}
         EXTRA_APP_TASKS: ${{ inputs.extra-app-tasks }}
       run: ./gradlew -q :app:assembleDebug :app:assembleDebugAndroidTest :uiserver:assembleDebug :peer:assembleDebug :probe:assembleDebug :webrtc:assembleDebug $EXTRA_APP_TASKS
+    # The same app targeting SDK 28 (app/build-t28/, docs/conformance.md): ci.yml's `tests-extra` leg runs the
+    # target-dependent classes on it.
+    - name: Build the test app for target 28
+      if: inputs.target28 == 'true' && inputs.test-app == 'true' && steps.testapp.outputs.cache-hit != 'true'
+      shell: bash
+      working-directory: testapks/composeapp
+      env:
+        JAVA_HOME: ${{ env.JAVA_HOME_17_X64 }}
+      run: ./gradlew -q -Papksim.targetSdk=28 :app:assembleDebug :app:assembleDebugAndroidTest
+    - name: Save the test app's APKs
+      if: inputs.test-app == 'true' && steps.testapp.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ steps.key.outputs.paths }}
+        key: ${{ steps.testapp.outputs.cache-primary-key }}
