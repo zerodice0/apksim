@@ -105,28 +105,42 @@ public final class Register {
     }
   }
 
+  /** The {@code Error=} values that say "not now": the request is worth making again. */
+  private static final Set<String> TRANSIENT =
+      Set.of("SERVICE_NOT_AVAILABLE", "INTERNAL_SERVER_ERROR", "InternalServerError", "PHONE_REGISTRATION_ERROR");
+
+  /** What became of a deletion: the registrations Google deleted, and those it refused for good. */
+  record Deletion(List<Credentials.Registration> deleted, List<Credentials.Registration> refused) {
+    /** Those not to ask about again. */
+    List<Credentials.Registration> done() {
+      List<Credentials.Registration> all = new ArrayList<>(deleted);
+      all.addAll(refused);
+      return all;
+    }
+  }
+
   /**
    * Asks Google to delete each of the app's `registrations`, as Play services does when an app's data goes: no request of
-   * the client's is at hand, so the app and the sender name them. What it returns is done with: deleted, or refused for
-   * good. The others could not be asked.
+   * the client's is at hand, so the app and the sender name them. One that is in neither list could not be asked, or was
+   * told to try later.
    */
-  static List<Credentials.Registration> deleteAll(Https https, Checkin.Result credentials, Checkin.Device device, App app,
+  static Deletion deleteAll(Https https, Checkin.Result credentials, Checkin.Device device, App app,
       List<Credentials.Registration> registrations, Consumer<String> log) {
-    List<Credentials.Registration> done = new ArrayList<>();
+    Deletion deletion = new Deletion(new ArrayList<>(), new ArrayList<>());
     for (Credentials.Registration r : registrations) {
       if (!r.packageName().equals(app.packageName())) continue;
       try {
         unregister(https, credentials, device, app, r.sender(), Map.of());
         log.accept("Google deleted an old token of sender " + r.sender());
-        done.add(r);
+        deletion.deleted().add(r);
       } catch (Rejected e) {
         log.accept("Google did not delete an old token of sender " + r.sender() + ": " + e.getMessage());
-        done.add(r);
+        if (!TRANSIENT.contains(e.code())) deletion.refused().add(r);
       } catch (IOException e) {
         log.accept("cannot delete an old token of sender " + r.sender() + ": " + e);
       }
     }
-    return done;
+    return deletion;
   }
 
   private static Map<String, String> form(Checkin.Result credentials, App app, String sender,

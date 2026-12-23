@@ -627,17 +627,21 @@ public final class LoopbackCheck {
       check(device.equals(Checkin.ensure(https, store, DEVICE)) && requests.isEmpty(),
           "after --fresh a token request uses the device it had: no new checkin");
       answers.add(answer(200, "", "deleted=a.b\n".getBytes()));
-      check(Register.deleteAll(https, device, DEVICE, APP, dropped, System.out::println).equals(dropped),
+      check(Register.deleteAll(https, device, DEVICE, APP, dropped, System.out::println).deleted().equals(dropped),
           "the dropped token is deleted with register3");
       String sent = requests.poll(5, TimeUnit.SECONDS);
       check(sent != null && sent.contains("delete=1") && sent.contains("sender=1") && sent.contains("app=a.b"),
           "the deletion names the app and the sender");
-      answers.add(answer(200, "", "Error=PHONE_REGISTRATION_ERROR\n".getBytes()));
-      check(Register.deleteAll(https, device, DEVICE, APP, dropped, System.out::println).equals(dropped),
-          "a refused deletion is not asked again");
+      answers.add(answer(200, "", "Error=INVALID_SENDER\n".getBytes()));
+      Register.Deletion refusal = Register.deleteAll(https, device, DEVICE, APP, dropped, System.out::println);
+      check(refusal.refused().equals(dropped) && refusal.deleted().isEmpty(),
+          "a refused deletion is not asked again, and is not counted as deleted");
+      answers.add(answer(200, "", "Error=SERVICE_NOT_AVAILABLE\n".getBytes()));
+      check(Register.deleteAll(https, device, DEVICE, APP, dropped, System.out::println).done().isEmpty(),
+          "one told to try later is kept");
     }
     check(Register.deleteAll(new Https(trust, (host, port) -> nothing()), device, DEVICE, APP, dropped,
-        System.out::println).isEmpty(), "an unreachable server: the deletion is kept for the next time");
+        System.out::println).done().isEmpty(), "an unreachable server: the deletion is kept for the next time");
     store.removePending("a.b", "1");
 
     store.saveRegistration(new Credentials.Registration("a.b", "2", "u", 2));
@@ -776,7 +780,46 @@ public final class LoopbackCheck {
       }
       refused(() -> Register.register(https, device, DEVICE, APP, "1", Map.of()), "network offline: no connection");
       check(requests.poll(200, TimeUnit.MILLISECONDS) == null, "network offline: nothing reaches the server");
+      // Offline, a socket that does its own TLS cannot go through the engine, also for a host apksim stands in for.
+      System.setProperty("apksim.fcm", "local");
+      try (java.net.Socket own = javax.net.ssl.SSLSocketFactory.getDefault().createSocket()) {
+        InetAddress far = InetAddress.getByAddress("firebaseinstallations.googleapis.com", new byte[] {(byte) 192, 0, 2, 1});
+        String why = "connected";
+        try {
+          Net.connect(own, new InetSocketAddress(far, 443), 2000);
+        } catch (IOException e) {
+          why = e.getMessage();
+        }
+        check(why.contains("ENETUNREACH"), "network offline: no connection is tried past the engine: " + why);
+      }
+      System.clearProperty("apksim.fcm");
+      Net.command(new String[] {"network", "failures", "clear"}); // that one was the app's
       Net.command(new String[] {"network", "online"});
+
+      // A handshake this side calls off is not the server's failure.
+      try (ServerSocket mute = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"));
+          Forwarder proxy = new Forwarder(false, Map.of("android.clients.google.com:443",
+              (InetSocketAddress) mute.getLocalSocketAddress()))) {
+        System.setProperty("https.proxyHost", "127.0.0.1");
+        System.setProperty("https.proxyPort", Integer.toString(proxy.port()));
+        Https silent = new Https(trust, (host, port) -> nothing(), JvmProxy.fromSystem());
+        clearProxies();
+        daemon(() -> {
+          try {
+            while (proxy.asked.isEmpty()) Thread.sleep(10);
+            Thread.sleep(300);
+          } catch (InterruptedException e) {
+            return;
+          }
+          Net.command(new String[] {"network", "offline"});
+        });
+        refused(() -> Register.register(silent, device, DEVICE, APP, "1", Map.of()),
+            "network offline: a handshake under way ends");
+        Net.command(new String[] {"network", "online"});
+      }
+      Thread.sleep(500);
+      Net.command(new String[] {"network", "save"});
+      check(!Files.readString(har).contains("TLS handshake"), "not recorded: a handshake apksim called off");
 
       answers.add(answer(500, "", "no".getBytes()));
       refused(() -> Register.register(https, device, DEVICE, APP, "1", Map.of()), "tap on: a server error");

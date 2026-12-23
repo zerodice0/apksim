@@ -102,7 +102,7 @@ A message `push` sends has the priority Google's servers tell the app (`RemoteMe
 
 | Flag | Values | Meaning |
 |---|---|---|
-| `--priority` | `high`, `normal` (default) | The priority the sender asked for |
+| `--priority` | `high`, `normal` | The priority the sender asked for (default, as [FCM's](https://firebase.google.com/docs/reference/fcm/rest/v1/projects.messages#AndroidMessagePriority): `high` for a notification message, `normal` for data) |
 | `--delivered-priority` | `high`, `normal` | The priority it arrived with, if it was lowered (default: the sender's) |
 | `--proxy` | `allow`, `deny`, `if_priority_lowered` (default) | As FCM's `android.notification.proxy` |
 
@@ -157,8 +157,10 @@ project). So a token request goes through with made-up values and offline, and `
   Erasing the slot (`ctl.py erase`, or Wipe Data of an AVD) and `gms fcm forget-device` forget the device too, on this
   computer only: Google keeps it, and the next token request registers another one.
 - The next `--fcm real` launch after `--fresh` asks Google to delete the dropped token, before the app gets a new one,
-  and `gms fcm forget-device` asks the same before it forgets. If Google cannot be reached it is tried again; if Google
-  refuses, a push sent to the old token can still arrive. Erasing or wiping the slot asks nothing.
+  once a launch; what could not be deleted is tried again at the next launch. `gms fcm forget-device` forgets first and
+  then asks, without waiting (`gms fcm` shows the answer): that request is made once, and is lost if apksim ends before
+  Google answers. If Google refuses or is not reached, a push sent to an old token can still arrive. Erasing or wiping
+  the slot asks nothing.
 - Google publishes none of these protocols, may change them or refuse the registration, and its terms are yours to
   judge.
 
@@ -174,19 +176,27 @@ Also:
   sets are not used.
 - A proxy's password: `--jvm -Dhttps.proxyUser=NAME --jvm -Dhttps.proxyPassword=PASSWORD` for an HTTP proxy (sent as
   HTTP Basic), `-Djava.net.socks.username` and `-Djava.net.socks.password` for SOCKS. **A password on the command line is
-  visible to other processes (`ps`)**, and the app, which runs in the same Java process, can read these properties. To
-  keep it off the command line, set the JVM's default `Authenticator` from a Java agent, which apksim asks first:
+  visible to other processes (`ps`) and is written into the JVM's crash report** (`hs_err_pid*.log`, so look before you
+  attach one to a bug report), and the app, which runs in the same Java process, can read these properties. A test
+  bundle's `repro.sh` leaves out the value of an option named `-D…password=`. To keep the password off the command line,
+  set the JVM's default `Authenticator` from a Java agent, which apksim asks first:
   `--jvm -javaagent:/path/proxy-auth.jar`, a JAR whose manifest names a `Premain-Class` with
 
   ```java
   public static void premain(String args) {
     Authenticator.setDefault(new Authenticator() {
       @Override protected PasswordAuthentication getPasswordAuthentication() {
+        // Only the proxy: the JDK also asks this for any server that answers 401. SOCKS: RequestorType.SERVER with
+        // getRequestingProtocol() "SOCKS5".
+        if (getRequestorType() != RequestorType.PROXY || !"proxy.example".equals(getRequestingHost())
+            || getRequestingPort() != 3128) return null;
         return new PasswordAuthentication("NAME", readPassword());  // from a file, a keychain
       }
     });
   }
   ```
+
+  The app's code runs in the same Java process, so an app that sets out to can ask the default `Authenticator` itself.
 - Messages that arrive keep the priority Google's server gives them. Whether Google proxies a message cannot be read from
   it: the client libraries know a key for `proxy: DENY` and none for `ALLOW`. So apksim proxies a real message only when
   its priority was lowered (`DENY` is honoured), and never for `proxy: ALLOW`.

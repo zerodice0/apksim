@@ -124,6 +124,8 @@ public final class Net {
    * it, and offline and shaping close it though its proxy may be on this machine.
    */
   private static final String OWN = "*own*";
+  /** The direct connections closed here (offline, new conditions, a reconnect, new rules): {@link #closedHere}. */
+  private static final Set<Socket> closedByNet = Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
   /** App TLS factories on their way to the engine (FakeTlsSocket's hello names one by its token). */
   private static final Map<String, SSLSocketFactory> lentTls = new java.util.concurrent.ConcurrentHashMap<>();
   private static final java.util.concurrent.atomic.AtomicLong tlsTokens = new java.util.concurrent.atomic.AtomicLong();
@@ -668,6 +670,7 @@ public final class Net {
         it.remove();
       }
     }
+    closedByNet.addAll(drop);  // before the close: whoever fails of it may ask at once
     for (Socket s : drop) {
       try {
         s.close();
@@ -950,6 +953,11 @@ public final class Net {
     connectOut(s, s, to, host, timeout, null, conditions.shaped() ? Route.RELAY : Route.DIRECT, true);
   }
 
+  /** Whether the network layer closed this direct connection itself: what failed on it was called off here. */
+  public static boolean closedHere(Socket s) {
+    return closedByNet.contains(s);
+  }
+
   /** Whether `s` was connected through the engine's relay. */
   static boolean carried(Socket s) {
     return redirected.get(s) == Route.RELAY;
@@ -991,6 +999,8 @@ public final class Net {
       route = Route.DIRECT;
     }
     if (route == Route.DIRECT) {
+      // Offline was let through above only for the engine, which this connection does not reach after all.
+      if (c.offline()) throw failed(counted, new ConnectException("failed to connect to " + where + ": connect failed: ENETUNREACH (Network is unreachable)"));
       long t0 = System.nanoTime();
       try {
         raw.connect(isa, timeout);

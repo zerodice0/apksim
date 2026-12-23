@@ -218,14 +218,16 @@ public final class DeviceControls {
     intent.putExtra("google.message_id", "apksim-" + System.nanoTime());
     intent.putExtra("google.sent_time", System.currentTimeMillis());
     intent.putExtra("from", "apksim");
-    // As Google's server tells them: the sender's priority (normal unless it said high), and the one it was delivered
-    // with, which the server or the device may have lowered.
-    if (priority != null || !intent.hasExtra("google.original_priority")) {
-      intent.putExtra("google.original_priority", priority != null ? priority : "normal");
-    }
-    if (delivered != null || !intent.hasExtra("google.delivered_priority")) {
-      intent.putExtra("google.delivered_priority",
-          delivered != null ? delivered : intent.getStringExtra("google.original_priority"));
+    // As Google's server tells them: the sender's priority (HTTP v1's default is high for a notification message,
+    // normal for data), and the one it was delivered with, which the server or the device may have lowered. Without the
+    // simulation a message carries them only when asked to.
+    if (GmsGate.on() || priority != null || delivered != null) {
+      String original = priority != null ? priority : intent.getStringExtra("google.original_priority");
+      if (original == null) original = intent.hasExtra("gcm.n.e") ? "high" : "normal";
+      intent.putExtra("google.original_priority", original);
+      if (delivered != null || !intent.hasExtra("google.delivered_priority")) {
+        intent.putExtra("google.delivered_priority", delivered != null ? delivered : original);
+      }
     }
     if ("deny".equals(proxy)) intent.putExtra("gcm.n.dnp", "1");
     if (GmsGate.on() && dev.apksim.gms.fcm.NotificationProxy.take(intent, "allow".equals(proxy))) {

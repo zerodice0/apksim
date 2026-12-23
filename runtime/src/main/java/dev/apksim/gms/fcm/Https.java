@@ -135,7 +135,8 @@ public final class Https {
       try {
         ssl.startHandshake();
       } catch (IOException e) {
-        OwnConnection.failed(host, PORT, "TLS handshake: " + e);
+        // Not one going offline or shaping called off (the SSL socket has closed the TCP one either way).
+        if (!Net.offline() && !Net.closedHere(tcp)) OwnConnection.failed(host, PORT, "TLS handshake: " + e);
         throw e;
       }
       OwnConnection seen = OwnConnection.observe(tcp, ssl, host, PORT, connectMs);
