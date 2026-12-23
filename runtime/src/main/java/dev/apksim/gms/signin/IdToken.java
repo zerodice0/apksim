@@ -9,10 +9,14 @@ import org.json.JSONObject;
 
 /**
  * An ID token in shape only: a JWT of the account's claims whose signature is fixed bytes, not Google's. Whatever
- * verifies it (Google's tokeninfo, Firebase Auth, an app's server) rejects it.
+ * verifies the signature (Google's tokeninfo, Firebase Auth, an app server's Google library) rejects it; a server that
+ * only decodes it, or Firebase Auth's emulator, may accept it.
  */
 final class IdToken {
-  static final String WARNING = "ID tokens are fake: Google, Firebase Auth and app servers reject them";
+  static final String WARNING = "ID tokens are fake: anything that verifies the signature rejects them; a server that "
+      + "only decodes them, or Firebase Auth's emulator, may accept them";
+  /** Said of each sign-in that gave one out. */
+  static final String MARK = " (fake ID token)";
   /** Seconds a token lasts, as Google's do. */
   static final long LIFETIME = 3600;
 

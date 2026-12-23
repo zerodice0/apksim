@@ -116,8 +116,10 @@ public final class CredentialService implements GmsSystemService {
     String audience = google.getString(KEY + "SERVER_CLIENT_ID", google.getString(SIWG_KEY + "SERVER_CLIENT_ID"));
     String nonce = google.getString(KEY + "NONCE", google.getString(SIWG_KEY + "NONCE"));
     boolean onlyAuthorized = google.getBoolean(KEY + "FILTER_BY_AUTHORIZED_ACCOUNTS", false);
+    String domain = google.getString(KEY + "HOSTED_DOMAIN_FILTER", google.getString(SIWG_KEY + "HOSTED_DOMAIN_FILTER"));
     String asked = "credential-manager serverClientId=" + audience + " nonce=" + nonce
-        + " filterByAuthorizedAccounts=" + onlyAuthorized;
+        + " filterByAuthorizedAccounts=" + onlyAuthorized
+        + (domain == null ? "" : " hostedDomain=" + domain + " (ignored)");
 
     Accounts.Outcome outcome = accounts.take();
     if (outcome.kind() == Accounts.Kind.OK && onlyAuthorized && !accounts.isAuthorized(outcome.account())) {
@@ -133,7 +135,7 @@ public final class CredentialService implements GmsSystemService {
         data.putString(KEY + "DISPLAY_NAME", account.name());
         data.putString(KEY + "GIVEN_NAME", account.givenName());
         data.putString(KEY + "FAMILY_NAME", account.familyName());
-        accounts.answered(asked, "ok " + account.email());
+        accounts.answered(asked, "ok " + account.email() + IdToken.MARK);
         answer(gms, () -> callback.onResponse(new GetCredentialResponse(new Credential(TYPE_ID_TOKEN, data))));
       }
       case NO_ACCOUNT -> {
