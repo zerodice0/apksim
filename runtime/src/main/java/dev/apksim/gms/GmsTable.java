@@ -67,6 +67,9 @@ final class GmsTable {
     // The action of the PendingIntent the integrity services answer a remediation dialog with.
     new Screen("integrity", GmsGate.VENDING, "dev.apksim.gms.integrity.DIALOG",
         "dev.apksim.gms.integrity.DialogActivity"),
+    // The action of the PendingIntents of the Play Store's dialogs: in-app messages, alternative billing and offers.
+    new Screen("billing-dialog", GmsGate.VENDING, "dev.apksim.gms.billing.SCREEN",
+        "dev.apksim.gms.billing.StoreScreens"),
   };
 
   /** The framework services published on the app's first lookup, by ServiceManager name. */

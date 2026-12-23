@@ -11,32 +11,60 @@ import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
- * What the simulated account owns, and the outcome the next purchase has. Purchases are kept in
- * {@code <slot>.device/gms/billing.json} (written at each change; in memory only in a test run), so a later launch
- * restores them and --fresh has none. Numbers are counted in that file, so the same purchases made in the same order
- * have the same order IDs and tokens.
+ * What the simulated account owns and has bought, the alternative billing and offer programs its app is in, and the
+ * outcome the next purchase has. All but the outcome is kept in {@code <slot>.device/gms/billing.json} (written at each
+ * change; in memory only in a test run), so a later launch restores it and --fresh has none. Numbers are counted in that
+ * file, so the same purchases made in the same order have the same order IDs and tokens.
  */
 final class Purchases implements RestartState.Holder {
   /** purchaseState in a purchase's JSON: what Play writes, and what Purchase.getPurchaseState reads as PENDING. */
   private static final int PURCHASED = 0;
   private static final int PENDING = 4;
 
+  /** The programs' names in `gms billing enroll`. */
+  static final String ALTERNATIVE_ONLY = "alternative-billing-only";
+  static final String USER_CHOICE = "user-choice-billing";
+  static final String EXTERNAL_OFFER = "external-offer";
+  static final String CONTENT_LINK = "external-content-link";
+  static final List<String> PROGRAMS = List.of(ALTERNATIVE_ONLY, USER_CHOICE, EXTERNAL_OFFER, CONTENT_LINK);
+
+  /** A subscription whose renewal payment was declined: still served (grace period), or withheld (account hold). */
+  static final String GRACE = "grace";
+  static final String HOLD = "hold";
+
   /**
    * One purchase; {@code number} is its place in the slot's count. {@code replaces}: of a pending subscription change,
-   * the token of the subscription it takes the place of once paid; else null.
+   * the token of the subscription it takes the place of once paid; else null. {@code payment}: {@link #GRACE} or
+   * {@link #HOLD} while a subscription's payment is declined; else null.
    */
   record Purchase(int number, String productId, String type, String token, long time, boolean pending,
-      boolean acknowledged, String accountId, String profileId, String replaces) {
+      boolean acknowledged, String accountId, String profileId, String replaces, String payment) {
     Purchase withState(boolean pending, boolean acknowledged) {
       return new Purchase(number, productId, type, token, time, pending, acknowledged, accountId, profileId,
-          pending ? replaces : null);
+          pending ? replaces : null, payment);
+    }
+
+    Purchase withPayment(String payment) {
+      return new Purchase(number, productId, type, token, time, pending, acknowledged, accountId, profileId, replaces,
+          payment);
+    }
+
+    /** A PurchaseHistoryRecord's JSON, as old libraries' purchase history answers it. */
+    String history() throws JSONException {
+      return new JSONObject().put("productId", productId).put("purchaseTime", time).put("purchaseToken", token)
+          .put("quantity", 1).toString();
     }
 
     /**
@@ -50,6 +78,7 @@ final class Purchases implements RestartState.Holder {
           .put("purchaseState", pending ? PENDING : PURCHASED).put("purchaseToken", token).put("quantity", 1)
           .put("acknowledged", acknowledged);
       if (type.equals("subs")) json.put("autoRenewing", true);
+      if (HOLD.equals(payment)) json.put("suspended", true);
       if (accountId != null) json.put("obfuscatedAccountId", accountId);
       if (profileId != null) json.put("obfuscatedProfileId", profileId);
       if (update != null) {
@@ -63,7 +92,15 @@ final class Purchases implements RestartState.Holder {
   private final Gms gms;
   private final Path file;
   private final List<Purchase> owned = new ArrayList<>();
+  /** The last paid purchase of each product, kept when it is consumed or refunded. */
+  private final Map<String, Purchase> history = new LinkedHashMap<>();
+  /** The programs of `gms billing enroll`: none is the default, so every program's calls are refused. */
+  private final Set<String> enrolled = new LinkedHashSet<>();
+  /** The alternative billing only information dialog was accepted: it is not shown again. */
+  private boolean informed;
   private int count;
+  /** How many external transaction tokens were made. */
+  private int external;
   private String next = "ok";
   /** The saved file did not read: the next save keeps it under another name rather than writing over it. */
   private boolean unread;
@@ -76,20 +113,32 @@ final class Purchases implements RestartState.Holder {
     try {
       JSONObject saved = new JSONObject(Files.readString(file, StandardCharsets.UTF_8));
       int savedCount = saved.getInt("count");
-      JSONArray list = saved.getJSONArray("purchases");
-      List<Purchase> read = new ArrayList<>();
-      for (int i = 0; i < list.length(); i++) {
-        JSONObject o = list.getJSONObject(i);
-        read.add(new Purchase(o.getInt("number"), o.getString("productId"), o.getString("type"), o.getString("token"),
-            o.getLong("time"), o.getBoolean("pending"), o.getBoolean("acknowledged"), string(o, "accountId"),
-            string(o, "profileId"), string(o, "replaces")));
-      }
+      List<Purchase> read = read(saved.getJSONArray("purchases"));
+      // A file of before the history was kept has what is owned as its history.
+      JSONArray past = saved.optJSONArray("history");
+      List<Purchase> bought = past == null ? read : read(past);
+      JSONArray programs = saved.optJSONArray("enrolled");
+      for (int i = 0; programs != null && i < programs.length(); i++) enrolled.add(programs.getString(i));
+      informed = saved.optBoolean("informed");
+      external = saved.optInt("external");
       count = savedCount;
       owned.addAll(read);
+      for (Purchase purchase : bought) if (!purchase.pending()) history.put(purchase.productId(), purchase);
     } catch (IOException | JSONException e) {
       unread = true;
       gms.log("billing", file + " not read, so no purchases: " + e.getMessage());
     }
+  }
+
+  private static List<Purchase> read(JSONArray list) throws JSONException {
+    List<Purchase> read = new ArrayList<>();
+    for (int i = 0; i < list.length(); i++) {
+      JSONObject o = list.getJSONObject(i);
+      read.add(new Purchase(o.getInt("number"), o.getString("productId"), o.getString("type"), o.getString("token"),
+          o.getLong("time"), o.getBoolean("pending"), o.getBoolean("acknowledged"), string(o, "accountId"),
+          string(o, "profileId"), string(o, "replaces"), string(o, "payment")));
+    }
+    return read;
   }
 
   private static String string(JSONObject o, String name) throws JSONException {
@@ -125,6 +174,56 @@ final class Purchases implements RestartState.Holder {
     return new ArrayList<>(owned);
   }
 
+  /** The last paid purchase of each product, consumed and refunded ones too. */
+  synchronized List<Purchase> history() {
+    return new ArrayList<>(history.values());
+  }
+
+  /** The first subscription whose payment is declined, or null. */
+  synchronized Purchase declined() {
+    for (Purchase purchase : owned) if (purchase.payment() != null) return purchase;
+    return null;
+  }
+
+  /** Sets (or, with null, settles) a paid subscription's payment problem. False if no paid subscription has the token. */
+  synchronized boolean payment(String token, String payment) {
+    Purchase purchase = byToken(token);
+    if (purchase == null || purchase.pending() || !purchase.type().equals("subs")) return false;
+    update(purchase.withPayment(payment));
+    return true;
+  }
+
+  synchronized boolean enrolled(String program) {
+    return enrolled.contains(program);
+  }
+
+  synchronized List<String> programs() {
+    return new ArrayList<>(enrolled);
+  }
+
+  synchronized void enroll(String program, boolean on) {
+    if (on ? enrolled.add(program) : enrolled.remove(program)) {
+      if (!on && program.equals(ALTERNATIVE_ONLY)) informed = false;
+      save();
+    }
+  }
+
+  synchronized boolean informed() {
+    return informed;
+  }
+
+  synchronized void inform() {
+    informed = true;
+    save();
+  }
+
+  /** A new external transaction token: what an app reports a sale outside Play with. Google knows none of them. */
+  synchronized String externalToken() {
+    int number = ++external;
+    save();
+    return "apksim-external." + number + "." + hash("external", number);
+  }
+
   synchronized Purchase byToken(String token) {
     for (Purchase purchase : owned) if (purchase.token().equals(token)) return purchase;
     return null;
@@ -144,8 +243,9 @@ final class Purchases implements RestartState.Holder {
     int number = ++count;
     if (!pending) owned.removeIf(p -> p.token().equals(replaced));
     Purchase purchase = new Purchase(number, productId, type, "apksim." + number + "." + hash(productId, number),
-        SimClock.currentTimeMillis(), pending, false, accountId, profileId, pending ? replaced : null);
+        SimClock.currentTimeMillis(), pending, false, accountId, profileId, pending ? replaced : null, null);
     owned.add(purchase);
+    if (!pending) history.put(productId, purchase);
     save();
     return purchase;
   }
@@ -163,6 +263,7 @@ final class Purchases implements RestartState.Holder {
     Purchase paid = pending.withState(false, false);
     owned.replaceAll(p -> p == pending ? paid : p);
     owned.removeIf(p -> p.token().equals(pending.replaces()));
+    history.put(paid.productId(), paid);
     save();
     return paid;
   }
@@ -170,6 +271,7 @@ final class Purchases implements RestartState.Holder {
   /** Puts the changed purchase where the one with its token is. */
   synchronized void update(Purchase purchase) {
     owned.replaceAll(p -> p.token().equals(purchase.token()) ? purchase : p);
+    history.replaceAll((id, p) -> p.token().equals(purchase.token()) ? purchase : p);
     save();
   }
 
@@ -180,9 +282,12 @@ final class Purchases implements RestartState.Holder {
     return true;
   }
 
+  /** Purchases, their history and the next outcome; the programs stay. */
   synchronized int clear() {
     int n = owned.size();
     owned.clear();
+    history.clear();
+    informed = false;
     next = "ok";
     save();
     return n;
@@ -198,16 +303,23 @@ final class Purchases implements RestartState.Holder {
     }
   }
 
+  private static JSONArray write(Collection<Purchase> purchases) throws JSONException {
+    JSONArray list = new JSONArray();
+    for (Purchase p : purchases) {
+      list.put(new JSONObject().put("number", p.number()).put("productId", p.productId()).put("type", p.type())
+          .put("token", p.token()).put("time", p.time()).put("pending", p.pending())
+          .put("acknowledged", p.acknowledged()).putOpt("accountId", p.accountId()).putOpt("profileId", p.profileId())
+          .putOpt("replaces", p.replaces()).putOpt("payment", p.payment()));
+    }
+    return list;
+  }
+
   private void save() {
     if (file == null) return;
     try {
-      JSONArray list = new JSONArray();
-      for (Purchase p : owned) {
-        list.put(new JSONObject().put("number", p.number()).put("productId", p.productId()).put("type", p.type())
-            .put("token", p.token()).put("time", p.time()).put("pending", p.pending())
-            .put("acknowledged", p.acknowledged()).putOpt("accountId", p.accountId()).putOpt("profileId", p.profileId())
-            .putOpt("replaces", p.replaces()));
-      }
+      JSONObject saved = new JSONObject().put("count", count).put("purchases", write(owned))
+          .put("history", write(history.values())).put("enrolled", new JSONArray(enrolled)).put("informed", informed)
+          .put("external", external);
       if (unread) {
         Path kept = file.resolveSibling(file.getFileName() + ".bad-" + System.currentTimeMillis());
         Files.move(file, kept);
@@ -215,8 +327,7 @@ final class Purchases implements RestartState.Holder {
         gms.log("billing", "the unread purchases file is kept as " + kept);
       }
       Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
-      Files.writeString(tmp, new JSONObject().put("count", count).put("purchases", list).toString(),
-          StandardCharsets.UTF_8);
+      Files.writeString(tmp, saved.toString(), StandardCharsets.UTF_8);
       Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
     } catch (IOException | JSONException e) {
       gms.log("billing", "purchases not saved: " + e.getMessage());

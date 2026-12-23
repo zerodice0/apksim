@@ -14,13 +14,14 @@ public final class GmsActivities {
 
   /**
    * Whether {@code className} is an activity a test run has to start, though it starts none of the app's: a client
-   * library's own on the way to a screen here (the old GoogleSignIn's hub, the billing library's purchase proxy, Play
-   * Core's dialog wrapper for Play Integrity, or the one that resolves a ConnectionResult), or a screen of the stand-in
-   * (signin.ScreenActivity).
+   * library's own on the way to a screen here (the old GoogleSignIn's hub, the billing library's two proxies (purchases
+   * and in-app messages; the information dialogs), Play Core's dialog wrapper for Play Integrity, or the one that
+   * resolves a ConnectionResult), or a screen of the stand-in (signin.ScreenActivity).
    */
   public static boolean libraryActivity(String className) {
     return className.equals("com.google.android.gms.auth.api.signin.internal.SignInHubActivity")
         || className.equals("com.android.billingclient.api.ProxyBillingActivity")
+        || className.equals("com.android.billingclient.api.ProxyBillingActivityV2")
         || className.equals("com.google.android.play.core.common.PlayCoreDialogWrapperActivity")
         || className.equals("com.google.android.gms.common.api.GoogleApiActivity")
         || className.equals(SCREEN_ACTIVITY);

@@ -43,8 +43,9 @@ import org.junit.runners.MethodSorters;
 
 /**
  * The flows that go through a Play services screen, in an instrumented test: the old GoogleSignIn (its result in
- * onActivityResult) and a purchase (its result in the PurchasesUpdatedListener), each succeeding and cancelled, and the
- * account screen of "Sign in with Google" and the consent screen of the authorization API, which show over the app. For
+ * onActivityResult) and a purchase (its result in the PurchasesUpdatedListener), each succeeding and cancelled, the
+ * account screen of "Sign in with Google" and the consent screen of the authorization API, which show over the app, and
+ * a Play Store dialog (the alternative billing information dialog, whose button the test presses). For
  * apksim with --play-services sim: the outcomes are set with `apksim gms` shell commands. Every test expects the empty
  * stand-in a new process has. One test leaves a sign-in under way, and the next one, by name, looks at what became of
  * its activities.
@@ -271,6 +272,35 @@ public class PlayScreensTest {
     }
   }
 
+  @Test
+  public void alternativeBillingDialogAccepted() throws Exception {
+    gms("billing enroll alternative-billing-only on");
+    try (ActivityScenario<MainActivity> screen = open("programs")) {
+      await(screen, "programs.connect ");
+      press(screen, "altDialog");
+      pressDialog("Continue");
+      Assert.assertEquals("programs.alternativeDialogClosed code=0", await(screen, "programs.alternativeDialogClosed "));
+    }
+  }
+
+  /** Presses a button of a dialog over the screen, once it is up. */
+  private static void pressDialog(String text) throws InterruptedException {
+    AtomicReference<Button> found = new AtomicReference<>();
+    for (int i = 0; i < 200 && found.get() == null; i++) {
+      Thread.sleep(50);
+      InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+        for (View window : WindowInspector.getGlobalWindowViews()) {
+          Button button = find(window, text);
+          if (button != null) {
+            found.set(button);
+            button.performClick();
+            return;
+          }
+        }
+      });
+    }
+    Assert.assertNotNull("no dialog button " + text, found.get());
+  }
   /** The billing screen, connected, with its product known and nothing owned: what an empty stand-in answers. */
   private static ActivityScenario<MainActivity> openBilling() throws Exception {
     ActivityScenario<MainActivity> screen = open("billing");

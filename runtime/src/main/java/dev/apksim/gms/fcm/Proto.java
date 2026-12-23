@@ -7,10 +7,11 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 
 /**
- * The part of the protobuf wire format the checkin and MCS messages need, by field number. Hand written so that no
+ * The part of the protobuf wire format the checkin and MCS messages (and the billing library's delegated calls) need,
+ * by field number. Hand written so that no
  * protobuf library joins the runtime's class path, where an app that brings its own would get apksim's copy.
  */
-final class Proto {
+public final class Proto {
   private static final int VARINT = 0;
   private static final int FIXED64 = 1;
   private static final int BYTES = 2;
@@ -39,7 +40,7 @@ final class Proto {
   }
 
   /** One message, written field by field. A null string or byte array leaves its field out. */
-  static final class Writer {
+  public static final class Writer {
     private final ByteArrayOutputStream out = new ByteArrayOutputStream();
 
     private void tag(int field, int wire) {
@@ -47,7 +48,7 @@ final class Proto {
     }
 
     /** int32, int64, bool and enum fields. */
-    Writer varint(int field, long value) {
+    public Writer varint(int field, long value) {
       tag(field, VARINT);
       writeVarint(out, value);
       return this;
@@ -59,7 +60,7 @@ final class Proto {
       return this;
     }
 
-    Writer bytes(int field, byte[] value) {
+    public Writer bytes(int field, byte[] value) {
       if (value == null) return this;
       tag(field, BYTES);
       writeVarint(out, value.length);
@@ -67,15 +68,15 @@ final class Proto {
       return this;
     }
 
-    Writer string(int field, String value) {
+    public Writer string(int field, String value) {
       return value == null ? this : bytes(field, value.getBytes(StandardCharsets.UTF_8));
     }
 
-    Writer message(int field, Writer value) {
+    public Writer message(int field, Writer value) {
       return bytes(field, value.toByteArray());
     }
 
-    byte[] toByteArray() {
+    public byte[] toByteArray() {
       return out.toByteArray();
     }
   }
@@ -84,14 +85,14 @@ final class Proto {
    * Reads a message: {@code while (r.next())}, then for the field numbers it wants one typed getter, and
    * {@link #skip} for the rest. Truncated or mistyped input is an IOException.
    */
-  static final class Reader {
+  public static final class Reader {
     private final byte[] data;
     private final int end;
     private int pos;
     private int field;
     private int wire;
 
-    Reader(byte[] data) {
+    public Reader(byte[] data) {
       this(data, 0, data.length);
     }
 
@@ -101,7 +102,7 @@ final class Proto {
       this.end = end;
     }
 
-    boolean next() throws IOException {
+    public boolean next() throws IOException {
       if (pos >= end) return false;
       long tag = rawVarint();
       field = (int) (tag >>> 3);
@@ -109,7 +110,7 @@ final class Proto {
       return true;
     }
 
-    int field() {
+    public int field() {
       return field;
     }
 
@@ -134,7 +135,7 @@ final class Proto {
       return (int) n;
     }
 
-    long varint() throws IOException {
+    public long varint() throws IOException {
       expect(VARINT);
       return rawVarint();
     }
@@ -147,7 +148,7 @@ final class Proto {
       return value;
     }
 
-    byte[] bytes() throws IOException {
+    public byte[] bytes() throws IOException {
       expect(BYTES);
       int n = length();
       byte[] value = new byte[n];
@@ -156,7 +157,7 @@ final class Proto {
       return value;
     }
 
-    String string() throws IOException {
+    public String string() throws IOException {
       expect(BYTES);
       int n = length();
       String value = new String(data, pos, n, StandardCharsets.UTF_8);
@@ -165,7 +166,7 @@ final class Proto {
     }
 
     /** A nested message, read in place. */
-    Reader message() throws IOException {
+    public Reader message() throws IOException {
       expect(BYTES);
       int n = length();
       Reader nested = new Reader(data, pos, pos + n);
@@ -173,7 +174,7 @@ final class Proto {
       return nested;
     }
 
-    void skip() throws IOException {
+    public void skip() throws IOException {
       switch (wire) {
         case VARINT -> rawVarint();
         case FIXED64 -> advance(8);

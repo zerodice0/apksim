@@ -1,9 +1,9 @@
 """Instrumented tests (--instrument) with the Play services screens: PlayScreensTest (the fixture's androidTest, built by
 its build.sh) signs in with the old GoogleSignIn and buys, each succeeding and cancelled, uses the account and consent
-screens, keeps a CredentialManager over a test boundary, comes back from the pages an error resolves to, and ends one
-test with a sign-in under way, after which no activity is left. AcrossTestsTest ends tests with requests under way, each
-of which still comes to an end; then AdIdTwiceTest reads the advertising ID in two tests with the same clients. Sim mode
-only."""
+screens, keeps a CredentialManager over a test boundary, comes back from the pages an error resolves to, accepts a Play
+Store dialog, and ends one test with a sign-in under way, after which no activity is left. AcrossTestsTest ends tests
+with requests under way, each of which still comes to an end; then AdIdTwiceTest reads the advertising ID in two tests
+with the same clients. Sim mode only."""
 from pathlib import Path
 import subprocess
 
@@ -25,5 +25,5 @@ def run(ctx):
     log = ROOT / "work/gms-check/instrument.log"
     log.write_text(text)
     ctx.expect(out.returncode == 0 and "OK (16 tests)" in text,
-               "sign-in, purchase and resolution results reach the tests, a test that ends during one leaves nothing,"
-               f" requests left under way end, and the advertising ID answers in a later test ({log})")
+               "sign-in, purchase, resolution and dialog results reach the tests, a test that ends during one leaves"
+               f" nothing, requests left under way end, and the advertising ID answers in a later test ({log})")
