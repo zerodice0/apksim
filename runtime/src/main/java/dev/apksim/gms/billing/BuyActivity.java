@@ -46,9 +46,18 @@ public final class BuyActivity implements GmsActivity {
   /** Whether the store has every product of the purchase, each subscription with the offer its token names. */
   private static boolean sold(Gms gms, Intent intent) {
     List<String> products = intent.getStringArrayListExtra("products");
+    Purchases.Purchase replaced = Purchases.of(gms).byToken(intent.getStringExtra("replaced"));
     for (int i = 0; i < products.size(); i++) {
       BillingSpec.Product product = Catalog.of(gms).get(products.get(i), intent.getStringExtra("type"));
-      if (product == null || product.type().equals("subs") && choice(gms, intent, product, i) == null) return false;
+      if (product == null) return false;
+      if (!product.type().equals("subs")) continue;
+      Catalog.Choice choice = choice(gms, intent, product, i);
+      if (choice == null) return false;
+      // Play does not let an installment plan change to another kind of plan of the same subscription.
+      if (replaced != null && replaced.term() != null && replaced.term().kind.equals(Term.INSTALLMENTS)
+          && replaced.products().contains(product.id()) && !choice.plan().type().equals(Term.INSTALLMENTS)) {
+        return false;
+      }
     }
     return true;
   }
@@ -58,25 +67,42 @@ public final class BuyActivity implements GmsActivity {
     List<String> offers = intent.getStringArrayListExtra("offerTokens");
     String token = offers == null || index >= offers.size() ? null : offers.get(index);
     Purchases owned = Purchases.of(gms);
-    return Catalog.choose(product, token, offer -> BillingService.eligible(owned, product.id(), offer));
+    return Catalog.choose(product, token, offer -> BillingService.eligible(owned, product.id(), offer),
+        BillingService.country(gms));
   }
 
   /**
    * The billing the purchase starts: of a subscription, its first product's plan and offer (a subscription's add-ons
    * renew with it); of one-time products, none.
    */
-  private static Purchases.Term term(Gms gms, Intent intent) {
+  private static Term term(Gms gms, Intent intent) {
     String type = intent.getStringExtra("type");
     if (!type.equals("subs")) return null;
     BillingSpec.Product product = Catalog.of(gms).get(intent.getStringArrayListExtra("products").get(0), type);
     Catalog.Choice choice = choice(gms, intent, product, 0);
-    List<String> intro = new ArrayList<>();
+    BillingSpec.Plan plan = choice.plan();
+    Term term = new Term();
+    term.plan = plan.id();
+    term.kind = plan.type();
+    term.period = plan.period();
+    term.currency = product.currency();
+    term.recurring = Catalog.micros(plan.price());
+    term.grace = plan.graceDays();
+    int free = 0;
     if (choice.offer() != null) {
       for (BillingSpec.Phase phase : choice.offer().phases()) {
-        for (int i = 0; i < phase.cycles(); i++) intro.add(phase.period());
+        for (int i = 0; i < phase.cycles(); i++) {
+          term.intro.add(new Term.Cycle(phase.period(), Catalog.micros(phase.price())));
+        }
+        if (phase.price().signum() == 0) free += phase.cycles();
       }
     }
-    return Purchases.Term.of(choice.plan().period(), intro, choice.plan().graceDays());
+    // A free trial is no payment of the commitment; an introductory price is.
+    if (plan.commitment() > 0) term.commitment = plan.commitment() + free;
+    term.subsequent = plan.subsequent();
+    // South Korea asks the subscriber to consent before each step up from an offer's price.
+    term.stepUp = choice.offer() != null && BillingService.country(gms).equals("KR");
+    return term;
   }
 
   private static void buy(GmsActivityRequest request) {
@@ -91,7 +117,8 @@ public final class BuyActivity implements GmsActivity {
       code = BillingService.USER_CANCELED;
     } else if (outcome.startsWith("error ")) {
       code = Integer.parseInt(outcome.substring("error ".length()));
-    } else if (products.stream().anyMatch(each -> owned.owns(each, replaced))) {
+    } else if (BillingService.owned(gms, products, intent.getStringExtra("type"),
+        intent.getStringArrayListExtra("offerTokens"), replaced)) {
       code = BillingService.ITEM_ALREADY_OWNED;  // the same product's sheet, shown twice
     } else {
       code = BillingService.OK;

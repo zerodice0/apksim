@@ -291,14 +291,16 @@ public final class BillingService implements GmsService {
     }
   }
 
-  /** A message screen if a subscription's payment is declined and the app asks for such messages; else none. */
+  /**
+   * A message screen if the app asks for such messages and a subscription's payment is declined, or a price increase or
+   * step up waits for consent; else none.
+   */
   private Bundle message(Gms gms, Bundle extras) {
     Bundle out = result(OK);
     ArrayList<Integer> categories = extras == null ? null : extras.getIntegerArrayList("KEY_CATEGORY_IDS");
-    Purchases.Purchase declined = Purchases.of(gms).declined();
-    if (declined != null && categories != null && categories.contains(TRANSACTIONAL)) {
-      out.putParcelable("KEY_LAUNCH_INTENT",
-          screen(gms, StoreScreens.intent("message").putExtra("token", declined.token())));
+    Purchases.Purchase due = Purchases.of(gms).messaged();
+    if (due != null && categories != null && categories.contains(TRANSACTIONAL)) {
+      out.putParcelable("KEY_LAUNCH_INTENT", screen(gms, StoreScreens.intent("message").putExtra("token", due.token())));
     }
     return out;
   }
@@ -501,13 +503,17 @@ public final class BillingService implements GmsService {
     ArrayList<String> unfetched = new ArrayList<>();
     try {
       Purchases owned = Purchases.of(gms);
+      String country = country(gms);
       for (String id : ids) {
         BillingSpec.Product product = catalog.get(id, type);
-        if (product != null) {
-          found.add(Catalog.details(product, offer -> eligible(owned, id, offer)));
+        String details = product == null ? null
+            : Catalog.details(product, offer -> eligible(owned, id, offer), country);
+        if (details != null) {
+          found.add(details);
         } else {
-          // statusCode 3: PRODUCT_NOT_FOUND
-          unfetched.add(new JSONObject().put("productId", id).put("type", type).put("statusCode", 3).toString());
+          // statusCode 3: PRODUCT_NOT_FOUND; 4: NO_ELIGIBLE_OFFER (no plan is sold in this country).
+          unfetched.add(new JSONObject().put("productId", id).put("type", type)
+              .put("statusCode", product == null ? 3 : 4).toString());
         }
       }
     } catch (JSONException e) {
@@ -531,6 +537,24 @@ public final class BillingService implements GmsService {
   }
 
   /**
+   * Whether the account already owns one of the products, so that it cannot buy them: a purchase other than the one with
+   * the token {@code replaced} has it (a change of a subscription may keep a product of the one it replaces). A prepaid
+   * plan's purchase may top up a prepaid one.
+   */
+  static boolean owned(Gms gms, List<String> products, String type, List<String> offers, String replaced) {
+    Purchases owned = Purchases.of(gms);
+    for (int i = 0; i < products.size(); i++) {
+      BillingSpec.Product product = Catalog.of(gms).get(products.get(i), type);
+      if (product == null) continue;
+      String token = offers == null || i >= offers.size() ? null : offers.get(i);
+      boolean prepaid = product.price() == null && product.plans().stream()
+          .anyMatch(plan -> plan.type().equals(Term.PREPAID) && (token == null || plan.token().equals(token)));
+      if (owned.owns(product.id(), replaced, prepaid)) return true;
+    }
+    return false;
+  }
+
+  /**
    * The intent that starts the purchase screen (BuyActivity). A product the store does not have gets one too: the screen
    * says so and the purchases listener is told ERROR, as measured on a device. Several products (one-time ones, or a
    * subscription and its add-ons) come with additionalSkus, and make one purchase.
@@ -545,12 +569,9 @@ public final class BillingService implements GmsService {
       products.addAll(more);
     }
     Purchases owned = Purchases.of(gms);
-    Catalog catalog = Catalog.of(gms);
     String replaced = extras == null ? null : extras.getString("oldSkuPurchaseToken");
-    for (String each : products) {
-      // (A change of a subscription may keep a product of the one it replaces.)
-      if (catalog.get(each, type) != null && owned.owns(each, replaced)) return result(ITEM_ALREADY_OWNED);
-    }
+    ArrayList<String> offers = extras == null ? null : extras.getStringArrayList("SKU_OFFER_ID_TOKEN_LIST");
+    if (owned(gms, products, type, offers, replaced)) return result(ITEM_ALREADY_OWNED);
     Intent intent = new Intent(BUY).setPackage(GmsGate.VENDING).putStringArrayListExtra("products", products)
         .putExtra("type", type);
     if (extras != null) {

@@ -15,8 +15,10 @@ import java.util.Set;
  * added. JSON arrives as maps, lists, strings and numbers; an IllegalArgumentException says what is wrong.
  *
  * <p>A product is {@code {"id", "type", "price", "currency", "title", "description", "period"}}. A subscription may name
- * its base plans instead of one price and period: {@code "basePlans": [{"id", "price", "period", "tags",
- * "gracePeriod", "offers": [{"id", "tags", "eligibility", "phases": [{"price", "period", "cycles"}]}]}]}.
+ * its base plans instead of one price and period: {@code "basePlans": [{"id", "type", "price", "period", "tags",
+ * "gracePeriod", "offers": [{"id", "tags", "eligibility", "phases": [{"price", "period", "cycles"}]}]}]}. A plan's type
+ * is auto-renewing (default), prepaid (no offers, no grace period) or installments (monthly, with "commitmentPayments"
+ * and "subsequentCommitmentPayments": 0, a month at a time after it, or the same number again).
  */
 public final class BillingSpec {
   private BillingSpec() {}
@@ -25,9 +27,12 @@ public final class BillingSpec {
   public record Product(String id, String type, String currency, String title, String description, BigDecimal price,
       List<Plan> plans) {}
 
-  /** A base plan; {@code token} is the offer token of a purchase without an offer. */
-  public record Plan(String id, String token, BigDecimal price, String period, List<String> tags, int graceDays,
-      List<Offer> offers) {}
+  /**
+   * A base plan; {@code token} is the offer token of a purchase without an offer. {@code commitment} and
+   * {@code subsequent} are an installment plan's payments, else 0.
+   */
+  public record Plan(String id, String token, String type, BigDecimal price, String period, List<String> tags,
+      int graceDays, int commitment, int subsequent, List<Offer> offers) {}
 
   /** {@code eligibility}: developer, new-subscription, new-app or upgrade:PRODUCT_ID. */
   public record Offer(String id, String token, List<String> tags, String eligibility, List<Phase> phases) {}
@@ -58,6 +63,13 @@ public final class BillingSpec {
     return new Options(country, read);
   }
 
+  /** A price as Play takes one: a number with up to six decimals. */
+  public static BigDecimal price(String value) {
+    // Play's prices are whole millionths.
+    if (!value.matches("[0-9]{1,9}(\\.[0-9]{1,6})?")) throw bad("price is a number like 0.99: " + value);
+    return new BigDecimal(value);
+  }
+
   /** A billing country: two capital letters, as ISO 3166-1 alpha-2. */
   public static String country(String code) {
     if (!code.matches("[A-Z]{2}")) throw bad("a country is two capital letters like FR: " + code);
@@ -82,8 +94,8 @@ public final class BillingSpec {
     if (plans == null) {
       BigDecimal price = price(required(p, "price"));
       String period = period(optional(p, "period", "P1M"));
-      return new Product(id, type, currency, title, description, null,
-          List.of(new Plan("base", "apksim.offer." + id, price, period, List.of(), GRACE_DAYS, List.of())));
+      return new Product(id, type, currency, title, description, null, List.of(new Plan("base", "apksim.offer." + id,
+          "auto-renewing", price, period, List.of(), GRACE_DAYS, 0, 0, List.of())));
     }
     if (p.containsKey("price") || p.containsKey("period")) throw bad("with basePlans, price and period are each plan's");
     List<Plan> read = new ArrayList<>();
@@ -101,6 +113,27 @@ public final class BillingSpec {
     String id = planId(required(p, "id"), "base plan");
     try {
       String token = "apksim.offer." + product + "." + id;
+      String type = optional(p, "type", "auto-renewing");
+      if (!type.matches("auto-renewing|prepaid|installments")) {
+        throw bad("type is auto-renewing, prepaid or installments: " + type);
+      }
+      if (type.equals("prepaid") && (p.containsKey("offers") || p.containsKey("gracePeriod"))) {
+        // Play Console offers are for auto-renewing plans, and nothing is charged again.
+        throw bad("a prepaid plan has no offers and no gracePeriod");
+      }
+      String period = period(required(p, "period"));
+      int commitment = 0;
+      int subsequent = 0;
+      if (type.equals("installments")) {
+        if (!period.equals("P1M")) throw bad("installments are paid monthly: period is P1M");
+        commitment = payments(required(p, "commitmentPayments"), "commitmentPayments", 1);
+        subsequent = payments(optional(p, "subsequentCommitmentPayments", "0"), "subsequentCommitmentPayments", 0);
+        if (subsequent != 0 && subsequent != commitment) {
+          throw bad("subsequentCommitmentPayments is 0 or commitmentPayments");
+        }
+      } else if (p.containsKey("commitmentPayments") || p.containsKey("subsequentCommitmentPayments")) {
+        throw bad("commitment payments are an installments plan's");
+      }
       List<Offer> offers = new ArrayList<>();
       Set<String> ids = new HashSet<>();
       for (Object each : list(p.get("offers"), "offers")) {
@@ -108,11 +141,18 @@ public final class BillingSpec {
         if (!ids.add(offer.id())) throw bad("two offers " + offer.id());
         offers.add(offer);
       }
-      return new Plan(id, token, price(required(p, "price")), period(required(p, "period")), tags(p), grace(p),
+      return new Plan(id, token, type, price(required(p, "price")), period, tags(p), grace(p), commitment, subsequent,
           List.copyOf(offers));
     } catch (IllegalArgumentException e) {
       throw bad("base plan " + id + ": " + e.getMessage());
     }
+  }
+
+  private static int payments(String value, String name, int least) {
+    if (!value.matches("[0-9]{1,2}") || Integer.parseInt(value) < least) {
+      throw bad(name + " is " + least + " to 99: " + value);
+    }
+    return Integer.parseInt(value);
   }
 
   private static Offer offer(String plan, Map<?, ?> o) {
@@ -171,12 +211,6 @@ public final class BillingSpec {
       }
     }
     throw bad("period is an ISO 8601 period like P1M or P1Y: " + value);
-  }
-
-  private static BigDecimal price(String value) {
-    // Play's prices are whole millionths.
-    if (!value.matches("[0-9]{1,9}(\\.[0-9]{1,6})?")) throw bad("price is a number like 0.99: " + value);
-    return new BigDecimal(value);
   }
 
   private static String required(Map<?, ?> from, String name) {

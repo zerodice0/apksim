@@ -7,7 +7,8 @@ a later launch sells, signatures made with --billing-key (keys from openssl) and
 bundle's repro.sh names the key, Play Billing 4.1.0 and 5.2.1 and the old AIDL's calls
 (testapks/gms-fixture/billing-legacy), and a --billing or --billing-key that does not load. Base plans and offers with their eligibility, and a subscription's life
 by the app's clock: renewals through the offer's phases, each management action's flow, a pause, the grace period,
-account hold and expiry; the billing country of --billing and `gms billing country`. With the switch off the library
+account hold and expiry; price changes (opt-in, opt-out, decrease) and South Korea's price step-up consent, prepaid
+plans and their top-ups, installment plans; the billing country of --billing and `gms billing country`. With the switch off the library
 says billing is unavailable."""
 import base64
 import json
@@ -43,6 +44,15 @@ YEARLY = "yearly{39990000 P1Y 1 0}"
 TRIAL = "monthly/trial#m#free{0 P1W 2 1, 990000 P1M 2 2, 4990000 P1M 1 0}"
 SWITCH = "yearly/switch{29990000 P1Y 2 1, 39990000 P1Y 1 0}"
 ACTIVE = f"[{BASIC}:state=1]"
+PRICED = json.dumps([{"id": BASIC, "type": "subs", "price": "5", "currency": "USD"}])
+STEP_UP = json.dumps({"country": "KR", "products": [{"id": BASIC, "type": "subs", "currency": "KRW", "basePlans": [
+    {"id": "monthly", "price": "5000", "period": "P1M", "offers": [
+        {"id": "trial", "phases": [{"price": "0", "period": "P1W"}]}]}]}]})
+PREPAID = json.dumps([{"id": BASIC, "type": "subs", "currency": "USD", "basePlans": [
+    {"id": "month", "type": "prepaid", "price": "6", "period": "P1M"}]}])
+INSTALLMENTS = json.dumps({"country": "FR", "products": [{"id": BASIC, "type": "subs", "currency": "EUR", "basePlans": [
+    {"id": "plan", "type": "installments", "price": "3", "period": "P1M", "commitmentPayments": 3}]}]})
+ONCE = f"[{BASIC}:state=1 cancelled]"  # a prepaid plan never renews: autoRenewing is false
 BOUGHT = f"[{PRODUCT}:state=1]"  # Purchase.PurchaseState.PURCHASED
 PENDING = f"[{PRODUCT}:state=2]"
 
@@ -104,6 +114,10 @@ def run(ctx):
     several_products(ctx)
     subscription_center(ctx)
     offers_and_lifecycle(ctx)
+    price_changes(ctx)
+    price_step_up(ctx)
+    prepaid_plan(ctx)
+    installment_plan(ctx)
     old_libraries(ctx)
     config_and_features(ctx)
     saved_products(ctx)
@@ -532,10 +546,13 @@ def clock(ctx, app, at):
 
 
 def state(ctx, app, want, what):
-    """`gms billing purchases`: the one subscription's line ends as `want` says, after its token and product."""
+    """`gms billing purchases`: the one subscription's line has `want` (a string, or several) after its token and
+    product."""
     answer = app.command("gms billing purchases")
     words = answer.split(" ", 1)
-    ctx.expect(len(words) == 2 and words[1].startswith(f"{BASIC} subs ") and want in answer, f"{what}: {answer}")
+    wants = [want] if isinstance(want, str) else want
+    ctx.expect(len(words) == 2 and words[1].startswith(f"{BASIC} subs ") and all(each in answer for each in wants),
+               f"{what}: {answer}")
 
 
 def listed(ctx, app, active, suspended, what):
@@ -582,7 +599,7 @@ def offers_and_lifecycle(ctx):
     flow(ctx, app, "PAUSE", "1 month", "1 month", 0, ACTIVE)
     says(ctx, app, "listActions", f"billing.actions {BASIC}:CANCEL,RESUME", "a scheduled pause's actions")
     state(ctx, app, "period-end=2030-04-08T00:0", "served until the period ends")
-    ctx.expect(app.command("gms billing purchases").endswith(" pause=P1M"), "the pause is scheduled")
+    ctx.expect(" pause=P1M " in app.command("gms billing purchases"), "the pause is scheduled")
     app.quit()
 
     app = ctx.launch(options, fresh=False)
@@ -647,6 +664,171 @@ def offers_and_lifecycle(ctx):
     on_screen(ctx, app, "not available for purchase", "OK")
     line = app.wait_line("billing.updated ")
     ctx.expect(line == "billing.updated code=6 purchases=null", f"a trial taken twice: {line}")
+    app.quit()
+
+
+def subscriptions(ctx, options, at):
+    """A launch with these products at this time, on the subscriptions screen."""
+    app = ctx.launch([*OPTIONS, "--billing", options])
+    clock(ctx, app, at)
+    app.open("gmsfixture://subscriptions")
+    line = app.wait_line("billing.connect ")
+    ctx.expect(line == "billing.connect code=0", f"connected: {line}")
+    return app
+
+
+def subscribe(ctx, app, purchases, what):
+    says(ctx, app, "subscribeFirstOffer", "billing.flow code=0", what)
+    line = app.wait_line("billing.updated ")
+    ctx.expect(line == f"billing.updated code=0 purchases={purchases}", f"{what}: {line}")
+
+
+def price(ctx, app, words, moved=None):
+    answer = app.command("gms billing price " + words)
+    end = "" if moved is None else f"; {moved} subscribers move to it"
+    ctx.expect(answer.startswith("ok: new purchases of ") and answer.endswith(end), f"`gms billing price {words}`: {answer}")
+
+
+def message(ctx, app, shows, button, want):
+    """The in-app message and what its button answers."""
+    app.mark()
+    app.command("tap-text showMessages")
+    on_screen(ctx, app, shows, button)
+    line = app.wait_line("billing.message ")
+    ctx.expect(line == want, f"the in-app message: {line}")
+
+
+def price_changes(ctx):
+    """A price change moves subscribers at a renewal: an opt-in increase only once accepted, else it cancels."""
+    app = subscriptions(ctx, PRICED, "2030-01-01T00:00:00Z")
+    subscribe(ctx, app, ACTIVE, "subscribed at 5")
+    price(ctx, app, f"{BASIC} 4")
+    says(ctx, app, "queryOffers", "billing.offers base{4000000 P1M 1 0}", "a new price for new purchases")
+    state(ctx, app, "period-end=2030-02-01T00:0", "the subscriber's month")
+    ctx.expect("new-price" not in app.command("gms billing purchases"), "the legacy price is kept")
+
+    price(ctx, app, f"{BASIC} 6 opt-in", 1)
+    state(ctx, app, " new-price=6@2030-02-07T00:0", "an increase after 37 days' notice")
+    ctx.expect(app.command("gms billing purchases").endswith(" unconfirmed"), "not accepted yet")
+    says(ctx, app, "listActions", f"billing.actions {BASIC}:CANCEL,CONFIRM_PRICE_CHANGE,PAUSE", "an increase to accept")
+    message(ctx, app, "goes up from", "Not now", "billing.message code=0 token=null")
+    clock(ctx, app, "2030-02-02T00:00:00Z")
+    state(ctx, app, ("period-end=2030-03-01T00:0", " price=5"), "renewed before the increase applies, at 5")
+    flow(ctx, app, "CONFIRM_PRICE_CHANGE", "goes up from", "Accept new price", 0, ACTIVE)
+    says(ctx, app, "listActions", f"billing.actions {BASIC}:CANCEL,PAUSE", "accepted")
+    clock(ctx, app, "2030-03-02T00:00:00Z")
+    state(ctx, app, ("period-end=2030-04-01T00:0", " price=6"), "renewed at the accepted price")
+
+    price(ctx, app, f"{BASIC} 8 opt-in", 1)  # applies from April 8
+    clock(ctx, app, "2030-04-02T00:00:00Z")
+    state(ctx, app, ("period-end=2030-05-01T00:0", " price=6"), "still at 6 before the increase applies")
+    clock(ctx, app, "2030-05-02T00:00:00Z")
+    listed(ctx, app, "[]", "[]", "an increase not accepted cancels it at the renewal")
+
+    subscribe(ctx, app, ACTIVE, "subscribed again, at 8")
+    price(ctx, app, f"{BASIC} 10 opt-out", 1)
+    state(ctx, app, " new-price=10@2030-06-01T00:0", "an opt-out increase after 30 days' notice")
+    says(ctx, app, "listActions", f"billing.actions {BASIC}:CANCEL,PAUSE", "nothing to accept")
+    clock(ctx, app, "2030-06-03T00:00:00Z")
+    state(ctx, app, ("period-end=2030-07-02T00:0", " price=10"), "charged without consent")
+    price(ctx, app, f"{BASIC} 3 opt-in", 1)
+    clock(ctx, app, "2030-07-03T00:00:00Z")
+    state(ctx, app, " price=3", "a decrease needs no consent")
+    answer = app.command(f"gms billing price {BASIC}/nothing 2")
+    ctx.expect(answer == f"error: name one of its base plans: {BASIC}/base", f"an unknown plan: {answer}")
+    answer = app.command("gms")
+    ctx.expect(answer.endswith("unknown codes: none"), f"no transaction went unanswered: {answer}")
+    app.quit()
+
+
+def price_step_up(ctx):
+    """South Korea: the step up after a free trial needs consent, given in the message, a flow or the Play Store."""
+    app = subscriptions(ctx, STEP_UP, "2031-01-01T00:00:00Z")
+    subscribe(ctx, app, ACTIVE, "the free week")
+    says(ctx, app, "listActions", f"billing.actions {BASIC}:CANCEL,CONFIRM_PRICE_STEP_UP,PAUSE", "a step up to accept")
+    message(ctx, app, "goes up from", "Accept new price", "billing.message code=1 token=set")
+    says(ctx, app, "listActions", f"billing.actions {BASIC}:CANCEL,PAUSE", "accepted")
+    clock(ctx, app, "2031-01-09T00:00:00Z")
+    state(ctx, app, ("period-end=2031-02-08T00:0", " price=5000"), "the month at 5000")
+    app.quit()
+
+    app = subscriptions(ctx, STEP_UP, "2031-01-01T00:00:00Z")
+    subscribe(ctx, app, ACTIVE, "the free week again")
+    flow(ctx, app, "CONFIRM_PRICE_STEP_UP", "goes up from", "Accept new price", 0, ACTIVE)
+    app.quit()
+    app = subscriptions(ctx, STEP_UP, "2031-01-01T00:00:00Z")
+    subscribe(ctx, app, ACTIVE, "the free week once more")
+    app.command("tap-text openSubscription")
+    on_screen(ctx, app, "goes up from", "Accept new price")
+    app.command("wait 500")
+    says(ctx, app, "listActions", f"billing.actions {BASIC}:CANCEL,PAUSE", "accepted in the Play Store")
+    app.quit()
+    app = subscriptions(ctx, STEP_UP, "2031-01-01T00:00:00Z")
+    subscribe(ctx, app, ACTIVE, "a free week not accepted")
+    clock(ctx, app, "2031-01-09T00:00:00Z")
+    listed(ctx, app, "[]", "[]", "without consent it ends with the free week")
+    app.quit()
+
+
+def prepaid_plan(ctx):
+    """A prepaid plan ends unless topped up: a top-up is a new purchase that adds its time."""
+    app = subscriptions(ctx, PREPAID, "2032-01-01T00:00:00Z")
+    says(ctx, app, "queryOffers", "billing.offers month{6000000 P1M 3 0}", "a prepaid plan")
+    subscribe(ctx, app, ONCE, "a month paid")
+    state(ctx, app, ("period-end=2032-02-01T00:0", " price=6 prepaid"), "until February")
+    first = token(app)
+    subscribe(ctx, app, ONCE, "topped up")
+    state(ctx, app, "period-end=2032-03-01T00:0", "the month added")
+    ctx.expect(token(app) != first and ";" not in app.command("gms billing purchases"), "a new token, one purchase")
+    says(ctx, app, "subscribeFirstOffer", "billing.flow code=7", "no second top-up before February")
+    says(ctx, app, "listActions", f"billing.actions {BASIC}:", "nothing to manage")
+    flow(ctx, app, "CANCEL", "not available", "OK", 1, ONCE)
+    answer = app.command(f"gms billing payment {token(app)} grace")
+    ctx.expect(answer.endswith(" is prepaid: nothing is charged again"), f"no payment to decline: {answer}")
+    clock(ctx, app, "2032-02-02T00:00:00Z")
+    subscribe(ctx, app, ONCE, "topped up in February")
+    state(ctx, app, "period-end=2032-04-01T00:0", "until April")
+
+    clock(ctx, app, "2032-03-02T00:00:00Z")
+    app.command("gms billing next pending")
+    subscribe(ctx, app, f"[{BASIC}:state=2 cancelled]", "a pending top-up")
+    says(ctx, app, "querySubscriptions",
+         f"billing.subscriptions [{BASIC}:state=1 update={BASIC} cancelled,{BASIC}:state=2 cancelled]",
+         "the old purchase stays while it is pending")
+    pending = [each.split()[0] for each in app.command("gms billing purchases").split("; ") if " pending" in each]
+    app.mark()
+    app.command("gms billing complete " + (pending[0] if pending else "none"))
+    line = app.wait_line("billing.updated ")
+    ctx.expect(line == f"billing.updated code=0 purchases={ONCE}", f"the top-up paid: {line}")
+    state(ctx, app, "period-end=2032-05-01T00:0", "and added")
+    clock(ctx, app, "2032-05-02T00:00:00Z")
+    listed(ctx, app, "[]", "[]", "expired at its end")
+    app.quit()
+
+
+def installment_plan(ctx):
+    """An installment plan: cancelling and price changes wait for the commitment's end; sold only where Play sells it."""
+    app = subscriptions(ctx, INSTALLMENTS, "2033-01-01T00:00:00Z")
+    says(ctx, app, "queryOffers", "billing.offers plan commit=3,0{3000000 P1M 1 0}", "an installment plan")
+    subscribe(ctx, app, ACTIVE, "committed to 3 payments")
+    state(ctx, app, " commitment=3", "the first of 3")
+    flow(ctx, app, "CANCEL", "Cancel this subscription?", "Cancel subscription", 0, f"[{BASIC}:state=1 cancelled]")
+    clock(ctx, app, "2033-03-02T00:00:00Z")
+    state(ctx, app, ("period-end=2033-04-01T00:0", " price=3 commitment=1"), "cancelled, still paying its commitment")
+    listed(ctx, app, f"[{BASIC}:state=1 cancelled]", f"[{BASIC}:state=1 cancelled]", "and served")
+    clock(ctx, app, "2033-04-02T00:00:00Z")
+    listed(ctx, app, "[]", "[]", "expired at the commitment's end")
+
+    subscribe(ctx, app, ACTIVE, "committed again")
+    price(ctx, app, f"{BASIC} 4 opt-out", 1)
+    clock(ctx, app, "2033-06-03T00:00:00Z")
+    state(ctx, app, "price=3 commitment=1", "the commitment's price is firm")
+    clock(ctx, app, "2033-07-03T00:00:00Z")
+    state(ctx, app, ("period-end=2033-08-02T00:0", " price=4"), "the new price after it, a month at a time")
+    ctx.expect("commitment=" not in app.command("gms billing purchases"), "no commitment left")
+    app.command("gms billing clear")
+    app.command("gms billing country US")
+    says(ctx, app, "subscribeFirstOffer", "billing.flow skipped no-product-details 4", "not sold in this country")
     app.quit()
 
 
@@ -916,6 +1098,9 @@ def bad_option(ctx):
     plans = json.dumps([{"id": "s", "type": "subs", "currency": "USD", "basePlans": [
         {"id": "m", "price": "1", "period": "P1M", "offers": [offer]}]}])
     refused(ctx, ["--billing", plans], "offer trial: eligibility is developer", "a bad offer")
+    plans = json.dumps([{"id": "s", "type": "subs", "currency": "USD", "basePlans": [
+        {"id": "m", "type": "prepaid", "price": "1", "period": "P1M", "offers": []}]}])
+    refused(ctx, ["--billing", plans], "a prepaid plan has no offers", "a prepaid plan with offers")
     with tempfile.NamedTemporaryFile(mode="w", suffix=".pem") as key:
         key.write("not a key\n")
         key.flush()
