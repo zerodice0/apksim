@@ -85,6 +85,12 @@ def screen(ctx, app, button, item, taps, *wants):
     tap(ctx, app, button)
     for text in taps:
         if text == "back":
+            # A Back before the screen is up would go to the app's activity and finish it.
+            for _ in range(50):
+                if app.command("activity").endswith("ScreenActivity"):
+                    break
+                time.sleep(0.2)
+            app.command("wait 500")
             app.command("back")
         else:
             tap(ctx, app, text)
