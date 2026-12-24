@@ -384,7 +384,10 @@ public final class ReplayPlan {
     List<String> taken = new ArrayList<>();
     if (pass.contains("--fcm")) taken.add("gms fcm ");
     if (pass.contains("--google-account")) taken.add("gms signin account ");
-    if (pass.contains("--billing")) taken.add("gms billing product ");
+    if (pass.contains("--billing")) {
+      taken.add("gms billing product ");
+      taken.add("gms billing price ");  // the prices that go with those products
+    }
     if (taken.isEmpty() || !Files.isRegularFile(state)) return;
     List<String> lines = Files.readAllLines(state);
     if (lines.removeIf(line -> taken.stream().anyMatch(line::startsWith))) Files.write(state, lines);
