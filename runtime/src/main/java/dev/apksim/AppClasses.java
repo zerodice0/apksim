@@ -801,8 +801,26 @@ final class AppClasses {
   }
 
   /**
-   * The cache's key for a hierarchy question: {@code NUL class NUL method descriptor}; the same with a NUL after it
-   * holds the next bits of the answer's hash ({@link #shapeAnswer}).
+   * The constant name of an app enum's static field ({@link DexFile#enumConstantName}), the enum looked for where
+   * {@link #shape} looks for a class, or null when the app defines no such class.
+   */
+  private String enumConstant(String cls, String field) {
+    int[] at = find(cls);
+    if (at == null) {
+      if (target != null) return target.enumConstant(cls, field);
+      if (resolver == null) return null;
+      AppClasses sibling = sibling(cls);
+      if (sibling != null) return sibling.enumConstant(cls, field);
+      for (AppClasses a : INSTALLED) if (a.find(cls) != null) return a.enumConstant(cls, field);
+      return null;
+    }
+    return dexView(at[0]).enumConstantName(at[1], field);
+  }
+
+  /**
+   * The cache's key for a hierarchy question: {@code NUL class NUL method descriptor}, or for an enum constant's name
+   * {@code NUL class NUL field}; the same with a NUL after it holds the next bits of the answer's hash
+   * ({@link #shapeAnswer}).
    */
   private static final char HIERARCHY = '\0';
 
@@ -822,16 +840,22 @@ final class AppClasses {
   /** Each hierarchy question's {@link #shapeHash}: its two keys are checked together, for every class read from a pack. */
   private final ConcurrentHashMap<String, Long> shapeHashes = new ConcurrentHashMap<>();
 
-  /** A hash (32 bits) of the answer to a hierarchy question ({@code NUL class NUL method descriptor}), or -1 for none. */
+  /** A hash (32 bits) of the answer to a hierarchy question ({@link #HIERARCHY}'s forms), or -1 for none. */
   private long shapeHash(String question) {
     int sep = question.indexOf(HIERARCHY, 1);
     String cls = question.substring(1, sep);
     String rest = question.substring(sep + 1);
-    int paren = rest.indexOf('(');
-    var sh = shape(cls, rest.substring(0, paren), rest.substring(paren));
-    if (sh == null) return -1;
+    int paren = rest.indexOf('(');  // none: a field's name, which cannot hold one
+    String answer;
+    if (paren < 0) {
+      answer = enumConstant(cls, rest);
+    } else {
+      var sh = shape(cls, rest.substring(0, paren), rest.substring(paren));
+      answer = sh == null ? null : sh.superclass() + "\n" + String.join("\n", sh.interfaces()) + "\n" + sh.declares();
+    }
+    if (answer == null) return -1;
     java.util.zip.CRC32 crc = new java.util.zip.CRC32();
-    crc.update((sh.superclass() + "\n" + String.join("\n", sh.interfaces()) + "\n" + sh.declares()).getBytes(StandardCharsets.UTF_8));
+    crc.update(answer.getBytes(StandardCharsets.UTF_8));
     return crc.getValue();
   }
 
@@ -1026,8 +1050,11 @@ final class AppClasses {
 
         @Override
         public String enumName(String cls, String field) {
-          int[] enumAt = find(cls);
-          return enumAt == null ? field : dexes.get(enumAt[0]).view().enumConstantName(enumAt[1], field);
+          String question = HIERARCHY + cls + HIERARCHY + field;
+          answers.computeIfAbsent(question, o -> (byte) answer(o));
+          answers.computeIfAbsent(question + HIERARCHY, o -> (byte) answer(o));
+          String name = enumConstant(cls, field);
+          return name == null ? field : name;
         }
       }, sink, stripKotlinMetadata).translate();
     } catch (RuntimeException e) {

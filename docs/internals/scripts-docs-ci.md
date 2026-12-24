@@ -112,6 +112,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   Start flags to launcher arguments, FATAL lines, Wipe Data, uninstall's pid check; see "adb device"), `check-exit-statuses.sh` (`--timeout` 124, the ANR watchdog 11 and what must not trip it, docs/exit-statuses.md; the
   docker part is in `ci-smoke.sh`'s exit section), `check-real-trust.sh` (`--play-services real`'s default trust manager refuses another name's certificate, `RealGmsTrustCheck`),
   `check-translator.sh` (translates and runs `testapks/translator-fixture`, see "Instrumentation tests"),
+  `check-class-cache-enum.sh` (CI quick check: a changed enum name in another DEX file, or in the app for a test APK,
+  is translated again, `ClassCacheEnumCheck`),
   `class-cache-key-check.py` (CI quick check: the translator and the classes the class cache's key covers use nothing
   outside it that could change a translation: another apksim class unless its `ALLOWED` table says why it cannot, a
   system property `ClassCache.open` adds no suffix for, a class or resource loaded by name; and, through

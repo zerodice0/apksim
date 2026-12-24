@@ -37,6 +37,7 @@ CHECKS = [
     ("Call-site check", ["scripts/check-call-sites.sh"]),
     ("Compat-table check", ["scripts/check-compat-table.sh"]),
     ("Class-cache siblings check", ["scripts/check-class-cache-siblings.sh"]),
+    ("Class-cache enum names check", ["scripts/check-class-cache-enum.sh"]),
     ("Class-cache hints check", ["scripts/check-class-cache-hints.sh"]),
     ("Baseline profile check", ["scripts/check-baseline-profile.sh", MINIFIED_APK]),
     ("Upload digest check", ["scripts/check-upload-digest.sh"]),
