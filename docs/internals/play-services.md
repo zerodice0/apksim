@@ -241,11 +241,11 @@ SafetyNet), Billing 9.2.1, Play Integrity 1.7.0 and cloud-messaging 17.4.0's `Me
 one test to the next would call the last instance's service, whose answers are not delivered (by reading the code; not
 reproduced, and not changed).
 
-A request under way when the test ends still comes to an end. `GmsBinder.linkToDeath` recipients of the old instance
-are told `binderDied` (on the new instance's binder thread), as when a service's process dies: Play Core's `ae.k` then
-fails its pending Tasks ("Binder has died"). A binding whose `onServiceConnected` was still queued, which the reset of
-the main queue dropped, is bound again to the new instance rather than disconnected, so a client waiting for it does not
-wait for ever (`AcrossTestsTest`).
+A request under way when the test ends still comes to an end. `GmsBinder.linkToDeath` recipients of the old instance are
+told `binderDied(IBinder)` (on the new instance's binder thread), as when a service's process dies: Play Core's `ae.k`
+then fails its pending Tasks ("Binder has died"), and linking to a replaced binder throws `DeadObjectException`. A
+binding whose `onServiceConnected` was still queued, which the reset of the main queue dropped, is bound again to the
+new instance rather than disconnected, so a client waiting for it does not wait for ever (`AcrossTestsTest`).
 
 Modules keep **no static mutable state** (Robolectric's reset leaves apksim's statics): use `state`. Threads are named
 `apksim-gms-…`, made at first use and stopped from `onClose`. Keep credentials only in `dir().resolve("private")`

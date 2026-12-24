@@ -38,7 +38,7 @@ public final class Gms {
   private final Map<String, Object> instances = new ConcurrentHashMap<>();
   private final List<Runnable> closing = new ArrayList<>();
   /** Who linked to a death of this instance's binders. */
-  private final List<IBinder.DeathRecipient> deaths = new ArrayList<>();
+  private final List<Death> deaths = new ArrayList<>();
   /** What `gms` reports, in the order first seen: counts by name. */
   private final Map<String, Integer> binds = new LinkedHashMap<>();
   private final Map<String, Integer> refused = new LinkedHashMap<>();
@@ -77,22 +77,28 @@ public final class Gms {
     // Last: these are the app's callbacks, and one that binds again at once must find the new instance.
     if (last != null) {
       // Taken first: a client unlinks as it hears of the disconnection, and the death is on its way all the same.
-      List<IBinder.DeathRecipient> dead = last.takeDeaths();
+      List<Death> dead = last.takeDeaths();
       GmsBinds.disconnect(last, gms);
-      for (IBinder.DeathRecipient recipient : dead) gms.reply(recipient::binderDied);
+      // As BinderProxy tells them: with the binder that died.
+      for (Death death : dead) gms.reply(() -> death.recipient().binderDied(death.binder()));
     }
   }
 
-  synchronized void link(IBinder.DeathRecipient recipient) {
-    deaths.add(recipient);
+  private record Death(IBinder binder, IBinder.DeathRecipient recipient) {}
+
+  /** False once closed: the binder is dead already. */
+  synchronized boolean link(IBinder binder, IBinder.DeathRecipient recipient) {
+    if (closed) return false;
+    deaths.add(new Death(binder, recipient));
+    return true;
   }
 
-  synchronized boolean unlink(IBinder.DeathRecipient recipient) {
-    return deaths.remove(recipient);
+  synchronized boolean unlink(IBinder binder, IBinder.DeathRecipient recipient) {
+    return deaths.remove(new Death(binder, recipient));
   }
 
-  private synchronized List<IBinder.DeathRecipient> takeDeaths() {
-    List<IBinder.DeathRecipient> taken = new ArrayList<>(deaths);
+  private synchronized List<Death> takeDeaths() {
+    List<Death> taken = new ArrayList<>(deaths);
     deaths.clear();
     return taken;
   }

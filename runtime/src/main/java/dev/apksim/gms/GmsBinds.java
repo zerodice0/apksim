@@ -45,6 +45,13 @@ public final class GmsBinds {
       else gms.onMain(r);
     }
 
+    /** Marks it connected, unless it was unbound: one step, so that unbind and a connect on an executor cannot both. */
+    private synchronized boolean connect() {
+      if (unbound) return false;
+      connected = true;
+      return true;
+    }
+
     /** False if the binding was unbound while the service connected: the caller disconnects the call itself. */
     synchronized boolean add(GmsCall call) {
       if (unbound) return false;
@@ -118,9 +125,7 @@ public final class GmsBinds {
     }
     gms.bound(row.key());
     Runnable connected = () -> {
-      if (binding.unbound) return;
-      binding.connected = true;
-      connection.onServiceConnected(binding.name(), binder);
+      if (binding.connect()) connection.onServiceConnected(binding.name(), binder);
     };
     // Never at once: a device answers after bindService has returned.
     if (executor != null) executor.execute(connected);
@@ -151,7 +156,11 @@ public final class GmsBinds {
         binding.unbind();
         if (!binding.connected) {
           to.log(binding.row.key(), "bound for the last Application and not connected yet: connecting");
-          next.connect(to, binding.row, binding.executor, connection);
+          try {
+            next.connect(to, binding.row, binding.executor, connection);
+          } catch (RuntimeException e) {  // not the new test's Application's failure
+            to.log(binding.row.key(), "connecting again failed: " + e);
+          }
           continue;
         }
         to.log(binding.row.key(), "disconnected: bound for the last Application");
