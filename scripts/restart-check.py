@@ -137,7 +137,8 @@ def gms_state(apksim, apk, out, warm):
                         "gms integrity verdict device=MEETS_BASIC_INTEGRITY", "gms integrity next error -3",
                         "gms integrity optin labels=on recall=on", "gms integrity next dialog failed",
                         "gms safetynet verifyapps off", "gms safetynet harmful add com.example.bad 4",
-                        "gms activity RUNNING 80", "gms activity TILTING", "gms fcm mode local"]:
+                        "gms activity RUNNING 80", "gms activity TILTING", "gms fcm mode local",
+                        "gms availability 2", "gms availability next cancel"]:
             answer = ctl(port, command) or ""
             check(answer != "" and not answer.startswith("error"), f"{how}: `{command}` ({answer})")
         check((ctl(port, RESTART) or "").startswith("opening"), f"{how}, Play services: the restart screen opens")
@@ -147,7 +148,8 @@ def gms_state(apksim, apk, out, warm):
                                ("gms integrity", ["device=MEETS_BASIC_INTEGRITY", "optin: labels,recall",
                                                   "next: error -3, dialog failed"]),
                                ("gms safetynet", ["verify apps off", "harmful apps: com.example.bad (4)"]),
-                               ("gms activity", ["activity TILTING 100"]), ("gms fcm", ["fcm local"])]:
+                               ("gms activity", ["activity TILTING 100"]), ("gms fcm", ["fcm local"]),
+                               ("gms availability", ["2 SERVICE_VERSION_UPDATE_REQUIRED", "screen is cancelled"])]:
             answer = ctl(port, command) or ""
             check(all(p in answer for p in parts), f"{how}: after the restart `{command}` still says {parts} ({answer[:200]})")
         # The activity transitions start from, under TILTING, is restored too.
