@@ -132,13 +132,7 @@ public final class Https {
       long connectMs = (System.nanoTime() - t0) / 1_000_000;
       SSLSocket ssl = wrap(tcp, host, PORT);
       ssl.setSoTimeout(TIMEOUT_MILLIS);
-      try {
-        ssl.startHandshake();
-      } catch (IOException e) {
-        // Not one going offline or shaping called off (the SSL socket has closed the TCP one either way).
-        if (!Net.offline() && !Net.closedHere(tcp)) OwnConnection.failed(host, PORT, "TLS handshake: " + e);
-        throw e;
-      }
+      handshake(ssl, tcp, host);
       OwnConnection seen = OwnConnection.observe(tcp, ssl, host, PORT, connectMs);
       try {
         if (seen != null) {
@@ -181,7 +175,7 @@ public final class Https {
       long connectMs = (System.nanoTime() - t0) / 1_000_000;
       SSLSocket ssl = wrap(tcp, host, PORT);
       ssl.setSoTimeout(TIMEOUT_MILLIS);
-      ssl.startHandshake();
+      handshake(ssl, tcp, host);
       OwnConnection seen = OwnConnection.observe(tcp, ssl, host, PORT, connectMs);
       Response response;
       try {
@@ -203,6 +197,17 @@ public final class Https {
       }
       if (response.status() != 200) throw new IOException(host + " answered " + response.status());
       return response.body();
+    }
+  }
+
+  /** The TLS handshake over TCP; the network tap lists one that failed. */
+  private static void handshake(SSLSocket ssl, Socket tcp, String host) throws IOException {
+    try {
+      ssl.startHandshake();
+    } catch (IOException e) {
+      // Not one going offline or shaping called off (the SSL socket has closed the TCP one either way).
+      if (!Net.offline() && !Net.closedHere(tcp)) OwnConnection.failed(host, PORT, "TLS handshake: " + e);
+      throw e;
     }
   }
 
