@@ -11,7 +11,6 @@ import dev.apksim.serve.ApkSigners;
 import java.nio.file.Path;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 import org.robolectric.shadows.ShadowApplicationPackageManager;
@@ -112,10 +111,21 @@ public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
     }
   }
 
+  /**
+   * The running app once it has its base context, else null. Not RuntimeEnvironment.getApplication(), which builds the
+   * Application when there is none yet: asked from the attach of Robolectric's temporary one, which comes before it
+   * exists, that built it again inside itself until the stack overflowed. That temporary one, and the app's own before
+   * its attach, have no context to answer a package name with.
+   */
+  private static android.app.Application app() {
+    android.app.Application app = android.app.ActivityThread.currentApplication();
+    return app == null || app.getBaseContext() == null ? null : app;
+  }
+
   @Implementation
   @Override
   protected int checkPermission(String permission, String packageName) {
-    android.app.Application app = RuntimeEnvironment.getApplication();
+    android.app.Application app = app();
     if (app != null && app.getPackageName().equals(packageName)) return app.checkPermission(permission, Process.myPid(), Process.myUid());
     return super.checkPermission(permission, packageName);
   }
@@ -193,7 +203,7 @@ public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
   /** Null unless a test suspended the app with extras (setPackagesSuspended); Robolectric's IPackageManager throws here too. */
   @Implementation(minSdk = 28)
   protected android.os.Bundle getSuspendedPackageAppExtras() {
-    android.app.Application app = RuntimeEnvironment.getApplication();
+    android.app.Application app = app();
     PackageSetting self = app == null ? null : getPackageSetting(app.getPackageName());
     android.os.PersistableBundle extras = self == null ? null : self.getSuspendedAppExtras();
     return extras == null ? null : new android.os.Bundle(extras);
@@ -205,7 +215,7 @@ public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
       throw new IllegalArgumentException("Unknown certificate type " + type);
     }
     if (packageName == null || certificate == null) return false;
-    android.app.Application app = RuntimeEnvironment.getApplication();
+    android.app.Application app = app();
     if (app != null) {
       SigningDetails details = signingDetails(app, packageName);
       if (details != null) return matchesCertificate(details, certificate, type);
@@ -223,7 +233,7 @@ public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
     if (type != PackageManager.CERT_INPUT_RAW_X509 && type != PackageManager.CERT_INPUT_SHA256) {
       throw new IllegalArgumentException("Unknown certificate type " + type);
     }
-    android.app.Application app = RuntimeEnvironment.getApplication();
+    android.app.Application app = app();
     if (app == null || certificate == null) return false;
     int ownUid = app.getApplicationInfo() != null ? app.getApplicationInfo().uid : Process.myUid();
     if (uid == ownUid || uid == Process.myUid()) {
@@ -243,7 +253,7 @@ public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
     boolean wantLegacy = (flags & PackageManager.GET_SIGNATURES) != 0;
     boolean wantInfo = (flags & PackageManager.GET_SIGNING_CERTIFICATES) != 0;
     if (!wantLegacy && !wantInfo) return;
-    android.app.Application app = RuntimeEnvironment.getApplication();
+    android.app.Application app = app();
     if (app == null) return;
     SigningDetails details = signingDetails(app, packageName);
     if (details == null) return;
@@ -329,9 +339,7 @@ public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
   }
 
   private void syncPackageInfo(String packageName) {
-    // Not RuntimeEnvironment.getApplication(), which makes the Application when there is none yet: a getPackageInfo in
-    // the app's attachBaseContext made it again, and again, until the stack overflowed. Null there, as on a device.
-    android.app.Application app = android.app.ActivityThread.currentApplication();
+    android.app.Application app = app();
     if (app == null || packageName == null || !packageName.equals(app.getPackageName())) return;
     PackageInfo info = getInternalMutablePackageInfo(packageName);
     if (info == null || info.requestedPermissions == null) return;
