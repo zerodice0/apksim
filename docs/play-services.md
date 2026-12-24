@@ -44,7 +44,7 @@ yet, the verdict, the activity and `gms fcm mode`.
 | Google sign-in (Credential Manager, One Tap and `GoogleSignIn`) | Your test account, a cancel or an error; or a real sign-in with Google's ID token | `--google-account`, `gms signin` |
 | Google API access (`AuthorizationClient`, `GoogleAuthUtil`, server auth codes) | A consent screen, then fake access tokens and codes | `gms signin consent` |
 | Passwords and passkeys (Credential Manager, One Tap) | Saved in the data slot and given back; passkeys sign real WebAuthn answers, for sites that list the app | `gms signin password`, `gms signin passkey` |
-| Play Billing | Your products, the outcome of each purchase, declined and cancelled subscriptions, alternative billing and offer programs | `--billing`, `--billing-key`, `gms billing` |
+| Play Billing | Your products and offers, the outcome of each purchase, subscriptions that renew, pause, expire or have declined payments, alternative billing and offer programs | `--billing`, `--billing-key`, `gms billing`, `clock` |
 | Play Integrity (classic and standard requests, remediation dialogs) | A test token with the verdicts you choose, or an error, and a stand-in dialog. Google rejects the token | `gms integrity` |
 | Advertising ID (`AdvertisingIdClient`) | An ID of the data slot's own, or zeros ([Advertising ID](#advertising-id)) | `gms adsid` |
 | SafetyNet | Attestation and reCAPTCHA fail as on a device now, Verify Apps works, Safe Browsing lookups fail ([SafetyNet](#safetynet)) | `gms safetynet` |
@@ -554,6 +554,37 @@ purchase screen is shown. The few cases below that need an answer show a dialog 
 ]}
 ```
 
+A subscription with one price and period like that has one base plan, `base`. For several base plans, free trials and
+introductory prices, list them instead of `price` and `period`:
+
+```json
+{"country": "FR", "products": [
+  {"id": "pro", "type": "subs", "currency": "EUR", "title": "Pro", "basePlans": [
+    {"id": "monthly", "price": "4.50", "period": "P1M", "tags": ["m"], "gracePeriod": "P3D", "offers": [
+      {"id": "trial", "tags": ["free"], "eligibility": "new-subscription", "phases": [
+        {"price": "0", "period": "P1W"},
+        {"price": "0.99", "period": "P1M", "cycles": 2}]}]},
+    {"id": "yearly", "price": "39.99", "period": "P1Y"}
+  ]}
+]}
+```
+
+`queryProductDetailsAsync` lists, for each base plan, the offers the account may take and then the plan alone. An offer
+token is `apksim.offer.ID` for the short form, `apksim.offer.ID.PLAN` or `apksim.offer.ID.PLAN.OFFER`. A token that
+names no plan or offer, or an offer the account may no longer take, ends like a product the store does not have (below).
+
+| Field | Means |
+|---|---|
+| `country` (beside `products`) | The billing country `getBillingConfigAsync` answers, two capital letters |
+| base plan `id`, offer `id` | As in Play Console: `a-z`, `0-9` and `-` |
+| `price`, `period` | Of each period, ISO 8601 (`P1W`, `P1M`, `P1Y`) |
+| `tags` | Up to 20 characters each; an offer also has its base plan's |
+| `gracePeriod` | `P0D` to `P30D`, `P7D` by default; account hold is 60 days less it |
+| offer `phases` | Before the plan's own price: `price` (`0` is a free trial), `period`, `cycles` (1 by default) |
+| offer `eligibility` | `developer` (default: always offered), `new-subscription` (never had this product), `new-app` (never had a subscription of the app), `upgrade:ID` (has subscription `ID` now) |
+
+An older client that buys without an offer token gets the first base plan, without offers.
+
 `--billing` takes such a file (or the JSON itself), and `gms billing product add ID inapp|subs PRICE CURRENCY [TITLE]`
 adds one while the app runs. With no products, every query answers "not found". Purchases and added products are kept in
 the data slot until `--fresh`, so a later launch has them without the command.
@@ -564,18 +595,21 @@ the added ones; `--billing` brings its own back at the next launch.
 
 | Command | Does |
 |---|---|
-| `gms billing` | Shows the products, the enrolled programs, the next outcome and how many are owned |
+| `gms billing` | Shows the products, the billing country, the enrolled programs, the next outcome and how many are owned |
 | `gms billing product add ID inapp\|subs PRICE CURRENCY [TITLE]` | Adds a product, or replaces the one with that ID |
 | `gms billing product remove ID`, `gms billing product clear` | Removes one product, or all |
 | `gms billing next ok\|cancel\|pending\|error CODE` | Chooses the next purchase's outcome |
-| `gms billing purchases` | Lists the purchases |
+| `gms billing purchases` | Lists the purchases, and when each subscription's period ends or it resumes |
 | `gms billing complete TOKEN` | Pays a pending purchase |
 | `gms billing refund TOKEN`, `gms billing clear` | Removes one purchase, or all with the purchase history |
 | `gms billing payment TOKEN grace\|hold\|ok` | Declines a subscription's renewal payment, or settles it |
+| `gms billing pause TOKEN P1W`…`P4W`, `P1M`…`P3M` | Pauses a subscription from the end of its period: weeks for a weekly plan, months for longer ones |
+| `gms billing resume TOKEN` | Resumes a paused subscription now, or drops a scheduled pause |
+| `gms billing country CC\|default` | Sets the billing country, kept in the data slot; `default` goes back to `--billing`'s or the locale's |
 | `gms billing enroll PROGRAM on\|off` | Puts the app in an [alternative billing or offer program](#alternative-billing-and-external-offers), or takes it out |
 
-`getBillingConfigAsync` answers with the country of the device's locale (`--locale`, `locale`; `US` if it has none), not
-with a Play account's country.
+`getBillingConfigAsync` answers with the billing country: `gms billing country`'s, else `--billing`'s `country`, else
+that of the device's locale (`--locale`, `locale`; `US` if it has none).
 
 A product the store does not sell (an app holding the `ProductDetails` of one you removed) starts the flow as usual,
 then the store's error dialog comes up; once closed, the purchases listener gets `ERROR` (6), as measured on a device.
@@ -590,29 +624,51 @@ a subscription change replaces the whole purchase. One-time products and subscri
 store itself makes (`getSkuDetails`, `getBuyIntent`, `getBuyIntentToReplaceSkus`, `getPurchases`, `consumePurchase`,
 `getPurchaseHistory`).
 
+### Subscriptions over time
+
+A subscription follows the app's clock (`clock`, `--clock`), so a test can move months ahead:
+
+- **Renewal.** At the end of its period it renews: first through the offer's phases, then at the plan's own period.
+  The purchase keeps its order ID, token and purchase time, and the app is not told (as on a device, it sees it at its
+  next query). A month added to January 31 ends February 28, and later months stay on the 28th.
+- **Cancel.** A cancelled subscription is owned with `isAutoRenewing()` false until its period ends, then it is gone.
+- **Pause.** A scheduled pause starts when the period ends. A paused subscription is left out of `queryPurchasesAsync`
+  unless the query includes suspended ones, and then it says `isSuspended()`. It resumes by itself when the pause ends,
+  or earlier when resumed; its billing then starts over from that day.
+- **Declined payments.** `gms billing payment TOKEN grace` declines the renewal now: the app still sees the
+  subscription for the grace period. Then it is on account hold (left out like a paused one) until 60 days after the
+  decline, when it expires. `hold` puts it on account hold at once. `ok` (or "Update payment method" in a dialog) pays:
+  in the grace period the billing date stays, on account hold it moves to today. A subscription on account hold may be
+  bought again, which replaces it.
+
+`launchSubscriptionManagementActionFlow` shows a dialog for `CANCEL`, `RESTORE`, `PAUSE`, `RESUME` and `FIX_PAYMENT`,
+and `Purchase.getAvailableSubscriptionManagementActions()` lists those the subscription has now. Done, the flow answers
+OK and the purchases listener gets the purchase as it is now (none for one that is gone). Closed without the change, it
+answers `USER_CANCELED`. An action the subscription no longer has says it is not available, then answers
+`USER_CANCELED` and gives the listener the purchase. Price confirmations (`CONFIRM_PRICE_CHANGE`,
+`CONFIRM_PRICE_STEP_UP`) are not simulated, and the library reports them as not supported. Without a product ID the
+library refuses the flow below billing API 30, and apksim answers 29 as the devices did.
+
 ### The subscription center
 
 A link to `https://play.google.com/store/account/subscriptions`, opened with `ACTION_VIEW` (with the Play Store's
 package or none), shows apksim's subscription screen instead of a browser: the app's subscriptions, or with
-`?sku=…&package=…` that one. You can cancel one, or resubscribe. A cancelled subscription is still owned, with
-`isAutoRenewing()` false, until `gms billing refund` removes it (apksim does not expire it at the end of its period).
-The app is paused while the screen is up and resumed after, so one that queries its purchases in `onResume` sees the
-change.
+`?sku=…&package=…` that one. You can cancel one, resubscribe, or resume a paused one. The app is paused while the screen
+is up and resumed after, so one that queries its purchases in `onResume` sees the change.
 
 ### Declined subscription payments
 
-`gms billing payment TOKEN grace` puts a subscription in its grace period: the app still sees it. `hold` puts it on
-account hold: `queryPurchasesAsync` leaves it out unless the query includes suspended subscriptions, and then it says
-`isSuspended()`. While a payment is declined, `showInAppMessages` brings up a dialog. "Update payment method" settles
-the payment and answers `SUBSCRIPTION_STATUS_UPDATED` with the purchase token; "Not now" or Back answers
-`NO_ACTION_NEEDED`. apksim shows it at every call, where the Play Store limits how often it does. `ok` settles the
-payment without a dialog.
+While a payment is declined, `showInAppMessages` brings up a dialog. "Update payment method" settles the payment and
+answers `SUBSCRIPTION_STATUS_UPDATED` with the purchase token; "Not now" or Back answers `NO_ACTION_NEEDED`. apksim shows
+it at every call, where the Play Store limits how often it does.
 
 ### Alternative billing and external offers
 
-An app is in none of these programs until you say so, and their calls are then refused. `isFeatureSupported` says OK for
-them either way, as it does on any device with a current Play Store: the library answers it from the store's API version
-alone. The dialogs and the choice below wait for someone to press a button, as on a device.
+An app is in none of these programs until you say so, and their calls then answer as they did on devices for an app not
+enrolled: `BILLING_UNAVAILABLE`, `ERROR` for billing choice's availability, and for the information dialogs a screen that
+ends in `USER_CANCELED` (alternative billing, billing choice) or `ERROR` (external offers). `isFeatureSupported` says OK
+for them either way, as on a device: the library answers it from the store's API version alone. The dialogs and the choice
+below wait for someone to press a button, as on a device.
 
 | `PROGRAM` of `gms billing enroll` | Simulated once enrolled |
 |---|---|
@@ -621,13 +677,12 @@ alone. The dialogs and the choice below wait for someone to press a button, as o
 | `external-offer` | `isExternalOfferAvailableAsync`, the reporting details and information dialog, and the `EXTERNAL_OFFER` billing program |
 | `external-content-link` | The `EXTERNAL_CONTENT_LINK` billing program |
 | `external-payments` | The `EXTERNAL_PAYMENTS` billing program: a purchase with `developerBillingOptionParams` asks "Google Play" or "Alternative billing"; the second calls your `DeveloperProvidedBillingListener` |
-| `billing-choice` | The `BILLING_CHOICE` program with Google Play's choice screen: as above, and `getBillingChoiceInfoAsync` |
+| `billing-choice` | The `BILLING_CHOICE` program with Google Play's choice screen: as above, `getBillingChoiceInfoAsync` and `showBillingProgramInformationDialog` |
 | `billing-choice-developer-screen` | The same program where your app draws the choice screen: a purchase shows no choice of its own |
 
 For the billing programs that is `isBillingProgramAvailableAsync`, `createBillingProgramReportingDetailsAsync` and
-`launchExternalLink`, whose dialog apksim shows. It opens no browser: a link a device would open is logged.
-`showBillingProgramInformationDialog` reports `FEATURE_NOT_SUPPORTED`: the library refuses it below billing API version
-29, and apksim answers 27. The enrollment is kept in the data slot until `--fresh`. An external transaction token is `apksim-external.` and a number,
+`launchExternalLink`, whose dialog apksim shows. It opens no browser: a link a device would open is logged. The
+enrollment is kept in the data slot until `--fresh`. An external transaction token is `apksim-external.` and a number,
 which Google's Play Developer API does not know.
 
 ### Signed purchases
@@ -672,15 +727,19 @@ that signs anything real:
 purchase, with or without `--billing-key`, and the Google Play Developer API does not know its token. A real payment,
 purchase or refund cannot be tested here.
 
-**Values compared with devices** (with an unpublished test app, enrolled in nothing): `acknowledgePurchase` and
-`consumeAsync` of a token no purchase has answer `DEVELOPER_ERROR`, `isAlternativeBillingOnlyAvailableAsync` answers
-`BILLING_UNAVAILABLE`, and a product the store does not have ends with `ERROR`. **Not compared with a device:** every
-response code of the alternative billing, offer and billing program calls (the one above aside), their dialogs, declined
-payments and their message, the subscription center, purchases of several products, and what the old libraries' calls
-answer.
+**Values compared with devices** (two devices with an unpublished test app enrolled in nothing): the billing API version
+29 and `isBillingSupported`'s answers, every `FeatureType` (the unpublished ones too), the calls of the programs of an app
+not enrolled, `acknowledgePurchase` and `consumeAsync` of an unknown token (`DEVELOPER_ERROR`), no in-app message without
+a declined payment, and a product the store does not have (`ERROR`). The devices answered Play Billing 4.1.0's
+`queryPurchaseHistoryAsync` with `ERROR` (6) for the unpublished app; apksim answers OK and the history.
 
-**Not simulated:** `launchSubscriptionManagementActionFlow` (the library reports `FEATURE_NOT_SUPPORTED`; link to the
-subscription center instead), pausing a subscription, and expiry: a subscription is owned until you remove it.
+**Not compared with a device:** everything of an enrolled app, offers and their eligibility, declined payments and their
+message, the lifecycle of a subscription and its management actions, the subscription center, purchases of several
+products, and the other calls of the old libraries.
+
+**Not simulated:** price changes and their confirmation, prepaid and installment plans, gift codes and multi-quantity
+subscriptions (the library has no published call for either), developer-side calls of the Google Play Developer API
+(revocation, deferral), and real-time developer notifications.
 
 ## Play Integrity
 

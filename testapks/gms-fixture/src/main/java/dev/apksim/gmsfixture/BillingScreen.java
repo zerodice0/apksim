@@ -370,7 +370,12 @@ final class BillingScreen extends Screen {
           BillingClient.FeatureType.CROSS_SELL, BillingClient.FeatureType.IN_APP_MESSAGING,
           BillingClient.FeatureType.PRODUCT_DETAILS, BillingClient.FeatureType.BILLING_CONFIG,
           BillingClient.FeatureType.ALTERNATIVE_BILLING_ONLY, BillingClient.FeatureType.EXTERNAL_OFFER,
-          BillingClient.FeatureType.INCLUDE_SUSPENDED_SUBSCRIPTIONS)) {
+          BillingClient.FeatureType.INCLUDE_SUSPENDED_SUBSCRIPTIONS,
+          // Not published: the library names them MULTI_ITEM, PER_TRANSACTION_OFFER,
+          // PBL_FOR_PAYMENTS_GATEWAY_BUYFLOW, QUERY_PRODUCT_DETAILS_WITH_SERIALIZED_DOCID,
+          // QUERY_PRODUCT_DETAILS_WITH_DEVELOPER_SPECIFIED_ACCOUNT, MULTI_ITEM_WITH_SEASON_PASS, AUTO_PAY,
+          // GIFT_CODES_PURCHASE and SUBSCRIPTION_MULTI_QUANTITY. "qqq" is none of the library's.
+          "ccc", "ddd", "eee", "hhh", "iii", "lll", "mmm", "ooo", "ppp", "qqq")) {
         features.append(feature).append('=').append(client.isFeatureSupported(feature).getResponseCode()).append(' ');
       }
       Report.line("billing.features", features.toString().trim());
@@ -407,7 +412,7 @@ final class BillingScreen extends Screen {
     return "code=" + result.getResponseCode() + " message=\"" + result.getDebugMessage() + "\"";
   }
 
-  private static String describe(List<Purchase> purchases) {
+  static String describe(List<Purchase> purchases) {
     if (purchases == null) return "null";
     StringBuilder s = new StringBuilder("[");
     for (Purchase each : purchases) {

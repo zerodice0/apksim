@@ -2,9 +2,11 @@ package dev.apksim.gms.billing;
 
 import android.app.Activity;
 import android.content.Intent;
+import dev.apksim.BillingSpec;
 import dev.apksim.gms.Gms;
 import dev.apksim.gms.GmsActivity;
 import dev.apksim.gms.GmsActivityRequest;
+import java.util.ArrayList;
 import java.util.List;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -12,8 +14,9 @@ import org.json.JSONObject;
 
 /**
  * The Play Store's purchase sheet, answered without one: the outcome is `gms billing next`'s (default: bought). Two
- * cases show a dialog first: a product the store does not have (the store's error, then ERROR, as measured on a device)
- * and the choice of payment of an app that offers its own billing.
+ * cases show a dialog first: a product the store does not have (the store's error, then ERROR, as measured on a device),
+ * or an offer token it has no offer for or that the account may not take, and the choice of payment of an app that
+ * offers its own billing.
  */
 public final class BuyActivity implements GmsActivity {
   @Override
@@ -22,8 +25,7 @@ public final class BuyActivity implements GmsActivity {
     Intent intent = request.intent();
     List<String> products = intent.getStringArrayListExtra("products");
     String names = String.join("+", products);
-    Catalog catalog = Catalog.of(gms);
-    if (products.stream().anyMatch(each -> catalog.get(each, intent.getStringExtra("type")) == null)) {
+    if (!sold(gms, intent)) {
       StoreScreens.show(request, "Error", "The item you requested is not available for purchase.", chosen -> {
         gms.log("billing", "purchase of " + names + ": not sold (response code " + BillingService.ERROR + ")");
         answer(request, BillingService.ERROR);
@@ -39,6 +41,42 @@ public final class BuyActivity implements GmsActivity {
     } else {
       buy(request);
     }
+  }
+
+  /** Whether the store has every product of the purchase, each subscription with the offer its token names. */
+  private static boolean sold(Gms gms, Intent intent) {
+    List<String> products = intent.getStringArrayListExtra("products");
+    for (int i = 0; i < products.size(); i++) {
+      BillingSpec.Product product = Catalog.of(gms).get(products.get(i), intent.getStringExtra("type"));
+      if (product == null || product.type().equals("subs") && choice(gms, intent, product, i) == null) return false;
+    }
+    return true;
+  }
+
+  /** The plan and offer of the {@code index}th product, a subscription; null if the account may not have them. */
+  private static Catalog.Choice choice(Gms gms, Intent intent, BillingSpec.Product product, int index) {
+    List<String> offers = intent.getStringArrayListExtra("offerTokens");
+    String token = offers == null || index >= offers.size() ? null : offers.get(index);
+    Purchases owned = Purchases.of(gms);
+    return Catalog.choose(product, token, offer -> BillingService.eligible(owned, product.id(), offer));
+  }
+
+  /**
+   * The billing the purchase starts: of a subscription, its first product's plan and offer (a subscription's add-ons
+   * renew with it); of one-time products, none.
+   */
+  private static Purchases.Term term(Gms gms, Intent intent) {
+    String type = intent.getStringExtra("type");
+    if (!type.equals("subs")) return null;
+    BillingSpec.Product product = Catalog.of(gms).get(intent.getStringArrayListExtra("products").get(0), type);
+    Catalog.Choice choice = choice(gms, intent, product, 0);
+    List<String> intro = new ArrayList<>();
+    if (choice.offer() != null) {
+      for (BillingSpec.Phase phase : choice.offer().phases()) {
+        for (int i = 0; i < phase.cycles(); i++) intro.add(phase.period());
+      }
+    }
+    return Purchases.Term.of(choice.plan().period(), intro, choice.plan().graceDays());
   }
 
   private static void buy(GmsActivityRequest request) {
@@ -64,7 +102,7 @@ public final class BuyActivity implements GmsActivity {
       return;
     }
     Purchases.Purchase purchase = owned.buy(products, intent.getStringExtra("type"), outcome.equals("pending"),
-        intent.getStringExtra("accountId"), intent.getStringExtra("profileId"), replaced);
+        intent.getStringExtra("accountId"), intent.getStringExtra("profileId"), replaced, term(gms, intent));
     Intent result = new Intent().putExtras(BillingService.result(code));
     try {
       String data = purchase.data(gms.app().getPackageName(), null);

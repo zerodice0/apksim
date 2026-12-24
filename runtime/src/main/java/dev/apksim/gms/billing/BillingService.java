@@ -2,11 +2,13 @@ package dev.apksim.gms.billing;
 
 import android.app.PendingIntent;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.res.Resources;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Parcel;
 import android.os.RemoteException;
+import dev.apksim.BillingSpec;
 import dev.apksim.GmsGate;
 import dev.apksim.gms.Gms;
 import dev.apksim.gms.GmsBinder;
@@ -23,6 +25,8 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.json.JSONException;
 import org.json.JSONObject;
+import org.robolectric.Shadows;
+import org.robolectric.shadows.ShadowApplication;
 
 /**
  * The Play Store's InAppBillingService as Play Billing Library 9.2.1's proxy calls it, and older libraries' and the
@@ -44,15 +48,16 @@ public final class BillingService implements GmsService {
   static final String BUY = "dev.apksim.gms.billing.BUY";
 
   /**
-   * The API version the initialize call is answered with, the one place it is set. The library turns features on by it:
-   * 26 is what QueryPurchasesParams' suspended subscriptions need, and 27 what the billing programs' calls need.
-   * isFeatureSupported answers from this number alone, as on a device with a Play Store this new, whether or not the app
-   * is in a program. Below 29 the library itself refuses showBillingProgramInformationDialog, which is answered here all
-   * the same: the number stays 27 until a device's Play Store is seen to answer a higher one.
+   * The API version of the devices' Play Store, which isBillingSupported and the initialize call answer with. The library
+   * turns features on by it: 26 is what QueryPurchasesParams' suspended subscriptions need, 27 the billing programs'
+   * calls, 28 the features it names "ooo" and "ppp", and 29 showBillingProgramInformationDialog. isFeatureSupported
+   * answers from this number alone, whether or not the app is in a program.
    */
-  private static final int API_VERSION = 27;
+  private static final int API_VERSION = 29;
 
   private static final String CHOICE_IMAGE = "https://apksim.invalid/play-billing-choice.png";
+
+  private static final String PLAY_BROADCAST = "com.google.android.finsky.permission.PLAY_BILLING_LIBRARY_BROADCAST";
 
   /** InAppMessageParams' TRANSACTIONAL category: the only one, for payment problems. */
   private static final int TRANSACTIONAL = 2;
@@ -74,8 +79,9 @@ public final class BillingService implements GmsService {
     switch (code) {
       // isBillingSupported(version, package, type) and its form with extras: an int.
       case 1, 10 -> {
+        int version = data.readInt();
         reply.writeNoException();
-        reply.writeInt(OK);
+        reply.writeInt(supported(version));
       }
       // getSkuDetails(version, package, type, {ITEM_ID_LIST}), and getSkuDetailsExtraParams(…, extras)
       case 2, 901 -> {
@@ -155,8 +161,14 @@ public final class BillingService implements GmsService {
         data.readString();
         answer(reply, result(acknowledge(gms, data.readString())));
       }
-      // getSubscriptionManagementIntent
-      case 801 -> answer(reply, result(FEATURE_NOT_SUPPORTED));
+      // getSubscriptionManagementIntent(version, package, productId, "subs", extras)
+      case 801 -> {
+        data.readInt();
+        data.readString();
+        String productId = data.readString();
+        data.readString();
+        answer(reply, management(gms, productId, bundle(data)));
+      }
       // initialize(version, package, extras, IInAppBillingInitializeCallback)
       case 2101 -> {
         data.readInt();
@@ -164,6 +176,9 @@ public final class BillingService implements GmsService {
         bundle(data);
         Bundle setup = result(OK);
         setup.putInt("BILLING_API_VERSION_KEY", API_VERSION);
+        Bundle actions = new Bundle();
+        for (String action : Purchases.ACTIONS) actions.putBoolean(action, true);
+        setup.putBundle("ENABLED_SUBSCRIPTION_CLIENT_ACTIONS_KEY", actions);
         callback(gms, data.readStrongBinder(), setup);
       }
       // In-app messages (1201), billing config (1301), alternative billing (1401-1601) and external offers and links
@@ -177,7 +192,7 @@ public final class BillingService implements GmsService {
         IBinder callback = data.readStrongBinder();
         callback(gms, callback, switch (code) {
           case 1201 -> message(gms, extras);
-          case 1301 -> config();
+          case 1301 -> config(gms);
           default -> program(gms, code, extras);
         });
       }
@@ -193,14 +208,26 @@ public final class BillingService implements GmsService {
     return true;
   }
 
-  /**
-   * getBillingConfigAsync's answer: the country of the simulated device's locale (--locale and `locale` set it; the
-   * app's own Locale.setDefault does not), else of the default Locale, else US.
-   */
-  private static Bundle config() {
-    String country = Resources.getSystem().getConfiguration().getLocales().get(0).getCountry();
+  /** isBillingSupported's answer for a client's API version, as the devices' Play Store answered each from 1 to 40. */
+  private static int supported(int version) {
+    if (version >= 3 && version <= API_VERSION) return OK;
+    return version == 30 || version == 31 ? BILLING_UNAVAILABLE : ERROR;
+  }
+
+  /** The billing country: `gms billing country`'s, else --billing's, else the device locale's. */
+  static String country(Gms gms) {
+    String country = Purchases.of(gms).country();
+    if (country == null) country = Catalog.of(gms).country();
+    if (country != null) return country;
+    // --locale and `locale` set it; the app's own Locale.setDefault does not.
+    country = Resources.getSystem().getConfiguration().getLocales().get(0).getCountry();
     if (country.length() != 2) country = Locale.getDefault().getCountry();
-    if (country.length() != 2) country = "US";  // none, or a region of several countries (es-419)
+    return country.length() != 2 ? "US" : country;  // none, or a region of several countries (es-419)
+  }
+
+  /** getBillingConfigAsync's answer: the billing country. */
+  private static Bundle config(Gms gms) {
+    String country = country(gms);
     Bundle out = result(OK);
     try {
       out.putString("BILLING_CONFIG", new JSONObject().put("countryCode", country).toString());
@@ -208,6 +235,60 @@ public final class BillingService implements GmsService {
       throw new IllegalStateException(e);
     }
     return out;
+  }
+
+  /**
+   * The intent of the screen a subscription management action opens. The screen says so when the action is not the
+   * subscription's now; a token of no subscription ever owned is a developer's error.
+   */
+  private Bundle management(Gms gms, String productId, Bundle extras) {
+    String action = extras == null ? null : extras.getString("subscription_management_action");
+    String token = extras == null ? null : extras.getString("purchase_token");
+    if (action == null || !Purchases.ACTIONS.contains(action)) return result(FEATURE_NOT_SUPPORTED);
+    Purchases.Purchase purchase = null;
+    for (Purchases.Purchase each : Purchases.of(gms).history()) if (each.token().equals(token)) purchase = each;
+    if (purchase == null || !purchase.type().equals("subs")
+        || productId != null && !purchase.products().contains(productId)) {
+      return result(DEVELOPER_ERROR);
+    }
+    Bundle out = result(OK);
+    out.putParcelable("SUBSCRIPTION_MANAGEMENT_INTENT",
+        screen(gms, StoreScreens.intent("manage").putExtra("token", token).putExtra("action", action)));
+    return out;
+  }
+
+  /**
+   * The Play Store's PURCHASES_UPDATED broadcast, which the library's receiver hands to the app's purchases listener:
+   * {@code purchases} as they are now (none for one that is gone).
+   */
+  static void updated(Gms gms, List<Purchases.Purchase> purchases) {
+    String packageName = gms.app().getPackageName();
+    Bundle extras = result(OK);
+    ArrayList<String> data = new ArrayList<>();
+    ArrayList<String> signatures = new ArrayList<>();
+    try {
+      for (Purchases.Purchase purchase : purchases) {
+        String each = purchase.data(packageName, Purchases.of(gms).updateOf(purchase.token()));
+        data.add(each);
+        signatures.add(PurchaseKey.of(gms).sign(each));
+      }
+    } catch (JSONException e) {
+      throw new IllegalStateException(e);
+    }
+    extras.putStringArrayList("INAPP_PURCHASE_DATA_LIST", data);
+    extras.putStringArrayList("INAPP_DATA_SIGNATURE_LIST", signatures);
+    // From API 21 the library's receiver asks its sender for the Play Store's permission. The sender here is the app's
+    // own process, so it holds the permission for this one send (receivers are chosen as it is sent), and keeps it only
+    // if it had it already.
+    ShadowApplication app = Shadows.shadowOf(gms.app());
+    boolean held = gms.app().checkSelfPermission(PLAY_BROADCAST) == PackageManager.PERMISSION_GRANTED;
+    if (!held) app.grantPermissions(PLAY_BROADCAST);
+    try {
+      gms.app().sendBroadcast(new Intent("com.android.vending.billing.PURCHASES_UPDATED")
+          .setPackage(packageName).putExtras(extras));
+    } finally {
+      if (!held) app.denyPermissions(PLAY_BROADCAST);
+    }
   }
 
   /** A message screen if a subscription's payment is declined and the app asks for such messages; else none. */
@@ -224,8 +305,8 @@ public final class BillingService implements GmsService {
 
   /**
    * The alternative billing only (1401-1601) and external offer (1701-1901) calls. An app that is not enrolled (`gms
-   * billing enroll`) is answered as before: the availability query of alternative billing with what devices answered,
-   * the others with codes not compared with a device.
+   * billing enroll`) is answered as devices answered one: BILLING_UNAVAILABLE, and of the two information dialogs a
+   * screen of the Play Store's that ends in USER_CANCELED (alternative billing) or ERROR (external offers).
    */
   private Bundle program(Gms gms, int code, Bundle extras) {
     Purchases owned = Purchases.of(gms);
@@ -236,7 +317,9 @@ public final class BillingService implements GmsService {
     }
     boolean alternative = code < 1700;
     if (!owned.enrolled(alternative ? Purchases.ALTERNATIVE_ONLY : Purchases.EXTERNAL_OFFER)) {
-      return result(code == 1401 ? BILLING_UNAVAILABLE : FEATURE_NOT_SUPPORTED);
+      if (code == 1601) return dialog(gms, "ALTERNATIVE_BILLING_ONLY_DIALOG_INTENT", "alternative-billing-unavailable");
+      if (code == 1901) return dialog(gms, "EXTERNAL_PAYMENT_DIALOG_INTENT", "server-error");
+      return result(BILLING_UNAVAILABLE);
     }
     Bundle out = result(OK);
     switch (code) {
@@ -256,6 +339,13 @@ public final class BillingService implements GmsService {
     return out;
   }
 
+  /** OK with the intent of a screen under {@code key}: the library shows it and answers with the screen's code. */
+  private Bundle dialog(Gms gms, String key, String screen) {
+    Bundle out = result(OK);
+    out.putParcelable(key, screen(gms, StoreScreens.intent(screen)));
+    return out;
+  }
+
   private static String reportingDetails(Purchases owned) {
     try {
       return new JSONObject().put("externalTransactionToken", owned.externalToken()).toString();
@@ -264,13 +354,16 @@ public final class BillingService implements GmsService {
     }
   }
 
-  /** showBillingProgramInformationDialog, which only billing choice has: shown until accepted once. */
+  /**
+   * showBillingProgramInformationDialog, which only billing choice has: shown until accepted once. An app not enrolled
+   * gets a screen that says something went wrong, as devices did (USER_CANCELED).
+   */
   private Bundle information(Gms gms, Bundle extras) {
     Purchases owned = Purchases.of(gms);
-    if (!"5".equals(struct(extras.getByteArray("REQUEST_PARAMS")).get("developerBillingProgram"))
-        || !owned.billingChoice()) {
+    if (!"5".equals(struct(extras.getByteArray("REQUEST_PARAMS")).get("developerBillingProgram"))) {
       return result(BILLING_UNAVAILABLE);
     }
+    if (!owned.billingChoice()) return dialog(gms, "ALTERNATIVE_BILLING_ONLY_DIALOG_INTENT", "program-unavailable");
     Bundle out = result(OK);
     if (!owned.informed(Purchases.BILLING_CHOICE)) {
       out.putParcelable("ALTERNATIVE_BILLING_ONLY_DIALOG_INTENT",
@@ -324,9 +417,11 @@ public final class BillingService implements GmsService {
     String program = params.get("BILLING_PROGRAM");
     int code = BILLING_UNAVAILABLE;
     Proto.Writer response = new Proto.Writer();
-    // The library reads a billing choice availability's details whatever the code, and reports an error of its own
-    // without them.
+    // As devices answered an app not in billing choice: ERROR, not BILLING_UNAVAILABLE as for the other programs. The
+    // library reads a billing choice availability's details whatever the code, and reports an error of its own without
+    // them.
     if (method.equals("isIndirectBillingProgramAvailable") && "5".equals(program) && !in(owned, program)) {
+      code = ERROR;
       response.message(2, new Proto.Writer());
     }
     if (in(owned, program)) {
@@ -405,10 +500,11 @@ public final class BillingService implements GmsService {
     ArrayList<String> found = new ArrayList<>();
     ArrayList<String> unfetched = new ArrayList<>();
     try {
+      Purchases owned = Purchases.of(gms);
       for (String id : ids) {
-        Catalog.Product product = catalog.get(id, type);
+        BillingSpec.Product product = catalog.get(id, type);
         if (product != null) {
-          found.add(product.details());
+          found.add(Catalog.details(product, offer -> eligible(owned, id, offer)));
         } else {
           // statusCode 3: PRODUCT_NOT_FOUND
           unfetched.add(new JSONObject().put("productId", id).put("type", type).put("statusCode", 3).toString());
@@ -421,6 +517,17 @@ public final class BillingService implements GmsService {
     out.putStringArrayList("DETAILS_LIST", found);
     out.putStringArrayList("UNFETCHED_PRODUCT_LIST", unfetched);
     return out;
+  }
+
+  /** Whether the account may take the offer of the product now. */
+  static boolean eligible(Purchases owned, String productId, BillingSpec.Offer offer) {
+    String eligibility = offer.eligibility();
+    return switch (eligibility) {
+      case "developer" -> true;
+      case "new-subscription" -> !owned.subscribed(productId);
+      case "new-app" -> !owned.subscribed();
+      default -> owned.entitled(eligibility.substring("upgrade:".length()));
+    };
   }
 
   /**
@@ -484,8 +591,8 @@ public final class BillingService implements GmsService {
     Purchases owned = Purchases.of(gms);
     ArrayList<Purchases.Purchase> listed = new ArrayList<>();
     for (Purchases.Purchase purchase : owned.all()) {
-      // A subscription on account hold is listed only to an app that asks for suspended ones.
-      if (purchase.type().equals(type) && (suspended || !Purchases.HOLD.equals(purchase.payment()))) {
+      // A subscription on account hold or paused is listed only to an app that asks for suspended ones.
+      if (purchase.type().equals(type) && (suspended || !purchase.suspended())) {
         listed.add(purchase);
       }
     }
