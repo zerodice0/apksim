@@ -7,7 +7,6 @@ import android.os.IBinder;
 import android.os.Looper;
 import dev.apksim.GmsGate;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -19,7 +18,7 @@ import java.util.concurrent.Executor;
  * returns false, as on a device whose Play services lacks that module.
  */
 public final class GmsBinds {
-  private final Map<ServiceConnection, Map<String, Binding>> bindings = new HashMap<>();
+  private final Map<ServiceConnection, Map<String, Binding>> bindings = new LinkedHashMap<>();
 
   /** One connection bound to one service, with what the service's connects were given. */
   static final class Binding {
@@ -85,6 +84,10 @@ public final class GmsBinds {
       }
       return false;
     }
+    if (GmsGate.GMS.equals(pkg) && !Availability.runs(gms)) {
+      gms.log(row.key(), "bind refused: Play services is missing or disabled");
+      return false;
+    }
     return of(gms).connect(gms, row, executor, connection);
   }
 
@@ -137,7 +140,7 @@ public final class GmsBinds {
     GmsBinds next = of(to);
     Map<ServiceConnection, Map<String, Binding>> old;
     synchronized (last.bindings) {
-      old = new HashMap<>(last.bindings);
+      old = new LinkedHashMap<>(last.bindings);
       last.bindings.clear();
     }
     synchronized (next.bindings) {
@@ -152,15 +155,45 @@ public final class GmsBinds {
           continue;
         }
         to.log(binding.row.key(), "disconnected: bound for the last Application");
-        binding.callback(to, () -> {
-          try {
-            connection.onServiceDisconnected(binding.name());
-          } catch (RuntimeException e) {
-            to.log(binding.row.key(), "onServiceDisconnected failed: " + e);
-          }
-        });
+        disconnected(to, connection, binding);
       }
     });
+  }
+
+  /** Play services was replaced or stopped (`gms availability`): its connections drop, as when its process dies. */
+  static void drop(Gms gms) {
+    GmsBinds binds = of(gms);
+    Map<Binding, ServiceConnection> gone = new LinkedHashMap<>();
+    synchronized (binds.bindings) {
+      binds.bindings.forEach((connection, mine) -> mine.values().removeIf(binding -> {
+        if (!GmsGate.GMS.equals(binding.row.pkg())) return false;
+        gone.put(binding, connection);
+        return true;
+      }));
+    }
+    gone.forEach((binding, connection) -> {
+      close(gms, binding);
+      gms.log(binding.row.key(), "disconnected: Play services changed");
+      disconnected(gms, connection, binding);
+    });
+  }
+
+  private static void disconnected(Gms gms, ServiceConnection connection, Binding binding) {
+    binding.callback(gms, () -> {
+      try {
+        connection.onServiceDisconnected(binding.name());
+      } catch (RuntimeException e) {
+        gms.log(binding.row.key(), "onServiceDisconnected failed: " + e);
+      }
+    });
+  }
+
+  /** Ends a binding, telling its service of the calls it had. */
+  private static void close(Gms gms, Binding binding) {
+    List<GmsCall> calls = binding.unbind();
+    if (calls.isEmpty()) return;
+    GmsService service = gms.instance(binding.row.impl(), GmsService.class);
+    for (GmsCall call : calls) service.disconnected(call);
   }
 
   private void forget(ServiceConnection connection, Binding binding) {
@@ -180,12 +213,7 @@ public final class GmsBinds {
       mine = binds.bindings.remove(connection);
     }
     if (mine == null) return false;
-    for (Binding binding : mine.values()) {
-      List<GmsCall> calls = binding.unbind();
-      if (calls.isEmpty()) continue;
-      GmsService service = gms.instance(binding.row.impl(), GmsService.class);
-      for (GmsCall call : calls) service.disconnected(call);
-    }
+    for (Binding binding : mine.values()) close(gms, binding);
     return true;
   }
 }

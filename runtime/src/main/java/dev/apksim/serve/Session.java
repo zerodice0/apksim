@@ -2942,7 +2942,7 @@ final class Session {
     // The tab's pace and its visibility, and a read (the failure count, the Play services stand-in's state), are not
     // someone using it.
     if (!cmd.startsWith("vsync ") && !cmd.startsWith("maxfps ") && !cmd.equals("network failures")
-        && !cmd.matches("gms( (fcm|signin|billing|integrity|activity|adsid|safetynet))?|gms billing purchases"
+        && !cmd.matches("gms( (fcm|signin|billing|integrity|activity|adsid|safetynet|availability))?|gms billing purchases"
             + "|gms signin (jwks|(password|passkey) list)")) lastInput = System.currentTimeMillis();
     if (cmd.startsWith("touch ")) lastTouch = cmd.startsWith("touch down ") || cmd.startsWith("touch move ") ? cmd : null;
     trackSetting(cmd);
@@ -3483,6 +3483,7 @@ final class Session {
           + "| billing( product (add [A-Za-z0-9_.]{1,150} (inapp|subs) [0-9]{1,9}(\\.[0-9]{1,6})? [A-Z]{3}( .{1,80})?"
           + "|remove [A-Za-z0-9_.]{1,150}|clear)| next (ok|cancel|pending|error -?[0-9]{1,3})| purchases"
           + "| (complete|refund) [A-Za-z0-9_.-]{1,200}| clear)?"
+          + "| availability( (ok|[1239]|next (ok|cancel)))?"
           + "| integrity( verdict( (device|app|licensing|sdk|recent|access|protect|recall|location|account)"
           + "=[A-Za-z0-9_,]{1,250})+"
           + "| optin( (all|labels|attributes|recent|recall|access|protect|location|account|testing)=(on|off))+"

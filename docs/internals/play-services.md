@@ -47,8 +47,8 @@ link sends nothing (`Viewers` refuses every message but acknowledgements, keyfra
 A tab's `gms` commands pass `Session.check`, which lists each form (as mcp.py's `DEVICE` does): **a new `gms`
 subcommand is refused in a tab until it is added there.** `fcm mode real`, `fcm connect` and `fcm disconnect` are not
 listed (only real FCM has a connection). A password of `gms signin password add` is `*` in the instance's `[apksim]
-control` line, so in the session's log too. The queries (`gms`, `gms fcm|signin|billing|integrity|activity|adsid|safetynet`, `gms
-billing purchases`, `gms signin jwks`, `gms signin password|passkey list`) are not input for `--idle`. The same check
+control` line, so in the session's log too. The queries (`gms`, `gms fcm|signin|billing|integrity|activity|adsid|safetynet|availability`,
+`gms billing purchases`, `gms signin jwks`, `gms signin password|passkey list`) are not input for `--idle`. The same check
 admits them all in a recording's "Go live from here" journal. A session on a real device refuses `gms`
 (`Session.SIMULATOR_ONLY`), and viewers send no commands.
 
@@ -85,12 +85,12 @@ other launch, is opened after them. The instance does it, not the serve session:
 was used, and the app's startup code already sees the state. A module's state says what it holds by implementing
 `RestartState.Holder`: **a new `gms` setting that is only in memory must be added to its state's `restartCommands`**.
 Today: `signin account` (it holds over `--google-account`) and `next`, `billing next` and the products added or removed
-at this launch (they hold over `--billing`), `integrity verdict`, `optin`, `next error` and `next dialog`,
-`safetynet verifyapps` and `harmful`, `activity` (and, under TILTING or UNKNOWN, the one transitions start from),
-`fcm mode`, and real FCM's `fcm disconnect` (checked by no test: it needs real FCM). Purchases, passwords, passkeys,
-added products, the advertising ID and its limit, the notification delegate and the local token are in the data slot
-already. Registrations the app made (geofences, activity updates, mock mode, Safe Browsing) are not kept: the new
-process registers its own. Nor are `integrity expire`'s providers, which end with the process.
+at this launch (they hold over `--billing`), `integrity verdict`, `optin`, `next error` and `next dialog`, `safetynet
+verifyapps` and `harmful`, `activity` (and, under TILTING or UNKNOWN, the one transitions start from), `fcm mode`, real
+FCM's `fcm disconnect` (checked by no test: it needs real FCM), and `availability` and its `next cancel`. Purchases,
+passwords, passkeys, added products, the advertising ID and its limit, the notification delegate and the local token are
+in the data slot already. Registrations the app made (geofences, activity updates, mock mode, Safe Browsing) are not
+kept: the new process registers its own. Nor are `integrity expire`'s providers, which end with the process.
 
 ## Where it hooks
 
@@ -334,11 +334,23 @@ interface GmsActivityRequest { Gms gms(); Activity requester(); Intent intent();
 `finish` posts the result to the requester's `onActivityResult`, once. No window is shown, except Play Integrity's dialog
 on `requester()` ([below](#remediation-dialogs-dialogactivity)).
 
-The screens an availability error resolves to (`Resolution`, `GmsTable`'s `RESOLVE` row) finish at once with
-`RESULT_CANCELED`: the Play Store's page of Play services (`market://details?id=com.google.android.gms`, package
-`com.android.vending`) and the system's settings page of it (`ACTION_APPLICATION_DETAILS_SETTINGS`,
-`package:com.google.android.gms`), the intents `GoogleApiAvailabilityLight.getErrorResolutionIntent` returns. There is
-nothing to update or enable, and no command changes what availability answers.
+**Availability** (`Availability`, `gms availability`). The library's answer comes from the package alone
+(`GooglePlayServicesUtilLight.isGooglePlayServicesAvailable`, play-services-basement 18.9.0): missing is 1, a
+`versionCode` below 12451000 is 2 (the stand-in has 11000000), `applicationInfo.enabled` false is 3, a certificate that
+is not Google's is 9 (the stand-in's is Google's first one with its last byte changed). So the command replaces the
+package (`GmsPackages.services`); its services leave the package with code 1 or 3, where `GmsBinds` also refuses a bind.
+Any of the four disconnects the connections to Play services (`onServiceDisconnected`), as a device's replaced or
+stopped package does.
+
+The screens an error resolves to (`Resolution`, `GmsTable`'s `RESOLVE` row) finish at once: the Play Store's page of
+Play services (`market://details?id=com.google.android.gms`, package `com.android.vending`; codes 1 and 2) and the
+system's settings page of it (`ACTION_APPLICATION_DETAILS_SETTINGS`, `package:com.google.android.gms`; code 3), the
+intents `GoogleApiAvailabilityLight.getErrorResolutionIntent` returns (none for 9). A page that can repair the current
+code does, and answers `RESULT_OK`, on which `GoogleApiActivity` has `GoogleApiManager` retry and the fragment behind
+`makeGooglePlayServicesAvailable` checks again; with nothing to repair, or after `gms availability next cancel`, it
+answers `RESULT_CANCELED`. What a device's Play Store answers was not compared. Not simulated: the
+package broadcasts an install or update sends, `SERVICE_UPDATING`, and any change to the Play Store, Credential Manager
+or `push`.
 
 ### Commands and system services
 

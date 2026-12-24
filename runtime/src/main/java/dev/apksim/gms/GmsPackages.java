@@ -19,7 +19,8 @@ import org.robolectric.shadows.ShadowPackageManager;
 
 /**
  * com.google.android.gms and com.android.vending in the app's PackageManager, as far as the client libraries' checks
- * look: both signed with Google's certificates as on a device, enabled, new enough.
+ * look: both signed with Google's certificates as on a device, enabled, new enough. `gms availability` puts Play
+ * services in another state (Availability).
  */
 final class GmsPackages {
   private GmsPackages() {}
@@ -28,19 +29,53 @@ final class GmsPackages {
   static final long GMS_VERSION = 254730035L;
   /** Above what Play Integrity's library asks of the Play Store (82380000; 83830000 for a WebView standard request). */
   static final long VENDING_VERSION = 84731030L;
+  /** Play services 11.0: older than the 12.4.51 the client libraries require. */
+  private static final long OLD_GMS_VERSION = 11_000_000L;
 
   static void add(Gms gms) {
-    // Robolectric draws the app's uid from 10000-19999 in each process: the two packages must never share it.
-    int uid = Process.myUid() == 10010 || Process.myUid() == 10011 ? 10012 : 10010;
-    PackageInfo services = info(GmsGate.GMS, "Google Play services", "25.47.30 (190400-000000000)", GMS_VERSION, uid,
-        GmsCertificates.FIRST, GmsCertificates.SECOND, GmsCertificates.THIRD);
+    ShadowPackageManager pm = shadowOf(gms.app().getPackageManager());
+    pm.addPackage(playServices(Availability.OK));
+    pm.addPackage(info(GmsGate.VENDING, "Google Play Store", "47.3.10-31 [0] [PR] 000000000", VENDING_VERSION, uid() + 1,
+        GmsCertificates.FIRST, GmsCertificates.SECOND));
+    components(gms);
+  }
+
+  // Robolectric draws the app's uid from 10000-19999 in each process: the two packages must never share it.
+  private static int uid() {
+    return Process.myUid() == 10010 || Process.myUid() == 10011 ? 10012 : 10010;
+  }
+
+  /** Play services as {@code code}, one of Availability's, finds it (but for SERVICE_MISSING). */
+  private static PackageInfo playServices(int code) {
+    boolean old = code == Availability.SERVICE_VERSION_UPDATE_REQUIRED;
+    String[] lineage = {GmsCertificates.FIRST, GmsCertificates.SECOND, GmsCertificates.THIRD};
+    if (code == Availability.SERVICE_INVALID) {
+      // A certificate that is not Google's: the first, its own signature's last byte changed (it still parses).
+      byte[] other = Base64.getDecoder().decode(GmsCertificates.FIRST);
+      other[other.length - 1] ^= 1;
+      lineage = new String[] {Base64.getEncoder().encodeToString(other)};
+    }
+    PackageInfo services = info(GmsGate.GMS, "Google Play services",
+        old ? "11.0.00 (000300-000000000)" : "25.47.30 (190400-000000000)", old ? OLD_GMS_VERSION : GMS_VERSION, uid(),
+        lineage);
+    services.applicationInfo.enabled = code != Availability.SERVICE_DISABLED;
     // FCM's client asks whether Play services holds the permission its messages come with.
     services.requestedPermissions = new String[] {"com.google.android.c2dm.permission.SEND"};
     services.requestedPermissionsFlags = new int[] {PackageInfo.REQUESTED_PERMISSION_GRANTED};
+    return services;
+  }
+
+  /** Replaces Play services with the package of {@code code}; its services go and come back with it. */
+  static void services(Gms gms, int code) {
     ShadowPackageManager pm = shadowOf(gms.app().getPackageManager());
-    pm.addPackage(services);
-    pm.addPackage(info(GmsGate.VENDING, "Google Play Store", "47.3.10-31 [0] [PR] 000000000", VENDING_VERSION, uid + 1,
-        GmsCertificates.FIRST, GmsCertificates.SECOND));
+    Listed listed = gms.state(Listed.class, Listed::new);
+    for (GmsTable.Service row : GmsTable.SERVICES) {
+      if (row.pkg().equals(GmsGate.GMS) && listed.remove(row.key())) {
+        pm.clearIntentFilterForService(new ComponentName(row.pkg(), row.component()));
+      }
+    }
+    pm.removePackage(GmsGate.GMS);
+    if (code != Availability.SERVICE_MISSING) pm.addPackage(playServices(code));
     components(gms);
   }
 
@@ -82,8 +117,9 @@ final class GmsPackages {
     PackageManager manager = gms.app().getPackageManager();
     ShadowPackageManager pm = shadowOf(manager);
     Listed listed = gms.state(Listed.class, Listed::new);
+    boolean runs = Availability.runs(gms);
     for (GmsTable.Service row : GmsTable.SERVICES) {
-      if (!row.served() || !listed.add(row.key())) continue;
+      if (!row.served() || !runs && row.pkg().equals(GmsGate.GMS) || !listed.add(row.key())) continue;
       ComponentName name = new ComponentName(row.pkg(), row.component());
       pm.addServiceIfNotPresent(name).exported = true;
       pm.addIntentFilterForService(name, new IntentFilter(row.action()));
@@ -95,6 +131,10 @@ final class GmsPackages {
 
     synchronized boolean add(String key) {
       return keys.add(key);
+    }
+
+    synchronized boolean remove(String key) {
+      return keys.remove(key);
     }
   }
 }

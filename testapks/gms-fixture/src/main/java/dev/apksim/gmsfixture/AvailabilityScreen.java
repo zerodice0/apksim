@@ -29,6 +29,13 @@ final class AvailabilityScreen extends Screen {
         .showErrorDialogFragment(activity, ConnectionResult.SERVICE_VERSION_UPDATE_REQUIRED, DIALOG));
     activity.button("disabled intent", () -> resolve(ConnectionResult.SERVICE_DISABLED, PENDING));
     activity.button("resolver", this::resolver);
+    // The dialog for the code Play services is in now, and the call that does all of it: show it and wait.
+    activity.button("fix dialog", () -> GoogleApiAvailability.getInstance().showErrorDialogFragment(
+        activity, GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(activity), DIALOG));
+    activity.button("make available", () -> GoogleApiAvailability.getInstance()
+        .makeGooglePlayServicesAvailable(activity)
+        .addOnSuccessListener(done -> Report.line("availability.made", "ok"))
+        .addOnFailureListener(e -> Report.failure("availability.made", e)));
     check();
   }
 

@@ -140,7 +140,7 @@ data; else none unless given) and `--delivered-priority high|normal` set
 `google.original_priority` and `google.delivered_priority`; `--proxy allow|deny|if_priority_lowered` is FCM's
 `android.notification.proxy`, which with `--play-services sim` decides whether Play services posts a notification
 message itself (play-services.md "Proxied notifications").
-`gms [fcm|signin|billing|integrity|activity|adsid|safetynet ...]` and `--play-services off|sim` (`dev.apksim.gms`, play-services.md): the stand-in for
+`gms [fcm|signin|billing|integrity|activity|adsid|safetynet|availability ...]` and `--play-services off|sim` (`dev.apksim.gms`, play-services.md): the stand-in for
 Google Play services and the Play Store, off unless asked. `gms` alone reports the FCM mode, binds per service, the
 binds it refused and the transaction codes it does not know; off, every `gms` command says so.
 `gms integrity` shows Play Integrity's verdicts, next answers and last request; `gms integrity verdict
