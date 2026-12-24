@@ -1,11 +1,12 @@
 package dev.apksim.gms.safetynet;
 
 import dev.apksim.gms.Gms;
+import dev.apksim.gms.RestartState;
 import java.util.ArrayList;
 import java.util.List;
 
 /** Verify Apps as `gms safetynet` sets it, Safe Browsing's session and the last call, for this Application. */
-final class SafetyNetState {
+final class SafetyNetState implements RestartState.Holder {
   record Harmful(String packageName, int category) {}
 
   private boolean verifyApps = true;
@@ -45,6 +46,15 @@ final class SafetyNetState {
 
   synchronized void clearHarmful() {
     harmful.clear();
+  }
+
+  /** Safe Browsing's session is the app's to start again, as its client library's is. */
+  @Override
+  public synchronized List<String> restartCommands() {
+    List<String> commands = new ArrayList<>();
+    if (!verifyApps) commands.add("gms safetynet verifyapps off");
+    for (Harmful app : harmful) commands.add("gms safetynet harmful add " + app.packageName() + " " + app.category());
+    return commands;
   }
 
   synchronized void asked(String call, int status) {

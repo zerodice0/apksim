@@ -85,10 +85,12 @@ other launch, is opened after them. The instance does it, not the serve session:
 was used, and the app's startup code already sees the state. A module's state says what it holds by implementing
 `RestartState.Holder`: **a new `gms` setting that is only in memory must be added to its state's `restartCommands`**.
 Today: `signin account` (it holds over `--google-account`) and `next`, `billing next` and the products added or removed
-at this launch (they hold over `--billing`), `integrity verdict` and `next`, `activity` (and, under TILTING or UNKNOWN,
-the one transitions start from), `fcm mode`, and real FCM's `fcm disconnect` (checked by no test: it needs real FCM). Purchases,
-passwords, passkeys, added products and the local token are in the data slot already. Registrations the app made
-(geofences, activity updates, mock mode) are not kept: the new process registers its own.
+at this launch (they hold over `--billing`), `integrity verdict`, `optin`, `next error` and `next dialog`,
+`safetynet verifyapps` and `harmful`, `activity` (and, under TILTING or UNKNOWN, the one transitions start from),
+`fcm mode`, and real FCM's `fcm disconnect` (checked by no test: it needs real FCM). Purchases, passwords, passkeys,
+added products, the advertising ID and its limit, the notification delegate and the local token are in the data slot
+already. Registrations the app made (geofences, activity updates, mock mode, Safe Browsing) are not kept: the new
+process registers its own. Nor are `integrity expire`'s providers, which end with the process.
 
 ## Where it hooks
 

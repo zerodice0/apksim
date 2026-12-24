@@ -482,16 +482,16 @@ did since (a purchase, a token request) shows after Refresh:
 |---|---|---|
 | Google account | the account, the next sign-in, the last request | use an account or none; let the next sign-in succeed, be cancelled or fail |
 | Purchases | the products, the next purchase, the purchases | add a product (ID, type, price, currency, title) or remove one; choose the next purchase's outcome; complete a pending purchase; refund a purchase |
-| Push messages | the FCM mode and the start of the token | send a message (title, body, data) with `push`, where the server takes it from a tab |
-| Play Integrity | the verdict (in the menus), the next and last request | set the verdict; fail the next request with a code |
+| Push messages | the FCM mode and the start of the token | send a message (title, body, data) with `push` |
+| Play Integrity | the verdict (device, app and licensing in the menus), the next and last request | set those three; fail the next request with a code |
 | Activity recognition | the activity and the registrations | set the activity and its confidence |
 
 The card sends the same `gms ...` messages a client of the socket may (one at a time, each answered `r gms: ...`), so the
 server's rules apply ("Input"). While "Go live from here" replays a recording they are refused (`r refused: gms (wait
 for replay to finish)`); the card says so and reads its open groups again when the replay is over.
 
-A tab cannot send `push` yet: a session's `i` message says `"tabPush": false`, and the "Push messages" group shows the
-token and a line saying so instead of the message form.
+The push form sends a tab's `push` ("Input"), which the server says it takes with `"tabPush": true` in a session's `i`
+message.
 
 ### Adding apps at run time
 
