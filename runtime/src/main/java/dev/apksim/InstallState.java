@@ -40,6 +40,7 @@ final class InstallState {
       // What Play services kept from the last process, or had at a replay's checkpoint. After the options, which it
       // goes over.
       if (Restarts.restarted() || System.getProperty("apksim.replay") != null) dev.apksim.gms.RestartState.restore();
+      else dev.apksim.gms.RestartState.discard(SlotDevice.currentDir());
     }
     MediaStoreProvider.install(app);  // a system provider: there before the app's own start
     installProviders(app);

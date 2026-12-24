@@ -14,7 +14,8 @@ there (so `--fresh` did not empty it again); `restart-kill` (Process.killProcess
 within a minute ends the instance with its exit line; `--no-relaunch-on-exit` ends it at the first.
 
 gms: cold and, on a Mac, from a standby with `--play-services sim`: what `gms` commands set holds after the restart
-(docs/restart.md "Play services").
+(docs/play-services.md); and on testapks/gms-fixture (build it first, or name it with --gms-apk) what the app registered
+by PendingIntent holds too, while mock mode ends.
 
 serve: a session whose app restarts gets `d {"restart": 1}`, frames again and a first-frame line, takes input, and
 ends as usual. beam (macOS): the same through an agent of its own (a state folder of its own, removed at the end).
@@ -155,9 +156,91 @@ def gms_state(apksim, apk, out, warm):
             answer = ctl(port, command) or ""
             check(all(p in answer for p in parts), f"{how}: after the restart `{command}` still says {parts} ({answer[:200]})")
         # The activity transitions start from, under TILTING, is restored too.
-        check("after the app's restart: gms activity RUNNING -> ok" in a.text(), f"{how}: the activity under TILTING is set again")
+        check("restored: gms activity RUNNING -> ok" in a.text(), f"{how}: the activity under TILTING is set again")
         if warm:
             check(a.text().count("[apksim] handoff") >= 2, "warm, Play services: both launches came from a standby")
+    finally:
+        a.quit()
+
+
+def gms_registrations(apksim, apk, out, warm):
+    """What the app registered with Play services by PendingIntent is there after it restarts itself, as on a device;
+    mock mode, which ends with its client's process, is not. On testapks/gms-fixture, which has the registrations."""
+    how = "warm" if warm else "cold"
+    env = {"APKSIM_LOGCAT": "1", **({} if warm else {"APKSIM_STANDBY": "0"})}
+    if warm and not standby(apksim, apk, out, env):
+        return
+    a = Launch(apksim, apk, out, "registrations-" + how, env,
+               ["--fresh", "--play-services", "sim", "--permissions", "grant"])
+    mark = 0
+
+    def told(line, seconds=30):
+        return until(lambda: "gms-fixture: " + line in a.text()[mark:], seconds)
+
+    def tap(button, *lines):
+        nonlocal mark
+        mark = len(a.text())
+        answer = ctl(port, "tap-text " + button) or ""
+        check(answer != "" and not answer.startswith("not found"), f"{how}: tapped {button} ({answer})")
+        for line in lines:
+            check(bool(told(line)), f"{how}: {line!r}")
+
+    def move(place):
+        nonlocal mark
+        mark = len(a.text())
+        ctl(port, "location " + place)
+        time.sleep(2)
+
+    def restart(launches):
+        tap("restart app")
+        check(a.up(launches) == port, f"{how}: the app restarted itself (launch {launches})")
+        if warm:
+            time.sleep(3)
+
+    def screen():
+        nonlocal mark
+        mark = len(a.text())
+        ctl(port, "open gmsfixture://location")
+        check(bool(told("location.updates requested")), f"{how}: the location screen is up")
+
+    inside, outside = "37.5665 126.9780", "35.1796 129.0756"
+    entered = "location.lasting ENTER lasting"
+    try:
+        port = a.up()
+        check(port is not None, f"{how}, registrations: the app is up ({a.log})")
+        if port is None:
+            return
+        if warm:
+            time.sleep(3)
+        ctl(port, "location " + outside)
+        screen()
+        tap("lasting geofence", "location.lasting added")
+        tap("activity updates", "activity.updates requested")
+        tap("activity transitions", "activity.transitions requested")
+        tap("slow updates", "location.slow requested", "location.slow update")
+        move(inside)
+        check(bool(told(entered)), f"{how}: inside the geofence before the restart")
+
+        restart(2)
+        activity = ctl(port, "gms activity") or ""
+        check(activity.endswith("1 update requests, 1 transition requests"), f"{how}: the activity requests are kept ({activity})")
+        move(inside)
+        check("gms-fixture: " + entered not in a.text()[mark:], f"{how}: still inside the geofence, so no second ENTER")
+        check("gms-fixture: location.slow update" not in a.text()[mark:], f"{how}: nor an update before its ten minutes")
+        move(outside)
+        move(inside)
+        check(bool(told(entered)), f"{how}: out and in again: the geofence is kept")
+
+        screen()
+        tap("mock", "location.mock on", "location.mocked ok lat=48.858400")
+        restart(3)
+        move(inside)
+        check(bool(told(entered)), f"{how}: a real fix reaches the geofence: mock mode ended with the process")
+        screen()
+        check(bool(told("location.last ok lat=37.566500")), f"{how}: and the app reads the real location")
+        tap("remove activity", "activity.removed updates", "activity.removed transitions")
+        activity = ctl(port, "gms activity") or ""
+        check(activity.endswith("0 update requests, 0 transition requests"), f"{how}: the app's removal finds them ({activity})")
     finally:
         a.quit()
 
@@ -345,6 +428,8 @@ def main():
     ap.add_argument("apk", nargs="?")
     ap.add_argument("--apksim", default=os.path.join(os.path.dirname(HERE), "apksim"))
     ap.add_argument("--only", choices=["plain", "gms", "serve", "beam"])
+    ap.add_argument("--gms-apk", default=os.path.join(os.path.dirname(HERE), "testapks/gms-fixture/build/outputs/apk/debug/gms-fixture-debug.apk"),
+                    help="the Play services fixture, for gms (testapks/gms-fixture/build.sh builds it)")
     ap.add_argument("--out", help="where the logs go (default: a temporary folder)")
     ap.add_argument("--serve-url", help="check a session of this running server instead")
     ap.add_argument("--token", help="that server's token file")
@@ -369,6 +454,12 @@ def main():
             gms_state(a.apksim, apk, out, False)
             if mac:
                 gms_state(a.apksim, apk, out, True)
+            fixture = os.path.abspath(a.gms_apk)
+            check(os.path.isfile(fixture), f"the Play services fixture is built ({fixture}: testapks/gms-fixture/build.sh)")
+            if os.path.isfile(fixture):
+                gms_registrations(a.apksim, fixture, out, False)
+                if mac:
+                    gms_registrations(a.apksim, fixture, out, True)
         if a.only in (None, "serve"):
             serve(a.apksim, apk, out)
         if a.only in (None, "beam") and mac:

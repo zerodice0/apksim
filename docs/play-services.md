@@ -32,7 +32,8 @@ send it over the [control channel](https://apksim.dev/latest/automation/) (`--co
 What `gms` set stays when the app restarts its own process ([App restarts](restart.md)), as Play services on a device is
 another process and is not restarted with the app: the account, the products added or removed, a next answer not used
 yet, the verdict, the activity and `gms fcm mode`, and what the app registered with a `PendingIntent` (geofences,
-location updates, activity recognition). Mock mode ends with the app's process, as on a device.
+location updates, activity recognition), but for one whose intent holds a `Binder` or another `PendingIntent` in its
+extras, which no other process can be given (stderr says so). Mock mode ends with the app's process, as on a device.
 
 ## What works
 
@@ -1065,10 +1066,11 @@ To move off SafetyNet, see [Play Integrity](#play-integrity).
   `gms safetynet` set, the `gms activity`, `gms availability`, a removal or replacement of one of `--billing`'s products,
   and the geofences (with the side of each the app was last told), `PendingIntent` location updates, activity
   recognition and sleep requests and mock mode the app had set up. What an option you give `replay` says goes over these.
-  Not restored: listeners and callbacks, which the app registers again as after a restart, and the simulated location
-  itself (give `replay` a `--location`; later `location` commands are replayed). Google's location library tells Play
-  services to leave mock mode only if it turned it on in the same process, so in a replay `setMockMode(false)` does
-  nothing to a restored mock mode until the app has called `setMockMode(true)` again.
+  Not restored: listeners and callbacks, which the app registers again as after a restart, the simulated location itself
+  (give `replay` a `--location`; later `location` commands are replayed), and a registration whose intent holds a
+  `Binder` or another `PendingIntent` in its extras. Google's location library tells Play services to leave mock mode
+  only if it turned it on in the same process, so in a replay `setMockMode(false)` does nothing to a restored mock mode
+  until the app has called `setMockMode(true)` again.
 - **Saved passwords and passkeys** are not in a recording. A replay that reads one saved before the recording's start
   finds no credential. A `gms signin password add` in a recording keeps the ID, not the password.
 

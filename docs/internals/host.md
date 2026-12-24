@@ -224,7 +224,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `scripts/restart-check.py` (cold and warm on the Mac: same port, PID kept cold and new warm, slot and a file kept
   under `--fresh`, the guard, the opt-out; a windowed launch by hand: `at=512:65` carried over two restarts) and
   ci-smoke's `restart-once`. Not done: the started intent is only named (the launcher intent is what starts); control
-  state set after the launch is not replayed (but what `gms` set: play-services.md "What an app's restart keeps"); the flight recorder starts empty; an `--adb auto` port changes; crawl.py
+  state set after the launch is not replayed (but what `gms` set: play-services.md "What outlives the process"); the flight recorder starts empty; an `--adb auto` port changes; crawl.py
   and fleet.py treat the relaunched app as the same instance without knowing it restarted.
 
 - **Virtual displays** (`VirtualDisplays`). Robolectric keeps one list of windows for all displays, so a window on a virtual

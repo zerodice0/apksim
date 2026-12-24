@@ -130,7 +130,7 @@ final class Geofences {
   void save(List<String> lines, int kind) {
     for (Fence f : fences.values()) {
       Parcels.Fence s = f.spec;
-      RestartState.registration(lines, gms, LocationService.class, p -> {
+      RestartState.registration(lines, gms, LocationService.class, f.intent, p -> {
         p.writeInt(kind);
         p.writeString(s.id());
         p.writeLong(s.expiresAt() == -1 ? -1 : Math.max(0, s.expiresAt() - SystemClock.elapsedRealtime()));
@@ -147,9 +147,7 @@ final class Geofences {
         p.writeLong(f.next == null ? 0 : Math.max(0, f.due - SystemClock.uptimeMillis()));
         p.writeInt(f.cut ? 1 : 0);
         p.writeLong(f.dwellAt == 0 ? -1 : Math.max(0, f.dwellAt - SystemClock.uptimeMillis()));
-        p.writeInt(last == null ? 0 : 1);
-        if (last != null) last.writeToParcel(p, 0);
-        RestartState.writePendingIntent(p, f.intent);
+        Fixes.writeLocation(p, last);
       });
     }
   }
@@ -166,7 +164,8 @@ final class Geofences {
     long dueLeft = in.readLong();
     boolean cut = in.readInt() != 0;
     long dwellLeft = in.readLong();
-    if (in.readInt() != 0) last = Location.CREATOR.createFromParcel(in);
+    Location seen = Fixes.readLocation(in);
+    if (seen != null) last = seen;
     Fence fence = new Fence(spec, RestartState.readPendingIntent(in, gms.app()), initialTrigger);
     fence.inside = inside == -1 ? null : inside == 1;
     fence.next = next == -1 ? null : next == 1;

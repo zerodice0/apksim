@@ -70,8 +70,9 @@ public final class Gms {
       services.remove("credential");
     }
     if (deviceDir != null) dev.apksim.gms.adid.AdvertisingId.keepSeed(gms);
-    // In an app's restart RestartState.restore connects, after what `gms fcm` had set. (A replay connects here: its
-    // --fcm real is its own option, which the recorded state does not go over.)
+    // In an app's restart RestartState.restore connects, after what `gms fcm` had set. (A replay connects here. With
+    // `apksim replay`'s own --fcm the recorded `gms fcm` lines are taken out; serve's replay runs them, and its
+    // checkpoint has no gms/private to connect with.)
     if ("real".equals(dev.apksim.GmsGate.fcm()) && System.getProperty("apksim.restart") == null) {
       dev.apksim.gms.fcm.RealFcm.resume(gms);
     }

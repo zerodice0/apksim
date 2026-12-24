@@ -29,7 +29,8 @@ SET = ["gms signin account second@example.com Second Person", "gms signin next e
        "gms billing product remove gms_fixture_fake_product",
        "gms billing product add gms_fixture_second_product inapp 5.00 USD Replaced",
        "gms integrity verdict device=MEETS_BASIC_INTEGRITY app=UNEVALUATED licensing=UNLICENSED",
-       "gms integrity next error -12", "gms activity WALKING 80"]
+       "gms integrity optin labels=on recall=on", "gms integrity next error -12", "gms integrity next dialog failed",
+       "gms safetynet verifyapps off", "gms safetynet harmful add com.example.bad 4", "gms activity WALKING 80"]
 OPTIONS = ["--no-network", "--permissions", "grant", "--data-slots", "gmsreplay", "--rec", "all"]
 NOT_ON = "error: Play services simulation is off (--play-services sim)"
 # Saved options of this check's own (APKSIM_CONFIG_DIR), so that the user's are neither read nor written.
@@ -51,12 +52,7 @@ def record(ctx, options, bundle):
     app = ctx.launch([*OPTIONS, *options])
     app.open("gmsfixture://availability")
     app.wait_line("availability ")
-    for _ in range(20):
-        answer = app.command("rec checkpoint now")
-        if answer.startswith("checkpoint #"):
-            break
-        time.sleep(0.5)
-    ctx.expect(answer.startswith("checkpoint #"), "checkpoint: " + answer)
+    checkpoint(ctx, app)
     recorded = state(app)
     bundle.unlink(missing_ok=True)
     answer = app.command(f"rec save 60 {bundle}")
@@ -133,17 +129,24 @@ def saved_options(ctx, bundle, recorded):
 
 def memory(app):
     """What `gms` commands and the app's requests left in the simulation, as its modules report it."""
-    return {line: app.command(line) for line in ("gms signin", "gms billing", "gms integrity", "gms activity")}
+    return {line: app.command(line)
+            for line in ("gms signin", "gms billing", "gms integrity", "gms safetynet", "gms activity")}
 
 
-def save_here(ctx, app, bundle):
-    """A checkpoint now, and a bundle whose replay starts from it: the window saved begins after it."""
+def checkpoint(ctx, app):
+    """A checkpoint now, once no touch is down; its answer."""
     for _ in range(20):
         answer = app.command("rec checkpoint now")
         if answer.startswith("checkpoint #"):
             break
         time.sleep(0.5)
     ctx.expect(answer.startswith("checkpoint #"), "checkpoint: " + answer)
+    return answer
+
+
+def save_here(ctx, app, bundle):
+    """A checkpoint now, and a bundle whose replay starts from it: the window saved begins after it."""
+    answer = checkpoint(ctx, app)
     time.sleep(1.5)
     bundle.unlink(missing_ok=True)
     saved = app.command(f"rec save 1 {bundle}")
@@ -192,35 +195,55 @@ def held_in_memory(ctx, name):
     tapped(ctx, app, "activity updates", "activity.updates requested")
     tapped(ctx, app, "activity transitions", "activity.transitions requested")
     tapped(ctx, app, "pending intent", "location.pending requested")
+    tapped(ctx, app, "slow updates", "location.slow requested", "location.slow update")
     for command in SET:
         answer = app.command(command)
         ctx.expect(answer.startswith("ok"), f"{command}: {answer}")
     move(app, PLACE)
     ctx.expect(app.wait_line(ENTERED) is not None, "inside the geofence before the checkpoint")
+    # Registered inside, so each is told at once: one whose PendingIntent the app then cancels, and two whose intents
+    # no other process can read, which a checkpoint leaves out rather than fail on.
+    tapped(ctx, app, "cancelled geofence", "location.cancelled added")
+    tapped(ctx, app, "unsaved geofences", "location.binder added", "location.nested added")
     recorded = memory(app)
     ctx.expect("second@example.com" in recorded["gms signin"] and "next error 7" in recorded["gms signin"]
                and "next purchase: pending" in recorded["gms billing"]
                and "gms_fixture_fake_product" not in recorded["gms billing"]
                and "gms_fixture_second_product inapp 5.00" in recorded["gms billing"]
-               and "licensing=UNLICENSED; next: error -12" in recorded["gms integrity"]
+               and "licensing=UNLICENSED" in recorded["gms integrity"]
+               and "optin: labels,recall; next: error -12, dialog failed" in recorded["gms integrity"]
+               and "verify apps off; harmful apps: com.example.bad (4)" in recorded["gms safetynet"]
                and recorded["gms activity"] == "activity WALKING 80; 1 update requests, 1 transition requests",
                f"set before the checkpoint: {recorded}")
+    since = len(app.output)
     save_here(ctx, app, plain)
+    left_out = [line for line in app.output[since:] if "gms: state: a registration is not kept" in line]
+    ctx.expect(len(left_out) == 2, f"the Binder's and the PendingIntent's are said to be left out: {left_out}")
     tapped(ctx, app, "mock", "location.mock on", "location.mocked ok lat=48.858400")
     app.command("wait 500")
     save_here(ctx, app, mocked)
+    # The same of the activity's own intent.
+    tapped(ctx, app, "binder intent")
+    answer = checkpoint(ctx, app)
+    ctx.expect("intent not saved" in answer, "of an intent with a Binder: " + answer)
+    ctx.expect(app.command("activity").endswith(".MainActivity"), "and the app goes on")
     app.quit()
 
     app = replay(ctx, plain, ["--permissions", "grant"])
     restored = memory(app)
     ctx.expect(restored == recorded, f"the same after a replay from the checkpoint: {restored}")
-    for what in ("geofence restored", "updates restored"):
+    for what in ("geofence restored (1 geofences)", "updates restored"):
         ctx.expect(logged(app, "gms: location: " + what), what)
+    ctx.expect(not any("geofence restored (2 " in line for line in app.output), "and no other geofence")
     move(app, PLACE, 2500)
     ctx.expect(ENTERED not in app.lines(), f"still inside the geofence, so no second ENTER: {app.lines()}")
+    ctx.expect("location.slow update" not in app.lines(), f"its ten minutes are not over: {app.lines()}")
     move(app, AWAY)
+    ctx.expect("location.slow update" not in app.lines(), f"nor after a move: {app.lines()}")
     move(app, PLACE)
     ctx.expect(app.wait_line(ENTERED) is not None, "out and in again: the restored geofence fires")
+    others = [line for line in app.lines() if line.startswith("location.lasting ") and line != ENTERED]
+    ctx.expect(not others, f"not the cancelled or the unsaved ones: {others}")
     # The app's own removals find the restored registrations: their PendingIntents are equal to the app's.
     tapped(ctx, app, "remove activity", "activity.removed updates", "activity.removed transitions")
     answer = app.command("gms activity")
@@ -246,6 +269,12 @@ def held_in_memory(ctx, name):
                and "gms_fixture_fake_product" in answer["gms billing"]
                and "gms_fixture_second_product inapp 2.99" in answer["gms billing"],
                f"the replay's own options go over the restored state: {answer}")
+    app.quit()
+
+    app = replay(ctx, plain, ["--permissions", "grant", "--google-account", "none", "--billing", "none"])
+    answer = memory(app)
+    ctx.expect(answer["gms signin"].startswith("google account none,") and "products: none;" in answer["gms billing"],
+               f"`none` of its own leaves the recorded account and products out: {answer}")
     app.quit()
 
 
