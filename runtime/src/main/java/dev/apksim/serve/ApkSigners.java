@@ -35,14 +35,15 @@ import java.util.jar.JarFile;
  * v2/v3: each signer's signature over its signed data, with its own public key (which must be its first certificate's),
  * and the content digests in that signed data recomputed over the APK (its entries, central directory and end record,
  * in 1 MB chunks) for the strongest algorithm signed. v3 signers are those whose SDK range includes {@link #SDK} (the API
- * level apksim runs). Key rotation (v3's proof-of-rotation) is not followed: a rotated key counts as another signer.
+ * level apksim runs). Key rotation (v3's proof-of-rotation) is not followed here: a rotated key counts as another signer
+ * ({@link #certificatesOf} reads it, for what PackageManager says of an APK).
  * v1: the JDK's verified JAR reading (every entry's digest against the signed manifest, each signature block against
  * its signer's certificate), and every entry outside META-INF must be signed.
  */
 public final class ApkSigners {
   // Public for `apksim replay` (dev.apksim.ReplayPlan), which applies the same signer rule: internal to apksim, not an
   // API anyone else builds on.
-  private static final int V2 = 0x7109871a, V3 = 0xf05368c0;
+  private static final int V2 = 0x7109871a, V3 = 0xf05368c0, PROOF_OF_ROTATION = 0x3ba06f8c;
   /** The API level a v3 signer must cover (apksim runs every app as API 37). */
   static final int SDK = 37;
   /** Reads at most this much of the signing block (real ones are a few KB; a big one is padding). */
@@ -54,8 +55,11 @@ public final class ApkSigners {
   /** The signers' certificate digests (sorted, hex), and the scheme they came from ("v3", "v2", "v1"). */
   public record Signers(String scheme, List<String> certs) {}
 
-  /** The signers' raw X.509 DER certificates, and the scheme they came from ("v3", "v2", "v1"). */
-  public record Certificates(String scheme, List<byte[]> certs) {}
+  /**
+   * The signers' raw X.509 DER certificates and the scheme they came from ("v3", "v2", "v1"). {@code lineage} is a
+   * rotated v3 key's certificates, oldest first and the one in {@code certs} last; empty when the key never changed.
+   */
+  public record Certificates(String scheme, List<byte[]> certs, List<byte[]> lineage) {}
 
   /**
    * The signing certificates of this APK without hashing its content chunks (for PackageManager self-inspection,
@@ -69,8 +73,10 @@ public final class ApkSigners {
         for (int id : new int[] {V3, V2}) {
           ByteBuffer v = pair(l.block.duplicate().order(ByteOrder.LITTLE_ENDIAN), id);
           if (v != null) {
-            List<byte[]> certs = blockCertificates(v, id == V3);
-            if (!certs.isEmpty()) return new Certificates(id == V3 ? "v3" : "v2", certs);
+            List<byte[]> certs = blockCertificates(v.duplicate().order(ByteOrder.LITTLE_ENDIAN), id == V3);
+            List<byte[]> lineage = id == V3 && certs.size() == 1 ? lineage(v.duplicate().order(ByteOrder.LITTLE_ENDIAN)) : List.of();
+            if (!lineage.isEmpty() && !Arrays.equals(lineage.get(lineage.size() - 1), certs.get(0))) lineage = List.of();
+            if (!certs.isEmpty()) return new Certificates(id == V3 ? "v3" : "v2", certs, lineage);
           }
         }
       }
@@ -78,7 +84,31 @@ public final class ApkSigners {
       throw new IOException("its signature cannot be read: " + e);
     }
     List<byte[]> v1 = v1Certificates(apk);
-    return v1.isEmpty() ? null : new Certificates("v1", v1);
+    return v1.isEmpty() ? null : new Certificates("v1", v1, List.of());
+  }
+
+  /** The certificates of a v3 block's proof-of-rotation, oldest first; empty without one. Its links are not verified. */
+  private static List<byte[]> lineage(ByteBuffer v) {
+    ByteBuffer signers = prefixed(v);
+    while (signers.hasRemaining()) {
+      ByteBuffer signer = prefixed(signers);
+      ByteBuffer signed = prefixed(signer);
+      int min = signer.getInt(), max = signer.getInt();
+      if (SDK < min || SDK > max) continue;
+      prefixed(signed);  // digests
+      prefixed(signed);  // certificates
+      signed.getLong();  // the SDK range again
+      ByteBuffer attributes = prefixed(signed);
+      while (attributes.hasRemaining()) {
+        ByteBuffer attribute = prefixed(attributes);
+        if (attribute.getInt() != PROOF_OF_ROTATION) continue;
+        attribute.getInt();  // the structure's version
+        List<byte[]> out = new ArrayList<>();
+        while (attribute.hasRemaining()) out.add(bytes(prefixed(prefixed(prefixed(attribute)))));
+        return out;
+      }
+    }
+    return List.of();
   }
 
   /** Extracts each signer's first DER certificate from a v2 or v3 signing block without hashing APK content. */

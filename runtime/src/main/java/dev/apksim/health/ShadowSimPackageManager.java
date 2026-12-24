@@ -9,6 +9,8 @@ import android.content.pm.SigningInfo;
 import android.os.Process;
 import dev.apksim.serve.ApkSigners;
 import java.nio.file.Path;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
@@ -22,7 +24,7 @@ import org.robolectric.shadows.ShadowApplicationPackageManager;
  * {@code getGrantedPermissions()} on API 34+, so an app that had been granted everything still saw nothing granted.
  * {@code PackageManager.checkPermission} of the app's own package answers from that set too (Robolectric: granted,
  * whatever the manifest asks for). It also stamps the app's install
- * times ({@link #stampInstallTime}) and populates the app's own signing certificates lazily from its APK for
+ * times ({@link #stampInstallTime}) and populates the app's own (and a peer's) signing certificates lazily from its APK for
  * {@code GET_SIGNATURES}, {@code GET_SIGNING_CERTIFICATES} and {@code hasSigningCertificate} (issue 800). A
  * getPackageInfo that fails for Play services or the Play Store (or finds --play-services sim's stand-in) is reported
  * to KnownGaps (the Maps SDK's check).
@@ -31,6 +33,14 @@ import org.robolectric.shadows.ShadowApplicationPackageManager;
 public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
   private record CachedSigners(String apkPath, SigningDetails details) {}
   private static volatile CachedSigners cachedSigners;
+  /** The APKs of the apps that run beside this one (SystemLink) by package, and the certificates read from them. */
+  private static final Map<String, String> peerApks = new ConcurrentHashMap<>();
+  private static final Map<String, SigningDetails> peerSigners = new ConcurrentHashMap<>();
+
+  /** Another app's package is installed: its certificates answer as the app's own do. */
+  public static void peerInstalled(String packageName, String apk) {
+    peerApks.put(packageName, apk);
+  }
 
   @Implementation
   @Override
@@ -196,8 +206,8 @@ public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
     }
     if (packageName == null || certificate == null) return false;
     android.app.Application app = RuntimeEnvironment.getApplication();
-    if (app != null && packageName.equals(app.getPackageName())) {
-      SigningDetails details = ownSigningDetails(app);
+    if (app != null) {
+      SigningDetails details = signingDetails(app, packageName);
       if (details != null) return matchesCertificate(details, certificate, type);
     }
     PackageInfo info = getInternalMutablePackageInfo(packageName);
@@ -234,19 +244,29 @@ public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
     boolean wantInfo = (flags & PackageManager.GET_SIGNING_CERTIFICATES) != 0;
     if (!wantLegacy && !wantInfo) return;
     android.app.Application app = RuntimeEnvironment.getApplication();
-    if (app == null || !packageName.equals(app.getPackageName())) return;
-    SigningDetails details = ownSigningDetails(app);
+    if (app == null) return;
+    SigningDetails details = signingDetails(app, packageName);
     if (details == null) return;
-    if (wantLegacy && pi.signatures == null) {
-      Signature[] sigs = details.getSignatures();
-      if (sigs != null) pi.signatures = sigs.clone();
+    Signature[] sigs = details.getSignatures();
+    Signature[] past = details.getPastSigningCertificates();
+    if (wantLegacy && pi.signatures == null && sigs != null) {
+      // As PackageInfoUtils: an app whose key was rotated answers GET_SIGNATURES with the first one. Google's servers
+      // know Play services by it.
+      pi.signatures = past != null && past.length > 0 ? new Signature[] {past[0]} : sigs.clone();
     }
     if (wantInfo && pi.signingInfo == null) {
       SigningInfo info = new SigningInfo(details);
-      Signature[] sigs = details.getSignatures();
       if (sigs != null) org.robolectric.Shadows.shadowOf(info).setSignatures(sigs.clone());
+      if (past != null) org.robolectric.Shadows.shadowOf(info).setPastSigningCertificates(past.clone());
       pi.signingInfo = info;
     }
+  }
+
+  /** The signing details of the app itself, or of an app that runs beside it; null for any other. */
+  private static SigningDetails signingDetails(android.app.Application app, String packageName) {
+    if (packageName.equals(app.getPackageName())) return ownSigningDetails(app);
+    String apk = peerApks.get(packageName);
+    return apk == null ? null : peerSigners.computeIfAbsent(apk, ShadowSimPackageManager::loadSigningDetails);
   }
 
   private static SigningDetails ownSigningDetails(android.app.Application app) {
@@ -266,14 +286,14 @@ public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
     try {
       ApkSigners.Certificates parsed = ApkSigners.certificatesOf(Path.of(apkPath));
       if (parsed == null || parsed.certs().isEmpty()) return null;
-      Signature[] sigs = new Signature[parsed.certs().size()];
-      for (int i = 0; i < sigs.length; i++) sigs[i] = new Signature(parsed.certs().get(i));
+      Signature[] sigs = parsed.certs().stream().map(Signature::new).toArray(Signature[]::new);
+      Signature[] past = parsed.lineage().isEmpty() ? null : parsed.lineage().stream().map(Signature::new).toArray(Signature[]::new);
       int version = switch (parsed.scheme()) {
         case "v3" -> SigningInfo.VERSION_SIGNING_BLOCK_V3;
         case "v2" -> SigningInfo.VERSION_SIGNING_BLOCK_V2;
         default -> SigningInfo.VERSION_JAR;
       };
-      return new SigningDetails(sigs, version);
+      return new SigningDetails(sigs, version, past);
     } catch (Exception e) {
       System.err.println("[apksim] APK signing certificates: " + e);
       return null;

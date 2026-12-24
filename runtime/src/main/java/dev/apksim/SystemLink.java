@@ -243,6 +243,7 @@ final class SystemLink {
     pi.packageName = p.pkg();
     pi.applicationInfo = ai;
     pm.installPackage(pi);
+    dev.apksim.health.ShadowSimPackageManager.peerInstalled(p.pkg(), p.apk());
     for (PeerActivity a : p.services()) {
       android.content.pm.ServiceInfo info = new android.content.pm.ServiceInfo();
       info.name = a.name().getClassName();
