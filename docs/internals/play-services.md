@@ -996,7 +996,8 @@ would get the browser's answer. An answer with another `state` is rejected (400)
 waits at a time: a new one cancels the last. The time limit does not end a sign-in whose answer is being checked, and the
 browser is told when its sign-in had already ended. The token is checked before the app gets it: RS256 against the keys
 at `https://www.googleapis.com/oauth2/v3/certs` (fetched at each sign-in by `fcm.Https`, so that nothing the app set for
-its HTTPS applies; the network tap lists the request and the conditions apply to it), `iss`, `aud`, `nonce`, `exp` on
+its HTTPS applies; the network tap lists the request and the conditions apply to it, and a failed TLS handshake as a
+failed connect; it goes direct, not through the JVM's proxy that `--fcm real` uses), `iss`, `aud`, `nonce`, `exp` on
 the computer's clock, `email` and `sub`. apksim logs the authorization URL and the account's email, never the token.
 
 **Waiting.** The app's activities may be relaunched while the browser is open (`recreate`, a rotation, a new locale):
