@@ -217,23 +217,33 @@ it; both also pass on an API 37 emulator (but for the shadow-only tests, skipped
     (what a test set through `ShadowActivityManager` wins, for these as for the uid's importance).
     `RunningAppProcessInfo.lastTrimLevel` is the level `memory` last sent; `onTrimMemory(UI_HIDDEN)` leaves it 0, as
     AOSP does without memory pressure.
-  - **`UsageStatsManager`** (`ShadowSimUsageStatsManager`, running instances): `queryEvents` and `queryEventsForSelf`
-    give the app's activities resumed, paused and stopped, its started services entering and leaving the foreground, and
-    under `lock` the screen's and keyguard's events (`queryEvents` only, as they are the system's). `queryUsageStats`,
-    standby buckets and `isAppInactive` stay Robolectric's.
+  - **`UsageStatsManager`** (`ShadowSimUsageStatsManager`, running instances): `queryEventsForSelf` and, for an app with
+    usage access (`PACKAGE_USAGE_STATS` granted, `permission grant`), `queryEvents` give the app's activities resumed,
+    paused and stopped, its started services entering and leaving the foreground, and under `lock` the screen's and
+    keyguard's events (`queryEvents` only, as they are the system's). `AppOpsManager`'s answer for usage access stays
+    Robolectric's. `queryUsageStats`, standby buckets and `isAppInactive` stay Robolectric's too.
   - **`home` and `lock`** (`DeviceControls.hide`) call the app in a device's order: after `home`, onPause, the window's
-    focus lost, `onTrimMemory(UI_HIDDEN)` (the Application's, the activities', the services'), onStop,
-    onSaveInstanceState; after `lock`, onPause, the trim, onStop, onSaveInstanceState, the focus lost and
-    `ACTION_SCREEN_OFF`. onPause still reads 100; what follows reads the new importance. With a foreground service
-    neither sends the trim. `lock` turns `KeyguardManager.isKeyguardLocked` and `isDeviceLocked` true and
-    `PowerManager.isInteractive` false before onPause; `unlock` sends `ACTION_SCREEN_ON` while the app is still stopped,
-    unlocks, restarts and resumes it, sends `ACTION_USER_PRESENT` and then gives the focus back. The device here has no
-    PIN, but `isDeviceLocked` answers true while locked, where one without a PIN answers false.
+    focus lost, `onTrimMemory(UI_HIDDEN)`, onStop, onSaveInstanceState; after `lock`, onPause, the trim, onStop,
+    onSaveInstanceState, the focus lost and `ACTION_SCREEN_OFF`. onPause still reads 100; what follows reads the new
+    importance. With a foreground service neither sends the trim. `onTrimMemory` (and `memory`'s) goes to what
+    ActivityThread tells: the Application, the activities, the services (started, bound, running jobs) and the content
+    providers. `process-death` behind either restores what onSaveInstanceState gave then, without saving again.
+  - **The screen** is apart from where the app is: `lock` turns `KeyguardManager.isKeyguardLocked` true and
+    `PowerManager.isInteractive` false (before onPause when the app is in front), also after `home` or with no activity.
+    `isDeviceLocked` follows `isDeviceSecure`, false on the simulated device unless a test sets it, as on a phone with
+    no PIN. `unlock` sends `ACTION_SCREEN_ON`, unlocks, and sends `ACTION_USER_PRESENT`; an app locked from the front is
+    restarted and resumed between the two and then gets the focus back, one sent home before stays there until `resume`.
+  - **Screen broadcasts and manifest receivers.** `FLAG_RECEIVER_REGISTERED_ONLY` broadcasts reach no manifest receiver
+    (`ShadowSimBroadcastReceiver`, `RemoteBroadcasts`), as on a device; Robolectric registers those like the app's own.
+    apksim sets it where AOSP's sender does: `SCREEN_ON`, `SCREEN_OFF`, `BATTERY_CHANGED`, `TIME_TICK`, and
+    `USER_PRESENT` for a target of 26 or later (Android 8's limit on implicit broadcasts). The Wi-Fi, ringer and volume
+    broadcasts carry `FLAG_RECEIVER_REGISTERED_ONLY_BEFORE_BOOT` as AOSP's do, so manifest receivers still get them;
+    apksim does not apply the implicit-broadcast limit to them.
   - `scripts/process-state-check.py` (the test app's `apksim://process`; in ci-smoke's app leg), `ProcessImportanceTest`
     and `manifest-fixture-check.sh` (the early calls) check it. The importance and the callback order behind `home` and
     `lock` are those read on an Android 16 device (SM-A256N; `home` also on an SM-A245N, whose PIN kept its lock from
     being tried). The rest comes from AOSP's OomAdjuster, JobServiceContext and ActiveServices and was not compared with
-    a device. On a device the activity's own focus change reads no particular importance that was checked.
+    a device. The importance read at the activity's focus change was not compared with a device's.
 - `AppTasks`: the app's one task, id 1 in `Activity.getTaskId()`, `getAppTasks()` and `dumpsys activity` (`Host` keeps one stack). Its info is read from
   the activities alive at the call, the one whose onCreate is running included (`appTasks[0].setExcludeFromRecents(true)` is called there).
   `finishAndRemoveTask` finishes them all after the call returns, without the app's own `finish()`, as the system does: a running

@@ -27,6 +27,7 @@ final class InstallState {
       System.err.println("[apksim] install time: " + e);
     }
     grantInstallPermissions(app);
+    ShadowSimBroadcastReceiver.installed(app);
     launchPeers(app);
     if (TestActivities.testRun() || dev.apksim.net.Net.offline() || Radios.custom()) hostNetworks(app);
     else HostNetworks.arm(app);

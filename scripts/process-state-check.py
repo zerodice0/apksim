@@ -98,15 +98,32 @@ def left_lock(value, screen_off, trim=True):
 
 
 HOME = "keyguard=false,false,true"
-LOCKED = "keyguard=true,true,false"
+LOCKED = "keyguard=true,false,false"  # no PIN, so the device itself is not locked
 
 intent()
-until({"history": "100", "left": ""})
+until({"history": "100", "left": "", "shared": "false"})  # queryEvents needs usage access
 away("home", "resume", {"history": "100 400 100", "left": left_home(400), "back": RETURNED,
                         "away": f"{HOME} services= processes= uid=400", "usage": "...paused stopped resumed"})
 intent()
+# No screen broadcast reaches a manifest receiver of an app targeting 26 or later.
 away("lock", "unlock", {"history": "100 325 100", "left": left_lock(325, 300), "back": UNLOCKED,
-                        "away": f"{LOCKED} services= processes= uid=325"})
+                        "away": f"{LOCKED} services= processes= uid=325", "manifest": ""})
+
+# Locked from the home screen: the screen's broadcasts, and the app stays where it was until it is brought back.
+intent()
+assert send("home") == "ok"
+assert send("lock") == "ok"
+assert send("lock") == "already lock"
+time.sleep(0.6)  # the screen's traversal, which the broadcasts after it wait for
+assert send("unlock") == "ok"
+time.sleep(0.6)
+assert send("resume") == "ok"
+until({"left": left_home(400) + ", SCREEN_OFF 300", "back": "SCREEN_ON USER_PRESENT " + RETURNED, "manifest": ""})
+print("home/lock/unlock/resume")
+assert send("permission grant android.permission.PACKAGE_USAGE_STATS") == "ok"
+intent()
+away("home", "resume", {"shared": "true"})
+assert send("permission revoke android.permission.PACKAGE_USAGE_STATS") == "ok"
 
 intent("?service=start")
 started = "ProcessStateService+started"
@@ -117,7 +134,7 @@ intent("?service=foreground")
 foreground = "ProcessStateService+started+foreground"
 away("home", "resume", {"history": "100 125 100", "left": left_home(125, trim=False),
                         "away": f"{HOME} services={foreground} processes= uid=125", "usage": "...paused stopped resumed"})
-until({"services": foreground})
+until({"services": foreground, "trimmed": ""})
 assert "fgStart" in screen().get("usage", ""), screen()
 intent()
 away("lock", "unlock", {"history": "100 125 100", "left": left_lock(125, 125, trim=False), "back": UNLOCKED})
@@ -150,18 +167,37 @@ assert send("jobs run 4242") == "ran job 4242"
 away("home", "resume", {"history": "100 230 100", "left": left_home(230),
                         "away": f"{HOME} services=ProcessStateJob+bound processes=remote:400 uid=230"})
 intent("?job=cancel")
-until({"services": ""})
+until({"services": "", "stopped": "1"})  # STOP_REASON_CANCELLED_BY_APP
 
-intent()
+intent("?job=schedule&service=start")
+assert send("jobs run 4242") == "ran job 4242"
 assert send("memory moderate") == "ok"
-until({"trim": "5"})
-print("memory moderate: lastTrimLevel 5")
+until({"trim": "5", "trimmed": "job service"})
+print("memory moderate: lastTrimLevel 5, the service and the job told")
+intent("?job=cancel&service=stop")
+until({"services": ""})
 
 # Idle in the background for background_settle_time (60 s unless set; 3 s here), the started service is stopped.
 intent("?settle=3000&service=start")
 until({"services": started})
 away("home", "resume", {"history": "100 300 400 100", "services": ""}, wait=6)
 intent("?settle=reset")
+
+# process-death behind the home screen restores what onStop saved, without saving again.
+intent()
+saves = int(screen()["saves"])
+assert send("home") == "ok"
+assert send("process-death").startswith("ok")
+assert send("resume") == "ok"
+until({"saves": str(saves + 1)})
+print("process-death: saved once")
+
+# The Application's startIntentSender merges its flags into a mutable PendingIntent's intent, as an activity's does.
+assert send("open apksim://process?send=flags").startswith("opening")
+time.sleep(1)  # the activity it sends for comes up over the screen
+assert send("back") == "ok"
+until({"sent": "true"})
+print("startIntentSender flags")
 
 assert send("back") == "ok"
 print("process state check passed")

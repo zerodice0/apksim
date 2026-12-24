@@ -614,7 +614,8 @@ singleTask/singleTop activity is delivered to its onNewIntent. More of a device'
   A start still queued on the main thread when the test's cleanup runs it (`finishLeftOpen`) launches nothing: the new
   activity would be in no list of activities to destroy (`StartActivityTest`).
   `startIntentSenderForResult`'s fill-in intent and flags are merged into a mutable PendingIntent's intent as the system
-  does (Robolectric sends the PendingIntent's own alone), in test runs and running instances alike.
+  does (Robolectric sends the PendingIntent's own alone), and so are the flags of a Service's or the Application's
+  `startIntentSender`, in test runs and running instances alike.
   Robolectric's own stops (ActivityScenario.moveToState) leave windows as they were, and any resume shows a hidden
   window again with the focus (`ShadowSimInstrumentation.callActivityOnResume`), so `moveToState(RESUMED)` after one
   of apksim's stops brings the screen back.

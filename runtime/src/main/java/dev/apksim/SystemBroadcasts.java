@@ -49,6 +49,11 @@ final class SystemBroadcasts {
   private static final String ACTION_WIFI_STATE_CHANGED = "android.net.wifi.WIFI_STATE_CHANGED";
   private static final String ACTION_NETWORK_STATE_CHANGED = "android.net.wifi.STATE_CHANGE";
   private static final String ACTION_CONNECTIVITY_CHANGE = "android.net.conn.CONNECTIVITY_CHANGE";
+  /**
+   * Intent.FLAG_RECEIVER_REGISTERED_ONLY_BEFORE_BOOT (hidden), which AOSP's senders of these set: nothing after boot, so
+   * manifest receivers get them, unlike FLAG_RECEIVER_REGISTERED_ONLY (ShadowSimBroadcastReceiver).
+   */
+  static final int REGISTERED_ONLY_BEFORE_BOOT = 0x04000000;
   private static final String EXTRA_WIFI_STATE = "wifi_state";
   private static final String EXTRA_PREVIOUS_WIFI_STATE = "previous_wifi_state";
   private static final String EXTRA_NETWORK_INFO = "networkInfo";
@@ -78,7 +83,7 @@ final class SystemBroadcasts {
     wifiState(app, WIFI_STATE_ENABLED);
     NetworkInfo wifi = NetInfos.connected(TYPE_WIFI);
     sticky(app, new Intent(ACTION_NETWORK_STATE_CHANGED)
-        .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY | Intent.FLAG_RECEIVER_REPLACE_PENDING)
+        .addFlags(REGISTERED_ONLY_BEFORE_BOOT | Intent.FLAG_RECEIVER_REPLACE_PENDING)
         .putExtra(EXTRA_NETWORK_INFO, wifi));
     sticky(app, new Intent(ACTION_CONNECTIVITY_CHANGE)
         .addFlags(Intent.FLAG_RECEIVER_REPLACE_PENDING)
@@ -129,7 +134,7 @@ final class SystemBroadcasts {
 
   private static void ringer(Context app, int mode) {
     sticky(app, new Intent("android.media.RINGER_MODE_CHANGED")
-        .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY | Intent.FLAG_RECEIVER_REPLACE_PENDING)
+        .addFlags(REGISTERED_ONLY_BEFORE_BOOT | Intent.FLAG_RECEIVER_REPLACE_PENDING)
         .putExtra("android.media.EXTRA_RINGER_MODE", mode));
   }
 
@@ -149,7 +154,7 @@ final class SystemBroadcasts {
     NetworkInfo wifi = connected && active.getType() == ConnectivityManager.TYPE_WIFI ? active
         : NetInfos.disconnected(TYPE_WIFI, false);
     sticky(app, new Intent(WifiManager.NETWORK_STATE_CHANGED_ACTION)
-        .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY | Intent.FLAG_RECEIVER_REPLACE_PENDING)
+        .addFlags(REGISTERED_ONLY_BEFORE_BOOT | Intent.FLAG_RECEIVER_REPLACE_PENDING)
         .putExtra(WifiManager.EXTRA_NETWORK_INFO, wifi));
     Intent conn = new Intent(ConnectivityManager.CONNECTIVITY_ACTION)
         .addFlags(Intent.FLAG_RECEIVER_REPLACE_PENDING);
@@ -173,7 +178,7 @@ final class SystemBroadcasts {
     int previous = lastWifiState != state ? lastWifiState : WIFI_STATE_UNKNOWN;
     lastWifiState = state;
     sticky(app, new Intent(ACTION_WIFI_STATE_CHANGED)
-        .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY)
+        .addFlags(REGISTERED_ONLY_BEFORE_BOOT)
         .putExtra(EXTRA_WIFI_STATE, state)
         .putExtra(EXTRA_PREVIOUS_WIFI_STATE, previous));
   }
@@ -539,7 +544,7 @@ final class SystemBroadcasts {
     }
 
     private static void send(Intent intent) {
-      intent.addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY);
+      intent.addFlags(REGISTERED_ONLY_BEFORE_BOOT);
       Context app = org.robolectric.RuntimeEnvironment.getApplication();
       if (app != null) new Handler(Looper.getMainLooper()).post(() -> app.sendBroadcast(intent));
     }

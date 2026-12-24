@@ -52,6 +52,10 @@ public final class DeviceControls {
     void resize(int w, int h, boolean actualSize);
   }
   private volatile String hiddenBy;  // read by the app's threads too (ShadowSimActivityManager)
+  /** The screen is off: `lock`, until `unlock` or whatever brings the app back. An app sent home can be locked too. */
+  private boolean asleep;
+  /** What each activity's onSaveInstanceState gave as the app left the screen: what `process-death` restores. */
+  private final java.util.Map<ActivityController<?>, android.os.Bundle> savedOnStop = new java.util.IdentityHashMap<>();
   private final Permissions permissions;
   private final ActivityResults results = new ActivityResults();
   private final SoftKeyboard keyboard;
@@ -635,8 +639,7 @@ public final class DeviceControls {
         Crashes.app(() -> {
           trim(trim);
           if (trim == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
-            app.onLowMemory();
-            for (ActivityController<? extends Activity> c : stack) c.get().onLowMemory();
+            components(android.content.ComponentCallbacks2::onLowMemory);
           }
         });
         return "ok";
@@ -644,8 +647,14 @@ public final class DeviceControls {
       case "home", "lock" -> {
         return hide(a[0]);
       }
-      case "resume", "unlock" -> {
+      case "resume" -> {
         return show();
+      }
+      case "unlock" -> {
+        // Locked from the home screen, the app stays there, as on a device.
+        if (!asleep || "lock".equals(hiddenBy)) return show();
+        wake();
+        return "ok";
       }
       case "sysbars" -> {
         // sysbars: the system bars as a window that draws them must (the system shell, native/shell.m, draws them over
@@ -1084,11 +1093,21 @@ public final class DeviceControls {
    * change after onPause, which still reads IMPORTANCE_FOREGROUND.
    */
   private String hide(String why, boolean leaving) {
-    if (hiddenBy != null) return "already " + hiddenBy;
-    ActivityController<? extends Activity> top = stack.peek();
-    if (top == null) return "no activity";
     boolean lock = why.equals("lock");
-    if (lock) screen(false);  // the keyguard is up and the device not interactive by onPause
+    if (lock && asleep) return "already lock";
+    ActivityController<? extends Activity> top = stack.peek();
+    if (lock && (hiddenBy != null || top == null)) {  // nothing of the app to take off the screen
+      asleep = true;
+      screen(false);
+      screenBroadcast(Intent.ACTION_SCREEN_OFF);
+      return "ok";
+    }
+    if (hiddenBy != null) return "already " + hiddenBy;
+    if (top == null) return "no activity";
+    if (lock) {
+      asleep = true;
+      screen(false);  // the keyguard is up and the device not interactive by onPause
+    }
     Crashes.app(() -> {
       if (!lock && leaving) top.userLeaving();
       if (top.get().isResumed()) top.pause();
@@ -1111,9 +1130,11 @@ public final class DeviceControls {
       if (a.isFinishing() || a.isDestroyed() || Host.isStopped(a)) continue;
       Crashes.app(() -> {
         boolean saveFirst = app.getApplicationInfo().targetSdkVersion < 28;
-        if (saveFirst) c.saveInstanceState(new android.os.Bundle());
+        android.os.Bundle state = new android.os.Bundle();
+        if (saveFirst) c.saveInstanceState(state);
         Host.moveTo(c, 0);
-        if (!saveFirst) c.saveInstanceState(new android.os.Bundle());
+        if (!saveFirst) c.saveInstanceState(state);
+        savedOnStop.put(c, state);
       });
     }
     if (lock) Crashes.app(ShadowSimWindowManagerImpl::blur);
@@ -1132,7 +1153,7 @@ public final class DeviceControls {
    * front, and it is not told (docs/multi-app.md).
    */
   void taskToFront() {
-    if (!"home".equals(hiddenBy)) return;
+    if (!"home".equals(hiddenBy) || asleep) return;  // moving its task to the front wakes no screen
     if (SystemLink.linked()) System.err.println("[apksim] AppTask.moveToFront: not done under apksim os");
     else show();
   }
@@ -1142,7 +1163,8 @@ public final class DeviceControls {
     org.robolectric.shadows.ShadowKeyguardManager keyguard =
         org.robolectric.Shadows.shadowOf(app.getSystemService(KeyguardManager.class));
     keyguard.setKeyguardLocked(!on);
-    keyguard.setIsDeviceLocked(!on);
+    // Locked only with a PIN or the like to unlock with: the simulated device has none unless a test gives it one.
+    keyguard.setIsDeviceLocked(!on && app.getSystemService(KeyguardManager.class).isDeviceSecure());
     org.robolectric.Shadows.shadowOf(app.getSystemService(PowerManager.class)).setIsInteractive(on);
     ShadowSimUsageStatsManager.record(on ? UsageEvents.Event.SCREEN_INTERACTIVE : UsageEvents.Event.SCREEN_NON_INTERACTIVE, null);
     ShadowSimUsageStatsManager.record(on ? UsageEvents.Event.KEYGUARD_HIDDEN : UsageEvents.Event.KEYGUARD_SHOWN, null);
@@ -1150,16 +1172,46 @@ public final class DeviceControls {
 
   /** SCREEN_OFF, SCREEN_ON or USER_PRESENT, to registered receivers, as the system sends them. */
   private void screenBroadcast(String action) {
-    Intent intent = new Intent(action).addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY | Intent.FLAG_RECEIVER_FOREGROUND);
+    // SCREEN_ON and SCREEN_OFF go to registered receivers only. USER_PRESENT reaches a manifest receiver too, but, being
+    // implicit, not one of an app targeting 26 or later (Android 8's limit).
+    Intent intent = new Intent(action).addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
+    boolean registeredOnly = !Intent.ACTION_USER_PRESENT.equals(action) || app.getApplicationInfo().targetSdkVersion >= 26;
+    intent.addFlags(registeredOnly ? Intent.FLAG_RECEIVER_REGISTERED_ONLY : SystemBroadcasts.REGISTERED_ONLY_BEFORE_BOOT);
     RemoteBroadcasts.locally(() -> app.sendBroadcast(intent));  // under `apksim os` each app has its own lock
   }
 
   /** onTrimMemory to all that ActivityThread tells: the Application, the activities, the services. */
   private void trim(int level) {
-    app.onTrimMemory(level);
-    for (ActivityController<? extends Activity> c : stack) c.get().onTrimMemory(level);
-    if (background != null) background.trim(level);
-    BoundServices.of(app).trim(level);
+    components(c -> c.onTrimMemory(level));
+  }
+
+  /**
+   * All that ActivityThread tells of memory (collectComponentCallbacks): the Application, the activities, the services
+   * (started, bound, and running jobs) and the content providers.
+   */
+  private void components(java.util.function.Consumer<android.content.ComponentCallbacks2> told) {
+    told.accept(app);
+    for (ActivityController<? extends Activity> c : stack) told.accept(c.get());
+    if (background != null) background.services().forEach(told);
+    BoundServices.of(app).services().forEach(told);
+    providers().forEach(told);
+  }
+
+  /** The app's content providers that have come up: those Robolectric's resolver holds of the manifest's classes. */
+  private Iterable<android.content.ContentProvider> providers() {
+    java.util.Set<String> declared = new java.util.HashSet<>();
+    try {
+      android.content.pm.ProviderInfo[] infos = app.getPackageManager()
+          .getPackageInfo(app.getPackageName(), android.content.pm.PackageManager.GET_PROVIDERS).providers;
+      if (infos != null) for (android.content.pm.ProviderInfo info : infos) declared.add(info.name);
+    } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+      return List.of();
+    }
+    java.util.Map<String, android.content.ContentProvider> all = org.robolectric.util.ReflectionHelpers.getStaticField(
+        org.robolectric.shadows.ShadowContentResolver.class, "providers");
+    java.util.Set<android.content.ContentProvider> up = new java.util.LinkedHashSet<>(all.values());  // one has many names
+    up.removeIf(p -> p == null || !declared.contains(p.getClass().getName()));  // an authority may hold none
+    return up;
   }
 
   /**
@@ -1167,16 +1219,13 @@ public final class DeviceControls {
    * app still stopped, onRestart, onStart, onResume, ACTION_USER_PRESENT, then the window's focus.
    */
   String show() {
-    if (hiddenBy == null) return "not hidden";
-    boolean locked = hiddenBy.equals("lock");
-    if (locked) {
-      // Received before the keyguard is gone and the activities are back.
-      org.robolectric.Shadows.shadowOf(app.getSystemService(PowerManager.class)).setIsInteractive(true);
-      screenBroadcast(Intent.ACTION_SCREEN_ON);
-      Crashes.app(() -> ShadowLooper.idleMainLooper());
-      screen(true);
-    }
+    boolean woke = asleep && !"lock".equals(hiddenBy);
+    if (woke) wake();  // locked from the home screen: unlocked first
+    if (hiddenBy == null) return woke ? "ok" : "not hidden";
+    boolean locked = asleep;
+    if (locked) screenOn();  // received before the keyguard is gone and the activities are back
     hiddenBy = null;
+    savedOnStop.clear();
     AgentEvents.note("screen", "resume");
     ActivityController<? extends Activity> top = stack.peek();
     if (top != null) {
@@ -1187,6 +1236,21 @@ public final class DeviceControls {
       top.get().getWindow().getDecorView().invalidate();
     }
     return "ok";
+  }
+
+  /** Unlocks a device whose lock screen covers none of the app's activities. */
+  private void wake() {
+    screenOn();
+    screenBroadcast(Intent.ACTION_USER_PRESENT);
+  }
+
+  /** The screen on, its broadcast received while the keyguard is still up, then the keyguard gone. */
+  private void screenOn() {
+    org.robolectric.Shadows.shadowOf(app.getSystemService(PowerManager.class)).setIsInteractive(true);
+    screenBroadcast(Intent.ACTION_SCREEN_ON);
+    Crashes.app(() -> ShadowLooper.idleMainLooper());
+    screen(true);
+    asleep = false;
   }
 
   /**
@@ -1554,10 +1618,15 @@ public final class DeviceControls {
     java.util.Collections.reverse(old);  // bottom first
     java.util.List<android.os.Bundle> states = new java.util.ArrayList<>();
     for (ActivityController<? extends Activity> c : old) {
-      android.os.Bundle b = new android.os.Bundle();
-      c.saveInstanceState(b);
+      // Off screen, what it saved as it stopped: a device restores that, and what changed since is lost.
+      android.os.Bundle b = savedOnStop.get(c);
+      if (b == null) {
+        b = new android.os.Bundle();
+        c.saveInstanceState(b);
+      }
       states.add(b);
     }
+    savedOnStop.clear();
     ActivityController<? extends Activity> top = stack.peek();
     if (top != null && hiddenBy == null) top.pause().stop();
     for (ActivityController<? extends Activity> c : old) Host.destroyActivity(c);
@@ -1572,6 +1641,7 @@ public final class DeviceControls {
       } else {
         c.stop();
       }
+      if (hiddenBy != null) savedOnStop.put(c, b);
       stack.push(c);
     }
     Host.arrange(new java.util.ArrayList<>(stack), hiddenBy != null);  // those a see-through top shows, too

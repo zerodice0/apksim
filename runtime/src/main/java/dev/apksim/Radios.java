@@ -177,9 +177,9 @@ final class Radios {
     NetConnectivity.publish(false);  // the Wi-Fi network's capabilities (its signal strength and WifiInfo), no broadcasts
     Application app = RuntimeEnvironment.getApplication();
     if (app != null && wifi && !dev.apksim.net.Net.offline()) {
-      // As the Wi-Fi stack sends it while connected: registered receivers only, not sticky.
+      // As the Wi-Fi stack sends it while connected: not sticky.
       app.sendBroadcast(new Intent(WifiManager.RSSI_CHANGED_ACTION)
-          .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY)
+          .addFlags(SystemBroadcasts.REGISTERED_ONLY_BEFORE_BOOT)
           .putExtra(WifiManager.EXTRA_NEW_RSSI, dbm));
     }
   }

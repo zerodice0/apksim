@@ -123,6 +123,7 @@ final class RemoteBroadcasts {
           : (w.flags & Context.RECEIVER_EXPORTED) != 0 || ((w.flags & Context.RECEIVER_NOT_EXPORTED) == 0 && target < 34);
       if (!exported) continue;
       if (fromManifest && !explicit && target >= 26) continue;
+      if (fromManifest && (in.getFlags() & Intent.FLAG_RECEIVER_REGISTERED_ONLY) != 0) continue;
       if (c != null) {
         if (!c.getClassName().equals(cls)) continue;
       } else if (w.intentFilter.match(in.getAction(), in.getType(), in.getScheme(), in.getData(), in.getCategories(), "apksim") < 0) {
@@ -149,7 +150,7 @@ final class RemoteBroadcasts {
   private static Map<String, Boolean> manifest;
 
   /** This app's manifest receivers (Robolectric registers them as receivers of the Application). */
-  private static synchronized Map<String, Boolean> manifestReceivers(Application app) {
+  static synchronized Map<String, Boolean> manifestReceivers(Application app) {
     if (manifest != null) return manifest;
     Map<String, Boolean> names = new HashMap<>();
     try {
