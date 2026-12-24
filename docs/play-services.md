@@ -445,7 +445,9 @@ A client ID or redirect URI that Google does not accept stays on Google's error 
 5 minutes. A token that does not verify, a port another program holds or a second apksim waiting on the same port is an
 error (`GetCredentialUnknownException`, or status 8); `network offline` is status 7. `gms signin` says which.
 
-<a id="differences-of-a-real-sign-in"></a>**Different from a device and from the made-up account:**
+#### Differences of a real sign-in
+
+**Different from a device and from the made-up account:**
 
 - The old `GoogleSignIn` API signs in only with `requestIdToken`: without a server client ID there is nothing to ask
   Google for, and the request is canceled.
