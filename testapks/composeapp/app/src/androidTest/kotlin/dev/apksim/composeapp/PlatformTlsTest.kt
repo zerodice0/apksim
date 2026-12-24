@@ -16,11 +16,13 @@ import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.Security
+import java.security.cert.Certificate
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.security.spec.MGF1ParameterSpec
 import java.security.spec.PKCS8EncodedKeySpec
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.Cipher
@@ -29,6 +31,7 @@ import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.OAEPParameterSpec
 import javax.crypto.spec.PSource
 import javax.crypto.spec.SecretKeySpec
+import javax.net.ssl.HandshakeCompletedListener
 import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.KeyManagerFactory
@@ -60,7 +63,10 @@ import org.junit.runner.RunWith
 /**
  * Android's TLS names and factory: the "AndroidOpenSSL" provider and android.net.SSLCertificateSocketFactory, with the
  * certificate and host name checks a device makes. The server is on the loopback, with a certificate for "localhost"
- * only, from a CA made for this test.
+ * (and the name of the mapped server below), from a CA made for this test.
+ *
+ * aMappedServerAgreesNoProtocolTheAppCannotSee needs apksim's engine between the app and the server: run with
+ * `-e mappedPort PORT` and `--network record FILE --network-host alpn.apksim.test=127.0.0.1:PORT`; skipped otherwise.
  */
 @Suppress("DEPRECATION")
 @RunWith(AndroidJUnit4::class)
@@ -82,7 +88,13 @@ class PlatformTlsTest {
     server = serverWith(LEAF_KEY, listOf(LEAF, CA))
   }
 
-  private fun serverWith(keyPem: String, chain: List<String>, protocols: Array<String>? = null): ServerSocket {
+  /** What each connection of a server agreed by ALPN. */
+  private val agreed = LinkedBlockingQueue<String>()
+
+  private fun serverWith(
+    keyPem: String, chain: List<String>, protocols: Array<String>? = null, port: Int = 0,
+    alpn: Array<String> = arrayOf("http/1.1"),
+  ): ServerSocket {
     val key = KeyFactory.getInstance("EC").generatePrivate(PKCS8EncodedKeySpec(der(keyPem)))
     val store = KeyStore.getInstance("PKCS12")
     store.load(null, null)
@@ -91,24 +103,26 @@ class PlatformTlsTest {
     keys.init(store, CharArray(0))
     val context = SSLContext.getInstance("TLS")
     context.init(keys.keyManagers, null, null)
-    val socket = context.serverSocketFactory.createServerSocket(0, 8, InetAddress.getByName("localhost")) as SSLServerSocket
+    val socket = context.serverSocketFactory.createServerSocket(port, 8, InetAddress.getByName("localhost")) as SSLServerSocket
     if (protocols != null) socket.enabledProtocols = protocols
     servers += socket
     thread(isDaemon = true) {
       while (true) {
         val client = runCatching { socket.accept() as SSLSocket }.getOrNull() ?: break
-        thread(isDaemon = true) { runCatching { client.use(::serve) } }
+        thread(isDaemon = true) { runCatching { client.use { serve(it, alpn) } } }
       }
     }
     return socket
   }
 
   /** Echoes lines, or answers HTTP requests with "ok", keeping the connection for a path under /keep. */
-  private fun serve(client: SSLSocket) {
+  private fun serve(client: SSLSocket, alpn: Array<String>) {
     val handshakes = AtomicInteger()
     client.addHandshakeCompletedListener { if (handshakes.incrementAndGet() > 1) renegotiated.countDown() }
     if (Build.VERSION.SDK_INT >= 29) {
-      client.sslParameters = client.sslParameters.apply { applicationProtocols = arrayOf("http/1.1") }
+      client.sslParameters = client.sslParameters.apply { applicationProtocols = alpn }
+      client.startHandshake()
+      agreed += client.applicationProtocol
     }
     val input = client.inputStream.bufferedReader()
     while (true) {
@@ -311,7 +325,7 @@ class PlatformTlsTest {
     }
     assertEquals(listOf("test.example"), names("test.example"))
     assertEquals(listOf("localhost"), names("localhost"))
-    for (none in listOf("127.0.0.1", "::1", "intranet", "test.example.")) assertEquals(none, listOf<String>(), names(none))
+    for (none in listOf("127.0.0.1", "::1", "intranet", "test.example.", "under_score.example.test")) assertEquals(none, listOf<String>(), names(none))
   }
 
   /** Callers that name no provider keep Bouncy Castle's and the JDK's: apksim's "AndroidOpenSSL" is after them. */
@@ -336,6 +350,119 @@ class PlatformTlsTest {
       opening.init(Cipher.DECRYPT_MODE, pair.private, device)
       assertEquals(name, "secret", String(opening.doFinal(sealed)))
     }
+  }
+
+  /** An SSLSocket an app wraps another in, as the old "NoSSLv3" factories do: only the methods of Android 6. */
+  private class Delegating(private val s: SSLSocket) : SSLSocket() {
+    override fun getSupportedCipherSuites() = s.supportedCipherSuites
+    override fun getEnabledCipherSuites() = s.enabledCipherSuites
+    override fun setEnabledCipherSuites(suites: Array<String>) { s.enabledCipherSuites = suites }
+    override fun getSupportedProtocols() = s.supportedProtocols
+    override fun getEnabledProtocols() = s.enabledProtocols
+    override fun setEnabledProtocols(protocols: Array<String>) { s.enabledProtocols = protocols }
+    override fun getSession() = s.session
+    override fun addHandshakeCompletedListener(listener: HandshakeCompletedListener) = s.addHandshakeCompletedListener(listener)
+    override fun removeHandshakeCompletedListener(listener: HandshakeCompletedListener) = s.removeHandshakeCompletedListener(listener)
+    override fun startHandshake() = s.startHandshake()
+    override fun setUseClientMode(mode: Boolean) { s.useClientMode = mode }
+    override fun getUseClientMode() = s.useClientMode
+    override fun setNeedClientAuth(need: Boolean) { s.needClientAuth = need }
+    override fun getNeedClientAuth() = s.needClientAuth
+    override fun setWantClientAuth(want: Boolean) { s.wantClientAuth = want }
+    override fun getWantClientAuth() = s.wantClientAuth
+    override fun setEnableSessionCreation(flag: Boolean) { s.enableSessionCreation = flag }
+    override fun getEnableSessionCreation() = s.enableSessionCreation
+    override fun getInputStream() = s.inputStream
+    override fun getOutputStream() = s.outputStream
+    override fun close() = s.close()
+    override fun isClosed() = s.isClosed
+    override fun isConnected() = s.isConnected
+    override fun isInputShutdown() = s.isInputShutdown
+    override fun isOutputShutdown() = s.isOutputShutdown
+    override fun setSoTimeout(timeout: Int) { s.soTimeout = timeout }
+    override fun getSoTimeout() = s.soTimeout
+    override fun setTcpNoDelay(on: Boolean) { s.tcpNoDelay = on }
+    override fun setKeepAlive(on: Boolean) { s.keepAlive = on }
+  }
+
+  private class DelegatingFactory(private val inner: SSLSocketFactory) : SSLSocketFactory() {
+    private fun wrap(socket: Socket) = Delegating(socket as SSLSocket)
+    override fun getDefaultCipherSuites(): Array<String> = inner.defaultCipherSuites
+    override fun getSupportedCipherSuites(): Array<String> = inner.supportedCipherSuites
+    override fun createSocket(s: Socket, host: String, port: Int, autoClose: Boolean): Socket =
+      wrap(inner.createSocket(s, host, port, autoClose))
+    override fun createSocket(host: String, port: Int): Socket = wrap(inner.createSocket(host, port))
+    override fun createSocket(host: String, port: Int, local: InetAddress, localPort: Int): Socket =
+      wrap(inner.createSocket(host, port, local, localPort))
+    override fun createSocket(host: InetAddress, port: Int): Socket = wrap(inner.createSocket(host, port))
+    override fun createSocket(host: InetAddress, port: Int, local: InetAddress, localPort: Int): Socket =
+      wrap(inner.createSocket(host, port, local, localPort))
+  }
+
+  @Test
+  fun aFactoryThatWrapsItsSocketsStillConnects() {
+    val wrapping = DelegatingFactory(trustingContext())
+    assertEquals("ok", https().apply { sslSocketFactory = wrapping }.body())
+    val accepting = Asked(true)
+    assertEquals("ok", https().apply { sslSocketFactory = wrapping; hostnameVerifier = accepting }.body())
+    assertEquals(listOf("localhost"), accepting.names)
+  }
+
+  /** A library's own HttpsURLConnection (OkHttp 3's OkUrlFactory) runs its verifier itself: its factory is its own. */
+  @Test
+  fun aLibrarysOwnConnectionKeepsItsFactory() {
+    val connection: HttpsURLConnection = object : HttpsURLConnection(URL("https://library.example/")) {
+      override fun setSSLSocketFactory(factory: SSLSocketFactory) =
+        throw IllegalStateException("Unable to extract the trust manager")
+      override fun connect() = Unit
+      override fun disconnect() = Unit
+      override fun usingProxy() = false
+      override fun getCipherSuite() = ""
+      override fun getLocalCertificates(): Array<Certificate>? = null
+      override fun getServerCertificates(): Array<Certificate> = arrayOf()
+    }
+    val verifier = Asked(true)
+    connection.hostnameVerifier = verifier
+    assertSame(verifier, connection.hostnameVerifier)
+  }
+
+  /** As on a device: once a handshake, also for a certificate that does not name the URL's host. */
+  @Test
+  fun aCertificateForAnotherNameAsksTheVerifierOnce() {
+    val names = mutableListOf<String>()
+    val connection = URL("https://127.0.0.1:$port/").openConnection() as HttpsURLConnection
+    connection.sslSocketFactory = trustingContext()
+    connection.hostnameVerifier = HostnameVerifier { host, _ -> names.add(host) && names.size == 1 }
+    assertEquals("ok", connection.body())
+    assertEquals(listOf("127.0.0.1"), names)
+  }
+
+  /** As Android's client, which names the host in lower case. */
+  @Test
+  fun theVerifierIsAskedAboutTheHostInLowerCase() {
+    val asked = Asked(true)
+    val connection = URL("https://LocalHost:$port/").openConnection() as HttpsURLConnection
+    connection.sslSocketFactory = trustingContext()
+    connection.hostnameVerifier = asked
+    assertEquals("ok", connection.body())
+    assertEquals(listOf("localhost"), asked.names)
+  }
+
+  /** The engine offers the server what the app's socket offers; the factory's ALPN, which the app's side never sees, is not. */
+  @Test
+  fun aMappedServerAgreesNoProtocolTheAppCannotSee() {
+    val mapped = InstrumentationRegistry.getArguments().getString("mappedPort")
+    assumeTrue("needs apksim's engine", mapped != null)
+    serverWith(LEAF_KEY, listOf(LEAF, CA), port = mapped!!.toInt(), alpn = arrayOf("h2", "http/1.1"))
+    val factory = secureFactory()
+    // Hidden from the SDK, not from apps that look it up.
+    SSLCertificateSocketFactory::class.java.getMethod("setAlpnProtocols", Array<ByteArray>::class.java)
+      .invoke(factory, arrayOf("h2".toByteArray(), "http/1.1".toByteArray()))
+    factory.createSocket("alpn.apksim.test", 443).use {
+      it.getOutputStream().write("GET / HTTP/1.1\r\nHost: alpn.apksim.test\r\n\r\n".toByteArray())
+      assertEquals("HTTP/1.1 200 OK", it.getInputStream().bufferedReader().readLine())
+    }
+    assertEquals("", agreed.poll(5, TimeUnit.SECONDS))
   }
 
   private fun https(path: String = "/"): HttpsURLConnection =
@@ -427,30 +554,30 @@ class PlatformTlsTest {
     /** CN=apksim tls test CA, self-signed, 2020 to 2120. */
     const val CA = """
 -----BEGIN CERTIFICATE-----
-MIIBfzCCASagAwIBAgIUIgXd+eFgAjM8dYuRwVYGYqflXNQwCgYIKoZIzj0EAwIw
+MIIBgDCCASagAwIBAgIULPBlJbAdksyb0F/cGr4dPsFIqjswCgYIKoZIzj0EAwIw
 HTEbMBkGA1UEAwwSYXBrc2ltIHRscyB0ZXN0IENBMCAXDTIwMDEwMTAwMDAwMFoY
 DzIxMjAwMTAxMDAwMDAwWjAdMRswGQYDVQQDDBJhcGtzaW0gdGxzIHRlc3QgQ0Ew
-WTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAQmndekoaw1Gjpwgz6hx9gy1KSrbTbV
-eV3SUuY5AMd5cJcKt5CscdTAmx8D2rsNMBFKvQrS+t6ZDJEZQZPzyUg7o0IwQDAd
-BgNVHQ4EFgQUF3ue2TUH/IgX5KDKlIGSp83rJ2IwDwYDVR0TAQH/BAUwAwEB/zAO
-BgNVHQ8BAf8EBAMCAQYwCgYIKoZIzj0EAwIDRwAwRAIgKBNFe1wu+hZFKtZbeN+Z
-BIFSGSbarccGFfWHUqrGKyECIEOHhlEWo0HKWlqZdINdahDj3f3rZWZHvsZfptjm
-O/bI
+WTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAASJfxuyIo9GxD3tQdrg1A55Bgy26SZQ
+xZj7R6tqA6ro89sMMCcXKkBS7QLinWdCIDnlsO20Co2jmqcNUPvcID10o0IwQDAd
+BgNVHQ4EFgQUfOev93sM61oe9ffy/3YKRmoa4BMwDwYDVR0TAQH/BAUwAwEB/zAO
+BgNVHQ8BAf8EBAMCAQYwCgYIKoZIzj0EAwIDSAAwRQIhAL4mzT/IQ8IZc2sjbArD
+2XYjmtUZRw8t7yjamDkn+hcxAiBiISxXBBjJ38+RVKFGxMbfefOpWfG782Qife4d
+3tdAUw==
 -----END CERTIFICATE-----
 """
 
-    /** CN=localhost, subject alternative name DNS:localhost only, issued by the CA (serverAuth). */
+    /** CN=localhost, for DNS:localhost and DNS:alpn.apksim.test, issued by the CA (serverAuth). */
     const val LEAF = """
 -----BEGIN CERTIFICATE-----
-MIIBhzCCAS6gAwIBAgIBAjAKBggqhkjOPQQDAjAdMRswGQYDVQQDDBJhcGtzaW0g
+MIIBmjCCAUCgAwIBAgIBAjAKBggqhkjOPQQDAjAdMRswGQYDVQQDDBJhcGtzaW0g
 dGxzIHRlc3QgQ0EwIBcNMjAwMTAxMDAwMDAwWhgPMjEyMDAxMDEwMDAwMDBaMBQx
-EjAQBgNVBAMMCWxvY2FsaG9zdDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABJFi
-Bb8EiL0hH9OyASPWITk8yqLKQ/ciOF5OmmPNc9QSl4Vt0ilaokPMQB+P6cU67teT
-bPBgDj6j5N0oRaFtWT2jZjBkMAkGA1UdEwQCMAAwCwYDVR0PBAQDAgeAMBMGA1Ud
-JQQMMAoGCCsGAQUFBwMBMBQGA1UdEQQNMAuCCWxvY2FsaG9zdDAfBgNVHSMEGDAW
-gBQXe57ZNQf8iBfkoMqUgZKnzesnYjAKBggqhkjOPQQDAgNHADBEAiBkj4eoGonh
-SGG+yriNS5HASSdhS16hmeriq7Y2C2Q5AAIgavkDJIp3Po6KA2QWJ+B2Wwi3LH2A
-Yhd5mv9yOYGQEjY=
+EjAQBgNVBAMMCWxvY2FsaG9zdDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABG4U
+s6RTt3f9vTL460DTpVAu3fXVr2IiRMYNKmhkhtMA+W50hPx84jFLh5RQHwWOPrvO
+3rYUPbjIlGlzP2RlOqWjeDB2MAkGA1UdEwQCMAAwCwYDVR0PBAQDAgeAMBMGA1Ud
+JQQMMAoGCCsGAQUFBwMBMCYGA1UdEQQfMB2CCWxvY2FsaG9zdIIQYWxwbi5hcGtz
+aW0udGVzdDAfBgNVHSMEGDAWgBR856/3ewzrWh719/L/dgpGahrgEzAKBggqhkjO
+PQQDAgNIADBFAiEA7WquAPpptyriMEqzYnrdPBPwqxhCDUIfWnIXMkq4IKACICIv
+KMiZd665IkzfVu3rhMtUL00Y3gXMHY/9ZpcF+1l4
 -----END CERTIFICATE-----
 """
 
@@ -480,9 +607,9 @@ nEpLhvyhwvL4X9jPD8ZYovUGzhMF4JxAMn6/r2zyUb0rBNftaGzHnjQ4
     /** The leaf's key, made for this test alone. */
     const val LEAF_KEY = """
 -----BEGIN PRIVATE KEY-----
-MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgfUJ/KpjT9K0m/Wtg
-i8dvKlW/G7vgh4hsbikD53VMmpGhRANCAASRYgW/BIi9IR/TsgEj1iE5PMqiykP3
-IjheTppjzXPUEpeFbdIpWqJDzEAfj+nFOu7Xk2zwYA4+o+TdKEWhbVk9
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg4Seppn4k0SmjWAOC
+mtrC6ht6RRywrr1A807B7TDUiuWhRANCAARuFLOkU7d3/b0y+OtA06VQLt311a9i
+IkTGDSpoZIbTAPludIT8fOIxS4eUUB8Fjj67zt62FD24yJRpcz9kZTql
 -----END PRIVATE KEY-----
 """
   }

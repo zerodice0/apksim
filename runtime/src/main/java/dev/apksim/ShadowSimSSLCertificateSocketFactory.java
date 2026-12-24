@@ -77,8 +77,7 @@ public class ShadowSimSSLCertificateSocketFactory {
   @Implementation
   protected static void verifyHostname(Socket socket, String hostname) throws IOException {
     if (!(socket instanceof SSLSocket ssl)) throw new IllegalArgumentException("Attempt to verify non-SSL socket");
-    // A handshaken socket is not to be renegotiated (the protocol is null until then).
-    if (ssl.getApplicationProtocol() == null) ssl.startHandshake();
+    Net.handshake(ssl);  // a handshaken socket is not to be renegotiated
     if (!Net.defaultHostnameVerifier().verify(hostname, ssl.getSession())) {
       throw new SSLPeerUnverifiedException("Cannot verify hostname: " + hostname);
     }
@@ -118,11 +117,14 @@ public class ShadowSimSSLCertificateSocketFactory {
     return reflector(Factory.class, real).getDelegate();
   }
 
-  /** The factory's ALPN protocols, set with setAlpnProtocols as a length-prefixed list. */
+  /**
+   * The factory's ALPN protocols, set with setAlpnProtocols as a length-prefixed list. Not on a connection apksim makes
+   * for one of the app's: it offers the server what the app's socket there offers, which these never reach.
+   */
   private SSLSocket configured(Socket socket) {
     SSLSocket ssl = Net.handshakingOnce((SSLSocket) socket);
     byte[] list = reflector(Factory.class, real).getAlpnProtocols();
-    if (list != null) {
+    if (list != null && !Net.handshakesItself()) {
       List<String> protocols = new ArrayList<>();
       for (int i = 0; i < list.length; i += 1 + (list[i] & 0xff)) {
         protocols.add(new String(list, i + 1, list[i] & 0xff, StandardCharsets.ISO_8859_1));
@@ -173,7 +175,11 @@ public class ShadowSimSSLCertificateSocketFactory {
     // "localhost", none at the end.
     if (hostName != null && (hostName.equalsIgnoreCase("localhost") || hostName.indexOf('.') > 0)
         && !hostName.endsWith(".") && hostName.indexOf(':') < 0 && !hostName.matches("[0-9.]+")) {
-      names.add(new SNIHostName(hostName));
+      try {
+        names.add(new SNIHostName(hostName));
+      } catch (IllegalArgumentException e) {
+        // a name the JDK's SNI refuses (an underscore, a space), which Android's takes: none is sent
+      }
     }
     SSLParameters params = ssl.getSSLParameters();
     params.setServerNames(names);

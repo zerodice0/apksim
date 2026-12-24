@@ -200,10 +200,14 @@ An app's TLS here is the JDK's (`ConscryptMode.OFF`), so what Android offers und
   name (also the layered form) verifies the certificate's name unless the factory is `getInsecure`'s; the unconnected
   socket and the `InetAddress` forms do not. The chain is checked in the handshake. Its sockets ignore a second
   `startHandshake`, as Android's do (`Net.handshakingOnce`): the JDK's renegotiates, which TLS 1.2 servers refuse. A
-  socket the factory connected and that failed a check is closed. SNI as Android's `isValidSniHostname`.
+  socket the factory connected and that failed a check is closed. SNI as Android's `isValidSniHostname`, and none for a
+  name the JDK's SNI refuses (an underscore), which Android sends.
   `createSocket` called on this type is hooked like `SSLSocketFactory`'s (the class declares it anew), so the tap,
   conditions, offline and replay reach it; the `InetAddress` form layered on a socket Net connected still checks no name
-  (`Net.byAddress`).
+  (`Net.byAddress`), though the engine, where it answers, checks the name as it does for every factory. Not done: under a
+  rule or mapped host the factory's ALPN (`setAlpnProtocols`) is neither agreed on the app's side nor offered to the
+  server (`Net.handshakesItself`: the server would pick h2, and the app's side, which never learns of it, sends
+  HTTP/1.1).
 - **The default `HostnameVerifier`** (`Net.defaultHostnameVerifier`): the JDK's refuses every name, Android's reads the
   certificate. App code's `HttpsURLConnection.getDefaultHostnameVerifier()` is translated to it, and
   `SSLCertificateSocketFactory.verifyHostname` uses it; a verifier the app set as default stays.
@@ -214,17 +218,23 @@ An app's TLS here is the JDK's (`ConscryptMode.OFF`), so what Android offers und
   certificate naming the host in its CN alone passed where a device refuses it. `Net.VerifyingFactory` hands the JDK
   sockets that ask it after `startHandshake` (`ForwardingSslSocket`), and throws `SSLPeerUnverifiedException`; the
   connection's own verifier is never the JDK's default, so the JDK sets up no name check in the handshake (its setup
-  also threw for an underscore in a host name when the tap wrapped the socket) and checks after it. One factory per
-  verifier and factory, so the JDK's pool keeps their connections apart. It only adds a refusal. Replayed and answered
-  connections are verified too. Not done: a connection made by code that is not the app's (translated) code.
+  also threw for an underscore in a host name when the tap wrapped the socket) and checks after it, not asking the
+  verifier again about a session it passed (`Net.Asked`). The name is in ASCII and lower case, as OkHttp has it. One
+  factory per verifier and factory, so the JDK's pool keeps their connections apart. It only adds a refusal. Replayed
+  and answered connections are verified too. Whether a handshake has happened is asked of the socket where it can say
+  (`Net.handshake`; an app's own `SSLSocket` without ALPN methods cannot). Only the JDK's connections are wrapped: a
+  library's own `HttpsURLConnection` (OkHttp 3's `OkUrlFactory`) runs its verifier itself and takes no factory it cannot
+  see into. Not done: a connection made by code that is not the app's (translated) code, and a verifier put on a
+  connection by reflection or JNI is not asked (the one it had still decides).
 - **`android.net.ssl.SSLSockets` and `SSLEngines`** accept the JDK's (`ShadowSimSSLSockets`, `ShadowSimSSLEngines`);
   `setEchConfigList` does nothing (no Encrypted Client Hello); `X509TrustManagerExtensions` is in
   instrumentation-tests.md.
 
 Checked by `PlatformTlsTest` (loopback servers with test certificates, one TLS 1.2 only, one with a CN alone),
 `TlsAlpnTest` and `NetworkReplayTest` (a replayed handshake, the factory's sockets replayed and offline); also once with
-`--network record --jvm -Dapksim.netCheckLoopback=true`, the tap on. Not checked: an `SSLCertificateSocketFactory` whose
-connection a rule or mapped host sends to the engine; its `setAlpnProtocols` is not offered to the app's side there.
+`--network record --jvm -Dapksim.netCheckLoopback=true`, the tap on. An `SSLCertificateSocketFactory` whose connection
+the engine answers (a mapped host being recorded, with ALPN set on the factory): `PlatformTlsTest` with
+`-e mappedPort PORT` (its comment has the launch options).
 
 ## Code notes
 - `net/`: the app's network observed (`Tap`, `TapHttp1`, `TapHttp2`, `Hpack`, `TapWebSocket`, `ForwardingSslSocket`:
