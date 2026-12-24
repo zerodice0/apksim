@@ -708,6 +708,13 @@ final class MethodTranslator implements Opcodes {
         if (op[at] == 0x0d) leaders.set(at + 1);
       }
     }
+    // emitSplit cuts only between blocks, and a generated list builder is one straight run of 35,000 code units. Its
+    // chunks run unverified, so a cut may fall anywhere but before the move-result (0x0a-0x0d) of the instruction above.
+    for (int i = 1, last = 0; splitInto != null && i < count; i++) {
+      if (!leaders.get(i) && (addr[i] - addr[last] < CHUNK_UNITS || op[i] >= 0x0a && op[i] <= 0x0d)) continue;
+      leaders.set(i);
+      last = i;
+    }
     blockOf = new int[count + 1];
     int[] starts = new int[leaders.cardinality() + 1];
     int bc = 0;
