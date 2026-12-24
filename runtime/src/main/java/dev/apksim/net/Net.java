@@ -138,6 +138,8 @@ public final class Net {
    * FakeTlsSocket, the engine): not wrapped again.
    */
   static final ThreadLocal<Socket> tunnelling = new ThreadLocal<>();
+  /** Set on an engine thread while it layers TLS it will speak HTTP/1.1 over: {@link #speaksHttp1}. */
+  static final ThreadLocal<Boolean> http1 = new ThreadLocal<>();
 
   static String lendTls(SSLSocketFactory f) {
     String token = "t" + tlsTokens.incrementAndGet();
@@ -1357,6 +1359,7 @@ public final class Net {
 
   /** Gives a connection the engine answers the fake transport, which does no TLS. */
   private static void answeredTls(HttpsURLConnection https) {
+    if (!jdks(https)) return;  // a library's own: it takes no factory or verifier of apksim's
     // The factory the connection starts with is the app's if it set a default one (setDefaultSSLSocketFactory):
     // it does the real handshake, so its trust manager decides. The JVM's own default needs no handing on.
     SSLSocketFactory current = https.getSSLSocketFactory();
@@ -1370,13 +1373,22 @@ public final class Net {
   private static final HostnameVerifier ANSWERED = (name, session) -> true;
 
   /**
+   * Whether `c` is the JDK's connection, whose factory and verifier apksim may replace. A library's own (OkHttp 3's
+   * OkUrlFactory, from the app's URL handler) may not take a factory it cannot see into, and makes its connections in
+   * app code, which comes here by itself.
+   */
+  private static boolean jdks(HttpsURLConnection c) {
+    return c.getClass().getName().equals("sun.net.www.protocol.https.HttpsURLConnectionImpl");
+  }
+
+  /**
    * A JDK HttpsURLConnection whose TLS is its own (made directly, through the app's proxy, or relayed): its socket
    * factory is wrapped so the socket under its TLS is remembered, and `network offline` closes it, a download in
    * progress included, and so the tap can read it ({@link ForwardingSslSocket}). (Plain http through the JDK makes its socket
    * out of reach; Android apps rarely use cleartext.)
    */
   private static URLConnection trackedTls(URLConnection c) {
-    if (c instanceof HttpsURLConnection https && !(https.getSSLSocketFactory() instanceof TrackingFactory)) {
+    if (c instanceof HttpsURLConnection https && jdks(https) && !(https.getSSLSocketFactory() instanceof TrackingFactory)) {
       // One wrapper per factory, kept: the JDK reuses a kept-alive HTTPS connection only for the same factory.
       https.setSSLSocketFactory(trackingFactories.computeIfAbsent(https.getSSLSocketFactory(), TrackingFactory::new));
     }
@@ -1409,7 +1421,12 @@ public final class Net {
 
     @Override
     public boolean verify(String host, SSLSession session) {
-      return session.getValue(ForwardingSslSocket.PASSED) == app || app.verify(host, session);
+      try {
+        if (session.getValue(ForwardingSslSocket.PASSED) == app) return true;
+      } catch (UnsupportedOperationException e) {
+        // an app's own SSLSession that keeps no values: asked again
+      }
+      return app.verify(host, session);
     }
   }
 
@@ -1433,11 +1450,10 @@ public final class Net {
    * its CN alone passed where a device refuses it. The connection is given a verifier that is not the JDK's default, so
    * that the JDK checks after the handshake, and still refuses what it refused before.
    *
-   * <p>Only the JDK's connections: a library's own HttpsURLConnection (OkHttp 3's OkUrlFactory, com.android.okhttp's) runs
-   * its verifier at every handshake itself, and may not take a factory it cannot see into.
+   * <p>Only the JDK's connections ({@link #jdks}): a library's own runs its verifier at every handshake itself.
    */
   private static void verifyWith(HttpsURLConnection c, HostnameVerifier verifier) {
-    if (!c.getClass().getName().equals("sun.net.www.protocol.https.HttpsURLConnectionImpl")) return;
+    if (!jdks(c)) return;
     verifier = android(verifier);
     if (c.getHostnameVerifier() != ANSWERED) c.setHostnameVerifier(new Asked(verifier));
     SSLSocketFactory now = c.getSSLSocketFactory();
@@ -1509,9 +1525,12 @@ public final class Net {
     if (!done) s.startHandshake();
   }
 
-  /** Whether apksim is layering TLS with an app's factory on a socket of its own, and will handshake it itself. */
-  public static boolean handshakesItself() {
-    return tunnelling.get() != null;
+  /**
+   * Whether apksim is layering TLS with an app's factory on a socket of its own to send HTTP/1.1 over it: the app's side
+   * of that connection is another, so the server is not offered what it would never learn was agreed.
+   */
+  public static boolean speaksHttp1() {
+    return http1.get() != null;
   }
 
   /** A socket of SSLCertificateSocketFactory's, which ignores a second startHandshake, as Android's does. */

@@ -204,10 +204,11 @@ An app's TLS here is the JDK's (`ConscryptMode.OFF`), so what Android offers und
   name the JDK's SNI refuses (an underscore), which Android sends.
   `createSocket` called on this type is hooked like `SSLSocketFactory`'s (the class declares it anew), so the tap,
   conditions, offline and replay reach it; the `InetAddress` form layered on a socket Net connected still checks no name
-  (`Net.byAddress`), though the engine, where it answers, checks the name as it does for every factory. Not done: under a
-  rule or mapped host the factory's ALPN (`setAlpnProtocols`) is neither agreed on the app's side nor offered to the
-  server (`Net.handshakesItself`: the server would pick h2, and the app's side, which never learns of it, sends
-  HTTP/1.1).
+  (`Net.byAddress`), though the engine, where it answers, checks the name as it does for every factory. Not done: on a
+  connection the engine answers (a rule, a replay, a mapped host being recorded) and speaks HTTP/1.1 for, the factory's
+  ALPN (`setAlpnProtocols`) is neither agreed on the app's side nor offered to the server (`Net.speaksHttp1`: the server
+  would pick h2, and the app's side, which never learns of it, sends HTTP/1.1). An HTTP/2-only client's connection
+  offers it, as does a relayed one.
 - **The default `HostnameVerifier`** (`Net.defaultHostnameVerifier`): the JDK's refuses every name, Android's reads the
   certificate. App code's `HttpsURLConnection.getDefaultHostnameVerifier()` is translated to it, and
   `SSLCertificateSocketFactory.verifyHostname` uses it; a verifier the app set as default stays.
@@ -222,9 +223,10 @@ An app's TLS here is the JDK's (`ConscryptMode.OFF`), so what Android offers und
   verifier again about a session it passed (`Net.Asked`). The name is in ASCII and lower case, as OkHttp has it. One
   factory per verifier and factory, so the JDK's pool keeps their connections apart. It only adds a refusal. Replayed
   and answered connections are verified too. Whether a handshake has happened is asked of the socket where it can say
-  (`Net.handshake`; an app's own `SSLSocket` without ALPN methods cannot). Only the JDK's connections are wrapped: a
-  library's own `HttpsURLConnection` (OkHttp 3's `OkUrlFactory`) runs its verifier itself and takes no factory it cannot
-  see into. Not done: a connection made by code that is not the app's (translated) code, and a verifier put on a
+  (`Net.handshake`; an app's own `SSLSocket` without ALPN methods cannot, and if such a wrapper comes already
+  handshaken, a TLS 1.2 server refuses the renegotiation that follows with handshake_failure, unlike a device). Only the
+  JDK's connections are given a factory or verifier, for this, the tap or a replay (`Net.jdks`): a library's own
+  `HttpsURLConnection` (OkHttp 3's `OkUrlFactory`) runs its verifier itself and takes no factory it cannot see into. Not done: a connection made by code that is not the app's (translated) code, and a verifier put on a
   connection by reflection or JNI is not asked (the one it had still decides).
 - **`android.net.ssl.SSLSockets` and `SSLEngines`** accept the JDK's (`ShadowSimSSLSockets`, `ShadowSimSSLEngines`);
   `setEchConfigList` does nothing (no Encrypted Client Hello); `X509TrustManagerExtensions` is in
@@ -232,9 +234,9 @@ An app's TLS here is the JDK's (`ConscryptMode.OFF`), so what Android offers und
 
 Checked by `PlatformTlsTest` (loopback servers with test certificates, one TLS 1.2 only, one with a CN alone),
 `TlsAlpnTest` and `NetworkReplayTest` (a replayed handshake, the factory's sockets replayed and offline); also once with
-`--network record --jvm -Dapksim.netCheckLoopback=true`, the tap on. An `SSLCertificateSocketFactory` whose connection
-the engine answers (a mapped host being recorded, with ALPN set on the factory): `PlatformTlsTest` with
-`-e mappedPort PORT` (its comment has the launch options).
+`--network record --jvm -Dapksim.netCheckLoopback=true`, the tap on. An `SSLCertificateSocketFactory` with ALPN set, on
+a mapped host being recorded (HTTP/1.1 through the engine, and an HTTP/2-only socket as a tunnel and with a rule):
+`PlatformTlsTest` with `-e mappedPort PORT` (its comment has the launch options).
 
 ## Code notes
 - `net/`: the app's network observed (`Tap`, `TapHttp1`, `TapHttp2`, `Hpack`, `TapWebSocket`, `ForwardingSslSocket`:
