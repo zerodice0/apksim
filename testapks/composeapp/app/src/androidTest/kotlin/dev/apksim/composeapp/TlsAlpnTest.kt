@@ -1,11 +1,14 @@
 package dev.apksim.composeapp
 
+import android.net.ssl.SSLEngines
 import android.net.ssl.SSLSockets
+import android.os.Build
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -26,5 +29,13 @@ class TlsAlpnTest {
       it.sslParameters = params
       assertArrayEquals(arrayOf("h2", "http/1.1"), it.sslParameters.applicationProtocols)
     }
+  }
+
+  @Test
+  fun platformTlsEnginesAreSupported() {
+    assumeTrue("SSLEngines is API 29", Build.VERSION.SDK_INT >= 29)
+    val engine = SSLContext.getDefault().createSSLEngine()
+    assertTrue(SSLEngines.isSupportedEngine(engine))
+    SSLEngines.setUseSessionTickets(engine, true)
   }
 }

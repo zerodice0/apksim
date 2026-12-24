@@ -112,7 +112,7 @@ final class SimKeyStoreWorkaround extends Provider {
     }
     GeneralSecurityException first = null;
     for (Provider p : Security.getProviders()) {
-      if (p instanceof SimKeyStoreWorkaround) continue;
+      if (p instanceof SimKeyStoreWorkaround || p instanceof AndroidOpenSsl) continue;
       T t;
       try {
         t = make.in(p);
@@ -134,7 +134,7 @@ final class SimKeyStoreWorkaround extends Provider {
   /** An engine from the first other provider that offers the name, for what is asked before it is set up. */
   private static <T> T any(String name, Make<T> make) {
     for (Provider p : Security.getProviders()) {
-      if (p instanceof SimKeyStoreWorkaround) continue;
+      if (p instanceof SimKeyStoreWorkaround || p instanceof AndroidOpenSsl) continue;
       try {
         return make.in(p);
       } catch (GeneralSecurityException e) {
@@ -146,7 +146,7 @@ final class SimKeyStoreWorkaround extends Provider {
 
   // ---------------------------------------------------------------- Cipher
 
-  /** Cipher.getInstance(transformation, "AndroidKeyStoreBCWorkaround"). */
+  /** Cipher.getInstance(transformation, "AndroidKeyStoreBCWorkaround"), and AndroidOpenSsl's full transformations. */
   public static final class CipherOver extends CipherSpi {
     private final String transformation;
     /**

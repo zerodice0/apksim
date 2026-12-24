@@ -1,0 +1,186 @@
+package dev.apksim;
+
+import static org.robolectric.util.reflector.Reflector.reflector;
+
+import android.net.SSLCertificateSocketFactory;
+import android.util.Log;
+import dev.apksim.net.Net;
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.Socket;
+import java.net.SocketException;
+import java.nio.charset.StandardCharsets;
+import java.security.KeyManagementException;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.List;
+import javax.net.ssl.KeyManager;
+import javax.net.ssl.SNIHostName;
+import javax.net.ssl.SNIServerName;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLException;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLPeerUnverifiedException;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.SSLSocketFactory;
+import javax.net.ssl.TrustManager;
+import org.robolectric.annotation.Implementation;
+import org.robolectric.annotation.Implements;
+import org.robolectric.annotation.RealObject;
+import org.robolectric.util.reflector.Accessor;
+import org.robolectric.util.reflector.ForType;
+
+/**
+ * android.net.SSLCertificateSocketFactory over the JDK's TLS, the sockets an app gets here. The framework's casts every
+ * socket to Conscrypt's OpenSSLSocketImpl, so each createSocket threw ClassCastException (after "no such provider:
+ * AndroidOpenSSL"); org.apache.http's old HTTPS path goes through it.
+ *
+ * Checks are the framework's: the chain against the factory's trust managers (none set: the system's roots; getInsecure:
+ * none), and the certificate's host name in createSocket with a host name, but not for the unconnected socket or the
+ * InetAddress forms, whose caller checks it (verifyHostname, HttpsURLConnection, org.apache.http's verifier).
+ *
+ * Not done: the handshake timeout where createSocket makes no handshake, a write timeout, the persistent session cache.
+ * References only JDK and framework types: this shadow is installed for every app.
+ */
+@Implements(SSLCertificateSocketFactory.class)
+public class ShadowSimSSLCertificateSocketFactory {
+  @RealObject private SSLCertificateSocketFactory real;
+
+  @ForType(SSLCertificateSocketFactory.class)
+  interface Factory {
+    @Accessor("mSecure")
+    boolean getSecure();
+
+    @Accessor("mHandshakeTimeoutMillis")
+    int getHandshakeTimeoutMillis();
+
+    @Accessor("mAlpnProtocols")
+    byte[] getAlpnProtocols();
+
+    SSLSocketFactory getDelegate();
+  }
+
+  @Implementation
+  protected SSLSocketFactory makeSocketFactory(KeyManager[] keyManagers, TrustManager[] trustManagers) {
+    try {
+      SSLContext context = SSLContext.getInstance("TLS");
+      context.init(keyManagers, trustManagers, null);
+      return context.getSocketFactory();
+    } catch (NoSuchAlgorithmException | KeyManagementException e) {
+      Log.wtf("SSLCertificateSocketFactory", e); // as the framework: the default factory
+      return (SSLSocketFactory) SSLSocketFactory.getDefault();
+    }
+  }
+
+  @Implementation
+  protected static void verifyHostname(Socket socket, String hostname) throws IOException {
+    if (!(socket instanceof SSLSocket ssl)) throw new IllegalArgumentException("Attempt to verify non-SSL socket");
+    ssl.startHandshake();
+    if (!Net.defaultHostnameVerifier().verify(hostname, ssl.getSession())) {
+      throw new SSLPeerUnverifiedException("Cannot verify hostname: " + hostname);
+    }
+  }
+
+  @Implementation
+  protected Socket createSocket(Socket k, String host, int port, boolean close) throws IOException {
+    return verified(configured(delegate().createSocket(k, host, port, close)), host);
+  }
+
+  @Implementation
+  protected Socket createSocket() throws IOException {
+    return configured(delegate().createSocket());
+  }
+
+  @Implementation
+  protected Socket createSocket(InetAddress addr, int port, InetAddress localAddr, int localPort) throws IOException {
+    return configured(delegate().createSocket(addr, port, localAddr, localPort));
+  }
+
+  @Implementation
+  protected Socket createSocket(InetAddress addr, int port) throws IOException {
+    return configured(delegate().createSocket(addr, port));
+  }
+
+  @Implementation
+  protected Socket createSocket(String host, int port, InetAddress localAddr, int localPort) throws IOException {
+    return verified(configured(delegate().createSocket(host, port, localAddr, localPort)), host);
+  }
+
+  @Implementation
+  protected Socket createSocket(String host, int port) throws IOException {
+    return verified(configured(delegate().createSocket(host, port)), host);
+  }
+
+  private SSLSocketFactory delegate() {
+    return reflector(Factory.class, real).getDelegate();
+  }
+
+  /** The factory's ALPN protocols, set with setAlpnProtocols as a length-prefixed list. */
+  private SSLSocket configured(Socket socket) {
+    SSLSocket ssl = (SSLSocket) socket;
+    byte[] list = reflector(Factory.class, real).getAlpnProtocols();
+    if (list != null) {
+      List<String> protocols = new ArrayList<>();
+      for (int i = 0; i < list.length; i += 1 + (list[i] & 0xff)) {
+        protocols.add(new String(list, i + 1, list[i] & 0xff, StandardCharsets.ISO_8859_1));
+      }
+      SSLParameters params = ssl.getSSLParameters();
+      params.setApplicationProtocols(protocols.toArray(new String[0]));
+      ssl.setSSLParameters(params);
+    }
+    return ssl;
+  }
+
+  /** For a factory that checks: the handshake, under the factory's timeout, and the certificate's host name. */
+  private SSLSocket verified(SSLSocket ssl, String host) throws IOException {
+    Factory factory = reflector(Factory.class, real);
+    if (!factory.getSecure()) return ssl;
+    int timeout = factory.getHandshakeTimeoutMillis();
+    int before = ssl.getSoTimeout();
+    if (timeout > 0) ssl.setSoTimeout(timeout);
+    verifyHostname(ssl, host);
+    if (timeout > 0) ssl.setSoTimeout(before);
+    return ssl;
+  }
+
+  private static SSLSocket own(Socket socket) {
+    if (socket instanceof SSLSocket ssl) return ssl;
+    throw new IllegalArgumentException("Socket not created by this factory: " + socket);
+  }
+
+  @Implementation
+  protected void setUseSessionTickets(Socket socket, boolean useSessionTickets) {
+    own(socket); // the JDK's client sends the session ticket extension by default
+  }
+
+  @Implementation
+  protected void setHostname(Socket socket, String hostName) {
+    SSLSocket ssl = own(socket);
+    List<SNIServerName> names = new ArrayList<>();
+    try {
+      if (hostName != null) names.add(new SNIHostName(hostName));
+    } catch (IllegalArgumentException e) {
+      // not a DNS name (an address): no SNI, as a device sends none
+    }
+    SSLParameters params = ssl.getSSLParameters();
+    params.setServerNames(names);
+    ssl.setSSLParameters(params);
+  }
+
+  @Implementation
+  protected void setSoWriteTimeout(Socket socket, int writeTimeoutMilliseconds) throws SocketException {
+    own(socket);
+  }
+
+  @Implementation
+  protected byte[] getAlpnSelectedProtocol(Socket socket) {
+    String protocol = own(socket).getApplicationProtocol();
+    return protocol == null || protocol.isEmpty() ? null : protocol.getBytes(StandardCharsets.ISO_8859_1);
+  }
+
+  @Implementation
+  protected byte[] getNpnSelectedProtocol(Socket socket) {
+    own(socket);
+    return null; // Android's TLS dropped NPN
+  }
+}

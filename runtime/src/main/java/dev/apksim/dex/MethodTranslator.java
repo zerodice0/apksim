@@ -3091,6 +3091,12 @@ final class MethodTranslator implements Opcodes {
       mv.visitMethodInsn(INVOKESTATIC, "dev/apksim/rec/Db", m.name(), "(L" + ownerName + ";" + m.descriptor().substring(1), false);
       return;
     }
+    if (opcode == INVOKESTATIC && "javax/net/ssl/HttpsURLConnection".equals(ownerName)
+        && "getDefaultHostnameVerifier".equals(m.name())) {
+      // The JDK's default verifier refuses every name; Android's reads the certificate.
+      mv.visitMethodInsn(INVOKESTATIC, "dev/apksim/net/Net", "defaultHostnameVerifier", m.descriptor(), false);
+      return;
+    }
     if (opcode == INVOKEVIRTUAL && (ownerName.startsWith("java/net/") || ownerName.startsWith("javax/net/"))) {
       String[] hook = NET_HOOKS.get(ownerName + "." + m.name() + m.descriptor());
       if (hook == null && "javax/net/ssl/SSLSocket".equals(ownerName)

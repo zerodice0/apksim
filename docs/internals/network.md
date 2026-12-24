@@ -184,6 +184,31 @@ replay connections, replaces the HAR with an in-memory recording, returns to liv
 cached DNS placeholders. Capture stays off unless the recorder or inspector needs it. A session
 restarted later keeps recorded networking only for `replayNetwork=recorded`.
 
+## Android's TLS names
+
+An app's TLS here is the JDK's (`ConscryptMode.OFF`), so what Android offers under its own names has to lead there.
+- **"AndroidOpenSSL"** (`AndroidOpenSsl`, installed with the keystore's providers, last in the list): `SSLContext`,
+  `Cipher`, `Mac`, `Signature`, the key classes and `CertificateFactory` by that name are the JDK's engines, then Bouncy
+  Castle's. A full `Cipher` transformation is a forwarding engine (the keystore workaround's `CipherOver`), as the JDK
+  registers "AES" alone and calls PKCS7 padding PKCS5. Not done: names no provider here has
+  ("ChaCha20/Poly1305/NoPadding"), `getServices()`.
+- **`android.net.SSLCertificateSocketFactory`** (`ShadowSimSSLCertificateSocketFactory`): the framework asked for
+  "AndroidOpenSSL", fell back to the default factory and cast its socket to Conscrypt's (ClassCastException; the old
+  `org.apache.http` path, seen in the real Play Store). Read from the framework's bytecode: `createSocket` with a host
+  name (also the layered form) verifies the certificate's name unless the factory is `getInsecure`'s; the unconnected
+  socket and the `InetAddress` forms do not. The chain is checked in the handshake. Under a rule, a mapped host or
+  conditions, `Net.createSocket` layers TLS for the `InetAddress` forms too, so their name is checked there.
+- **The default `HostnameVerifier`** (`Net.defaultHostnameVerifier`): the JDK's refuses every name, Android's reads the
+  certificate. App code's `HttpsURLConnection.getDefaultHostnameVerifier()` is translated to it, and
+  `SSLCertificateSocketFactory.verifyHostname` uses it; a verifier the app set as default stays. Passed back into a
+  connection it is a custom verifier to the JDK, which checks the URL's host itself first. Not done:
+  `connection.getHostnameVerifier()` of an untouched connection is still the JDK's.
+- **`android.net.ssl.SSLSockets` and `SSLEngines`** accept the JDK's (`ShadowSimSSLSockets`, `ShadowSimSSLEngines`);
+  `X509TrustManagerExtensions` is in instrumentation-tests.md.
+
+Checked by `PlatformTlsTest` (a loopback server with a test CA) and `TlsAlpnTest`; also once with `--network record
+--jvm -Dapksim.netCheckLoopback=true`, the tap on. Not checked: a factory whose connection the engine answers.
+
 ## Code notes
 - `net/`: the app's network observed (`Tap`, `TapHttp1`, `TapHttp2`, `Hpack`, `TapWebSocket`, `TapSslSocket`:
   the app's own connections read as they pass; `OwnConnection`: the ones apksim makes itself, real FCM's, listed
