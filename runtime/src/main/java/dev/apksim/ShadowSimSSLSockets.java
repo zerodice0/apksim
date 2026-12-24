@@ -1,5 +1,6 @@
 package dev.apksim;
 
+import android.net.ssl.EchConfigList;
 import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLSocket;
 import org.robolectric.annotation.Implementation;
@@ -23,6 +24,12 @@ public class ShadowSimSSLSockets {
   protected static void setUseSessionTickets(SSLSocket socket, boolean useSessionTickets) {
     if (socket == null) throw new IllegalArgumentException("Socket is not a supported socket");
     // The JDK's client sends the session ticket extension by default (jdk.tls.client.enableSessionTicketExtension).
+  }
+
+  @Implementation
+  protected static void setEchConfigList(SSLSocket socket, EchConfigList configs) {
+    if (socket == null) throw new IllegalArgumentException("Socket is not a supported socket");
+    // The JDK's TLS has no Encrypted Client Hello: the name goes in the clear.
   }
 
   @Implementation

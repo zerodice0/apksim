@@ -1,5 +1,6 @@
 package dev.apksim;
 
+import android.net.ssl.EchConfigList;
 import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLException;
 import org.robolectric.annotation.Implementation;
@@ -17,6 +18,12 @@ public class ShadowSimSSLEngines {
   protected static void setUseSessionTickets(SSLEngine engine, boolean useSessionTickets) {
     if (engine == null) throw new IllegalArgumentException("Engine is not a supported engine");
     // The JDK's client sends the session ticket extension by default.
+  }
+
+  @Implementation
+  protected static void setEchConfigList(SSLEngine engine, EchConfigList configs) {
+    if (engine == null) throw new IllegalArgumentException("Engine is not a supported engine");
+    // The JDK's TLS has no Encrypted Client Hello: the name goes in the clear.
   }
 
   @Implementation

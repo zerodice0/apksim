@@ -12,9 +12,10 @@ import javax.crypto.Cipher;
  * {@code SSLContext.getInstance("TLS", "AndroidOpenSSL")}, {@code Cipher.getInstance(..., "AndroidOpenSSL")},
  * {@code Security.getProvider("AndroidOpenSSL")}. Without it they failed with NoSuchProviderException. Its engines are
  * the ones an app gets here with no provider named: the JDK's (TLS among them, so its sockets and their certificate
- * checks are those of every other socket), then Bouncy Castle's for a name the JDK lacks. It is last in the list, so it
- * answers nothing for a caller that names no provider. Not done: the names no provider here has
- * ("ChaCha20/Poly1305/NoPadding"), and getServices() lists nothing.
+ * checks are those of every other socket), then Bouncy Castle's for a name the JDK lacks. It is last in the list, after
+ * "BC" (SimKeyStore.placeWorkaround), so it answers nothing for a caller that names no provider. Not done: the names no
+ * provider here has ("ChaCha20/Poly1305/NoPadding"), names Android's lacks are answered too ("RIPEMD160"), and
+ * getServices() lists nothing.
  * References only JDK types: this provider is installed for every app.
  */
 final class AndroidOpenSsl extends Provider {
@@ -54,7 +55,9 @@ final class AndroidOpenSsl extends Provider {
    * provider cannot pass on, and calls PKCS7 padding PKCS5. So the engine is a Cipher that forwards to whichever
    * provider offers the whole name, as the keystore's (SimKeyStoreWorkaround).
    */
-  private Service transformation(String name) {
+  private Service transformation(String requested) {
+    // Android's "RSA/None/..." is "RSA/ECB/..." (its OAEP's MGF1 digest too); Bouncy Castle's "None" is not.
+    String name = requested.regionMatches(true, 0, "RSA/None/", 0, 9) ? "RSA/ECB/" + requested.substring(9) : requested;
     String asked = name.replace("PKCS7Padding", "PKCS5Padding");
     for (Provider p : Security.getProviders()) {
       if (p instanceof AndroidOpenSsl || p instanceof SimKeyStoreWorkaround) continue;

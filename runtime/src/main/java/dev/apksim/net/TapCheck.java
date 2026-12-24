@@ -679,7 +679,7 @@ public final class TapCheck {
     });
     HttpsURLConnection c = (HttpsURLConnection) Net.openConnection(new URL("https://localhost:" + port + "/from-jdk"));
     Net.setSSLSocketFactory(c, clientTls.getSocketFactory());
-    c.setHostnameVerifier((h, session) -> true);
+    Net.setHostnameVerifier(c, (h, session) -> true);  // as translated app code sets it
     String got = new String(c.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
     check("jdk".equals(got), "the JDK's client gets its answer");
     Map<String, Object> e = find("/from-jdk");
