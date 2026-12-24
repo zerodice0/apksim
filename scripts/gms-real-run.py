@@ -4,7 +4,7 @@ each in an apksim instance of its own, headless, with this script as their syste
 (native/shell.m) relays between apps (bound services, providers, broadcasts, activity starts and results), without its
 window. scripts/crossapp-check.py is the same protocol under test.
 
-Usage: scripts/gms-real-run.py GAPPS APP.apk [--logs DIR] [--window]
+Usage: scripts/gms-real-run.py GAPPS APP [--logs DIR] [--window]   (APP: an APK, or a folder of base.apk and splits)
 
 GAPPS holds com.google.android.gms/, com.android.vending/ (their APKs) and com.google.android.gsf/. The instances start
 one after the other, each once the machine's 1-minute load is below 40, on the control ports printed (drive them with
@@ -161,7 +161,7 @@ def main():
         Instance("gsf", str(gsf), str(gsf)),
         Instance("gms", str(gapps / "com.google.android.gms"), str(gapps / "com.google.android.gms" / "base.apk")),
         Instance("vending", str(gapps / "com.android.vending"), str(gapps / "com.android.vending" / "base.apk")),
-        Instance("app", str(app), str(app)),
+        Instance("app", str(app), str(app / "base.apk" if app.is_dir() else app)),  # splits: a folder, peers get the base
     ]
 
     def stop(*_):
