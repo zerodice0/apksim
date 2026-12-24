@@ -151,7 +151,10 @@ whose callback the peer calls back, the callback echoed back as itself, then 10,
 that is not exported (refused), and lines for the connection's state and whether `linkToDeath` was told; below those
 its provider and broadcasts: "Use its provider" (getType on the main thread, then insert, update, query, delete, call
 `whoami` and a file on a worker thread; its provider that is not exported, refused) and "Ping the peer" (an explicit
-broadcast granting the test app's `SharedProvider` URI, answered by the peer's broadcast).
+broadcast granting the test app's `SharedProvider` URI, answered by the peer's broadcast); below those its
+PendingIntents (docs/multi-app.md "PendingIntents across apps"): "Get its PendingIntents" from the bound service, "Buy"
+(StartIntentSenderForResult on the one for its activity that is not exported) and "Send its note" (send() on the one for
+its receiver).
 `apksim://timer` opens `TimerActivity`: a 60 s CountDownTimer, SystemClock's drift from the wall clock, counts of
 onUserInteraction, touches and keys, a "Sleep worker" (SystemClock.sleep on a thread) and "Sleep on main" (an uptime
 deadline waited for with SystemClock.sleep); `scripts/timer-check.py

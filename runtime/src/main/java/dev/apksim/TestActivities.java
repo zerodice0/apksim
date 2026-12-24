@@ -608,6 +608,11 @@ public final class TestActivities {
     @Override
     public void startIntentSenderForResult(IntentSender intent, int requestCode, Intent fillInIntent, int flagsMask,
         int flagsValues, int extraFlags, Bundle options) throws IntentSender.SendIntentException {
+      RemotePendingIntents.ShadowSharedPendingIntent others = RemotePendingIntents.others(intent);
+      if (others != null) {
+        others.startForResult(realActivity, requestCode, fillInIntent, flagsMask, flagsValues, options);
+        return;
+      }
       Runnable restore = mergeForSend(intent, fillInIntent, flagsMask, flagsValues);
       Activity outer = sendingFor;
       sendingFor = realActivity;
@@ -1077,6 +1082,11 @@ public final class TestActivities {
     @Implementation
     protected void startIntentSender(IntentSender intent, Intent fillInIntent, int flagsMask, int flagsValues,
         int extraFlags, Bundle options) throws IntentSender.SendIntentException {
+      RemotePendingIntents.ShadowSharedPendingIntent others = RemotePendingIntents.others(intent);
+      if (others != null) {
+        others.start(fillInIntent, flagsMask, flagsValues);
+        return;
+      }
       Runnable restore = mergeForSend(intent, fillInIntent, flagsMask, flagsValues);
       try {
         super.startIntentSender(intent, fillInIntent, flagsMask, flagsValues, extraFlags, options);

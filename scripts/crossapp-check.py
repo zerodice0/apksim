@@ -34,6 +34,11 @@ Checked:
   with SecurityException without reaching the system; an explicit broadcast with a URI grant reaches the peer's manifest
   receiver (`broadcast` to the system, `system broadcast` to the peer), which reads the test app's provider that is not
   exported through the grant (and is refused another URI of it, which was not granted) and answers with a broadcast the test app's RECEIVER_EXPORTED receiver gets;
+- PendingIntents across apps, from the peer's bound service as a billing library gets a purchase screen's: who made
+  one, equal again, and the peer's own object when handed back; started for a result (StartIntentSenderForResult, a
+  mutable one with a fill-in intent) it opens the peer's activity that is not exported, which sees the fill-in and the
+  test app as its caller, and the answer comes back; an immutable one sent (send) reaches the peer's receiver that is
+  not exported, the fill-in ignored;
 - an app started with no activity (`--no-activity`, as a device starts a process for a bind, and what an app of
   services alone runs as): the peer started so has no activity, stays past the moment an app whose last activity
   finished is given, and the test app binds its service.
@@ -397,6 +402,73 @@ def main():
         finally:
             stop.set()
             route.join(5)
+
+        # PendingIntents across apps (RemotePendingIntents).
+        app.ctl("open apksim://crossapp")
+        app.ctl("settle")
+        _, bound, _ = bind()
+        if not app.shows("service: connected to .PeerService"):
+            raise RuntimeError("the bind for the PendingIntents did not connect")
+
+        def scroll_to_end():
+            app.ctl("settle")
+            for _ in range(3):
+                app.ctl("drag 411 1500 411 300")
+                app.ctl("settle")
+
+        scroll_to_end()
+        app.ctl("tap-text Get its PendingIntents")
+        if app.shows("pending: from dev.apksim.peer, equal again true, the peer's own back true"):
+            ok("a PendingIntent across apps: its maker, equality, and the maker's own object back")
+        else:
+            fail("the peer's PendingIntents did not cross: " + ", ".join(re.findall(r"pending: [^|\n\"]*", app.ctl("nodes"))))
+        scroll_to_end()
+        app.ctl("tap-text Buy")
+        ev = app.next_event(20)
+        if not ev or ev[0] != "start" or len(ev) < 4 or ev[1] == "0" or " ".join(ev[3:]) != peer.apk:
+            raise RuntimeError(f"no start for a result from the PendingIntent: {ev and [ev[0], ev[1]]}")
+        r = peer.ctl(f"system deliver 9 {ev[2]}")
+        if r != "ok":
+            raise RuntimeError(f"system deliver of a PendingIntent: {r}")
+        peer.ctl("settle")
+        if not (peer.shows("question: buy it?") and peer.shows("asked by: dev.apksim.composeapp")):
+            raise RuntimeError("the peer's activity does not show the fill-in and its caller: " + peer.ctl("nodes"))
+        peer.ctl("tap-text Answer")
+        back = peer.next_event(20)
+        if not back or back[0] != "result" or back[1] != "9":
+            raise RuntimeError(f"no result from the PendingIntent's activity: {back and back[:2]}")
+        r = app.ctl(f"system result {ev[1]} {back[2]} {back[3]}")
+        if r != "ok":
+            raise RuntimeError(f"system result: {r}")
+        scroll_to_end()
+        if app.shows("bought: ok, 42 from dev.apksim.peer"):
+            ok("startIntentSenderForResult across apps: an activity that is not exported, and its result")
+        else:
+            fail("the PendingIntent's result did not reach the test app")
+
+        app.ctl("tap-text Send its note")
+        ev = app.next_event(20)
+        if not ev or ev[0] != "broadcast" or len(ev) < 3 or " ".join(ev[2:]) != peer.apk:
+            raise RuntimeError(f"no broadcast for the sent PendingIntent: {ev and ev[0]}")
+        r = peer.ctl(f"system broadcast {ev[1]}")
+        if r != "ok":
+            raise RuntimeError(f"system broadcast of a PendingIntent: {r}")
+        ev = peer.next_event(20)
+        if not ev or ev[0] != "broadcast":
+            raise RuntimeError(f"the peer's receiver sent nothing: {ev and ev[0]}")
+        app.ctl(f"system broadcast {ev[1]}")
+        scroll_to_end()  # the broadcast line is above; the lines below keep it on screen
+        if app.shows("broadcast: pong 7 from dev.apksim.peer (sent by a PendingIntent), peer read: nothing, not granted: null"):
+            ok("PendingIntent.send across apps: a receiver that is not exported, the fill-in of an immutable one ignored")
+        else:
+            fail("the sent PendingIntent did not reach the peer's receiver: "
+                 + ", ".join(re.findall(r"broadcast: [^|\n\"]*", app.ctl("nodes"))))
+        app.ctl("tap-text Unbind")
+        ev = app.next_event(20)
+        if not ev or ev[0] != "unbind" or peer.ctl(f"system unbind {bound}") != "ok":
+            fail(f"unbinding after the PendingIntents: {ev and ev[0]}")
+        app.ctl("open apksim://crossapp")  # a new screen, at its top
+        app.ctl("settle")
 
         # Last: the peer's app ends while the test app is bound to its service.
         bind()

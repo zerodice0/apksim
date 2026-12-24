@@ -557,8 +557,6 @@ public class SimRunner extends RobolectricTestRunner {
           "dev.apksim.ShadowRealGmsSliceManager", false);
       org.robolectric.internal.bytecode.LazyShadows.add(builder, "libcore.io.IoUtils",
           "dev.apksim.ShadowRealGmsIoUtils", false);
-      org.robolectric.internal.bytecode.LazyShadows.add(builder, "android.app.PendingIntent",
-          "dev.apksim.ShadowRealGmsPendingIntent", false);
       org.robolectric.internal.bytecode.LazyShadows.add(builder, "android.accounts.AccountManager",
           "dev.apksim.ShadowRealGmsAccountManager", false);
     }
@@ -585,6 +583,9 @@ public class SimRunner extends RobolectricTestRunner {
       // running instances: killing the app's own process ends it
       org.robolectric.internal.bytecode.LazyShadows.add(builder, "android.os.Process",
           "dev.apksim.Exits$ShadowKillableProcess", false);
+      // running instances: PendingIntents can go to another app
+      org.robolectric.internal.bytecode.LazyShadows.add(builder, "android.app.PendingIntent",
+          "dev.apksim.RemotePendingIntents$ShadowSharedPendingIntent", false);
       // running instances: ParcelFileDescriptors can go to another app
       org.robolectric.internal.bytecode.LazyShadows.add(builder, "android.os.ParcelFileDescriptor",
           "dev.apksim.RemoteFds$ShadowSharedParcelFileDescriptor", false);

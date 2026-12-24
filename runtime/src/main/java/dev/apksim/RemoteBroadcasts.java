@@ -88,6 +88,8 @@ final class RemoteBroadcasts {
     int senderUid;
     try {
       in = SystemLink.decode(b64);
+      // Not a broadcast: another app sends a PendingIntent of this one that is for a broadcast or a service.
+      if (RemotePendingIntents.isRequest(in)) return RemotePendingIntents.run(app, 0, in);
       sender = in.getStringExtra(SENDER_PKG);
       senderUid = in.getIntExtra(SENDER_UID, -1);
       permission = in.getStringExtra(PERMISSION);

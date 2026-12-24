@@ -64,7 +64,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  * that list (ShadowParcel's ByteBuffer, by reflection: robolectric-overrides.md) and writes each value with a tag.
  * A ParcelFileDescriptor is an item {@link RemoteFds} marked with its file, which the other app opens again; a bare
  * file descriptor is not carried: ShadowParcel stores one as its int, so the other app reads a number that means
- * nothing in its process (docs/multi-app.md "Not done yet").
+ * nothing in its process (docs/multi-app.md "Not done yet"). A PendingIntent, which Robolectric writes as a number in a
+ * list of this process, goes as {@link RemotePendingIntents} says.
  */
 final class RemoteBinders {
   private static final int TX = 1, REPLY = 2;
@@ -542,7 +543,7 @@ final class RemoteBinders {
 
   private static final byte T_NULL = 0, T_INT = 1, T_LONG = 2, T_FLOAT = 3, T_DOUBLE = 4, T_STRING = 5, T_BYTES = 6,
       T_BINDER = 7, T_GAP = 8, T_OBJECT = 9, T_BOOL = 10, T_BYTE = 11, T_SHORT = 12, T_CHAR = 13,
-      T_FILE = 14;
+      T_FILE = 14, T_PENDING = 15;
 
   private static Field nativePtr, registry, data, dataSize, itemSize, itemValue;
   private static Method getNativeObject, writeItem;
@@ -602,7 +603,11 @@ final class RemoteBinders {
         o.writeInt(n);
         Object v = itemValue.get(it);
         RemoteFds.Ref file = RemoteFds.marked(it);
-        if (file == null) {
+        android.app.PendingIntent pending = RemotePendingIntents.marked(it);
+        if (pending != null) {  // Robolectric's number for it means nothing in another app
+          o.writeByte(T_PENDING);
+          RemotePendingIntents.write(o, pending);
+        } else if (file == null) {
           write(o, v);
         } else {  // a ParcelFileDescriptor: the other app opens the same file
           if (file.path() == null) throw new IllegalArgumentException("a ParcelFileDescriptor of a deleted or closed file cannot go to another app");
@@ -682,8 +687,8 @@ final class RemoteBinders {
     }
   }
 
-  /** Marks the item a ParcelFileDescriptor wrote at AT with its file ({@link RemoteFds}): a copy of the item, as items compare by identity. */
-  static void mark(Parcel p, int at, RemoteFds.Ref ref) {
+  /** Marks the item written at AT ({@link RemoteFds}, {@link RemotePendingIntents}): a copy of it, as items compare by identity. */
+  static void mark(Parcel p, int at, java.util.function.Consumer<Object> marker) {
     try {
       Object buf = buffer(p);
       Object items = data.get(buf);
@@ -692,7 +697,7 @@ final class RemoteBinders {
       if (it == null) return;
       Object copy = newItem.newInstance(itemSize.getInt(it), itemValue.get(it));
       for (int i = at; i < Array.getLength(items) && Array.get(items, i) == it; i++) Array.set(items, i, copy);  // every byte of it
-      RemoteFds.mark(copy, ref);
+      marker.accept(copy);
     } catch (ReflectiveOperationException | RuntimeException e) {
       // Unmarked: it stays a number, which only this app can read.
     }
@@ -707,7 +712,10 @@ final class RemoteBinders {
         byte kind = in.readByte();
         int n = in.readInt();
         Object v = kind == T_GAP ? new byte[n] : read(in);
-        writeItem.invoke(buf, newItem.newInstance(n, v));
+        android.app.PendingIntent pending = v instanceof android.app.PendingIntent pi ? pi : null;
+        Object item = newItem.newInstance(n, pending == null ? v : (Object) RemotePendingIntents.number(pending));
+        if (pending != null) RemotePendingIntents.mark(item, pending);  // it may be handed on again
+        writeItem.invoke(buf, item);
       }
       p.setDataPosition(0);
     } catch (IOException | ReflectiveOperationException e) {
@@ -748,6 +756,8 @@ final class RemoteBinders {
       }
       case T_FILE:
         return RemoteFds.open(in.readUTF(), in.readUTF(), in.readLong());
+      case T_PENDING:
+        return RemotePendingIntents.read(in);
       case T_BINDER:
         return get(in.readInt(), in.readLong(), in.readInt());
       case T_OBJECT: {
