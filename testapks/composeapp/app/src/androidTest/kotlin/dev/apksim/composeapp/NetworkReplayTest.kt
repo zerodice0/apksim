@@ -8,10 +8,15 @@ import android.os.ParcelFileDescriptor
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.IOException
+import java.net.URL
 import java.net.UnknownHostException
+import javax.net.ssl.HostnameVerifier
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLPeerUnverifiedException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
@@ -52,6 +57,22 @@ class NetworkReplayTest {
     val r = GreetingClient.fetchWithUrlConnection()
     assertEquals(200, r.code)
     assertEquals("Plain hello", r.greeting)
+  }
+
+  /** The app's verifier decides a replayed handshake too, and Android's default takes what the replay presents. */
+  @Test
+  fun anAppsVerifierDecidesAReplayedHandshake() {
+    fun connection() = URL("https://api.apksim.test/v1/verified").openConnection() as HttpsURLConnection
+    val asked = mutableListOf<String>()
+    val refused = connection()
+    refused.hostnameVerifier = HostnameVerifier { host, _ -> asked.add(host) && false }
+    assertThrows(SSLPeerUnverifiedException::class.java) { refused.responseCode }
+    assertEquals(listOf("api.apksim.test"), asked)
+
+    val accepted = connection()
+    accepted.hostnameVerifier = HttpsURLConnection.getDefaultHostnameVerifier()
+    assertEquals(599, accepted.responseCode)  // the handshake passed; the recording lacks the request
+    shell("apksim network unmatched clear")
   }
 
   @Test

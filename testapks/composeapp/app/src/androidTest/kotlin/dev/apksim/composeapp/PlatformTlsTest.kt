@@ -22,13 +22,16 @@ import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
+import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLException
 import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLPeerUnverifiedException
+import javax.net.ssl.SSLSession
 import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.TrustManager
 import javax.net.ssl.TrustManagerFactory
 import kotlin.concurrent.thread
@@ -37,6 +40,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -74,21 +78,27 @@ class PlatformTlsTest {
     }
   }
 
-  /** Echoes a line, or answers an HTTP request with "ok". */
+  /** Echoes a line, or answers HTTP requests with "ok", keeping the connection for a path under /keep. */
   private fun serve(client: SSLSocket) {
     if (Build.VERSION.SDK_INT >= 29) {
       client.sslParameters = client.sslParameters.apply { applicationProtocols = arrayOf("http/1.1") }
     }
     val input = client.inputStream.bufferedReader()
-    val line = input.readLine() ?: return
-    val reply = if (line.startsWith("GET ")) {
-      while (!input.readLine().isNullOrEmpty()) Unit
-      "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
-    } else {
-      "$line\n"
+    while (true) {
+      val line = input.readLine() ?: return
+      val http = line.startsWith("GET ")
+      val keep = http && line.startsWith("GET /keep")
+      val reply = if (http) {
+        while (!input.readLine().isNullOrEmpty()) Unit
+        val close = if (keep) "" else "Connection: close\r\n"
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n$close\r\nok"
+      } else {
+        "$line\n"
+      }
+      client.outputStream.write(reply.toByteArray())
+      client.outputStream.flush()
+      if (!keep) return
     }
-    client.outputStream.write(reply.toByteArray())
-    client.outputStream.flush()
   }
 
   @After
@@ -201,6 +211,85 @@ class PlatformTlsTest {
     connection.sslSocketFactory = secureFactory()
     assertEquals("ok", connection.inputStream.bufferedReader().readText())
     connection.disconnect()
+  }
+
+  private fun https(path: String = "/"): HttpsURLConnection =
+    URL("https://localhost:$port$path").openConnection() as HttpsURLConnection
+
+  private fun HttpsURLConnection.body() = inputStream.bufferedReader().readText()
+
+  private fun trustingContext(): SSLSocketFactory =
+    SSLContext.getInstance("TLS").apply { init(null, trustingTheTestCa(), null) }.socketFactory
+
+  /** Records the names it is asked about and answers as told. */
+  private class Asked(private val answer: Boolean) : HostnameVerifier {
+    val names = mutableListOf<String>()
+
+    override fun verify(hostname: String, session: SSLSession): Boolean {
+      names += hostname
+      return answer
+    }
+  }
+
+  /** As on a device, where the verifier decides every handshake, also when the certificate names the URL's host. */
+  @Test
+  fun anAppsHostnameVerifierDecidesEveryHandshake() {
+    val factory = trustingContext()
+    val refusing = Asked(false)
+    val refused = https().apply {
+      hostnameVerifier = refusing
+      sslSocketFactory = factory
+    }
+    assertThrows(SSLPeerUnverifiedException::class.java) { refused.body() }
+    assertEquals(listOf("localhost"), refusing.names)
+
+    val accepting = Asked(true)
+    val connection = https().apply {
+      sslSocketFactory = factory
+      hostnameVerifier = accepting
+    }
+    assertSame(accepting, connection.hostnameVerifier)
+    assertEquals("ok", connection.body())
+    assertEquals(listOf("localhost"), accepting.names)
+  }
+
+  @Test
+  fun aDefaultVerifierTheAppSetsDecidesToo() {
+    val before = HttpsURLConnection.getDefaultHostnameVerifier()
+    val refusing = Asked(false)
+    HttpsURLConnection.setDefaultHostnameVerifier(refusing)
+    try {
+      val connection = https().apply { sslSocketFactory = trustingContext() }
+      assertSame(refusing, connection.hostnameVerifier)
+      assertThrows(SSLPeerUnverifiedException::class.java) { connection.body() }
+      assertEquals(listOf("localhost"), refusing.names)
+    } finally {
+      HttpsURLConnection.setDefaultHostnameVerifier(before)
+    }
+  }
+
+  /** A kept connection one verifier accepted is not another's. */
+  @Test
+  fun aKeptConnectionIsNotSharedBetweenVerifiers() {
+    val factory = trustingContext()
+    fun connection(verifier: HostnameVerifier) = https("/keep").apply {
+      sslSocketFactory = factory
+      hostnameVerifier = verifier
+    }
+    assertEquals("ok", connection(Asked(true)).body())
+    val refusing = Asked(false)
+    assertThrows(SSLPeerUnverifiedException::class.java) { connection(refusing).body() }
+    assertEquals(listOf("localhost"), refusing.names)
+  }
+
+  @Test
+  fun anUntouchedConnectionsVerifierIsTheDefault() {
+    val verifier = https().hostnameVerifier
+    assertSame(HttpsURLConnection.getDefaultHostnameVerifier(), verifier)
+    secureFactory().createSocket("localhost", port).use { socket ->
+      assertTrue(verifier.verify("localhost", (socket as SSLSocket).session))
+      assertFalse(verifier.verify("wrong.example", socket.session))
+    }
   }
 
   private companion object {
