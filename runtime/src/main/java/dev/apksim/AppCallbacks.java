@@ -281,8 +281,12 @@ final class AppCallbacks {
         }
         DeviceIdentity.beforeAttach();
       }
-      if (GmsGate.real()) RealGms.beforeAttach(context);
-      if (instance) InstallState.installPeerPackages(context);
+      // Not for Robolectric's temporary Application ("android", targetSdkVersion 0): an app that old sees every package,
+      // so every peer went into the PackageManager and stayed, whatever the app's <queries> say.
+      if (!"android".equals(context.getPackageName())) {
+        if (GmsGate.real()) RealGms.beforeAttach(context);
+        if (instance) InstallState.installPeerPackages(context);
+      }
       super.callAttach(context);
     }
 
