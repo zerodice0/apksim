@@ -1079,9 +1079,8 @@ To move off SafetyNet, see [Play Integrity](#play-integrity).
 A separate, experimental mode: instead of a stand-in, Google's own APKs run in apksim as apps, from a set you take off
 your own device. Nothing here is simulated, so what they do reaches Google: check-in registers this simulator as a new
 Android device, and a sign-in signs your account in on it. So far Google Play services starts, checks in and gets a GSF
-ID, and shows Google's sign-in screen. Signing in does not work: Google refuses the sign-in page's browser (apksim's
-WebView is the Mac's WebKit, not Android's Chromium) with "This browser or app may not be secure", and apksim does not
-disguise it. The Play Store and purchases do not run.
+ID, and shows Google's sign-in screen, where the address and password are accepted. Signing in has not yet been seen to
+finish, and the Play Store and purchases do not run.
 
 Take the APKs off your device (`adb shell pm path PACKAGE` lists each package's files; `adb pull` them into a folder
 named for the package): `com.google.android.gms`, `com.google.android.gsf` and `com.android.vending`. Never commit or
