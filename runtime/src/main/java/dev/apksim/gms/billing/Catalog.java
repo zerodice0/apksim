@@ -177,7 +177,10 @@ public final class Catalog implements RestartState.Holder {
     return n;
   }
 
-  /** A restart reads --billing again, which would undo a removal or a replacement of one of its products. */
+  /**
+   * A restart reads --billing again, which would undo a removal or a replacement of one of its products. Adding a product
+   * again forgets its `gms billing price` prices, so those are set again after it.
+   */
   @Override
   public synchronized List<String> restartCommands() {
     List<String> commands = new ArrayList<>();
@@ -191,6 +194,13 @@ public final class Catalog implements RestartState.Holder {
       BigDecimal price = p.price() != null ? p.price() : p.plans().get(0).price();
       commands.add("gms billing product add " + id + " " + p.type() + " " + price.toPlainString() + " " + p.currency()
           + " " + p.title());
+      Purchases owned = Purchases.of(gms);
+      String set = owned.price(id);
+      if (set != null) commands.add("gms billing price " + id + " " + set);
+      for (Plan plan : p.plans()) {
+        set = owned.price(id + "/" + plan.id());
+        if (set != null) commands.add("gms billing price " + id + "/" + plan.id() + " " + set);
+      }
     }
     return commands;
   }

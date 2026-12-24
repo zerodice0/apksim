@@ -971,9 +971,9 @@ $("shellLine").onkeydown = e => { e.stopPropagation(); if (e.key === "Enter") ru
 // instance's by scripts/serve-check.py and gms-check.py (scripts/gms_panel.py), one pattern a line:
 const GMS_REPLY = {
   signin: /^google account (.*), next (ok|cancel|error \d+)(?: without asking)?(?:, next consent (?:allow|deny))?, last: (.*?); /,
-  billing: /; products: (.*); next purchase: (ok|cancel|pending|error -?\d+); purchases: \d+$/,
-  product: /^([A-Za-z0-9_.]+) (?:inapp|subs) \d+(?:\.\d+)? [A-Z]{3}$/,
-  purchase: /^([A-Za-z0-9_.-]+) ([A-Za-z0-9_.]+ (?:inapp|subs) (pending|acknowledged|unacknowledged))$/,
+  billing: /; products: (.*?); country: \S+?(?:; enrolled in [^;]*)?; next purchase: (ok|cancel|pending|error -?\d+); purchases: \d+$/,
+  product: /^([A-Za-z0-9_.]+) (?:inapp|subs) \d+(?:\.\d+)?(?:\/\d+(?:\.\d+)?)* [A-Z]{3}$/,
+  purchase: /^([A-Za-z0-9_.-]+) ([A-Za-z0-9_.+]+ (?:inapp|subs) (pending|acknowledged|unacknowledged)(?: .*)?)$/,
   integrity: /verdict device=(\S+) app=(\S+) licensing=(\S+) .*?; next: ((?:ok|error -\d+)(?:, dialog [a-z]+)?); last request: (.*)$/,
   activity: /^activity ([A-Z_]+) (\d+); (.*)$/,
 };

@@ -146,14 +146,26 @@ def purchase_and_restore(ctx):
     ctx.expect('billing.purchases code=0 message="" purchases=' + BOUGHT in app.lines(), f"restored: {app.lines()}")
     answer = app.command("gms billing purchases")
     ctx.expect(answer.endswith(f" {PRODUCT} inapp unacknowledged"), f"`gms billing purchases`: {answer}")
-    row = gms_panel.patterns()["purchase"].search(answer)  # serve's panel takes the token and the state from it
-    ctx.expect(row is not None and row.group(3) == "unacknowledged", f"the panel reads the purchase: {answer}")
+    panel_reads(ctx, app)
     acknowledge_and_consume(ctx, app)
     app.quit()
 
     app = ctx.launch(options)
     open_screen(ctx, app)
     ctx.expect('billing.purchases code=0 message="" purchases=[]' in app.lines(), f"--fresh owns nothing: {app.lines()}")
+
+
+def panel_reads(ctx, app):
+    """serve's panel reads the products and the next purchase's outcome from `gms billing`, and each purchase's token and
+    state from `gms billing purchases`."""
+    patterns = gms_panel.patterns()
+    status = app.command("gms billing")
+    listed = patterns["billing"].search(status)
+    ctx.expect(listed is not None
+               and all(patterns["product"].search(each) for each in listed.group(1).split(", ")),
+               f"the panel reads the products: {status}")
+    for each in app.command("gms billing purchases").split("; "):
+        ctx.expect(patterns["purchase"].search(each) is not None, f"the panel reads the purchase: {each}")
 
 
 def acknowledge_and_consume(ctx, app):
@@ -630,6 +642,7 @@ def offers_and_lifecycle(ctx):
         state(ctx, app, f"period-end={end}T00:0", f"renewed by {at}")
 
     flow(ctx, app, "CANCEL", "Cancel this subscription?", "Cancel subscription", 0, f"[{BASIC}:state=1 cancelled]")
+    panel_reads(ctx, app)  # two base plans, and a cancelled purchase
     says(ctx, app, "listActions", f"billing.actions {BASIC}:RESTORE", "a cancelled one's actions")
     flow(ctx, app, "PAUSE", "not available", "OK", 1, f"[{BASIC}:state=1 cancelled]")  # while cancelled
     flow(ctx, app, "RESTORE", "it renews again", "Resubscribe", 0, ACTIVE)
@@ -750,6 +763,7 @@ def price_changes(ctx):
     price(ctx, app, f"{BASIC} 6 opt-in", 1)
     state(ctx, app, " new-price=6@2030-02-07T00:0", "an increase after 37 days' notice")
     ctx.expect(app.command("gms billing purchases").endswith(" unconfirmed"), "not accepted yet")
+    panel_reads(ctx, app)
     says(ctx, app, "listActions", f"billing.actions {BASIC}:CANCEL,CONFIRM_PRICE_CHANGE,PAUSE", "an increase to accept")
     message(ctx, app, "goes up from", "Not now", "billing.message code=0 token=null")
     clock(ctx, app, "2030-02-02T00:00:00Z")
@@ -1014,6 +1028,14 @@ def saved_products(ctx):
 
     app = ctx.launch(OPTIONS)
     products(ctx, app, ["products: none;"], [], "--fresh has no added products")
+    for line in (f"product add {PRODUCT} inapp 1.50 EUR Saved product", f"product add {BASIC} subs 1.99 USD",
+                 f"price {PRODUCT} 9", f"price {BASIC} 8"):
+        answer = app.command("gms billing " + line)
+        ctx.expect(answer.startswith("ok: "), f"`gms billing {line}`: {answer}")
+    answer = app.command("restart")
+    ctx.expect(answer.startswith("ok"), f"`restart`: {answer}")
+    products(ctx, app, [f"{PRODUCT} inapp 9 EUR", f"{BASIC} subs 8 USD"], [],
+             "prices set after a product add are kept across the app's restart")
 
 
 def openssl(*args):

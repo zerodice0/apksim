@@ -59,8 +59,8 @@ function tab() {
 }
 
 const ACCOUNT = "gms: google account kim@example.com (Kim, next door), next error 7, last: GoogleSignIn -> ok; ID tokens are fake";
-const billing = next => `gms: simulated Play Store (no money moves; purchase signatures are empty, so a server's check fails); products: coins inapp 0.99 USD, pro.m subs 4.50 EUR; next purchase: ${next}; purchases: 2`;
-const PURCHASES = "gms: apksim.1.ab coins inapp pending; apksim.2.cd pro.m subs acknowledged";
+const billing = next => `gms: simulated Play Store (no money moves; purchase signatures are empty, so a server's check fails); products: coins inapp 0.99 USD, pro.m subs 4.50/40 EUR; country: US; enrolled in external-offer; next purchase: ${next}; purchases: 2`;
+const PURCHASES = "gms: apksim.1.ab coins inapp pending; apksim.2.cd pro.m+extra subs acknowledged canceled period-end=2030-01-01T00:00:00Z price=4.5";
 const integrity = (device, next) => `gms: simulated Play Integrity (test tokens; Google rejects them); verdict device=${device} app=PLAY_RECOGNIZED licensing=LICENSED sdk=current recent=LEVEL_1 access=KNOWN_INSTALLED protect=NO_ISSUES recall=000 location=LOW_RISK_DEVICE,LOW_RISK_NETWORK account=TYPICAL_BASIC; optin: none; next: ${next}; last request: none`;
 const INTEGRITY = integrity("MEETS_DEVICE_INTEGRITY", "ok");
 
@@ -82,10 +82,11 @@ const INTEGRITY = integrity("MEETS_DEVICE_INTEGRITY", "ok");
     ["error", "7", false, false]);
   assert.deepEqual(t.sent, ["gms signin", "gms billing"]);
   await t.reply(billing("ok"));
-  assert.deepEqual(t.rows("gmsProducts"), [["coins inapp 0.99 USD", "Remove"], ["pro.m subs 4.50 EUR", "Remove"]]);
+  assert.deepEqual(t.rows("gmsProducts"), [["coins inapp 0.99 USD", "Remove"], ["pro.m subs 4.50/40 EUR", "Remove"]]);
   assert.deepEqual([t.$("gmsBillingCode").hidden, t.$("gmsBillingCode").disabled, t.$("gmsBillingCode").required], [true, true, false]);
   await t.reply(PURCHASES);
-  assert.deepEqual(t.rows("gmsPurchases"), [["coins inapp pending", "Complete", "Refund"], ["pro.m subs acknowledged", "Refund"]]);
+  assert.deepEqual(t.rows("gmsPurchases"), [["coins inapp pending", "Complete", "Refund"],
+    ["pro.m+extra subs acknowledged canceled period-end=2030-01-01T00:00:00Z price=4.5", "Refund"]]);
 
   // A row's button sends its token; the keyboard's place stays in the list, then on Refresh.
   t.sent.length = 0;
