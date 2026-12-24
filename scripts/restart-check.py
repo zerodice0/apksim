@@ -133,9 +133,11 @@ def gms_state(apksim, apk, out, warm):
             return
         if warm:
             time.sleep(3)
-        for command in ["gms signin account tab@example.com Tab Person", "gms signin next cancel",
+        for command in ["gms signin account tab@example.com Tab Person https://example.com/tab.png",
+                        "gms signin next cancel",
                         "gms signin consent allow", "gms signin securitykey connect no-uv", "gms billing next pending",
-                        "gms billing product add gems inapp 2.00 USD Gems",
+                        "gms billing product add gems inapp 2.00 USD Gems", "gms billing price gems 3.00",
+                        "gms location next cancel",
                         "gms integrity verdict device=MEETS_BASIC_INTEGRITY", "gms integrity next error -3",
                         "gms integrity optin labels=on recall=on", "gms integrity next dialog failed",
                         "gms safetynet verifyapps off", "gms safetynet harmful add com.example.bad 4",
@@ -145,9 +147,11 @@ def gms_state(apksim, apk, out, warm):
             check(answer != "" and not answer.startswith("error"), f"{how}: `{command}` ({answer})")
         check((ctl(port, RESTART) or "").startswith("opening"), f"{how}, Play services: the restart screen opens")
         check(until(lambda: len(a.ports()) >= 2, 60) and a.up(2) == port, f"{how}, Play services: it restarts on {port}")
-        for command, parts in [("gms signin", ["tab@example.com (Tab Person), next cancel, next consent allow",
+        for command, parts in [("gms signin", ["tab@example.com (Tab Person) photo https://example.com/tab.png, "
+                                               "next cancel, next consent allow",
                                                "security key connected, without user verification"]),
-                               ("gms billing", ["gems inapp 2.00 USD", "next purchase: pending"]),
+                               ("gms billing", ["gems inapp 3.00 USD", "next purchase: pending"]),
+                               ("gms location", ["next settings dialog cancel"]),
                                ("gms integrity", ["device=MEETS_BASIC_INTEGRITY", "optin: labels,recall",
                                                   "next: error -3, dialog failed"]),
                                ("gms safetynet", ["verify apps off", "harmful apps: com.example.bad (4)"]),

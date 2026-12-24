@@ -1,11 +1,13 @@
 package dev.apksim.gms.location;
 
+import android.os.Parcel;
 import dev.apksim.gms.Gms;
 import dev.apksim.gms.GmsCommand;
+import dev.apksim.gms.RestartState;
 import java.util.List;
 
 /** `gms sleep [classify CONFIDENCE [MOTION [LIGHT]] | segment MINUTES [STATUS]]`: the Sleep API's events. */
-public final class SleepCommand implements GmsCommand {
+public final class SleepCommand implements GmsCommand, RestartState.Restorer {
   private static final String USAGE = "error: usage: gms sleep [classify CONFIDENCE 0-100 [MOTION [LIGHT]]"
       + " | segment MINUTES [SUCCESSFUL|MISSING_DATA|NOT_DETECTED]]";
   /** By SleepSegmentEvent's status. */
@@ -29,6 +31,12 @@ public final class SleepCommand implements GmsCommand {
       return "ok";
     }
     return USAGE;
+  }
+
+  /** A request Sleep held, from a restart or a checkpoint. */
+  @Override
+  public void restore(Gms gms, Parcel in) {
+    Sleep.of(gms).restore(in);
   }
 
   /** One or two digits, or -1. */

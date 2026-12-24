@@ -25,9 +25,13 @@ PLACE, AWAY = "37.5665 126.9780", "35.1796 129.0756"
 MOCKED = "location.last ok lat=48.858400 lng=2.294500"
 ENTERED = "location.lasting ENTER lasting"
 # What sets each thing a checkpoint has only from memory, after the app has made its registrations.
-SET = ["gms signin account second@example.com Second Person", "gms signin next error 7", "gms billing next pending",
+PHOTO = "https://example.com/second.png"
+SET = ["gms signin account second@example.com Second Person " + PHOTO, "gms signin next error 7",
+       "gms signin consent allow", "gms signin securitykey connect no-uv", "gms billing next pending",
        "gms billing product remove gms_fixture_fake_product",
        "gms billing product add gms_fixture_second_product inapp 5.00 USD Replaced",
+       "gms billing product add gms_fixture_third_product inapp 1.00 USD Third",
+       "gms billing price gms_fixture_third_product 7.00", "gms location next cancel",
        "gms integrity verdict device=MEETS_BASIC_INTEGRITY app=UNEVALUATED licensing=UNLICENSED",
        "gms integrity optin labels=on recall=on", "gms integrity next error -12", "gms integrity next dialog failed",
        "gms safetynet verifyapps off", "gms safetynet harmful add com.example.bad 4", "gms activity WALKING 80"]
@@ -130,7 +134,8 @@ def saved_options(ctx, bundle, recorded):
 def memory(app):
     """What `gms` commands and the app's requests left in the simulation, as its modules report it."""
     return {line: app.command(line)
-            for line in ("gms signin", "gms billing", "gms integrity", "gms safetynet", "gms activity")}
+            for line in ("gms signin", "gms billing", "gms integrity", "gms safetynet", "gms activity", "gms location",
+                         "gms sleep")}
 
 
 def checkpoint(ctx, app):
@@ -196,6 +201,7 @@ def held_in_memory(ctx, name):
     tapped(ctx, app, "activity transitions", "activity.transitions requested")
     tapped(ctx, app, "pending intent", "location.pending requested")
     tapped(ctx, app, "slow updates", "location.slow requested", "location.slow update")
+    tapped(ctx, app, "sleep on", "sleep.updates requested")
     for command in SET:
         answer = app.command(command)
         ctx.expect(answer.startswith("ok"), f"{command}: {answer}")
@@ -207,6 +213,11 @@ def held_in_memory(ctx, name):
     tapped(ctx, app, "unsaved geofences", "location.binder added", "location.nested added")
     recorded = memory(app)
     ctx.expect("second@example.com" in recorded["gms signin"] and "next error 7" in recorded["gms signin"]
+               and "photo " + PHOTO in recorded["gms signin"] and "next consent allow" in recorded["gms signin"]
+               and "security key connected, without user verification" in recorded["gms signin"]
+               and "gms_fixture_third_product inapp 7.00" in recorded["gms billing"]
+               and "next settings dialog cancel" in recorded["gms location"]
+               and recorded["gms sleep"] == "sleep 1 requests"
                and "next purchase: pending" in recorded["gms billing"]
                and "gms_fixture_fake_product" not in recorded["gms billing"]
                and "gms_fixture_second_product inapp 5.00" in recorded["gms billing"]
@@ -222,6 +233,12 @@ def held_in_memory(ctx, name):
     tapped(ctx, app, "mock", "location.mock on", "location.mocked ok lat=48.858400")
     app.command("wait 500")
     save_here(ctx, app, mocked)
+    # Last, as it ends the app's own clients: what `gms availability` says.
+    for command in ("gms availability 2", "gms availability next cancel"):
+        answer = app.command(command)
+        ctx.expect(answer.startswith("ok"), f"{command}: {answer}")
+    outdated = OUT / (name + "-availability.apkrec")
+    save_here(ctx, app, outdated)
     # The same of the activity's own intent.
     tapped(ctx, app, "binder intent")
     answer = checkpoint(ctx, app)
@@ -261,6 +278,12 @@ def held_in_memory(ctx, name):
     # The client library tells the service to leave mock mode only when it turned it on in this process.
     tapped(ctx, app, "mock", "location.mock on", "location.mocked ok lat=48.858400")
     tapped(ctx, app, "mock off", "location.mock off", ENTERED)
+    app.quit()
+
+    app = replay(ctx, outdated, ["--permissions", "grant"])
+    answer = app.command("gms availability")
+    ctx.expect("2 SERVICE_VERSION_UPDATE_REQUIRED" in answer and "screen is cancelled" in answer,
+               f"availability after a replay from the checkpoint: {answer}")
     app.quit()
 
     app = replay(ctx, plain, ["--permissions", "grant", "--google-account", OTHER, "--billing", str(shop)])
