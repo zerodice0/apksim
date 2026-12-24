@@ -373,12 +373,12 @@ in test runs too (`ShadowSimNotificationManager`; `DeviceDefaultsTest`).
 | Adapter name, `startScan` | allowed | allowed | allowed | |
 | `areNotificationsEnabled`; posted notification listed | true; yes | **false; no** (the prompt a channel raises, until accepted) | true; yes | target gate in a running instance (`Notifications.allowed()`, below 33 shown: follows API 30), which `areNotificationsEnabled` answers by |
 | `canScheduleExactAlarms` | n/a (API 31) | true | true | target gate (S, 31: `AlarmManager`): apps below S are allowed exact alarms |
-| `getLastKnownLocation("gps")` without the permission | SecurityException | SecurityException | **ok** | ungated: apksim does not enforce location permissions |
+| `getLastKnownLocation("gps")` without the permission | SecurityException | SecurityException | SecurityException | ungated, as on a device (`ShadowSimLocationManager`; it answered before) |
 | `getInstalledPackages`, `getPackageInfo("com.android.settings")` | the system's packages | the system's packages | **none** | ungated: apksim has no system apps (visibility filtering starts at target 30, so a target-28 app is meant to see them) |
 | `NetworkSecurityPolicy.isCleartextTrafficPermitted`, `Environment.isExternalStorageLegacy`, `PendingIntent` without a mutability flag | true, false, ok | same | same | not asserted for the last: `ShadowPendingIntent` never throws, so a target-36 app that omits the flag is also fine here (a gap) |
 
-Left, with their mechanisms: split permissions (`InstallState` grants only the permissions an APK lists), location
-enforcement, the system package list, PendingIntent mutability, and the WorkManager observation above.
+Left, with their mechanisms: split permissions (`InstallState` grants only the permissions an APK lists), the system
+package list, PendingIntent mutability, and the WorkManager observation above.
 
 ### CI
 

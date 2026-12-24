@@ -1481,7 +1481,7 @@ final class AdbShell {
     };
   }
 
-  private static void put(String ns, String key, String value) {
+  private static void put(String ns, String key, String value) throws InterruptedException {
     android.content.ContentResolver cr = app().getContentResolver();
     Uri uri;
     switch (ns) {
@@ -1494,6 +1494,10 @@ final class AdbShell {
         uri = Settings.System.getUriFor(key);
       }
       default -> {
+        // The location setting goes the way `location off` does: the providers, their listeners and MODE_CHANGED.
+        if (key.equals(Settings.Secure.LOCATION_MODE) && value != null) {
+          control("location", value.equals(Integer.toString(Settings.Secure.LOCATION_MODE_OFF)) ? "off" : "on");
+        }
         Settings.Secure.putString(cr, key, value);
         uri = Settings.Secure.getUriFor(key);
       }
@@ -2498,6 +2502,9 @@ final class AdbShell {
       }
       case "camera" -> {
         return Cameras.command(a);  // until the next test's setup
+      }
+      case "location" -> {
+        return onMain(() -> LocationSim.testRun(app(), a));  // until the next test's setup
       }
       case "gms" -> {
         return onMain(() -> DeviceControls.gms(a));  // until the next test's setup

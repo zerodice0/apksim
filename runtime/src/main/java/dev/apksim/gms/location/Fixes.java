@@ -393,14 +393,15 @@ final class Fixes implements ShadowSimLocationManager.ExactListener {
     long interval = ShadowSimLocationManager.fine() ? s.request.intervalMs()
         : Math.max(s.request.intervalMs(), ShadowSimLocationManager.MIN_COARSE_INTERVAL_MS);
     // By the fixes' own times: when the looper delivers them is not part of the interval.
-    if (s.sent != null && ((fix.getElapsedRealtimeNanos() - s.sent.getElapsedRealtimeNanos()) / 1_000_000 < interval
-        || s.sent.distanceTo(fix) < s.request.minDistance())) {
-      return;
-    }
+    boolean held = s.sent != null
+        && ((fix.getElapsedRealtimeNanos() - s.sent.getElapsedRealtimeNanos()) / 1_000_000 < interval
+            || s.sent.distanceTo(fix) < s.request.minDistance());
+    // Location is available again whether or not this fix is sent; a PendingIntent's goes with a fix that is.
     if (!s.available) {
       s.available = true;
-      if (s.receiver.type() != Parcels.Receiver.PENDING_INTENT) sendAvailability(s);
+      if (held || s.receiver.type() != Parcels.Receiver.PENDING_INTENT) sendAvailability(s);
     }
+    if (held) return;
     s.sent = fix;
     send(s, fix);
     if (++s.updates >= s.request.maxUpdates()) remove(s, "updates complete");
@@ -532,6 +533,7 @@ final class Fixes implements ShadowSimLocationManager.ExactListener {
    * yet) or one older than {@code maxAgeMs}.
    */
   private Location cached(long maxAgeMs) {
+    if (!manager.isLocationEnabled()) return null;  // mock ones neither
     if (mocking) {
       Location held = mock;  // read once: another thread may turn mock mode off
       return held == null || age(held) > maxAgeMs ? null : new Location(held);

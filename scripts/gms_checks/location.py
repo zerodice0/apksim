@@ -490,6 +490,7 @@ def switched_off(ctx):
     ctx.expect(time.time() - started < 15, "getCurrentLocation does not wait for a fix with the setting off")
     app.command("location 37.5665 126.9780")  # where the device is, not the setting
     app.command("wait 2500")
+    ctx.expect(any("the location setting is off" in each for each in app.output), "a position given while off says so")
     ctx.expect(not any(each.startswith(("location.update ", "location.callbackAvailability "))
                        for each in app.lines()), f"off: no update, and no availability: {app.lines()}")
     app.mark()
@@ -514,6 +515,22 @@ def switched_off(ctx):
     app.command("location on")
     said(ctx, app, "location.intentAvailability true")
     ctx.expect(until(lambda: of(app, "location.intent")), "and the fixes again with the setting on")
+
+    # Mock mode does not override the switch.
+    app.mark()
+    tap(ctx, app, "mock sharp")
+    said(ctx, app, "location.mockSet ok")
+    app.command("location off")
+    app.mark()
+    tap(ctx, app, "availability")
+    said(ctx, app, "location.availability false")
+    app.mark()
+    tap(ctx, app, "run location")
+    for want in ("location.last null", "location.current null", "location.updates requested"):
+        said(ctx, app, want)
+    app.command("wait 1500")
+    ctx.expect(not any(each.startswith("location.update ") for each in app.lines()),
+               f"off: no mock location either: {app.lines()}")
     app.quit()
 
 
@@ -732,10 +749,31 @@ def framework_coarse(ctx):
     again = app.wait_line("framework.last ")
     ctx.expect(coordinates(again) == fused, f"the coarse last location is held as long: {again!r}")
     ctx.expect(app.command("location") == "35.179600, 129.075600", "`location` says the exact position")
+
+    # A disabled provider forgets its last location, and availability comes back with the next fix, not in 10 minutes.
+    app.mark()
+    ctx.expect(app.command("location none") == "ok", "location none")
+    said(ctx, app, "location.callbackAvailability false")
+    app.mark()
+    app.command("location 48.8584 2.2945")
+    said(ctx, app, "location.callbackAvailability true")
+    app.mark()
+    tap(ctx, app, "framework")
+    moved = coordinates(app.wait_line("framework.last "))
+    ctx.expect(moved is not None and abs(moved[0] - 48.8584) < 0.05, f"not the position from before: {moved}")
+    app.command("location off")
+    app.command("location -33.8568 151.2153")
+    app.command("location on")
+    app.command("wait 1500")
+    app.mark()
+    tap(ctx, app, "framework")
+    moved = coordinates(app.wait_line("framework.last "))
+    ctx.expect(moved is not None and abs(moved[0] + 33.8568) < 0.05, f"nor from before the setting was off: {moved}")
+    ctx.expect(app.command("location -33.8568 151.2153") == "ok", "location")
     app.command("permission grant android.permission.ACCESS_FINE_LOCATION")
     app.mark()
     tap(ctx, app, "framework")
-    said(ctx, app, "framework.last ok lat=35.179600 lng=129.075600")
+    said(ctx, app, "framework.last ok lat=-33.856800 lng=151.215300")
     app.quit()
 
     # With neither permission LocationManager refuses, as AOSP does.

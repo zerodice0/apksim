@@ -163,6 +163,7 @@ public final class LocationSim {
         fixed = null;
         none = true;
         for (String p : PROVIDERS) shadow.setProviderEnabled(p, false);
+        shadow.setLastKnownLocation(LocationManager.PASSIVE_PROVIDER, null);
         return "ok";
       }
       case "run", "bike", "drive" -> {
@@ -197,6 +198,7 @@ public final class LocationSim {
           none = false;
           lastFix = -PERIOD_MS;
           tick();
+          sayIfOff();
           return "ok";
         } catch (RuntimeException e) {
           return "usage: location LAT LNG | run | bike | drive | gpx FILE | none | off | on | accuracy [on|off]";
@@ -214,7 +216,47 @@ public final class LocationSim {
     routeStart = SystemClock.uptimeMillis();
     lastFix = -PERIOD_MS;
     tick();
+    sayIfOff();
     return String.format(Locale.ROOT, "moving: %d points, %.0f s a loop", points.size(), routeSeconds);
+  }
+
+  /** A position or route given with the setting off (which the data slot may hold from an earlier run) goes nowhere. */
+  private void sayIfOff() {
+    if (!manager.isLocationEnabled()) {
+      System.err.println("apksim: the location setting is off, so the app gets no location: `location on` turns it on");
+    }
+  }
+
+  /**
+   * `location LAT LNG|off|on` in a test run, where no LocationSim ticks or follows the switches: one fix from every
+   * provider, or the setting with the providers at once.
+   */
+  static String testRun(Application app, String[] a) {
+    LocationManager manager = app.getSystemService(LocationManager.class);
+    ShadowLocationManager shadow = shadowOf(manager);
+    String op = a.length > 1 ? a[1] : "";
+    if (op.equals("on") || op.equals("off")) {
+      boolean on = op.equals("on");
+      shadow.setLocationEnabled(on);
+      for (String p : PROVIDERS) {
+        shadow.setProviderEnabled(p,
+            on && (!p.equals(LocationManager.NETWORK_PROVIDER) || accuracy(app.getContentResolver())));
+      }
+      return "ok";
+    }
+    try {
+      Location l = fix(Double.parseDouble(op), Double.parseDouble(a[2]));
+      if (!manager.isLocationEnabled()) return "ok";
+      for (String p : PROVIDERS) {
+        shadow.setProviderEnabled(p, true);
+        Location copy = new Location(l);
+        copy.setProvider(p);
+        shadow.simulateLocation(copy);
+      }
+      return "ok";
+    } catch (RuntimeException e) {
+      return "usage in a test run: location LAT LNG | off | on";
+    }
   }
 
   private void send(Location l) {
