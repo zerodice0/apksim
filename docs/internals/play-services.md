@@ -707,15 +707,19 @@ clock and ANDROID_ID (the data slot's), and the offset is the same mix of the la
 hour. So it drifts as AOSP's does, and a run with the same slot and `--clock` sees the same coordinates.
 
 **The framework's LocationManager without the fine location** (`ShadowSimLocationManager`, with or without the
-simulation), as AOSP's LocationProviderManager: `simulateLocation`, through which `location`, routes and a test's
-shadow send fixes, hands coarse ones to listeners, PendingIntents and `getCurrentLocation` (the same `Fudger` and seed
-as the fused one, so they agree), keeping the exact ones for `Fixes`, the geofences and the `location` command; every
+simulation), as AOSP's LocationProviderManager: `simulateLocation`, through which `location`, routes and a test's shadow
+send fixes, hands coarse ones to listeners, PendingIntents and `getCurrentLocation` (the same `Fudger` and seed as the
+fused one, so they agree), keeping the exact ones for `Fixes`, the geofences and the `location` command; every
 `requestLocationUpdates` overload raises its interval and minimum interval to MIN_COARSE_INTERVAL_MS (10 minutes); and
 the last known location is coarsened from a fix that is replaced only by one more than 10 minutes newer
-(`LastLocation.calculateNextCoarse`). `Fixes`' own listener is an `ExactListener`, not throttled; the fused clients
-are throttled there instead, to 10 minutes while the fine location is missing (Play services' own throttle is not
-public: AOSP's is taken). AOSP throws without any location permission; apksim answers coarse, as before it answered
-exact. A test provider's locations (`setTestProviderLocation`) are not coarsened.
+(`LastLocation.calculateNextCoarse`). `Fixes`' own listener is an `ExactListener`, not throttled; the fused clients are
+throttled there instead, to 10 minutes while the fine location is missing (Play services' own throttle is not public:
+AOSP's is taken). Without either location permission `getLastKnownLocation`, `getCurrentLocation`, every
+`requestLocationUpdates` and `requestSingleUpdate` throw SecurityException with LocationPermissions' message ("uid N
+does not have android.permission.ACCESS_COARSE_LOCATION or android.permission.ACCESS_FINE_LOCATION."), as AOSP's
+LocationManagerService does; apksim answered them with the exact position before. Removals, flushes and
+`isProviderEnabled` need none, and `addProximityAlert` and the GNSS callbacks are not checked. A test provider's
+locations (`setTestProviderLocation`) are not coarsened.
 
 **Old clients (before 21.1).** They do not ask for the features above, or not all of them, and send their own codes.
 What each version's proxy sends, from the bytecode of 17.1.0, 19.0.1, 20.0.0, 21.0.1 and 21.1.0:

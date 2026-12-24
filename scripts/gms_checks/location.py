@@ -702,7 +702,7 @@ def fence_reports(ctx):
 
 def framework_coarse(ctx):
     """The framework's LocationManager without the fine location: coarse fixes, updates and the last location 10 minutes
-    apart at least, and `location` still says the exact position."""
+    apart at least, and `location` still says the exact position; without either permission, a SecurityException."""
     exact = (37.5665, 126.978)
     options = ["--no-network", "--location", "37.5665,126.9780", "--clock", "2026-01-01T00:00:00Z"]
 
@@ -736,6 +736,22 @@ def framework_coarse(ctx):
     app.mark()
     tap(ctx, app, "framework")
     said(ctx, app, "framework.last ok lat=35.179600 lng=129.075600")
+    app.quit()
+
+    # With neither permission LocationManager refuses, as AOSP does.
+    app = ctx.launch([*options, "--permissions", "deny"])
+    app.open("gmsfixture://location")
+    line(ctx, app, "location.permission denied")
+    app.command("wait 1000")  # the line comes before the buttons are laid out
+    app.mark()
+    tap(ctx, app, "framework")
+    for item in ("framework.last", "framework.current", "framework.update"):
+        got = app.wait_line(item + " ")
+        ctx.expect(got is not None and got.startswith(item + " failure java.lang.SecurityException: uid ")
+                   and got.endswith(" does not have android.permission.ACCESS_COARSE_LOCATION or "
+                                    "android.permission.ACCESS_FINE_LOCATION."), f"no permission: {got!r}")
+    ctx.expect(app.command("location") == "37.566500, 126.978000", "`location` needs no permission of the app's")
+    ctx.expect(app.process.poll() is None, "the app is still running")
     app.quit()
 
 
