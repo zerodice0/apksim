@@ -54,12 +54,14 @@ final class SimKeyStore {
   /**
    * Before the app runs; the keys are read on first use, from the app's data folder. Both providers are there from the
    * start, as on a device, where they are before any app code; placeWorkaround puts the second one in its place.
+   * Android's own provider name (AndroidOpenSsl) comes with them.
    */
   static void install() {
     if (installed) return;
     synchronized (SimKeyStore.class) {
       if (installed) return;
       if (Security.getProvider("AndroidKeyStore") == null) Security.addProvider(new KeyProvider());
+      if (Security.getProvider(AndroidOpenSsl.NAME) == null) Security.addProvider(new AndroidOpenSsl());
       placeWorkaround();
       installed = true;
     }

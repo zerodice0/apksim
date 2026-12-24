@@ -105,6 +105,12 @@ When an app meets one of these limits, apksim says so on stderr instead of leavi
 Apps targeting any `targetSdk` run on Android 17, with `targetSdk`-gated compatibility flags answered per app. Older Android system images (e.g. API 30) are not bundled — use an emulator to test OS-version-specific quirks.
 </div>
 <div class="sim-card" markdown>
+<div class="sim-card-label">TLS</div>
+**The JDK's, under Android's names**
+
+An app's TLS is the Mac's Java runtime's, not Android's Conscrypt. The `AndroidOpenSSL` provider, `SSLCertificateSocketFactory`, `SSLSockets` and Android's default host name verifier work over it. No network security config is applied (no certificate pins or custom trust anchors from the manifest), there is no `ChaCha20/Poly1305/NoPadding` cipher name, and keying material cannot be exported.
+</div>
+<div class="sim-card" markdown>
 <div class="sim-card-label">Native code</div>
 **ABI &amp; 16 KB page alignment on macOS**
 

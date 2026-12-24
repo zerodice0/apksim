@@ -1342,6 +1342,18 @@ public final class Net {
   }
 
   /**
+   * HttpsURLConnection.getDefaultHostnameVerifier() in app code (and SSLCertificateSocketFactory.verifyHostname): the
+   * one the app set, else Android's, which checks the certificate's names. The JDK's default refuses every name: its own
+   * connections check the name in the handshake and ask it only when that fails, so an app's `verify` on its own
+   * SSLSocket always failed.
+   */
+  public static javax.net.ssl.HostnameVerifier defaultHostnameVerifier() {
+    javax.net.ssl.HostnameVerifier set = HttpsURLConnection.getDefaultHostnameVerifier();
+    return set.getClass().getName().equals("javax.net.ssl.HttpsURLConnection$DefaultHostnameVerifier")
+        ? com.android.okhttp.internal.tls.OkHostnameVerifier.INSTANCE : set;
+  }
+
+  /**
    * The app setting an HTTPS connection's socket factory (translated app code calls this). On a connection Net gave
    * the fake transport (recording, replaying), the transport stays and the app's factory does the real handshake; on
    * one it tracks, the app's factory is tracked too. Otherwise it is set as asked.
