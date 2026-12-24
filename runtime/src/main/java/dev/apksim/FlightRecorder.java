@@ -123,6 +123,8 @@ final class FlightRecorder {
   String command(String[] a) throws Exception {
     String op = a.length > 1 ? a[1] : "status";
     List<String> rest = List.of(a).subList(Math.min(a.length, 2), a.length);
+    String refused = GmsGate.notRecorded(app.getPackageName());
+    if (refused != null && !op.equals("status")) return "error: rec: " + refused;
     switch (op) {
       case "status" -> {
         return status();

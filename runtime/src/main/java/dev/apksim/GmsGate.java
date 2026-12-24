@@ -30,6 +30,18 @@ public final class GmsGate {
     return GMS.equals(pkg) || VENDING.equals(pkg) || GSF.equals(pkg);
   }
 
+  /**
+   * Why PKG's instance is never recorded, or null when it may be: under --play-services real, a Google app's data holds
+   * the device's registration with Google and may hold the account's session, which a recording's copy of the data slot
+   * and of the network would carry to whoever gets the file (as gms/private is left out of the simulation's).
+   */
+  public static String notRecorded(String pkg) {
+    return real() && googleApp(pkg)
+        ? pkg + " is not recorded under --play-services real: its data holds this device's registration with Google and may "
+            + "hold the account's session"
+        : null;
+  }
+
   /** "off", "local" or "real" (--fcm); "off" unless {@link #on}. */
   public static String fcm() {
     String mode = on() ? System.getProperty("apksim.fcm") : null;

@@ -113,7 +113,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   docker part is in `ci-smoke.sh`'s exit section), `check-real-trust.sh` (`--play-services real`'s default trust manager refuses another name's certificate, `RealGmsTrustCheck`),
   `check-translator.sh` (translates and runs `testapks/translator-fixture`, see "Instrumentation tests"),
   `real-accounts-check.py` (by hand, needs `testapks/gms-fixture/build.sh`: what `--play-services real` refuses an
-  ordinary app of the device's accounts, with seeded fake ones in a data root of its own),
+  ordinary app of the device's accounts, with seeded fake ones in a data root of its own, and that a Google app's
+  instance is not recorded),
   `check-class-cache-enum.sh` (CI quick check: a changed enum name in another DEX file, or in the app for a test APK,
   is translated again, `ClassCacheEnumCheck`),
   `class-cache-key-check.py` (CI quick check: the translator and the classes the class cache's key covers use nothing
