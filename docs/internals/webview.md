@@ -145,7 +145,8 @@ interface added since is "not found". A `char` an interface method returns is it
 | `didCommitNavigation` | `doUpdateVisitedHistory`, `onPageCommitVisible` |
 | `title` (observed) | `onReceivedTitle` |
 | `URL` changes within a document (pushState, fragments) | `doUpdateVisitedHistory` |
-| `didFinishNavigation` | `onPageFinished`, progress 100 |
+| `_webView:navigation:didSameDocumentNavigation:` (SPI), a fragment move | `onPageFinished` too, as Chromium's (not for pushState); Google's sign-in ends by moving to `#close` |
+| `didFinishNavigation` | `onPageFinished`, progress 100; the store's cookies are read first, so `getCookie` there has the load's |
 | `didFail(Provisional)Navigation` | `onReceivedError` (Android's `ERROR_*` code for the NSURLError), then `onPageFinished` |
 | `decidePolicyForNavigationResponse`, a response WebKit cannot show | `DownloadListener.onDownloadStart`, and the load is cancelled |
 | `createWebViewWithConfiguration` (`window.open`, `target=_blank`) | loaded in the same view (`setSupportMultipleWindows(false)`, the default) |
