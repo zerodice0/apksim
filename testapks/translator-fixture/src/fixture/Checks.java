@@ -141,6 +141,11 @@ public final class Checks {
       out.append("EnumAnnotations threw ").append(e).append('\n');
     }
     try {
+      expect(out, "enum annotation value of a constant with a body", "FIRST,SECOND,THIRD", EnumAnnotations.shapes());
+    } catch (RuntimeException | Error e) {
+      out.append("EnumAnnotations.shapes threw ").append(e).append('\n');
+    }
+    try {
       String[] rows = LongBlock.build(5);
       expect(out, "a straight run cut across split chunks", "6001 k0 k5999 5",
           rows.length + " " + rows[0] + " " + rows[5999] + " " + rows[6000]);
