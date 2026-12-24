@@ -29,7 +29,7 @@ General fixes:
 |---|---|
 | Play services' manifest is 1.2 MB | `Splits` allows 4 MB |
 | `android:isolatedSplits` crashed LoadedApk | `ShadowSimPackageParser` clears the flag: all splits are in one loader |
-| A `getPackageInfo` in `attachBaseContext` recursed until the stack overflowed | `ShadowSimPackageManager` reads `ActivityThread.currentApplication()` |
+| A `getPackageInfo` from the attach of Robolectric's temporary Application (a `--peer` installed there) built the Application inside itself until the stack overflowed | `ShadowSimPackageManager.app()` never builds one; peers wait for the app's own attach (`AppCallbacks`) |
 | Enum values in annotations of an R8 app name fields, not constants | `dex.EnumNames` |
 | `AssetManager.list` listed a file in two splits twice | apksim's `CppAssetManager2.OpenDir` |
 | android-all's `org.brotli` shadowed an app's own | `FrameworkFlattener` leaves it out |
@@ -104,5 +104,6 @@ None in CI: the APKs are Google's and the user's. By hand: the launch in `docs/p
   docs/multi-app.md "PendingIntents across apps" says. A purchase also needs the app and a product in a Play Console,
   which the fixture does not have.
 - `apksim os` passes no `--play-services`; the broker script opens no windows.
-- `gms signin` installs a handler that prints uncaught exceptions before Play services' own kills the process.
+- Every app under `real` gets a handler (`RealGms.beforeAttach`) that prints an uncaught exception before the app's own
+  handler sees it: Play services' kills the process without a word.
 
