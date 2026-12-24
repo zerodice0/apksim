@@ -103,6 +103,12 @@ class NetworkReplayTest {
     }
   }
 
+  /** A connection that takes no factory is left as it is, not failed, where the replay would answer it too. */
+  @Test
+  fun aLibrarysOwnConnectionOpensWhileReplaying() {
+    assertTrue(libraryUrl("https://api.apksim.test/v1/library").openConnection() is LibraryConnection)
+  }
+
   @Test
   fun offlineFailsLookupsAndTakesTheNetworkAway() {
     val cm = context.getSystemService(ConnectivityManager::class.java)

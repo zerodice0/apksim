@@ -3,14 +3,18 @@ package dev.apksim.composeapp
 import android.net.SSLCertificateSocketFactory
 import android.net.SSLSessionCache
 import android.os.Build
+import android.os.ParcelFileDescriptor
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.ByteArrayInputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.Proxy
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URL
+import java.net.URLConnection
+import java.net.URLStreamHandler
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.KeyStore
@@ -59,6 +63,24 @@ import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+
+/** A library's own HttpsURLConnection (OkHttp 3's OkUrlFactory): it takes no factory it cannot see into. */
+internal class LibraryConnection(url: URL) : HttpsURLConnection(url) {
+  override fun setSSLSocketFactory(factory: SSLSocketFactory) = throw IllegalStateException("Unable to extract the trust manager")
+  override fun connect() = Unit
+  override fun disconnect() = Unit
+  override fun usingProxy() = false
+  override fun getCipherSuite() = ""
+  override fun getLocalCertificates(): Array<Certificate>? = null
+  override fun getServerCertificates(): Array<Certificate> = arrayOf()
+}
+
+/** A URL an app gives such a connection to, as with URL.setURLStreamHandlerFactory(OkUrlFactory(client)). */
+internal fun libraryUrl(spec: String) = URL(null, spec, object : URLStreamHandler() {
+  override fun openConnection(url: URL): URLConnection = LibraryConnection(url)
+  override fun openConnection(url: URL, proxy: Proxy): URLConnection = LibraryConnection(url)
+  override fun getDefaultPort() = 443
+})
 
 /**
  * Android's TLS names and factory: the "AndroidOpenSSL" provider and android.net.SSLCertificateSocketFactory, with the
@@ -353,14 +375,14 @@ class PlatformTlsTest {
   }
 
   /** An SSLSocket an app wraps another in, as the old "NoSSLv3" factories do: only the methods of Android 6. */
-  private class Delegating(private val s: SSLSocket) : SSLSocket() {
+  private class Delegating(private val s: SSLSocket, private val sessions: (SSLSession) -> SSLSession) : SSLSocket() {
     override fun getSupportedCipherSuites() = s.supportedCipherSuites
     override fun getEnabledCipherSuites() = s.enabledCipherSuites
     override fun setEnabledCipherSuites(suites: Array<String>) { s.enabledCipherSuites = suites }
     override fun getSupportedProtocols() = s.supportedProtocols
     override fun getEnabledProtocols() = s.enabledProtocols
     override fun setEnabledProtocols(protocols: Array<String>) { s.enabledProtocols = protocols }
-    override fun getSession() = s.session
+    override fun getSession() = sessions(s.session)
     override fun addHandshakeCompletedListener(listener: HandshakeCompletedListener) = s.addHandshakeCompletedListener(listener)
     override fun removeHandshakeCompletedListener(listener: HandshakeCompletedListener) = s.removeHandshakeCompletedListener(listener)
     override fun startHandshake() = s.startHandshake()
@@ -385,8 +407,11 @@ class PlatformTlsTest {
     override fun setKeepAlive(on: Boolean) { s.keepAlive = on }
   }
 
-  private class DelegatingFactory(private val inner: SSLSocketFactory) : SSLSocketFactory() {
-    private fun wrap(socket: Socket) = Delegating(socket as SSLSocket)
+  private class DelegatingFactory(
+    private val inner: SSLSocketFactory,
+    private val sessions: (SSLSession) -> SSLSession = { it },
+  ) : SSLSocketFactory() {
+    private fun wrap(socket: Socket) = Delegating(socket as SSLSocket, sessions)
     override fun getDefaultCipherSuites(): Array<String> = inner.defaultCipherSuites
     override fun getSupportedCipherSuites(): Array<String> = inner.supportedCipherSuites
     override fun createSocket(s: Socket, host: String, port: Int, autoClose: Boolean): Socket =
@@ -408,22 +433,30 @@ class PlatformTlsTest {
     assertEquals(listOf("localhost"), accepting.names)
   }
 
-  /** A library's own HttpsURLConnection (OkHttp 3's OkUrlFactory) runs its verifier itself: its factory is its own. */
+  /** A session of the app's own that keeps no values. */
+  private class NoValues(session: SSLSession) : SSLSession by session {
+    override fun getValue(name: String): Any = throw UnsupportedOperationException()
+    override fun putValue(name: String, value: Any) = throw UnsupportedOperationException()
+  }
+
+  /** The verifier is asked again, then, when the JDK's check finds no name. */
+  @Test
+  fun aSessionThatKeepsNoValuesStillAsksTheVerifier() {
+    val connection = URL("https://127.0.0.1:$port/").openConnection() as HttpsURLConnection
+    connection.sslSocketFactory = DelegatingFactory(trustingContext(), ::NoValues)
+    connection.hostnameVerifier = Asked(true)
+    assertEquals("ok", connection.body())
+  }
+
+  /** A library's connection runs its verifier itself: its factory is its own. */
   @Test
   fun aLibrarysOwnConnectionKeepsItsFactory() {
-    val connection: HttpsURLConnection = object : HttpsURLConnection(URL("https://library.example/")) {
-      override fun setSSLSocketFactory(factory: SSLSocketFactory) =
-        throw IllegalStateException("Unable to extract the trust manager")
-      override fun connect() = Unit
-      override fun disconnect() = Unit
-      override fun usingProxy() = false
-      override fun getCipherSuite() = ""
-      override fun getLocalCertificates(): Array<Certificate>? = null
-      override fun getServerCertificates(): Array<Certificate> = arrayOf()
-    }
+    val connection: HttpsURLConnection = LibraryConnection(URL("https://library.example/"))
     val verifier = Asked(true)
     connection.hostnameVerifier = verifier
     assertSame(verifier, connection.hostnameVerifier)
+    // The same from the app's own URL handler.
+    assertTrue(libraryUrl("https://library.example/").openConnection() is LibraryConnection)
   }
 
   /** As on a device: once a handshake, also for a certificate that does not name the URL's host. */
@@ -448,7 +481,10 @@ class PlatformTlsTest {
     assertEquals(listOf("localhost"), asked.names)
   }
 
-  /** The engine offers the server what the app's socket offers; the factory's ALPN, which the app's side never sees, is not. */
+  /**
+   * The engine offers the server what the app's socket offers. The factory's ALPN goes with an HTTP/2 socket that offers
+   * it too, not with one the engine speaks HTTP/1.1 for, whose app side never learns of it.
+   */
   @Test
   fun aMappedServerAgreesNoProtocolTheAppCannotSee() {
     val mapped = InstrumentationRegistry.getArguments().getString("mappedPort")
@@ -456,14 +492,35 @@ class PlatformTlsTest {
     serverWith(LEAF_KEY, listOf(LEAF, CA), port = mapped!!.toInt(), alpn = arrayOf("h2", "http/1.1"))
     val factory = secureFactory()
     // Hidden from the SDK, not from apps that look it up.
-    SSLCertificateSocketFactory::class.java.getMethod("setAlpnProtocols", Array<ByteArray>::class.java)
-      .invoke(factory, arrayOf("h2".toByteArray(), "http/1.1".toByteArray()))
+    fun offer(vararg protocols: String) =
+      SSLCertificateSocketFactory::class.java.getMethod("setAlpnProtocols", Array<ByteArray>::class.java)
+        .invoke(factory, protocols.map { it.toByteArray() }.toTypedArray())
+    offer("h2", "http/1.1")
     factory.createSocket("alpn.apksim.test", 443).use {
       it.getOutputStream().write("GET / HTTP/1.1\r\nHost: alpn.apksim.test\r\n\r\n".toByteArray())
       assertEquals("HTTP/1.1 200 OK", it.getInputStream().bufferedReader().readLine())
     }
     assertEquals("", agreed.poll(5, TimeUnit.SECONDS))
+
+    // As gRPC does: h2 alone, on the factory and on the socket. First as a tunnel, then with a rule for the host.
+    offer("h2")
+    fun h2(): String = (factory.createSocket("alpn.apksim.test", 443) as SSLSocket).use {
+      it.sslParameters = it.sslParameters.apply { applicationProtocols = arrayOf("h2") }
+      it.startHandshake()
+      it.applicationProtocol
+    }
+    assertEquals("h2", h2())
+    shell("apksim network rule add * https://alpn.apksim.test/x 0 1 - -")
+    try {
+      assertEquals("h2", h2())
+    } finally {
+      shell("apksim network rule clear")
+    }
   }
+
+  private fun shell(command: String) =
+    ParcelFileDescriptor.AutoCloseInputStream(InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command))
+      .use { it.readBytes() }
 
   private fun https(path: String = "/"): HttpsURLConnection =
     URL("https://localhost:$port$path").openConnection() as HttpsURLConnection

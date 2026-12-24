@@ -118,13 +118,13 @@ public class ShadowSimSSLCertificateSocketFactory {
   }
 
   /**
-   * The factory's ALPN protocols, set with setAlpnProtocols as a length-prefixed list. Not on a connection apksim makes
-   * for one of the app's: it offers the server what the app's socket there offers, which these never reach.
+   * The factory's ALPN protocols, set with setAlpnProtocols as a length-prefixed list. Not on a connection the engine
+   * makes to speak HTTP/1.1 for one of the app's, which these never reach.
    */
   private SSLSocket configured(Socket socket) {
     SSLSocket ssl = Net.handshakingOnce((SSLSocket) socket);
     byte[] list = reflector(Factory.class, real).getAlpnProtocols();
-    if (list != null && !Net.handshakesItself()) {
+    if (list != null && !Net.speaksHttp1()) {
       List<String> protocols = new ArrayList<>();
       for (int i = 0; i < list.length; i += 1 + (list[i] & 0xff)) {
         protocols.add(new String(list, i + 1, list[i] & 0xff, StandardCharsets.ISO_8859_1));
