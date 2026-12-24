@@ -3,6 +3,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <jni.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
@@ -380,8 +381,93 @@ static int s_log_is_loggable_len(int priority, const char *tag, size_t n, int ot
 
 typedef struct { const char *name; void *fn; } Entry;
 #define E(a, b) {a, (void *)b}
+// System properties: what android.os.SystemProperties answers the app's Java code, so that native code reads the same
+// device (ElfLoader gives them before each library loads; native.md "System properties"). A property is never taken
+// away and a replaced value never freed: a prop_info and a value read stay good for the life of the process.
+#define A_PROP_NAME_MAX 32
+#define A_PROP_VALUE_MAX 92
+typedef struct Property {
+  struct Property *next;
+  _Atomic(const char *) value;
+  _Atomic uint32_t serial;
+  char name[];
+} Property;
+static _Atomic(Property *) properties;
+static pthread_mutex_t properties_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static Property *property(const char *name) {
+  if (!name) return NULL;
+  for (Property *p = atomic_load_explicit(&properties, memory_order_acquire); p; p = p->next) {
+    if (!strcmp(p->name, name)) return p;
+  }
+  return NULL;
+}
+
+static void set_property(const char *name, const char *value) {
+  pthread_mutex_lock(&properties_lock);
+  Property *p = property(name);
+  if (p) {
+    if (strcmp(atomic_load(&p->value), value)) {
+      atomic_store(&p->value, strdup(value));
+      atomic_fetch_add(&p->serial, 2);
+    }
+  } else if ((p = calloc(1, sizeof *p + strlen(name) + 1))) {
+    strcpy(p->name, name);
+    atomic_store(&p->value, strdup(value));
+    p->next = atomic_load(&properties);
+    atomic_store_explicit(&properties, p, memory_order_release);
+  }
+  pthread_mutex_unlock(&properties_lock);
+}
+
+// The names and values in turn.
+JNIEXPORT void JNICALL Java_dev_apksim_ElfLoader_nativeSetProperties(JNIEnv *env, jclass c, jobjectArray pairs) {
+  jsize n = (*env)->GetArrayLength(env, pairs);
+  for (jsize i = 0; i + 1 < n; i += 2) {
+    jstring jname = (*env)->GetObjectArrayElement(env, pairs, i);
+    jstring jvalue = (*env)->GetObjectArrayElement(env, pairs, i + 1);
+    const char *name = (*env)->GetStringUTFChars(env, jname, NULL);
+    const char *value = (*env)->GetStringUTFChars(env, jvalue, NULL);
+    if (name && value) set_property(name, value);
+    if (value) (*env)->ReleaseStringUTFChars(env, jvalue, value);
+    if (name) (*env)->ReleaseStringUTFChars(env, jname, name);
+    (*env)->DeleteLocalRef(env, jvalue);
+    (*env)->DeleteLocalRef(env, jname);
+  }
+}
+
+static int copy_value(char *out, const Property *p) {
+  const char *value = p ? atomic_load(&((Property *)p)->value) : "";
+  size_t n = strlen(value);
+  if (n >= A_PROP_VALUE_MAX) n = A_PROP_VALUE_MAX - 1;
+  if (out) {
+    memcpy(out, value, n);
+    out[n] = 0;
+  }
+  return (int)n;
+}
+static int s_system_property_get(const char *name, char *value) { return copy_value(value, property(name)); }
+static const void *s_system_property_find(const char *name) { return property(name); }
+static int s_system_property_read(const void *pi, char *name, char *value) {
+  const Property *p = pi;
+  if (name) {
+    size_t n = p ? strlen(p->name) : 0;
+    if (n >= A_PROP_NAME_MAX) n = A_PROP_NAME_MAX - 1;
+    if (n) memcpy(name, p->name, n);
+    name[n] = 0;
+  }
+  return copy_value(value, p);
+}
+// The callback gets the whole value, however long (ro. properties may pass PROP_VALUE_MAX).
+static void s_system_property_read_callback(const void *pi, void (*cb)(void *, const char *, const char *, uint32_t), void *cookie) {
+  const Property *p = pi;
+  if (p && cb) cb(cookie, p->name, atomic_load(&((Property *)p)->value), atomic_load(&((Property *)p)->serial));
+}
+
 void *common_lookup(const char *name) {
   static const Entry table[] = {
+      E("__system_property_get", s_system_property_get), E("__system_property_find", s_system_property_find),
+      E("__system_property_read", s_system_property_read), E("__system_property_read_callback", s_system_property_read_callback),
       E("dlopen", s_dlopen), E("dlsym", s_dlsym), E("dlvsym", s_dlvsym), E("dlclose", s_dlclose), E("dlerror", s_dlerror),
       E("sigaction", s_sigaction), E("sigaction64", s_sigaction), E("signal", s_signal), E("bsd_signal", s_signal),
       E("sigemptyset", s_sigemptyset), E("sigemptyset64", s_sigemptyset), E("sigfillset", s_sigfillset), E("sigfillset64", s_sigfillset),

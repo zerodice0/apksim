@@ -1662,17 +1662,32 @@ static void on_prop(void *cookie, const char *name, const char *value, uint32_t 
   strlcpy(prop_name, name, sizeof prop_name);
   strlcpy(prop_value, value, sizeof prop_value);
 }
+// What the Java side answers, as on a device: the API level and the ABI through each of the readers, and nothing for a
+// name no one set.
 static const char *check_properties(void) {
   if (__system_property_find("apksim.no.such.property") != NULL) FAIL("an absent property was found");
-  char got[PROP_VALUE_MAX];
+  char got[PROP_VALUE_MAX] = "stale";
+  if (__system_property_get("apksim.no.such.property", got) != 0 || got[0]) FAIL("an absent property read as %s", got);
   int len = __system_property_get("ro.build.version.sdk", got);
+  if (len <= 0 || (int)strlen(got) != len || atoi(got) < 21) FAIL("ro.build.version.sdk is \"%s\" (%d)", got, len);
   const prop_info *pi = __system_property_find("ro.build.version.sdk");
-  if (!pi) return len == 0 ? "ok" : "ro.build.version.sdk: __system_property_get has a value find does not find";
+  if (!pi) FAIL("ro.build.version.sdk: __system_property_get has a value find does not find");
+  if (pi != __system_property_find("ro.build.version.sdk")) FAIL("find gave another prop_info the second time");
   int calls = 0;
   __system_property_read_callback(pi, on_prop, &calls);
   if (calls != 1) FAIL("the read callback ran %d times", calls);
   if (strcmp(prop_name, "ro.build.version.sdk") || strcmp(prop_value, got))
     FAIL("read_callback gave %s=%s, __system_property_get %s", prop_name, prop_value, got);
+  char name[PROP_NAME_MAX], value[PROP_VALUE_MAX];
+  if (__system_property_read(pi, name, value) != len || strcmp(name, "ro.build.version.sdk") || strcmp(value, got))
+    FAIL("__system_property_read gave %s=%s", name, value);
+  char abi[PROP_VALUE_MAX];
+  __system_property_get("ro.product.cpu.abi", abi);
+#ifdef __aarch64__
+  if (strcmp(abi, "arm64-v8a")) FAIL("ro.product.cpu.abi is \"%s\"", abi);
+#else
+  if (strcmp(abi, "x86_64")) FAIL("ro.product.cpu.abi is \"%s\"", abi);
+#endif
   return "ok";
 }
 

@@ -190,6 +190,7 @@ final class ElfLoader {
     // An import the native census does not know is a missing one (native.md "The native census"); for one release this
     // takes it from the host's libraries again.
     nativeSetFallthrough(Boolean.getBoolean("apksim.nativeFallthrough"));
+    nativeSetProperties(systemProperties());  // as they are now: an override since the last load is taken too
     long space = loader == null ? 0 : SPACES.computeIfAbsent(loader, l -> ++spaces);
     long handle = nativeLoad(so.toString(), dir.toString(), space, loader);
     OPENED_BY.put(name, new java.lang.ref.WeakReference<>(of));
@@ -379,6 +380,19 @@ final class ElfLoader {
   private static native void nativeSetMoveSharedData(boolean on);
 
   private static native void nativeSetFallthrough(boolean on);
+  private static native void nativeSetProperties(String[] namesAndValues);
+
+  /** What android.os.SystemProperties answers, names and values in turn, for native code to read the same. */
+  private static String[] systemProperties() {
+    java.util.Properties p = org.robolectric.util.ReflectionHelpers.callStaticMethod(
+        org.robolectric.shadows.ShadowSystemProperties.class, "loadProperties");
+    java.util.List<String> out = new java.util.ArrayList<>();
+    for (String name : p.stringPropertyNames()) {
+      out.add(name);
+      out.add(p.getProperty(name));
+    }
+    return out.toArray(new String[0]);
+  }
 
   private static native String nativeJavaSymbols(long handle);
 
