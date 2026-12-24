@@ -1,9 +1,12 @@
 package dev.apksim.gmsfixture;
 
+import android.content.Intent;
+import android.net.Uri;
 import com.android.billingclient.api.BillingClient;
 import com.android.billingclient.api.BillingClientStateListener;
 import com.android.billingclient.api.BillingFlowParams;
 import com.android.billingclient.api.BillingResult;
+import com.android.billingclient.api.InAppMessageParams;
 import com.android.billingclient.api.PendingPurchasesParams;
 import com.android.billingclient.api.ProductDetails;
 import com.android.billingclient.api.Purchase;
@@ -11,14 +14,16 @@ import com.android.billingclient.api.QueryProductDetailsParams;
 import com.android.billingclient.api.QueryPurchasesParams;
 import com.android.billingclient.api.SubscriptionManagementActionFlowParams;
 import com.android.billingclient.api.SubscriptionManagementActionFlowParams.SubscriptionManagementAction;
+import com.android.billingclient.api.UnfetchedProduct;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
 
 /**
  * A subscription's base plans, offers and lifecycle: the offers of the basic subscription, a purchase of the first one
- * listed (or of the first one listed earlier, which may no longer be offered), what is owned, each purchase's management
- * actions and the flow of each action on the first subscription.
+ * listed (or of the first one listed earlier, which may no longer be offered), pending prepaid purchases included, what
+ * is owned, each purchase's management actions, the flow of each action on the first subscription, the in-app messages
+ * and the subscription's page in the Play Store.
  */
 final class SubscriptionsScreen extends Screen {
   private static final String SUB_BASIC = "gms_fixture_fake_sub_basic";
@@ -41,14 +46,20 @@ final class SubscriptionsScreen extends Screen {
     activity.button("listActions", this::listActions);
     for (SubscriptionManagementAction action : List.of(SubscriptionManagementAction.CANCEL,
         SubscriptionManagementAction.RESTORE, SubscriptionManagementAction.PAUSE, SubscriptionManagementAction.RESUME,
-        SubscriptionManagementAction.FIX_PAYMENT)) {
+        SubscriptionManagementAction.FIX_PAYMENT, SubscriptionManagementAction.CONFIRM_PRICE_CHANGE,
+        SubscriptionManagementAction.CONFIRM_PRICE_STEP_UP)) {
       activity.button("flow" + action.name(), () -> manage(action));
     }
+    activity.button("showMessages", this::showMessages);
+    activity.button("openSubscription", () -> activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(
+        "https://play.google.com/store/account/subscriptions?sku=" + SUB_BASIC + "&package="
+            + activity.getPackageName()))));
     try {
       client = BillingClient.newBuilder(activity)
           .setListener((result, purchases) -> Report.line("billing.updated",
               "code=" + result.getResponseCode() + " purchases=" + BillingScreen.describe(purchases)))
-          .enablePendingPurchases(PendingPurchasesParams.newBuilder().enableOneTimeProducts().build())
+          .enablePendingPurchases(
+              PendingPurchasesParams.newBuilder().enableOneTimeProducts().enablePrepaidPlans().build())
           .build();
       client.startConnection(new BillingClientStateListener() {
         @Override
@@ -69,12 +80,17 @@ final class SubscriptionsScreen extends Screen {
         .setProductList(List.of(QueryProductDetailsParams.Product.newBuilder()
             .setProductId(SUB_BASIC).setProductType(BillingClient.ProductType.SUBS).build()))
         .build(), (result, details) -> activity.runOnUiThread(() -> {
-          if (details.getProductDetailsList().isEmpty()) Report.line("billing.flow", "skipped no-product-details");
-          else then.accept(details.getProductDetailsList().get(0));
+          if (!details.getProductDetailsList().isEmpty()) {
+            then.accept(details.getProductDetailsList().get(0));
+            return;
+          }
+          StringBuilder why = new StringBuilder("skipped no-product-details");
+          for (UnfetchedProduct each : details.getUnfetchedProductList()) why.append(' ').append(each.getStatusCode());
+          Report.line("billing.flow", why.toString());
         }));
   }
 
-  /** Each offer as plan[/offer][#tags]{price period recurrence cycles, ...}. */
+  /** Each offer as plan[/offer][#tags][ commit=N,M]{price period recurrence cycles, ...}. */
   private void queryOffers() {
     withSubscription(product -> {
       List<String> offers = new ArrayList<>();
@@ -84,8 +100,11 @@ final class SubscriptionsScreen extends Screen {
           phases.add(phase.getPriceAmountMicros() + " " + phase.getBillingPeriod() + " " + phase.getRecurrenceMode()
               + " " + phase.getBillingCycleCount());
         }
+        ProductDetails.InstallmentPlanDetails installments = each.getInstallmentPlanDetails();
         offers.add(each.getBasePlanId() + (each.getOfferId() == null ? "" : "/" + each.getOfferId())
             + (each.getOfferTags().isEmpty() ? "" : "#" + String.join("#", each.getOfferTags()))
+            + (installments == null ? "" : " commit=" + installments.getInstallmentPlanCommitmentPaymentsCount()
+                + "," + installments.getSubsequentInstallmentPlanCommitmentPaymentsCount())
             + "{" + String.join(", ", phases) + "}");
       }
       remembered = product.getSubscriptionOfferDetails().get(0).getOfferToken();
@@ -148,6 +167,12 @@ final class SubscriptionsScreen extends Screen {
         Report.failure("billing.manage", e);
       }
     });
+  }
+
+  private void showMessages() {
+    client.showInAppMessages(activity, InAppMessageParams.newBuilder().addAllInAppMessageCategoriesToShow().build(),
+        result -> Report.line("billing.message",
+            "code=" + result.getResponseCode() + " token=" + (result.getPurchaseToken() == null ? "null" : "set")));
   }
 
   @Override

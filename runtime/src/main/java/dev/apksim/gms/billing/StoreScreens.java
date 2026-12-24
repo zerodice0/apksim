@@ -10,6 +10,11 @@ import dev.apksim.GmsGate;
 import dev.apksim.gms.Gms;
 import dev.apksim.gms.GmsActivity;
 import dev.apksim.gms.GmsActivityRequest;
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.time.format.FormatStyle;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
@@ -77,18 +82,46 @@ public final class StoreScreens implements GmsActivity {
     }
   }
 
-  /** A declined subscription payment: InAppMessageResult's code is 1 (updated) once fixed, else 0 (no action). */
+  /**
+   * The in-app message of a subscription: a declined payment, else a price increase or step up waiting for consent.
+   * InAppMessageResult's code is 1 (updated) once fixed or accepted, else 0 (no action).
+   */
   private static void message(GmsActivityRequest request) {
-    Purchases owned = Purchases.of(request.gms());
+    Gms gms = request.gms();
+    Purchases owned = Purchases.of(gms);
     String token = request.intent().getStringExtra("token");
     Purchases.Purchase purchase = owned.byToken(token);
     String name = purchase == null ? "your subscription" : String.join(" + ", purchase.products());
-    show(request, "Payment declined", "Fix your payment method to keep " + name + ".", chosen -> {
-      boolean fixed = chosen == 0 && owned.payment(token, null) == null;
-      Intent result = new Intent().putExtra("IN_APP_MESSAGE_RESPONSE_CODE", fixed ? 1 : 0);
-      if (fixed) result.putExtra("IN_APP_MESSAGE_PURCHASE_TOKEN", token);
+    boolean declined = purchase == null || purchase.payment() != null;
+    String action = declined ? "FIX_PAYMENT"
+        : purchase.unconfirmed() != null ? "CONFIRM_PRICE_CHANGE" : "CONFIRM_PRICE_STEP_UP";
+    String title = declined ? "Payment declined" : "Price change";
+    String text = declined ? "Fix your payment method to keep " + name + "." : priceNotice(purchase, action);
+    show(request, title, text, chosen -> {
+      boolean done = chosen == 0
+          && (declined ? owned.payment(token, null) == null : owned.confirm(token, action));
+      Intent result = new Intent().putExtra("IN_APP_MESSAGE_RESPONSE_CODE", done ? 1 : 0);
+      if (done) result.putExtra("IN_APP_MESSAGE_PURCHASE_TOKEN", token);
       request.finish(Activity.RESULT_OK, result);
-    }, "Update payment method", "Not now");
+    }, declined ? "Update payment method" : "Accept new price", "Not now");
+  }
+
+  /** What a price increase (CONFIRM_PRICE_CHANGE) or step up (CONFIRM_PRICE_STEP_UP) changes, and when. */
+  private static String priceNotice(Purchases.Purchase purchase, String action) {
+    Term term = purchase.term();
+    Term.Change change = action.equals("CONFIRM_PRICE_CHANGE") ? purchase.unconfirmed() : purchase.stepUp();
+    String name = String.join(" + ", purchase.products());
+    String when = action.equals("CONFIRM_PRICE_CHANGE") ? "with the first renewal on or after " : "on ";
+    return "The price of " + name + " goes up from " + price(term.price, term) + " to " + price(change.price(), term)
+        + " " + when + date(change.from()) + ". Accept it to keep the subscription.";
+  }
+
+  private static String price(long micros, Term term) {
+    return Catalog.formatted(BigDecimal.valueOf(micros, 6), term.currency);
+  }
+
+  private static String date(long at) {
+    return DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withZone(ZoneOffset.UTC).format(Instant.ofEpochMilli(at));
   }
 
   /**
@@ -116,7 +149,8 @@ public final class StoreScreens implements GmsActivity {
         case "RESTORE" -> chosen == 0 && owned.cancel(token, false);
         case "PAUSE" -> owned.pause(token, purchase.term().pauses().get(chosen)) == null;
         case "RESUME" -> chosen == 0 && owned.resume(token);
-        default -> chosen == 0 && owned.payment(token, null) == null;  // FIX_PAYMENT
+        case "FIX_PAYMENT" -> chosen == 0 && owned.payment(token, null) == null;
+        default -> chosen == 0 && owned.confirm(token, action);  // CONFIRM_PRICE_CHANGE, CONFIRM_PRICE_STEP_UP
       };
       finish(request, ok);
       if (ok) {
@@ -134,7 +168,9 @@ public final class StoreScreens implements GmsActivity {
       }
       case "RESUME" -> show(request, name,
           purchase.paused() ? "Resume it now?" : "Keep it from pausing?", done, "Resume", "Close");
-      default -> show(request, name, "Fix your payment method to keep it.", done, "Update payment method", "Not now");
+      case "FIX_PAYMENT" -> show(request, name, "Fix your payment method to keep it.", done, "Update payment method",
+          "Not now");
+      default -> show(request, name, priceNotice(purchase, action), done, "Accept new price", "Not now");
     }
   }
 
@@ -184,7 +220,7 @@ public final class StoreScreens implements GmsActivity {
       } else {
         String[] names = listed.stream()
             .map(p -> String.join(" + ", p.products())
-                + (p.paused() ? " (paused)" : p.canceled() ? " (cancelled)" : " (active)"))
+                + (p.prepaid() ? " (prepaid)" : p.paused() ? " (paused)" : p.canceled() ? " (cancelled)" : " (active)"))
             .toArray(String[]::new);
         open(request, "Subscriptions", builder -> {}, names, chosen -> {
           if (chosen < 0) left.run();
@@ -197,11 +233,18 @@ public final class StoreScreens implements GmsActivity {
   private static void subscription(GmsActivityRequest request, Purchases.Purchase purchase, Runnable left) {
     Gms gms = request.gms();
     String name = String.join(" + ", purchase.products());
+    if (purchase.prepaid()) {
+      show(request, name, "Prepaid: it ends " + date(purchase.term().end) + ".", chosen -> left.run(), "Close");
+      return;
+    }
     boolean paused = purchase.paused();
+    String action = purchase.unconfirmed() != null ? "CONFIRM_PRICE_CHANGE"
+        : purchase.stepUp() != null ? "CONFIRM_PRICE_STEP_UP" : null;
     String state = paused ? "Paused." : purchase.canceled() ? "Cancelled: it does not renew."
-        : purchase.payment() != null ? "Its last payment was declined." : "It renews automatically.";
+        : purchase.payment() != null ? "Its last payment was declined."
+        : action != null ? priceNotice(purchase, action) : "It renews automatically.";
     String change = paused ? "Resume" : purchase.canceled() ? "Resubscribe" : "Cancel subscription";
-    show(request, name, state, chosen -> {
+    IntConsumer changed = chosen -> {
       if (chosen == 0) {
         Purchases owned = Purchases.of(gms);
         if (paused ? owned.resume(purchase.token()) : owned.cancel(purchase.token(), !purchase.canceled())) {
@@ -210,7 +253,18 @@ public final class StoreScreens implements GmsActivity {
         }
       }
       left.run();
-    }, change, "Close");
+    };
+    if (action == null) {
+      show(request, name, state, changed, change, "Close");
+      return;
+    }
+    // A price to accept: the same screen takes it.
+    show(request, name, state, chosen -> {
+      if (chosen == 0 && Purchases.of(gms).confirm(purchase.token(), action)) {
+        gms.log("billing", "subscription " + name + ": " + action);
+      }
+      changed.accept(chosen == 1 ? 0 : -1);
+    }, "Accept new price", change, "Close");
   }
 
   private static void pause(Activity activity) {
@@ -236,7 +290,7 @@ public final class StoreScreens implements GmsActivity {
   }
 
   /**
-   * A dialog with a message and up to two buttons; {@code chosen} gets the pressed one's index, or -1 for a dismissal
+   * A dialog with a message and up to three buttons; {@code chosen} gets the pressed one's index, or -1 for a dismissal
    * (Back, or the activity under it destroyed). Called once, on the main thread.
    */
   static void show(GmsActivityRequest request, String title, String message, IntConsumer chosen, String... buttons) {
@@ -273,6 +327,7 @@ public final class StoreScreens implements GmsActivity {
       }
       if (buttons.length > 0) builder.setPositiveButton(buttons[0], (dialog, which) -> once.accept(0));
       if (buttons.length > 1) builder.setNegativeButton(buttons[1], (dialog, which) -> once.accept(1));
+      if (buttons.length > 2) builder.setNeutralButton(buttons[2], (dialog, which) -> once.accept(2));
       AlertDialog dialog = builder.create();
       dialog.setCanceledOnTouchOutside(false);
       watch[0] = new Gone(activity, () -> {

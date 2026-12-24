@@ -1489,8 +1489,9 @@ The last row is kept apart on purpose: the same devices answered `queryPurchases
 **기기 미대조 (not compared):** every answer to an enrolled app (the dialogs, reporting details, the choice screen,
 `UserChoiceDetails`), the program calls' answers to billing choice other than availability and the information screen,
 a consumed or refunded token (answered as an unknown one), declined payments and their message's result, the history
-records, the old calls' answers, everything under [Offers](#offers) and [Subscriptions over time](#subscriptions-over-time),
-and the codes of the management flow.
+records, the old calls' answers, everything under [Offers](#offers), [Prepaid and installment plans](#prepaid-and-installment-plans),
+[Price changes](#price-changes) and [Subscriptions over time](#subscriptions-over-time), and the codes of the management
+flow.
 
 ### Alternative billing and offers
 
@@ -1536,16 +1537,52 @@ app), upgrade (`upgrade:ID`: has that subscription now) or developer determined 
 check); an offer's tags are the plan's and its own.
 
 `ProductDetails` lists, per plan, the eligible offers (in the file's order) and then the plan, with `pricingPhases`:
-each offer phase with `recurrenceMode` 2 (FINITE_RECURRING) and its cycles, the plan's with 1 and 0. A free phase's
+each offer phase with `recurrenceMode` 2 (FINITE_RECURRING) and its cycles, the plan's with 1 and 0 (a prepaid plan's
+with 3, NON_RECURRING). A free phase's
 `formattedPrice` is `Free`. The top-level `price` and `subscriptionPeriod`, which pre-offer clients read, are the first
 plan's; a purchase without an offer token takes it. The purchase screen checks each subscription's token again: an
 unknown or ineligible one ends as a product the store does not have (the error screen, then 6). History decides "never
 had": consumed, refunded and expired purchases count, until `gms billing clear` or `--fresh`.
 
+### Prepaid and installment plans
+
+A base plan's `type` is `auto-renewing`, `prepaid` or `installments` (developer.android.com/google/play/billing/subscriptions
+"Prepaid plans integration" and "Installment subscriptions integration"; the lifecycle page's prepaid section).
+
+- **Prepaid:** no offers (Play Console's are for auto-renewing plans), no grace period; `autoRenewing` false; it expires
+  at its end. A purchase of a prepaid plan of a product already owned prepaid is a top-up (no `SubscriptionUpdateParams`
+  needed, always CHARGE_FULL_PRICE): a new token, order ID and time, unacknowledged, ending the plan's period after the
+  time left; the old purchase goes when it is paid. The lifecycle page allows one unconsumed top-up at a time
+  (`allowExtendAfterTime`): another before the added time begins answers 7 (ITEM_ALREADY_OWNED; the code is not
+  compared). The library takes `enablePrepaidPlans` for pending ones; apksim does not check it. No management actions.
+- **Installments:** monthly, sold in BR, FR, IT and ES only (the billing country; a subscription with no plan there is
+  unfetched with status 4). `installmentPlanDetails` carries `commitmentPaymentsCount` and
+  `subsequentCommitmentPaymentsCount`. Cancel and price changes take effect at the commitment's end ("the commitment is
+  firm"); a free trial is no payment of the commitment, an introductory price is. A replacement from an installment plan
+  to another kind of the same subscription ends as a product not sold (6).
+
+`purchaseState`, acknowledgement and the management flow otherwise follow the auto-renewing ones.
+
+### Price changes
+
+Following developer.android.com/google/play/billing/price-changes and the lifecycle page. `gms billing price
+ID[/PLAN] PRICE` sets what new purchases pay (kept in `billing.json`, applied over the catalog until `product add` of the
+ID); `opt-in|opt-out` also ends the plan's legacy cohort: each subscriber's term gets the change (`Term.Change`), which
+applies at the first base-plan renewal on or after its date, and within an installment commitment not before its end.
+A decrease's date is the change's, an opt-in increase's 37 days later (unconfirmed until accepted; then the renewal ends
+the subscription instead), an opt-out's 30 days later (Play's notice is 30 or 60 days by country). The latest change
+replaces an earlier one; the subscriber's own price drops it. Offer phases keep their price. `CONFIRM_PRICE_CHANGE`
+is available from the change on (Play notifies subscribers 30 days before the charge, after a 7-day freeze).
+
+**Price step-up** ("Price step-up consent", South Korea only): a purchase of an offer with the billing country `KR` needs
+consent before each step up in price (offer phase to phase or to the plan), available (`CONFIRM_PRICE_STEP_UP`) in the 30
+days before; without it the renewal ends the subscription. Play can ask at signup; apksim's purchase screen does not.
+
 ### Subscriptions over time
 
-A paid subscription keeps a term (`Purchases.Term`): the end of the period paid for, the base plan's period, the offer
-phases' periods still to come, the grace days, a scheduled pause and, while paused, when it resumes. Nothing runs on a
+A paid subscription keeps a `Term`: its base plan, the end of the period paid for and its price, what the plan's periods
+cost this subscriber, the offer phases still to come, the grace days, a scheduled pause and, while paused, when it
+resumes, a price change and consent, and an installment commitment's payments. Nothing runs on a
 timer: every read of the purchases first brings each one to the app's clock (`SimClock`: `clock`, `--clock`), in UTC
 calendar arithmetic (January 31 plus a month is February 28, then March 28). Following
 developer.android.com/google/play/billing/lifecycle/subscriptions:
@@ -1558,6 +1595,7 @@ developer.android.com/google/play/billing/lifecycle/subscriptions:
 | Paused | only with suspended ones, `suspended` true | at the pause's end, the next period starts then; `resume` starts it now |
 | Grace period | yes | after `gracePeriod` days (at least 1: the silent grace period), account hold; cancelled, gone |
 | Account hold | only with suspended ones, `suspended` true | 60 days after the decline, gone; paid, the next period starts then |
+| Prepaid | yes, `autoRenewing` false | at the period's end, gone |
 
 `gms billing payment TOKEN grace` declines the renewal as due now (the period's end moves to now), `hold` as if the grace
 period had just passed; `ok` in the grace period keeps that date (the next renewal follows from it), on hold it starts a
@@ -1569,13 +1607,14 @@ add-ons follows its first product's plan and offer.
 
 `Purchase` JSON carries `subscriptionClientActions` (`getAvailableSubscriptionManagementActions` intersects it with the
 initialize answer's set): active `CANCEL`, `PAUSE` (`RESUME` once a pause is scheduled); paused `CANCEL`, `RESUME`;
-cancelled `RESTORE`; declined `CANCEL`, `FIX_PAYMENT`. The 801 PendingIntent opens `StoreScreens`: a confirmation (for a
+cancelled `RESTORE`; declined `CANCEL`, `FIX_PAYMENT`; with a price to accept, also `CONFIRM_PRICE_CHANGE` or
+`CONFIRM_PRICE_STEP_UP`; prepaid none. The 801 PendingIntent opens `StoreScreens`: a confirmation (for a
 pause, the lengths), then `RESPONSE_CODE` 0 to the flow's listener and a `PURCHASES_UPDATED` broadcast with the purchase
 as it is now (an empty list for one that is gone), or 1 with nothing sent; an action the purchase no longer has shows
 "not available", answers 1 and sends the purchase, as
 developer.android.com/google/play/billing/subscription-management-actions describes. Play's set of actions per state is
-not documented (its page names `CANCEL`, `RESTORE` and `CONFIRM_PRICE_STEP_UP` as possible): `PAUSE`, `RESUME` and
-`FIX_PAYMENT` are apksim's reading of the enum.
+not documented (its page names `CANCEL`, `RESTORE` and `CONFIRM_PRICE_STEP_UP` as possible): `PAUSE`, `RESUME`,
+`FIX_PAYMENT` and `CONFIRM_PRICE_CHANGE` are apksim's reading of the enum.
 
 ### Subscription center
 
@@ -1583,14 +1622,15 @@ An app links to it with `ACTION_VIEW` of `https://play.google.com/store/account/
 `sku=…&package=…` (developer.android.com/google/play/billing/subscriptions, "Use deep links to allow users to manage a
 subscription"). `GmsActivities.storeLink` takes it with the Play Store's package or none, instead of the Mac's browser or
 "intent leaves the app". `StoreScreens` lists the app's paid subscriptions (none for another `package`), or with `sku` the
-one that has it, and each can be cancelled, resubscribed or, paused, resumed. It pauses the activity under it and resumes
+one that has it, and each can be cancelled, resubscribed, resumed (paused) or its new price accepted. It pauses the activity under it and resumes
 it after (a device stops it too), so an `onResume` query sees the change. Not simulated: pausing and changing the payment
 method there (`gms billing pause`, the management flow).
 
 ### Declined payments
 
 `gms billing payment TOKEN grace|hold|ok` on a paid subscription ([Subscriptions over time](#subscriptions-over-time)).
-`showInAppMessages` with the `TRANSACTIONAL` category then gets a `KEY_LAUNCH_INTENT`, which `ProxyBillingActivity`
+`showInAppMessages` with the `TRANSACTIONAL` category then gets a `KEY_LAUNCH_INTENT` (also for a price increase or
+step up waiting for consent, whose button is "Accept new price"), which `ProxyBillingActivity`
 starts: "Update payment method" settles the payment and answers `IN_APP_MESSAGE_RESPONSE_CODE` 1 with
 `IN_APP_MESSAGE_PURCHASE_TOKEN`, "Not now" answers 0. Shown at every call, for the first declined subscription; the Play
 Store limits how often it shows one.
@@ -1674,6 +1714,7 @@ not read gives no purchases, and the next change keeps it as `billing.json.bad-T
 | `gms billing payment TOKEN ok\|grace\|hold` | a subscription's payment problem |
 | `gms billing pause TOKEN P1W..P4W\|P1M..P3M` / `resume TOKEN` | a pause from the period's end; resumed or unscheduled |
 | `gms billing country CC\|default` | the billing country |
+| `gms billing price ID[/PLAN] PRICE [opt-in\|opt-out]` | a new price; with a mode, subscribers move to it |
 | `gms billing enroll PROGRAM on\|off` | alternative billing and offer programs |
 
 In a test run the purchases listener is told once the test lets the main thread run ("Where it hooks").

@@ -3486,6 +3486,7 @@ final class Session {
           + "|remove [A-Za-z0-9_.]{1,150}|clear)| next (ok|cancel|pending|error -?[0-9]{1,3})| purchases"
           + "| (complete|refund|resume) [A-Za-z0-9_.-]{1,200}| payment [A-Za-z0-9_.-]{1,200} (ok|grace|hold)"
           + "| pause [A-Za-z0-9_.-]{1,200} (P[1-4]W|P[1-3]M)| country ([A-Z]{2}|default)"
+          + "| price [A-Za-z0-9_.]{1,150}(/[a-z0-9-]{1,63})? [0-9]{1,9}(\\.[0-9]{1,6})?( (opt-in|opt-out))?"
           + "| enroll (alternative-billing-only|user-choice-billing|external-offer|external-content-link"
           + "|external-payments|billing-choice|billing-choice-developer-screen) (on|off)"
           + "| clear)?"

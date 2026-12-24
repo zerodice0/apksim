@@ -577,13 +577,17 @@ names no plan or offer, or an offer the account may no longer take, ends like a 
 |---|---|
 | `country` (beside `products`) | The billing country `getBillingConfigAsync` answers, two capital letters |
 | base plan `id`, offer `id` | As in Play Console: `a-z`, `0-9` and `-` |
+| base plan `type` | `auto-renewing` (default), `prepaid` or `installments` |
 | `price`, `period` | Of each period, ISO 8601 (`P1W`, `P1M`, `P1Y`) |
+| `commitmentPayments`, `subsequentCommitmentPayments` | Of an installment plan, paid monthly (`period` `P1M`): the payments the first commitment takes, and those after it (`0`, the default: a month at a time; or the same number again) |
 | `tags` | Up to 20 characters each; an offer also has its base plan's |
-| `gracePeriod` | `P0D` to `P30D`, `P7D` by default; account hold is 60 days less it |
+| `gracePeriod` | `P0D` to `P30D`, `P7D` by default; account hold is 60 days less it (not for `prepaid`) |
 | offer `phases` | Before the plan's own price: `price` (`0` is a free trial), `period`, `cycles` (1 by default) |
 | offer `eligibility` | `developer` (default: always offered), `new-subscription` (never had this product), `new-app` (never had a subscription of the app), `upgrade:ID` (has subscription `ID` now) |
 
-An older client that buys without an offer token gets the first base plan, without offers.
+A `prepaid` plan has no offers. Installment plans are sold only where Play sells them (`BR`, `FR`, `IT`, `ES`): elsewhere
+a subscription's other plans are listed, or with none it is unfetched (status 4, no eligible offer). An older client that
+buys without an offer token gets the first base plan, without offers.
 
 `--billing` takes such a file (or the JSON itself), and `gms billing product add ID inapp|subs PRICE CURRENCY [TITLE]`
 adds one while the app runs. With no products, every query answers "not found". Purchases and added products are kept in
@@ -606,6 +610,7 @@ the added ones; `--billing` brings its own back at the next launch.
 | `gms billing pause TOKEN P1W`…`P4W`, `P1M`…`P3M` | Pauses a subscription from the end of its period: weeks for a weekly plan, months for longer ones |
 | `gms billing resume TOKEN` | Resumes a paused subscription now, or drops a scheduled pause |
 | `gms billing country CC\|default` | Sets the billing country, kept in the data slot; `default` goes back to `--billing`'s or the locale's |
+| `gms billing price ID[/PLAN] PRICE [opt-in\|opt-out]` | Changes a [price](#price-changes) |
 | `gms billing enroll PROGRAM on\|off` | Puts the app in an [alternative billing or offer program](#alternative-billing-and-external-offers), or takes it out |
 
 `getBillingConfigAsync` answers with the billing country: `gms billing country`'s, else `--billing`'s `country`, else
@@ -635,31 +640,57 @@ A subscription follows the app's clock (`clock`, `--clock`), so a test can move 
 - **Pause.** A scheduled pause starts when the period ends. A paused subscription is left out of `queryPurchasesAsync`
   unless the query includes suspended ones, and then it says `isSuspended()`. It resumes by itself when the pause ends,
   or earlier when resumed; its billing then starts over from that day.
+- **Prepaid plans** don't renew: `isAutoRenewing()` is false and they end at their date. Buying a prepaid plan of the
+  product again tops it up: a new purchase (new token, order ID and time, not acknowledged) whose period adds to the time
+  left. Once per period: no second top-up until the added time begins (`ITEM_ALREADY_OWNED`). They have no management
+  actions, pause, or declined payments. A pending top-up (`gms billing next pending`, with `enablePrepaidPlans`) keeps the
+  old purchase, with `getPendingPurchaseUpdate()`, until `gms billing complete`.
+- **Installment plans** renew each month. Cancelling takes effect at the end of the commitment: until then it is charged
+  and served, with `isAutoRenewing()` false, and can be restored. A plan change to another kind of plan of the same
+  subscription is refused.
 - **Declined payments.** `gms billing payment TOKEN grace` declines the renewal now: the app still sees the
   subscription for the grace period. Then it is on account hold (left out like a paused one) until 60 days after the
   decline, when it expires. `hold` puts it on account hold at once. `ok` (or "Update payment method" in a dialog) pays:
   in the grace period the billing date stays, on account hold it moves to today. A subscription on account hold may be
   bought again, which replaces it.
 
-`launchSubscriptionManagementActionFlow` shows a dialog for `CANCEL`, `RESTORE`, `PAUSE`, `RESUME` and `FIX_PAYMENT`,
-and `Purchase.getAvailableSubscriptionManagementActions()` lists those the subscription has now. Done, the flow answers
+`launchSubscriptionManagementActionFlow` shows a dialog for `CANCEL`, `RESTORE`, `PAUSE`, `RESUME`, `FIX_PAYMENT`,
+`CONFIRM_PRICE_CHANGE` and `CONFIRM_PRICE_STEP_UP`, and `Purchase.getAvailableSubscriptionManagementActions()` lists
+those the subscription has now. Done, the flow answers
 OK and the purchases listener gets the purchase as it is now (none for one that is gone). Closed without the change, it
 answers `USER_CANCELED`. An action the subscription no longer has says it is not available, then answers
-`USER_CANCELED` and gives the listener the purchase. Price confirmations (`CONFIRM_PRICE_CHANGE`,
-`CONFIRM_PRICE_STEP_UP`) are not simulated, and the library reports them as not supported. Without a product ID the
-library refuses the flow below billing API 30, and apksim answers 29 as the devices did.
+`USER_CANCELED` and gives the listener the purchase. Without a product ID the library refuses the flow below billing API
+30, and apksim answers 29 as the devices did.
+
+### Price changes
+
+`gms billing price ID PRICE` changes what new purchases pay (`ID/PLAN` for one of several base plans); the price is kept
+in the data slot. Subscribers keep their price (Play's legacy cohort) unless you add `opt-in` or `opt-out`, which moves
+them, as ending the cohort does in Play Console:
+
+- A **decrease** applies with their next renewal.
+- An **opt-in increase** applies with their first renewal 37 days or more after the change, once they accept it
+  (`CONFIRM_PRICE_CHANGE`, the in-app message or the subscription center). Not accepted by then, the subscription is
+  cancelled and expires.
+- An **opt-out increase** applies with their first renewal 30 days or more after, without consent.
+- Offer phases keep their prices, an installment commitment keeps its price until it ends, and only the latest change
+  applies (back to the current price drops it).
+
+**Price step-up (South Korea).** With the billing country `KR`, moving from an offer's price to a higher one needs consent
+(`CONFIRM_PRICE_STEP_UP`, the message or the subscription center), offered in the 30 days before; without it the
+subscription ends there. apksim's purchase screen does not ask for it at signup.
 
 ### The subscription center
 
 A link to `https://play.google.com/store/account/subscriptions`, opened with `ACTION_VIEW` (with the Play Store's
 package or none), shows apksim's subscription screen instead of a browser: the app's subscriptions, or with
-`?sku=…&package=…` that one. You can cancel one, resubscribe, or resume a paused one. The app is paused while the screen
+`?sku=…&package=…` that one. You can cancel one, resubscribe, resume a paused one, or accept a new price. The app is paused while the screen
 is up and resumed after, so one that queries its purchases in `onResume` sees the change.
 
 ### Declined subscription payments
 
-While a payment is declined, `showInAppMessages` brings up a dialog. "Update payment method" settles the payment and
-answers `SUBSCRIPTION_STATUS_UPDATED` with the purchase token; "Not now" or Back answers `NO_ACTION_NEEDED`. apksim shows
+While a payment is declined, or a price increase waits to be accepted, `showInAppMessages` brings up a dialog. "Update
+payment method" or "Accept new price" answers `SUBSCRIPTION_STATUS_UPDATED` with the purchase token; "Not now" or Back answers `NO_ACTION_NEEDED`. apksim shows
 it at every call, where the Play Store limits how often it does.
 
 ### Alternative billing and external offers
@@ -734,10 +765,10 @@ a declined payment, and a product the store does not have (`ERROR`). The devices
 `queryPurchaseHistoryAsync` with `ERROR` (6) for the unpublished app; apksim answers OK and the history.
 
 **Not compared with a device:** everything of an enrolled app, offers and their eligibility, declined payments and their
-message, the lifecycle of a subscription and its management actions, the subscription center, purchases of several
-products, and the other calls of the old libraries.
+message, the lifecycle of a subscription and its management actions, price changes, prepaid and installment plans, the
+subscription center, purchases of several products, and the other calls of the old libraries.
 
-**Not simulated:** price changes and their confirmation, prepaid and installment plans, gift codes and multi-quantity
+**Not simulated:** the refund of a purchase not acknowledged within three days, gift codes and multi-quantity
 subscriptions (the library has no published call for either), developer-side calls of the Google Play Developer API
 (revocation, deferral), and real-time developer notifications.
 

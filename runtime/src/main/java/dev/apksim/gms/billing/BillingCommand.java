@@ -3,6 +3,7 @@ package dev.apksim.gms.billing;
 import dev.apksim.BillingSpec;
 import dev.apksim.gms.Gms;
 import dev.apksim.gms.GmsCommand;
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
@@ -10,14 +11,14 @@ import java.util.List;
 import java.util.stream.Collectors;
 
 /**
- * `gms billing ...`: the simulated Play Store's products and billing country, the next purchase's outcome, what is owned,
- * the alternative billing and offer programs the app is in, and subscriptions' payment problems and pauses.
+ * `gms billing ...`: the simulated Play Store's products, prices and billing country, the next purchase's outcome, what is
+ * owned, the alternative billing and offer programs the app is in, and subscriptions' payment problems and pauses.
  */
 public final class BillingCommand implements GmsCommand {
   private static final String USAGE = "error: usage: gms billing [product add ID inapp|subs PRICE CURRENCY [TITLE]"
       + " | product remove ID | product clear | next ok|cancel|pending|error CODE | purchases | complete TOKEN"
       + " | refund TOKEN | payment TOKEN ok|grace|hold | pause TOKEN P1W..P4W|P1M..P3M | resume TOKEN"
-      + " | country CC|default | enroll " + String.join("|", Purchases.PROGRAMS) + " on|off | clear]";
+      + " | price ID[/PLAN] PRICE [opt-in|opt-out] | country CC|default | enroll " + String.join("|", Purchases.PROGRAMS) + " on|off | clear]";
 
   @Override
   public String run(Gms gms, String[] a) {
@@ -63,6 +64,9 @@ public final class BillingCommand implements GmsCommand {
       case "resume" -> {
         if (a.length != 3) return USAGE;
         return owned.resume(a[2]) ? "ok: resumed " + a[2] : "error: no paused subscription " + a[2];
+      }
+      case "price" -> {
+        return a.length == 4 || a.length == 5 && a[4].matches("opt-in|opt-out") ? price(gms, a) : USAGE;
       }
       case "country" -> {
         if (a.length != 3) return USAGE;
@@ -129,12 +133,60 @@ public final class BillingCommand implements GmsCommand {
     return "ok: completed " + token;
   }
 
+  /**
+   * `gms billing price`: a new base plan price for new purchases; with opt-in or opt-out, the plan's subscribers move to
+   * it too (a decrease needs neither consent).
+   */
+  private static String price(Gms gms, String[] a) {
+    int slash = a[2].indexOf('/');
+    String id = slash < 0 ? a[2] : a[2].substring(0, slash);
+    Catalog catalog = Catalog.of(gms);
+    BillingSpec.Product product = catalog.all().stream().filter(p -> p.id().equals(id)).findFirst().orElse(null);
+    if (product == null) return "error: no product " + id;
+    BillingSpec.Plan plan = null;
+    if (product.price() == null) {
+      List<BillingSpec.Plan> plans = product.plans();
+      if (slash < 0 && plans.size() == 1) plan = plans.get(0);
+      for (BillingSpec.Plan each : plans) if (slash >= 0 && each.id().equals(a[2].substring(slash + 1))) plan = each;
+      if (plan == null) {
+        return "error: name one of its base plans: "
+            + plans.stream().map(each -> id + "/" + each.id()).collect(Collectors.joining(", "));
+      }
+    } else if (slash >= 0) {
+      return "error: " + id + " has no base plans";
+    }
+    BigDecimal price;
+    try {
+      price = BillingSpec.price(a[3]);
+    } catch (IllegalArgumentException e) {
+      return "error: " + e.getMessage();
+    }
+    boolean migrate = a.length == 5;
+    if (migrate && (plan == null || plan.type().equals(Term.PREPAID))) {
+      return "error: " + a[2] + " has no subscribers to move";
+    }
+    Purchases owned = Purchases.of(gms);
+    owned.price(plan == null ? id : id + "/" + plan.id(), price.toPlainString());
+    String answer = "ok: new purchases of " + a[2] + " cost " + price.toPlainString() + " " + product.currency();
+    if (!migrate) return answer;
+    int moved = owned.migrate(id, plan.id(), Catalog.micros(price), a[4].equals("opt-out"));
+    return answer + "; " + moved + " subscribers move to it";
+  }
+
   /** A subscription's state in `gms billing purchases`, with the date its next change is due by the app's clock. */
   private static String due(Purchases.Purchase p) {
-    Purchases.Term term = p.term();
+    Term term = p.term();
     if (term == null || p.pending()) return "";
-    if (p.paused()) return " resumes=" + date(term.resumes());
-    return " period-end=" + date(term.end()) + (term.pause() == null ? "" : " pause=" + term.pause());
+    String line = p.paused() ? " resumes=" + date(term.resumes)
+        : " period-end=" + date(term.end) + (term.pause == null ? "" : " pause=" + term.pause);
+    line += " price=" + Term.amount(term.price);
+    if (term.prepaid()) return line + " prepaid";
+    if (term.commitment > 0) line += " commitment=" + term.commitment;
+    if (term.change != null) {
+      line += " new-price=" + Term.amount(term.change.price()) + "@" + date(term.change.from())
+          + (term.change.unconfirmed() ? " unconfirmed" : "");
+    }
+    return p.stepUp() == null ? line : line + " step-up-due";
   }
 
   private static String date(long at) {

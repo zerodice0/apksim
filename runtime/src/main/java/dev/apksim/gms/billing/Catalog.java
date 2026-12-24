@@ -36,6 +36,9 @@ public final class Catalog implements RestartState.Holder {
   /** A subscription's base plan and the offer on it a purchase takes; null for none. */
   record Choice(Plan plan, Offer offer) {}
 
+  /** Where Play sells installment plans (Play Console help "Understanding subscriptions"). */
+  private static final List<String> INSTALLMENT_COUNTRIES = List.of("BR", "FR", "IT", "ES");
+
   private final Gms gms;
   /** Where the added products are saved; null in a test run, which keeps them in memory. */
   private final Path file;
@@ -146,6 +149,13 @@ public final class Catalog implements RestartState.Holder {
 
   /** `gms billing product add`: sold from now on, in place of one with the same ID, and saved. */
   synchronized void add(Product product) {
+    Purchases owned = Purchases.of(gms);
+    // Its price is the new one, whatever `gms billing price` set for the one before.
+    Product before = products.get(product.id());
+    if (before != null) {
+      owned.price(product.id(), null);
+      for (Plan plan : before.plans()) owned.price(product.id() + "/" + plan.id(), null);
+    }
     products.put(product.id(), product);
     added.put(product.id(), product);
     commanded.add(product.id());
@@ -188,24 +198,50 @@ public final class Catalog implements RestartState.Holder {
     return commands;
   }
 
-  /** The product of this ID and type, or null. */
+  /** The product of this ID and type at today's price, or null. */
   synchronized Product get(String id, String type) {
     Product product = products.get(id);
-    return product != null && product.type().equals(type) ? product : null;
+    return product != null && product.type().equals(type) ? priced(product) : null;
   }
 
   synchronized List<Product> all() {
-    return new ArrayList<>(products.values());
+    List<Product> all = new ArrayList<>();
+    for (Product product : products.values()) all.add(priced(product));
+    return all;
+  }
+
+  /** The product with the prices `gms billing price` set. */
+  private Product priced(Product product) {
+    Purchases owned = Purchases.of(gms);
+    String price = owned.price(product.id());
+    List<Plan> plans = new ArrayList<>(product.plans());
+    boolean changed = price != null && product.price() != null;
+    for (int i = 0; i < plans.size(); i++) {
+      Plan plan = plans.get(i);
+      String set = owned.price(product.id() + "/" + plan.id());
+      if (set == null) continue;
+      plans.set(i, new Plan(plan.id(), plan.token(), plan.type(), BillingSpec.price(set), plan.period(), plan.tags(),
+          plan.graceDays(), plan.commitment(), plan.subsequent(), plan.offers()));
+      changed = true;
+    }
+    if (!changed) return product;
+    return new Product(product.id(), product.type(), product.currency(), product.title(), product.description(),
+        product.price() == null ? null : BillingSpec.price(price), plans);
+  }
+
+  /** The base plans sold in the billing country: installment plans only where Play sells them. */
+  static List<Plan> plans(Product product, String country) {
+    return product.plans().stream()
+        .filter(plan -> !plan.type().equals("installments") || INSTALLMENT_COUNTRIES.contains(country)).toList();
   }
 
   /**
-   * The plan and offer an offer token names; with none (a client before offers), the first base plan. Null for a token no
-   * plan or eligible offer has.
+   * The plan and offer an offer token names among those sold in {@code country}; with no token (a client before offers),
+   * the first base plan. Null for a token no plan or eligible offer has.
    */
-  static Choice choose(Product product, String token, Predicate<Offer> eligible) {
-    if (token == null) return new Choice(product.plans().get(0), null);
-    for (Plan plan : product.plans()) {
-      if (plan.token().equals(token)) return new Choice(plan, null);
+  static Choice choose(Product product, String token, Predicate<Offer> eligible, String country) {
+    for (Plan plan : plans(product, country)) {
+      if (token == null || plan.token().equals(token)) return new Choice(plan, null);
       for (Offer offer : plan.offers()) {
         if (offer.token().equals(token) && eligible.test(offer)) return new Choice(plan, offer);
       }
@@ -215,11 +251,13 @@ public final class Catalog implements RestartState.Holder {
 
   /**
    * The JSON a ProductDetails (and an older client's SkuDetails) is made from: of a subscription, each base plan's
-   * eligible offers and then the plan itself. The flat price and period, which older clients read, are the first base
-   * plan's.
+   * eligible offers and then the plan itself, of the plans sold in {@code country}. The flat price and period, which
+   * older clients read, are the first of those plans'. Null for a subscription with no plan sold there.
    */
-  static String details(Product product, Predicate<Offer> eligible) throws JSONException {
-    BigDecimal price = product.price() != null ? product.price() : product.plans().get(0).price();
+  static String details(Product product, Predicate<Offer> eligible, String country) throws JSONException {
+    List<Plan> plans = plans(product, country);
+    if (product.price() == null && plans.isEmpty()) return null;
+    BigDecimal price = product.price() != null ? product.price() : plans.get(0).price();
     String currency = product.currency();
     JSONObject json = new JSONObject().put("productId", product.id()).put("type", product.type())
         .put("title", product.title()).put("name", product.title()).put("description", product.description())
@@ -232,9 +270,9 @@ public final class Catalog implements RestartState.Holder {
       return json.toString();
     }
     JSONArray offers = new JSONArray();
-    for (Plan plan : product.plans()) {
-      // The plan's own phase recurs for ever (recurrenceMode 1: INFINITE_RECURRING).
-      JSONObject recurring = phase(plan.price(), currency, plan.period(), 1, 0);
+    for (Plan plan : plans) {
+      // The plan's own phase recurs for ever (recurrenceMode 1: INFINITE_RECURRING); a prepaid one is paid once (3).
+      JSONObject own = phase(plan.price(), currency, plan.period(), plan.type().equals("prepaid") ? 3 : 1, 0);
       for (Offer offer : plan.offers()) {
         if (!eligible.test(offer)) continue;
         JSONArray phases = new JSONArray();
@@ -242,17 +280,24 @@ public final class Catalog implements RestartState.Holder {
         for (BillingSpec.Phase each : offer.phases()) {
           phases.put(phase(each.price(), currency, each.period(), 2, each.cycles()));
         }
-        phases.put(recurring);
+        phases.put(own);
         List<String> tags = new ArrayList<>(plan.tags());
         tags.addAll(offer.tags());
-        offers.put(new JSONObject().put("offerIdToken", offer.token()).put("basePlanId", plan.id())
-            .put("offerId", offer.id()).put("offerTags", new JSONArray(tags)).put("pricingPhases", phases));
+        offers.put(offer(plan, offer.token(), tags, phases).put("offerId", offer.id()));
       }
-      offers.put(new JSONObject().put("offerIdToken", plan.token()).put("basePlanId", plan.id())
-          .put("offerTags", new JSONArray(plan.tags())).put("pricingPhases", new JSONArray().put(recurring)));
+      offers.put(offer(plan, plan.token(), plan.tags(), new JSONArray().put(own)));
     }
-    return json.put("subscriptionPeriod", product.plans().get(0).period()).put("subscriptionOfferDetails", offers)
-        .toString();
+    return json.put("subscriptionPeriod", plans.get(0).period()).put("subscriptionOfferDetails", offers).toString();
+  }
+
+  private static JSONObject offer(Plan plan, String token, List<String> tags, JSONArray phases) throws JSONException {
+    JSONObject offer = new JSONObject().put("offerIdToken", token).put("basePlanId", plan.id())
+        .put("offerTags", new JSONArray(tags)).put("pricingPhases", phases);
+    if (plan.type().equals("installments")) {
+      offer.put("installmentPlanDetails", new JSONObject().put("commitmentPaymentsCount", plan.commitment())
+          .put("subsequentCommitmentPaymentsCount", plan.subsequent()));
+    }
+    return offer;
   }
 
   private static JSONObject phase(BigDecimal price, String currency, String period, int recurrence, int cycles)
@@ -263,11 +308,11 @@ public final class Catalog implements RestartState.Holder {
         .put("billingCycleCount", cycles);
   }
 
-  private static long micros(BigDecimal price) {
+  static long micros(BigDecimal price) {
     return price.movePointRight(6).longValueExact();
   }
 
-  private static String formatted(BigDecimal price, String currency) {
+  static String formatted(BigDecimal price, String currency) {
     NumberFormat format = NumberFormat.getCurrencyInstance(Locale.getDefault());
     format.setCurrency(Currency.getInstance(currency));
     return format.format(price);
