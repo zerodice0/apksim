@@ -1,7 +1,7 @@
 #!/bin/bash
-# APKSIM_NATIVE_TRACE (native/nativetrace.c) on the test app's loader fixtures: what a library asks through libc, its own
-# system calls and JNI is reported with the answer it got, the tests it runs in still pass, and without the variable not
-# a line is. native-loader-check.sh runs it.
+# APKSIM_QUERY_TRACE (native/nativetrace.c, QueryTrace) on the test app's loader fixtures: what a library asks through
+# libc, its own system calls and JNI, and what the package manager is asked, is reported with the answer it got, the tests
+# it runs in still pass, and without the variable not a line is. native-loader-check.sh runs it.
 #   scripts/native-trace-check.sh [APP.apk TEST.apk]   (default: the test app's debug build and its androidTest APK)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -15,11 +15,11 @@ TESTS="$C#systemPropertiesFindAndReadBack,$C#systemFontListAndFontsAreThere,$C#r
 export APKSIM_STANDBY=0
 fail=0
 run() {  # LOG [VALUE]
-  APKSIM_NATIVE_TRACE="${2:-}" "$ROOT/apksim" --instrument "$TEST" -e class "$TESTS" "$APP" > "$1" 2>&1 || true
+  APKSIM_QUERY_TRACE="${2:-}" "$ROOT/apksim" --instrument "$TEST" -e class "$TESTS" "$APP" > "$1" 2>&1 || true
   grep -q '^OK (5 tests)' "$1" || { echo "FAIL: the five tests did not pass ($1)"; fail=1; }
 }
 expect() {  # WHAT PATTERN
-  if grep -Eq "^\[apksim\] native-trace lib[a-z]+fixture\.so\+0x[0-9a-f]+ $2" "$OUT/trace.log"; then echo "ok: $1"
+  if grep -Eq "^\[apksim\] query-trace lib[a-z]+fixture\.so\+0x[0-9a-f]+ $2" "$OUT/trace.log"; then echo "ok: $1"
   else echo "FAIL: $1: no line matching '$2' ($OUT/trace.log)"; fail=1; fi
 }
 run "$OUT/trace.log" 1
@@ -30,7 +30,10 @@ expect "a symbol looked up" 'dlsym\(0x0, "no_such_symbol_here"\) = NULL'
 expect "a system call of the library's own, with its path" 'syscall 56 \("[^"]+", '
 expect "a string read from Java" 'jni GetStringUTFChars\(\) = "dlopen"'
 expect "a Java member asked for" 'jni GetMethodID\(L.* loadClass '
+if grep -Eq '^\[apksim\] query-trace java getPackageInfo\(dev\.apksim\.composeapp, 0x[0-9a-f]+\) = found' "$OUT/trace.log"; then
+  echo "ok: a package asked about in Java"
+else echo "FAIL: no Java getPackageInfo line ($OUT/trace.log)"; fail=1; fi
 run "$OUT/quiet.log"
-if grep -q 'native-trace' "$OUT/quiet.log"; then echo "FAIL: traced without APKSIM_NATIVE_TRACE ($OUT/quiet.log)"; fail=1
-else echo "ok: nothing traced without APKSIM_NATIVE_TRACE"; fi
+if grep -q 'query-trace' "$OUT/quiet.log"; then echo "FAIL: traced without APKSIM_QUERY_TRACE ($OUT/quiet.log)"; fail=1
+else echo "ok: nothing traced without APKSIM_QUERY_TRACE"; fi
 exit $fail

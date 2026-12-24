@@ -76,6 +76,7 @@ public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
     try {
       pi = super.getPackageInfo(packageName, flags);
     } catch (PackageManager.NameNotFoundException e) {
+      trace("getPackageInfo", packageName, Integer.toUnsignedLong(flags), "NameNotFoundException");
       dev.apksim.KnownGaps.playServicesLookup(packageName);
       throw e;
     }
@@ -83,6 +84,7 @@ public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
     hideScreen(pi);
     applySignatures(packageName, Integer.toUnsignedLong(flags), pi);
     onlyAskedSignatures(Integer.toUnsignedLong(flags), pi);
+    trace("getPackageInfo", packageName, Integer.toUnsignedLong(flags), "found");
     return pi;
   }
 
@@ -94,6 +96,7 @@ public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
       hideScreen(pi);
       onlyAskedSignatures(Integer.toUnsignedLong(flags), pi);
     }
+    traceList(Integer.toUnsignedLong(flags), all);
     return all;
   }
 
@@ -107,6 +110,7 @@ public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
       hideScreen(pi);
       onlyAskedSignatures(bits, pi);
     }
+    traceList(bits, all);
     return all;
   }
 
@@ -168,6 +172,8 @@ public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
     try {
       pi = super.getPackageInfo(packageName, flags);
     } catch (PackageManager.NameNotFoundException e) {
+      trace("getPackageInfo", packageName, flags instanceof PackageManager.PackageInfoFlags pif ? pif.getValue() : 0L,
+          "NameNotFoundException");
       dev.apksim.KnownGaps.playServicesLookup(packageName);
       throw e;
     }
@@ -176,6 +182,7 @@ public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
     long flagBits = flags instanceof PackageManager.PackageInfoFlags pif ? pif.getValue() : 0L;
     applySignatures(packageName, flagBits, pi);
     onlyAskedSignatures(flagBits, pi);
+    trace("getPackageInfo", packageName, flagBits, "found");
     return pi;
   }
 
@@ -203,6 +210,10 @@ public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
     if (set.containsKey(packageName) || getInternalMutablePackageInfo(packageName) == null) {
       return super.getInstallSourceInfo(packageName);
     }
+    if (dev.apksim.QueryTrace.ON) {
+      dev.apksim.QueryTrace.log("getInstallSourceInfo(" + packageName + ") = initiating com.android.shell, installing "
+          + installer(packageName));
+    }
     return new android.content.pm.InstallSourceInfo("com.android.shell", null, null, installer(packageName), null,
         android.content.pm.PackageInstaller.PACKAGE_SOURCE_OTHER);
   }
@@ -211,8 +222,21 @@ public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
   @Implementation
   @Override
   protected String getInstallerPackageName(String packageName) {
-    if (installer(packageName) == null && getInternalMutablePackageInfo(packageName) != null) return null;
-    return super.getInstallerPackageName(packageName);
+    String installer = installer(packageName) == null && getInternalMutablePackageInfo(packageName) != null ? null
+        : super.getInstallerPackageName(packageName);
+    if (dev.apksim.QueryTrace.ON) dev.apksim.QueryTrace.log("getInstallerPackageName(" + packageName + ") = " + installer);
+    return installer;
+  }
+
+  private static void trace(String call, String packageName, long flags, String answer) {
+    if (dev.apksim.QueryTrace.ON) dev.apksim.QueryTrace.log(call + "(" + packageName + ", 0x" + Long.toHexString(flags) + ") = " + answer);
+  }
+
+  private static void traceList(long flags, java.util.List<PackageInfo> all) {
+    if (!dev.apksim.QueryTrace.ON) return;
+    StringBuilder names = new StringBuilder();
+    for (PackageInfo pi : all) names.append(names.length() == 0 ? "" : " ").append(pi.packageName);
+    dev.apksim.QueryTrace.log("getInstalledPackages(0x" + Long.toHexString(flags) + ") = " + names);
   }
 
   private static String installer(String packageName) {
@@ -238,6 +262,12 @@ public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
 
   @Implementation(minSdk = 28)
   protected boolean hasSigningCertificate(String packageName, byte[] certificate, int type) {
+    boolean has = signedWith(packageName, certificate, type);
+    if (dev.apksim.QueryTrace.ON) dev.apksim.QueryTrace.log("hasSigningCertificate(" + packageName + ", type " + type + ") = " + has);
+    return has;
+  }
+
+  private boolean signedWith(String packageName, byte[] certificate, int type) {
     if (type != PackageManager.CERT_INPUT_RAW_X509 && type != PackageManager.CERT_INPUT_SHA256) {
       throw new IllegalArgumentException("Unknown certificate type " + type);
     }

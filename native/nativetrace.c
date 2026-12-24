@@ -1,8 +1,8 @@
-// APKSIM_NATIVE_TRACE=1: what the APK's own native libraries ask of the device, one line each on stderr:
-// "[apksim] native-trace LIB+0xOFF call(arguments) = answer". Files and folders opened or looked at (libc calls and the
+// APKSIM_QUERY_TRACE=1: what the APK's own native libraries ask of the device, one line each on stderr:
+// "[apksim] query-trace LIB+0xOFF call(arguments) = answer". Files and folders opened or looked at (libc calls and the
 // library's own system calls), system properties, environment variables, libraries and symbols loaded at run time,
 // commands run, connections, and what it asks of Java through JNI (classes, members, strings both ways). For comparing
-// apksim's answers with a device's (docs/internals/native.md "What a library asks"). Only calls from ELF code are
+// apksim's answers with a device's (docs/internals/native.md "What an app asks"). Only calls from ELF code are
 // reported, after they are answered as ever: without the variable nothing here is reached and bionic_lookup and the
 // JNI table hand out the shim's functions as they are.
 #include <errno.h>
@@ -24,7 +24,7 @@
 int native_trace_on(void) {
   static int on = -1;
   if (on < 0) {
-    const char *v = getenv("APKSIM_NATIVE_TRACE");
+    const char *v = getenv("APKSIM_QUERY_TRACE");
     on = v && v[0] && strcmp(v, "0");
   }
   return on;
@@ -36,7 +36,7 @@ static void trace(const void *caller, const char *fmt, ...) {
   if (!m) return;
   int saved = errno;
   char line[1200];
-  int n = snprintf(line, sizeof line, "[apksim] native-trace %s+0x%lx ", m->name, (unsigned long)((uintptr_t)caller - m->base));
+  int n = snprintf(line, sizeof line, "[apksim] query-trace %s+0x%lx ", m->name, (unsigned long)((uintptr_t)caller - m->base));
   if (n < 0 || n > 200) n = 200;
   va_list ap;
   va_start(ap, fmt);

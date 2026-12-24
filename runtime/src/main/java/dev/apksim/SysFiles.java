@@ -28,6 +28,7 @@ public final class SysFiles {
   /** Called by translated app code in place of a path String: the backing file's path, else the path unchanged. */
   public static String map(String path) {
     if (path == null) return null;
+    if (QueryTrace.ON) QueryTrace.path(path);
     if (path.startsWith("/proc/")) return cmdline(path);
     if (!any || !path.startsWith("/sys/")) return path;
     Path p = FILES.get(path);

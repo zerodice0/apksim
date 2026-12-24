@@ -1298,7 +1298,7 @@ if [[ -n "$STANDBY_ON" && -x "$CLIENT" && -z "${APKSIM_NOCACHE:-}" && -z "${APKS
   # A standby's JVM has the device-path library in front of libc from its start: a launch without it goes cold.
   [[ "${APKSIM_DEVICE_PATHS:-1}" == 0 ]] && { WARM_OK=""; COLD_OPT="APKSIM_DEVICE_PATHS=0"; }
   # The native trace is read from the process's environment, which a standby's JVM does not take from this launch.
-  [[ "${APKSIM_NATIVE_TRACE:-0}" != 0 ]] && { WARM_OK=""; COLD_OPT="APKSIM_NATIVE_TRACE"; }
+  [[ "${APKSIM_QUERY_TRACE:-0}" != 0 ]] && { WARM_OK=""; COLD_OPT="APKSIM_QUERY_TRACE"; }
   for e in "${EXTRA[@]+"${EXTRA[@]}"}"; do
     case "$e" in
       -Dapksim.activity=*|-Dapksim.noActivity=*|-Dapksim.peer.*|-Dapksim.screenshot=*|-Dapksim.exitAfterFirstFrame=*|-Dapksim.control=*|-Dapksim.controlBind=*|-Dapksim.controlTokenFile=*|-Dapksim.adb=*|-Dapksim.adbServerPort=*|-Dapksim.consoleTokenFile=*|-Dapksim.avdName=*|-Dapksim.avdPath=*|-Dapksim.avdWipe=*) ;;
