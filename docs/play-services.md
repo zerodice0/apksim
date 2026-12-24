@@ -1079,8 +1079,11 @@ To move off SafetyNet, see [Play Integrity](#play-integrity).
 A separate, experimental mode: instead of a stand-in, Google's own APKs run in apksim as apps, from a set you take off
 your own device. Nothing here is simulated, so what they do reaches Google: check-in registers this simulator as a new
 Android device, and a sign-in signs your account in on it. So far Google Play services starts, checks in and gets a GSF
-ID, and shows Google's sign-in screen, where the address and password are accepted. Signing in has not yet been seen to
-finish, and the Play Store and purchases do not run.
+ID, and shows Google's sign-in screen, where the address and password are accepted. A sign-in completes and stays across restarts.
+With `scripts/gms-real-run.py GAPPS APP.apk`, which runs the Services Framework, Play services, the Play Store and your
+app each in an instance of its own, headless, `BillingClient` connects to the real Play Store, and `queryPurchases` and
+`queryProductDetails` are answered by Google. Starting a purchase (`launchBillingFlow`) does not work yet: the Play
+Store's sheet comes as a PendingIntent, which apksim does not carry to another app.
 
 Take the APKs off your device (`adb shell pm path PACKAGE` lists each package's files; `adb pull` them into a folder
 named for the package): `com.google.android.gms`, `com.google.android.gsf` and `com.android.vending`. Never commit or

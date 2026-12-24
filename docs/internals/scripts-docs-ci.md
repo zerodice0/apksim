@@ -13,6 +13,9 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   button) and, on the Mac, that the one Conscrypt library mapped is `work/runtime`'s.
 - `scripts/launcher-args-check.py` (`quick-checks`; no build, JVM or APK) runs `apksim` under `/bin/bash` with no APK,
   with options lacking a value and with bare subcommands; bash 3.2's empty-array errors show only on a Mac.
+- `scripts/gms-real-run.py GAPPS APP.apk` runs an app with Google's own Services Framework, Play services and Play Store
+  (`--play-services real`), relaying between the four headless instances as `apksim os` does; by hand only, the APKs are
+  the user's (play-services-real.md).
 - `scripts/gms-check.py [off|sim|all]` drives `testapks/gms-fixture` with `--play-services` off and sim, each module
   cold and then warm on a Mac (cold only on Linux), with its checks in `scripts/gms_checks/` (play-services.md
   "Checks"). `ci-smoke.sh`'s gms part runs it in the image when the fixture's APK was built
