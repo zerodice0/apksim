@@ -1467,6 +1467,7 @@ static int s_clock_gettime(int id, struct timespec *t) {
 // The same calls as a library's own `svc` (rawsyscalls.c).
 static long s_syscall(long n, long a, long b, long c, long d, long e, long f) {
   long r = linux_syscall(n, a, b, c, d, e, f);
+  if (native_trace_on()) native_trace_syscall(__builtin_return_address(0), n, a, b, c, r);
   if (r >= 0 || r < -4095) return r;
   set_errno(a2d_errno((int)-r));
   return -1;
@@ -1956,7 +1957,13 @@ static const Entry table[] = {
     E("dladdr", s_dladdr), E("dl_iterate_phdr", s_dl_iterate_phdr),
 };
 
+static void *shim_lookup(const char *name);
 void *bionic_lookup(const char *name) {
+  void *fn = shim_lookup(name);
+  return native_trace_on() ? native_trace_wrap(name, fn) : fn;
+}
+
+static void *shim_lookup(const char *name) {
   a_stdin = stdin;
   a_stdout = stdout;
   a_stderr = stderr;
