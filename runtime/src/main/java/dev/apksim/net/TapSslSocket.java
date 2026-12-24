@@ -11,33 +11,53 @@ import java.nio.channels.SocketChannel;
 import java.util.List;
 import java.util.function.BiFunction;
 import javax.net.ssl.HandshakeCompletedListener;
+import javax.net.ssl.HostnameVerifier;
 import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLPeerUnverifiedException;
 import javax.net.ssl.SSLSession;
 import javax.net.ssl.SSLSocket;
 
 /**
- * The JDK's own HTTPS client under the tap. App code's sockets are tapped where the app asks for their streams
- * ({@link Net#inputStream}), but `HttpsURLConnection` is JDK code: it reads its socket's streams itself, where no hook
- * reaches. So the factory Net gives such a connection ({@link Net.TrackingFactory}) hands the JDK this instead: the real
- * TLS socket with every call passed on, and streams that copy what passes. Only the JDK ever holds one; app code that
- * makes its own TLS sockets keeps the socket its factory made.
+ * The TLS socket under the JDK's own HTTPS client: the real one with every call passed on, plus what `HttpsURLConnection`
+ * cannot be given from outside. Only the JDK ever holds one; app code that makes its own TLS sockets keeps the socket its
+ * factory made.
+ *
+ * <p>Tapped ({@link Net.TrackingFactory}): app code's sockets are tapped where the app asks for their streams
+ * ({@link Net#inputStream}), but the JDK reads its socket's streams itself, where no hook reaches, so here they copy what
+ * passes.
+ *
+ * <p>Verified ({@link Net.VerifyingFactory}): the app's HostnameVerifier decides each handshake, as Android's client has
+ * it. The JDK asks it only after its own name check failed.
  */
 final class TapSslSocket extends SSLSocket {
   private final SSLSocket s;
+  private final boolean tap;
+  private final HostnameVerifier verifier;
   private volatile Tap.Conn conn;
-  private final String host;
-  private final int port;
+  /** The name the connection is for: as made, or the address the JDK connected to. */
+  private volatile String host;
 
-  /** `host` null: not connected yet (the JDK connects it itself, and the address says where). */
+  /** Tapped. `host` null: not connected yet (the JDK connects it itself, and the address says where). */
   TapSslSocket(SSLSocket s, String host, int port) {
     this.s = s;
+    this.tap = true;
+    this.verifier = null;
     this.host = host;
-    this.port = port;
     if (host != null) conn = Tap.open(s, host, port, -1);
   }
 
+  /** Verified; `host` null as above. */
+  TapSslSocket(SSLSocket s, String host, HostnameVerifier verifier) {
+    this.s = s;
+    this.tap = false;
+    this.verifier = verifier;
+    this.host = host;
+  }
+
   private void connected(SocketAddress a, long ms) {
-    if (conn == null && a instanceof InetSocketAddress isa) conn = Tap.open(s, isa.getHostString(), isa.getPort(), ms);
+    if (!(a instanceof InetSocketAddress isa)) return;
+    if (host == null) host = isa.getHostString();
+    if (tap && conn == null) conn = Tap.open(s, isa.getHostString(), isa.getPort(), ms);
   }
 
   @Override
@@ -51,7 +71,7 @@ final class TapSslSocket extends SSLSocket {
     try {
       s.connect(a, timeout);
     } catch (IOException e) {
-      if (a instanceof InetSocketAddress isa) Tap.connectFailed(isa.getHostString(), isa.getPort(), e);
+      if (tap && a instanceof InetSocketAddress isa) Tap.connectFailed(isa.getHostString(), isa.getPort(), e);
       throw e;
     }
     connected(a, (System.nanoTime() - t0) / 1_000_000);
@@ -89,7 +109,16 @@ final class TapSslSocket extends SSLSocket {
   @Override public SSLSession getHandshakeSession() { return s.getHandshakeSession(); }
   @Override public void addHandshakeCompletedListener(HandshakeCompletedListener l) { s.addHandshakeCompletedListener(l); }
   @Override public void removeHandshakeCompletedListener(HandshakeCompletedListener l) { s.removeHandshakeCompletedListener(l); }
-  @Override public void startHandshake() throws IOException { s.startHandshake(); }
+  @Override
+  public void startHandshake() throws IOException {
+    s.startHandshake();
+    if (verifier == null) return;
+    String name = host.startsWith("[") ? host.substring(1, host.length() - 1) : host;
+    if (!verifier.verify(name, s.getSession())) {
+      close();
+      throw new SSLPeerUnverifiedException("Hostname " + name + " not verified");
+    }
+  }
   @Override public void setUseClientMode(boolean mode) { s.setUseClientMode(mode); }
   @Override public boolean getUseClientMode() { return s.getUseClientMode(); }
   @Override public void setNeedClientAuth(boolean need) { s.setNeedClientAuth(need); }

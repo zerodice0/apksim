@@ -200,14 +200,21 @@ An app's TLS here is the JDK's (`ConscryptMode.OFF`), so what Android offers und
   conditions, `Net.createSocket` layers TLS for the `InetAddress` forms too, so their name is checked there.
 - **The default `HostnameVerifier`** (`Net.defaultHostnameVerifier`): the JDK's refuses every name, Android's reads the
   certificate. App code's `HttpsURLConnection.getDefaultHostnameVerifier()` is translated to it, and
-  `SSLCertificateSocketFactory.verifyHostname` uses it; a verifier the app set as default stays. Passed back into a
-  connection it is a custom verifier to the JDK, which checks the URL's host itself first. Not done:
-  `connection.getHostnameVerifier()` of an untouched connection is still the JDK's.
+  `SSLCertificateSocketFactory.verifyHostname` uses it; a verifier the app set as default stays.
+  `connection.getHostnameVerifier()` answers the app's verifier, else Android's.
+- **An app's verifier on an `HttpsURLConnection`** (set on the connection, or as the default) decides every handshake,
+  as in Android's OkHttp client; the JDK's asks it only after its own name check failed, so one that pins or refuses
+  never ran. `Net.VerifyingFactory` hands the JDK sockets that ask it after `startHandshake` (`TapSslSocket`), and
+  throws `SSLPeerUnverifiedException`. One factory per verifier and factory, so the JDK's pool keeps their connections
+  apart. It only adds a refusal: the JDK's own check still runs, and asks the verifier once more for a certificate that
+  does not name the host. Replayed connections are verified too. Not done: a connection made by code that is not the
+  app's (translated) code.
 - **`android.net.ssl.SSLSockets` and `SSLEngines`** accept the JDK's (`ShadowSimSSLSockets`, `ShadowSimSSLEngines`);
   `X509TrustManagerExtensions` is in instrumentation-tests.md.
 
-Checked by `PlatformTlsTest` (a loopback server with a test CA) and `TlsAlpnTest`; also once with `--network record
---jvm -Dapksim.netCheckLoopback=true`, the tap on. Not checked: a factory whose connection the engine answers.
+Checked by `PlatformTlsTest` (a loopback server with a test CA), `TlsAlpnTest` and `NetworkReplayTest` (a replayed
+handshake); also once with `--network record --jvm -Dapksim.netCheckLoopback=true`, the tap on. Not checked: an
+`SSLCertificateSocketFactory` whose connection the engine answers.
 
 ## Code notes
 - `net/`: the app's network observed (`Tap`, `TapHttp1`, `TapHttp2`, `Hpack`, `TapWebSocket`, `TapSslSocket`:

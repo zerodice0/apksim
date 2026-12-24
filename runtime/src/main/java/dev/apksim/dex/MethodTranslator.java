@@ -3069,7 +3069,11 @@ final class MethodTranslator implements Opcodes {
       Map.entry("java/net/URL.openStream()Ljava/io/InputStream;",
           new String[] {"openStream", "(Ljava/net/URL;)Ljava/io/InputStream;"}),
       Map.entry("javax/net/ssl/HttpsURLConnection.setSSLSocketFactory(Ljavax/net/ssl/SSLSocketFactory;)V",
-          new String[] {"setSSLSocketFactory", "(Ljavax/net/ssl/HttpsURLConnection;Ljavax/net/ssl/SSLSocketFactory;)V"}));
+          new String[] {"setSSLSocketFactory", "(Ljavax/net/ssl/HttpsURLConnection;Ljavax/net/ssl/SSLSocketFactory;)V"}),
+      Map.entry("javax/net/ssl/HttpsURLConnection.setHostnameVerifier(Ljavax/net/ssl/HostnameVerifier;)V",
+          new String[] {"setHostnameVerifier", "(Ljavax/net/ssl/HttpsURLConnection;Ljavax/net/ssl/HostnameVerifier;)V"}),
+      Map.entry("javax/net/ssl/HttpsURLConnection.getHostnameVerifier()Ljavax/net/ssl/HostnameVerifier;",
+          new String[] {"getHostnameVerifier", "(Ljavax/net/ssl/HttpsURLConnection;)Ljavax/net/ssl/HostnameVerifier;"}));
 
   /** The class app code should instantiate, or extend, in place of [type]. */
   static String instantiated(String type) {

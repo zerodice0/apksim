@@ -112,7 +112,8 @@ final class OfflineConnection {
     @Override public boolean usingProxy() { return real != null && real.usingProxy(); }
   }
 
-  private static final class Https extends HttpsURLConnection implements Deferred {
+  /** Not the connection that does the TLS: Net applies what the app sets to the one opened later. */
+  static final class Https extends HttpsURLConnection implements Deferred {
     private final Proxy proxy;
     private HttpURLConnection real;
     private boolean factorySet, verifierSet;
@@ -147,7 +148,7 @@ final class OfflineConnection {
       // The app's own TLS settings, only those it made: the connection Net opens keeps its own otherwise.
       if (c instanceof HttpsURLConnection h) {
         if (factorySet) Net.setSSLSocketFactory(h, getSSLSocketFactory());  // the fake transport, if any, stays
-        if (verifierSet) h.setHostnameVerifier(getHostnameVerifier());
+        if (verifierSet) Net.setHostnameVerifier(h, getHostnameVerifier());
       }
     }
 

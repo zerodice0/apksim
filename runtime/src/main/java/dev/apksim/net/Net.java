@@ -4,6 +4,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.ref.WeakReference;
 import java.net.ConnectException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -30,6 +31,7 @@ import java.util.WeakHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 import javax.net.SocketFactory;
+import javax.net.ssl.HostnameVerifier;
 import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLHandshakeException;
 import javax.net.ssl.SSLPeerUnverifiedException;
@@ -1270,7 +1272,7 @@ public final class Net {
     // An opened loopback port's plain-http URLConnection is not listed (the JDK's client has no socket the tap reads).
     if (!(proto.equals("http") || proto.equals("https")) || bypass(InetSocketAddress.createUnresolved(host, urlPort))
         || isLiteralLoopback(host)) {
-      return p == null ? u.openConnection() : u.openConnection(p);
+      return verified(p == null ? u.openConnection() : u.openConnection(p));
     }
     // Offline, a connection that fails when used, without the JDK: its cached keep-alive sockets and a numeric address
     // (no lookup to fail) would otherwise still reach the server. One apksim can stand in for goes to the engine.
@@ -1315,9 +1317,14 @@ public final class Net {
     // The factory the connection starts with is the app's if it set a default one (setDefaultSSLSocketFactory):
     // it does the real handshake, so its trust manager decides. The JVM's own default needs no handing on.
     SSLSocketFactory current = https.getSSLSocketFactory();
+    HostnameVerifier app = https.getHostnameVerifier();
     https.setSSLSocketFactory(current == null || current == SSLSocketFactory.getDefault() ? FakeTlsSocket.FACTORY : fakeFor(current));
-    https.setHostnameVerifier((name, session) -> true);
+    https.setHostnameVerifier(ANSWERED);
+    verifyWith(https, app);  // a default the app set still decides, on the recorded chain
   }
+
+  /** On a connection the engine answers: the JDK's own name check does not apply to what the fake transport presents. */
+  private static final HostnameVerifier ANSWERED = (name, session) -> true;
 
   /**
    * A JDK HttpsURLConnection whose TLS is its own (made directly, through the app's proxy, or relayed): its socket
@@ -1330,7 +1337,74 @@ public final class Net {
       // One wrapper per factory, kept: the JDK reuses a kept-alive HTTPS connection only for the same factory.
       https.setSSLSocketFactory(trackingFactories.computeIfAbsent(https.getSSLSocketFactory(), TrackingFactory::new));
     }
+    return verified(c);
+  }
+
+  /** A new connection starts with the default verifier the app set (setDefaultHostnameVerifier), if it set one. */
+  private static URLConnection verified(URLConnection c) {
+    if (c instanceof HttpsURLConnection https) verifyWith(https, https.getHostnameVerifier());
     return c;
+  }
+
+  private static boolean jdkDefault(HostnameVerifier v) {
+    return v.getClass().getName().equals("javax.net.ssl.HttpsURLConnection$DefaultHostnameVerifier");
+  }
+
+  /**
+   * Has `verifier`, the app's, decide every handshake of the connection, as Android's HTTPS client does: the JDK's asks
+   * it only when the certificate does not name the host, so a verifier that pins or refuses never ran. The JDK's default
+   * stands for Android's, which the handshake's own name check does. The JDK still asks after its own check fails, so
+   * nothing that was refused passes now.
+   */
+  private static void verifyWith(HttpsURLConnection c, HostnameVerifier verifier) {
+    if (c instanceof OfflineConnection.Https) return;
+    SSLSocketFactory now = c.getSSLSocketFactory();
+    SSLSocketFactory plain = unverified(now);
+    SSLSocketFactory next = jdkDefault(verifier) ? plain : verifying(plain, verifier);
+    if (next != now) c.setSSLSocketFactory(next);
+  }
+
+  private static SSLSocketFactory unverified(SSLSocketFactory f) {
+    return f instanceof VerifyingFactory v ? v.inner : f;
+  }
+
+  /**
+   * One wrapper per verifier and factory: the JDK reuses a kept-alive connection only for the same factory, so a
+   * connection one verifier accepted is not another's (Android's pool keys on the verifier too). Weak both ways: apps
+   * make a verifier per request.
+   */
+  private static final Map<HostnameVerifier, WeakReference<VerifyingFactory>> verifyingFactories = new WeakHashMap<>();
+
+  private static VerifyingFactory verifying(SSLSocketFactory inner, HostnameVerifier verifier) {
+    synchronized (verifyingFactories) {
+      WeakReference<VerifyingFactory> kept = verifyingFactories.get(verifier);
+      VerifyingFactory f = kept == null ? null : kept.get();
+      // Identity: the map goes by the app's equals, and an equal verifier is not this one.
+      if (f == null || f.inner != inner || f.verifier != verifier) {
+        f = new VerifyingFactory(inner, verifier);
+        verifyingFactories.put(verifier, new WeakReference<>(f));
+      }
+      return f;
+    }
+  }
+
+  /** HttpsURLConnection.setHostnameVerifier in app code: the app's verifier decides every handshake. */
+  public static void setHostnameVerifier(HttpsURLConnection c, HostnameVerifier verifier) {
+    c.setHostnameVerifier(verifier);  // throws for null, as ever
+    verifyWith(c, verifier);
+  }
+
+  /** HttpsURLConnection.getHostnameVerifier in app code: the app's, else Android's default, not the JDK's. */
+  public static HostnameVerifier getHostnameVerifier(HttpsURLConnection c) {
+    if (c.getSSLSocketFactory() instanceof VerifyingFactory v) return v.verifier;
+    HostnameVerifier set = c.getHostnameVerifier();
+    return set == ANSWERED || jdkDefault(set) ? com.android.okhttp.internal.tls.OkHostnameVerifier.INSTANCE : set;
+  }
+
+  /** For apksim's own request: no verifier of the app's decides it. */
+  public static void dropAppVerifier(HttpsURLConnection c) {
+    SSLSocketFactory now = c.getSSLSocketFactory();
+    if (now instanceof VerifyingFactory v) c.setSSLSocketFactory(v.inner);
   }
 
   private static final Map<SSLSocketFactory, TrackingFactory> trackingFactories = new java.util.concurrent.ConcurrentHashMap<>();
@@ -1347,10 +1421,9 @@ public final class Net {
    * connections check the name in the handshake and ask it only when that fails, so an app's `verify` on its own
    * SSLSocket always failed.
    */
-  public static javax.net.ssl.HostnameVerifier defaultHostnameVerifier() {
-    javax.net.ssl.HostnameVerifier set = HttpsURLConnection.getDefaultHostnameVerifier();
-    return set.getClass().getName().equals("javax.net.ssl.HttpsURLConnection$DefaultHostnameVerifier")
-        ? com.android.okhttp.internal.tls.OkHostnameVerifier.INSTANCE : set;
+  public static HostnameVerifier defaultHostnameVerifier() {
+    HostnameVerifier set = HttpsURLConnection.getDefaultHostnameVerifier();
+    return jdkDefault(set) ? com.android.okhttp.internal.tls.OkHostnameVerifier.INSTANCE : set;
   }
 
   /**
@@ -1359,14 +1432,19 @@ public final class Net {
    * one it tracks, the app's factory is tracked too. Otherwise it is set as asked.
    */
   public static void setSSLSocketFactory(HttpsURLConnection c, SSLSocketFactory f) {
-    if (f == null || f instanceof FakeTlsSocket.Factory || f instanceof TrackingFactory) {
-      c.setSSLSocketFactory(f);
+    if (f == null) {
+      c.setSSLSocketFactory(f);  // throws, as ever
       return;
     }
     SSLSocketFactory now = c.getSSLSocketFactory();
-    if (now instanceof FakeTlsSocket.Factory) c.setSSLSocketFactory(fakeFor(f));
-    else if (now instanceof TrackingFactory) c.setSSLSocketFactory(trackingFactories.computeIfAbsent(f, TrackingFactory::new));
-    else c.setSSLSocketFactory(f);
+    HostnameVerifier verifier = now instanceof VerifyingFactory v ? v.verifier : null;
+    now = unverified(now);
+    SSLSocketFactory next = unverified(f);
+    if (!(next instanceof FakeTlsSocket.Factory || next instanceof TrackingFactory)) {
+      if (now instanceof FakeTlsSocket.Factory) next = fakeFor(next);
+      else if (now instanceof TrackingFactory) next = trackingFactories.computeIfAbsent(next, TrackingFactory::new);
+    }
+    c.setSSLSocketFactory(verifier == null ? next : verifying(next, verifier));
   }
 
   /**
@@ -1397,6 +1475,39 @@ public final class Net {
       ctx.init(null, tmf.getTrustManagers(), null);
     }
     return ctx.getSocketFactory();
+  }
+
+  /** The sockets of `inner`, each checking the app's verifier after its handshake (TapSslSocket). */
+  static final class VerifyingFactory extends SSLSocketFactory {
+    final SSLSocketFactory inner;
+    final HostnameVerifier verifier;
+
+    VerifyingFactory(SSLSocketFactory inner, HostnameVerifier verifier) {
+      this.inner = inner;
+      this.verifier = verifier;
+    }
+
+    @Override public String[] getDefaultCipherSuites() { return inner.getDefaultCipherSuites(); }
+    @Override public String[] getSupportedCipherSuites() { return inner.getSupportedCipherSuites(); }
+
+    /** The fake transport's unconnected socket in the beam sandbox is a plain one: TLS is layered on it below. */
+    @Override public Socket createSocket() throws IOException {
+      Socket s = inner.createSocket();
+      return s instanceof SSLSocket ssl ? new TapSslSocket(ssl, null, verifier) : s;
+    }
+
+    @Override public Socket createSocket(Socket s, String host, int port, boolean autoClose) throws IOException {
+      return checked(inner.createSocket(s, host, port, autoClose), host);
+    }
+
+    @Override public Socket createSocket(String h, int p) throws IOException { return checked(inner.createSocket(h, p), h); }
+    @Override public Socket createSocket(String h, int p, InetAddress l, int lp) throws IOException { return checked(inner.createSocket(h, p, l, lp), h); }
+    @Override public Socket createSocket(InetAddress h, int p) throws IOException { return checked(inner.createSocket(h, p), h.getHostName()); }
+    @Override public Socket createSocket(InetAddress h, int p, InetAddress l, int lp) throws IOException { return checked(inner.createSocket(h, p, l, lp), h.getHostName()); }
+
+    private Socket checked(Socket s, String host) {
+      return new TapSslSocket((SSLSocket) s, host, verifier);
+    }
   }
 
   /** Remembers each socket its TLS is layered on (or opened by it), as Net.connect does for app sockets. */
