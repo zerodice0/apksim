@@ -2,7 +2,9 @@
 """Runs an app beside Google's own Play Store and Play services (--play-services real, docs/internals/play-services-real.md),
 each in an apksim instance of its own, headless, with this script as their system process: what `apksim os`
 (native/shell.m) relays between apps (bound services, providers, broadcasts, activity starts and results), without its
-window. scripts/crossapp-check.py is the same protocol under test.
+window. scripts/crossapp-check.py is the same protocol under test. An instance whose process ends is started again,
+as a device restarts the process of a bound service (Play services ends its own when it takes on a new module), and the
+apps bound to it are told it went.
 
 Usage: scripts/gms-real-run.py GAPPS APP [--logs DIR] [--window]   (APP: an APK, or a folder of base.apk and splits)
 
@@ -33,10 +35,16 @@ class Instance:
     def __init__(self, name, apk, peer_apk):
         self.name, self.apk, self.peer_apk, self.port = name, apk, peer_apk, PORTS[name]
         self.proc = None
-        self.ready = False  # takes commands: broadcasts before that have no receiver to reach
+        self.ready = threading.Event()  # takes commands: broadcasts before that have no receiver to reach
         self.commands = queue.Queue()
+        self.launch = None  # start()'s arguments, to start it again
+        self.restarts = 0
 
     def start(self, others, log, options):
+        append = self.launch is not None
+        self.launch = (others, log, options)
+        self.ready.clear()
+        self.commands = queue.Queue()  # (what was queued for a process that ended goes with it)
         peers = [arg for other in others for arg in ("--peer", other.peer_apk)]
         self.proc = subprocess.Popen(
             [str(ROOT / "apksim"), "--play-services", "real", "--anr-timeout", "0", "--control", str(self.port),
@@ -44,18 +52,42 @@ class Instance:
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
             bufsize=1, env=dict(os.environ, APKSIM_STANDBY="0", APKSIM_LOGCAT="1"))
         # The log holds the account's name: the user's alone.
-        out = os.fdopen(os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w")
-        threading.Thread(target=self._read, args=(out,), daemon=True).start()
-        threading.Thread(target=self._send, daemon=True).start()
+        out = os.fdopen(os.open(log, os.O_WRONLY | os.O_CREAT | (os.O_APPEND if append else os.O_TRUNC), 0o600), "a" if append else "w")
+        threading.Thread(target=self._read, args=(self.proc, out), daemon=True).start()
+        threading.Thread(target=self._send, args=(self.commands, self.ready), daemon=True).start()
 
-    def _read(self, out):
-        for line in self.proc.stdout:
+    def _read(self, proc, out):
+        for line in proc.stdout:
             out.write(line)
             out.flush()
             if line.startswith(MARK):
                 events.put((self, line[len(MARK):].rstrip("\n").split(" ")))
         out.close()
         print(f"gms-real-run: {self.name} ended", flush=True)
+        events.put((self, ["ended"]))
+
+    def wait_ready(self):
+        """True once it answers; False if its process ended first."""
+        while self.proc.poll() is None:
+            try:
+                if "pong" in self.ctl("ping", 5):
+                    self.ready.set()
+                    return True
+            except OSError:
+                pass
+            time.sleep(2)
+        return False
+
+    def restart(self):
+        self.proc.wait()
+        self.restarts += 1
+        while os.getloadavg()[0] >= 40:
+            time.sleep(30)
+        if stopping.is_set():
+            return
+        self.start(*self.launch)
+        if self.wait_ready():
+            print(f"gms-real-run: {self.name} started again", flush=True)
 
     def ctl(self, command, timeout=60.0):
         with socket.create_connection(("127.0.0.1", self.port), timeout=timeout) as s:
@@ -72,9 +104,10 @@ class Instance:
         """In order, on a thread of its own: a busy instance holds up only what goes to it."""
         self.commands.put(command)
 
-    def _send(self):
+    def _send(self, commands, ready):
+        ready.wait()
         while True:
-            self.tell(self.commands.get())
+            self.tell(commands.get())
 
     def tell(self, command):
         verb = " ".join(command.split(" ")[:2])
@@ -99,6 +132,8 @@ class Instance:
 
 
 events = queue.Queue()
+stopping = threading.Event()
+RESTARTS = 3
 
 
 def route(instances):
@@ -109,7 +144,21 @@ def route(instances):
     while True:
         source, words = events.get()
         verb = words[0]
-        if verb in ("bind", "provider", "start") and len(words) >= 4:
+        if verb == "ended" and not stopping.is_set():
+            for token, (client, rid, target, _) in list(binds.items()):
+                if client is source:
+                    target.send(f"system unbind {token}")
+                    del binds[token]
+                elif target is source:
+                    client.send(f"system unbound {rid}")
+                    del binds[token]
+            for token, (client, rid, target) in list(requests.items()):
+                if target is source:
+                    client.send(f"system result {rid} 0 -")
+                    del requests[token]
+            if source.ready.is_set() and source.restarts < RESTARTS:
+                threading.Thread(target=source.restart, daemon=True).start()
+        elif verb in ("bind", "provider", "start") and len(words) >= 4:
             target = by_apk.get(" ".join(words[3:]))
             print(f"gms-real-run: {source.name} -> {target.name if target else '?'}: {verb}", flush=True)
             if target is None:
@@ -119,9 +168,12 @@ def route(instances):
                 if words[1] == "0":
                     token = 0
                 else:
-                    requests[token] = (source, words[1])
+                    requests[token] = (source, words[1], target)
                 target.send(f"system deliver {token} {words[2]}")
             else:
+                if verb == "provider" and not target.ready.is_set():
+                    source.send(f"system unbound {words[1]}")  # its thread waits: nothing to wait for yet
+                    continue
                 binds[token] = (source, words[1], target, verb == "provider")
                 target.send(f"system bind {token} {words[2]}")
         elif verb in ("bound", "unbound") and int(words[1]) in binds:
@@ -138,12 +190,12 @@ def route(instances):
                     target.send(f"system unbind {token}")
                     del binds[token]
         elif verb == "result" and len(words) == 4 and int(words[1]) in requests:
-            client, rid = requests.pop(int(words[1]))
+            client, rid, _ = requests.pop(int(words[1]))
             client.send(f"system result {rid} {words[2]} {words[3]}")
         elif verb == "broadcast" and len(words) >= 3:
             named = " ".join(words[2:])
             for target in instances:
-                if target is not source and target.ready and named in ("-", target.peer_apk):
+                if target is not source and target.ready.is_set() and named in ("-", target.peer_apk):
                     target.send(f"system broadcast {words[1]}")
 
 
@@ -165,6 +217,7 @@ def main():
     ]
 
     def stop(*_):
+        stopping.set()
         for i in reversed(instances):
             i.quit()
         sys.exit(0)
@@ -178,17 +231,9 @@ def main():
         shown = args.window and i.name in ("app", "vending")
         i.start([o for o in instances if o is not i], args.logs / f"{i.name}.log",
                 (["--window", "front"] if shown else ["--headless"]) + ([] if i.name == "app" else ["--no-activity"]))
-        while True:
-            if i.proc.poll() is not None:
-                print(f"gms-real-run: {i.name} did not start: {args.logs / (i.name + '.log')}", flush=True)
-                stop()
-            try:
-                if "pong" in i.ctl("ping", 5):
-                    break
-            except OSError:
-                pass
-            time.sleep(2)
-        i.ready = True
+        if not i.wait_ready():
+            print(f"gms-real-run: {i.name} did not start: {args.logs / (i.name + '.log')}", flush=True)
+            stop()
         print(f"gms-real-run: {i.name} on port {i.port}", flush=True)
         if i.name == "gms":
             # A device's Play services has long filled gservices (the GSF id among it) before the Play Store runs, and
