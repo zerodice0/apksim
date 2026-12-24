@@ -4,11 +4,12 @@ each in an apksim instance of its own, headless, with this script as their syste
 (native/shell.m) relays between apps (bound services, providers, broadcasts, activity starts and results), without its
 window. scripts/crossapp-check.py is the same protocol under test.
 
-Usage: scripts/gms-real-run.py GAPPS APP.apk [--logs DIR]
+Usage: scripts/gms-real-run.py GAPPS APP.apk [--logs DIR] [--window]
 
 GAPPS holds com.google.android.gms/, com.android.vending/ (their APKs) and com.google.android.gsf/. The instances start
 one after the other, each once the machine's 1-minute load is below 40, on the control ports printed (drive them with
-scripts/drive.py). Ctrl-C or SIGTERM quits them all.
+scripts/drive.py). With --window the app and the Play Store open windows (Play services and the Services Framework stay
+headless). Ctrl-C or SIGTERM quits them all.
 """
 import argparse
 import itertools
@@ -38,7 +39,7 @@ class Instance:
     def start(self, others, log, options):
         peers = [arg for other in others for arg in ("--peer", other.peer_apk)]
         self.proc = subprocess.Popen(
-            [str(ROOT / "apksim"), "--play-services", "real", "--headless", "--anr-timeout", "0", "--control", str(self.port),
+            [str(ROOT / "apksim"), "--play-services", "real", "--anr-timeout", "0", "--control", str(self.port),
              *options, *peers, self.apk],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
             bufsize=1, env=dict(os.environ, APKSIM_STANDBY="0", APKSIM_LOGCAT="1"))
@@ -151,6 +152,7 @@ def main():
     parser.add_argument("gapps", type=Path)
     parser.add_argument("app", type=Path)
     parser.add_argument("--logs", type=Path, default=Path("/tmp/apksim-gms-real"))
+    parser.add_argument("--window", action="store_true", help="show the app's and the Play Store's screens")
     args = parser.parse_args()
     args.logs.mkdir(mode=0o700, parents=True, exist_ok=True)
     gapps, app = args.gapps.resolve(), args.app.resolve()
@@ -173,8 +175,9 @@ def main():
     for i in instances:
         while os.getloadavg()[0] >= 40:
             time.sleep(60)
+        shown = args.window and i.name in ("app", "vending")
         i.start([o for o in instances if o is not i], args.logs / f"{i.name}.log",
-                [] if i.name == "app" else ["--no-activity"])
+                (["--window", "front"] if shown else ["--headless"]) + ([] if i.name == "app" else ["--no-activity"]))
         while True:
             if i.proc.poll() is not None:
                 print(f"gms-real-run: {i.name} did not start: {args.logs / (i.name + '.log')}", flush=True)
