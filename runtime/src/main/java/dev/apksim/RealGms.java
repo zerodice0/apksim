@@ -39,6 +39,7 @@ final class RealGms {
     plainSockets();
     RealGmsTrust.install();
     RealGmsAccounts.install();
+    tethering();
     for (String t : System.getProperty("apksim.dbgTags", "").split(",")) {
       if (!t.isEmpty()) org.robolectric.shadows.ShadowLog.setLoggable(t, android.util.Log.VERBOSE);
     }
@@ -191,6 +192,32 @@ final class RealGms {
     return made;
   }
 
+  /**
+   * Robolectric's "tethering" never answers a request, and TetheringManager blocks its caller until it does: a Play
+   * services onDestroy asks isTetheringSupported on the main thread, which ended the app as not responding.
+   */
+  @SuppressWarnings({"unchecked", "rawtypes"})
+  private static void tethering() {
+    try {
+      Class iface = Class.forName("android.net.ITetheringConnector", false, ClassLoader.getSystemClassLoader());
+      org.robolectric.shadows.ShadowServiceManager.addBinderService(
+          "tethering", iface, silent(iface).queryLocalInterface(iface.getName()));
+    } catch (ClassNotFoundException e) {
+      // Not in this framework: there is no TetheringManager to block.
+    }
+  }
+
+  /** Answers a call's result listener (tethering's IIntResultListener) with TETHER_ERROR_UNSUPPORTED. */
+  private static void unsupported(Object[] args) throws ReflectiveOperationException {
+    if (args == null) return;
+    for (Object a : args) {
+      if (!(a instanceof IInterface i) || !(i.asBinder() instanceof Binder b)) continue;
+      if (!"android.net.IIntResultListener".equals(b.getInterfaceDescriptor())) continue;
+      Class.forName("android.net.IIntResultListener", false, ClassLoader.getSystemClassLoader())
+          .getMethod("onResult", int.class).invoke(a, 3);
+    }
+  }
+
   /** A service that takes every call and answers nothing: false, 0, null. */
   private static IBinder silent(Class<?> iface) {
     Binder binder = new Binder();
@@ -204,6 +231,7 @@ final class RealGms {
         };
       }
       if (method.getName().equals("asBinder")) return binder;
+      unsupported(args);
       Class<?> r = method.getReturnType();
       if (!r.isPrimitive() || r == void.class) return null;
       return java.lang.reflect.Array.get(java.lang.reflect.Array.newInstance(r, 1), 0);

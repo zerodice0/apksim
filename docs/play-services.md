@@ -1079,8 +1079,9 @@ To move off SafetyNet, see [Play Integrity](#play-integrity).
 A separate, experimental mode: instead of a stand-in, Google's own APKs run in apksim as apps, from a set you take off
 your own device. Nothing here is simulated, so what they do reaches Google: check-in registers this simulator as a new
 Android device, and a sign-in signs your account in on it. So far Google Play services starts, checks in and gets a GSF
-ID, and shows Google's sign-in screen. Signing in is not finished: the account is not stored, and the Play Store and
-purchases do not run yet.
+ID, and shows Google's sign-in screen. Signing in does not work: Google refuses the sign-in page's browser (apksim's
+WebView is the Mac's WebKit, not Android's Chromium) with "This browser or app may not be secure", and apksim does not
+disguise it. The Play Store and purchases do not run.
 
 Take the APKs off your device (`adb shell pm path PACKAGE` lists each package's files; `adb pull` them into a folder
 named for the package): `com.google.android.gms`, `com.google.android.gsf` and `com.android.vending`. Never commit or
@@ -1111,6 +1112,5 @@ can try [`--google-account oauth`](#a-real-google-sign-in).
 What real mode keeps (the registered device and the signed-in account) is outside the checkout, in
 `~/Library/Application Support/apksim/cache` (Linux: `~/.local/state/apksim/cache`). Keep it: `--fresh` or deleting it
 registers a new device with Google. Accounts are stored in `real-accounts.json` there, readable by you only; it holds
-the account's tokens, so treat it as a password. Signing in is not yet verified to complete, and Play Store does not
-run yet.
+the account's tokens, so treat it as a password.
 
