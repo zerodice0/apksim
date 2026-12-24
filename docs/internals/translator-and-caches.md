@@ -180,7 +180,9 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   instruction that can throw (returns cannot), and only there: merging more (a handler's live registers at every
   block of its range, or at a return) typed ints and floats as references and dropped them
   (`-Dapksim.debugTypes=owner/Class.method` reports such a merge). Methods over 64 KB are split automatically
-  (`emitSplit`). It also rewrites app calls: `System.loadLibrary` → `Natives`, `new RuntimeShader` →
+  (`emitSplit`, chunks of whole blocks; a straight run longer than a chunk, as Google Play services' generated list
+  builders of 35,000 code units are, is cut inside: `testapks/translator-fixture`'s `LongBlock`). It also rewrites app
+  calls: `System.loadLibrary` → `Natives`, `new RuntimeShader` →
   `TrackedRuntimeShader`, `Canvas.draw*(…Paint)` of shapes and paths → `GpuCanvas`, `RenderEffect.create*` → `GpuEffects`,
   `new RenderNode` → `GpuRenderNode`, wall-clock reads (`System.currentTimeMillis`, java.time `X.now()`,
   `Clock.system*`, `new Date()`, `Calendar.getInstance`) → `SimClock`, Compose's `CursorAnimationState(animate)`
