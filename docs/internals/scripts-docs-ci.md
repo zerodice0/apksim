@@ -15,12 +15,13 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   with options lacking a value and with bare subcommands; bash 3.2's empty-array errors show only on a Mac.
 - `scripts/gms-check.py [off|sim|all]` drives `testapks/gms-fixture` with `--play-services` off and sim, each module
   cold and then warm on a Mac (cold only on Linux), with its checks in `scripts/gms_checks/` (play-services.md
-  "Checks"). `ci-smoke.sh`'s device part runs it in the image when the fixture's APK was built
+  "Checks"). `ci-smoke.sh`'s gms part runs it in the image when the fixture's APK was built
   (`testapks/gms-fixture/build.sh`, which needs an Android SDK) and skips it otherwise; `SMOKE_GMS=required` makes a
-  missing APK fail. ci.yml's x86_64 `device-replay` leg builds the fixture and sets it (the APKs cached by the fixture's
+  missing APK fail. ci.yml's x86_64 `gms` leg builds the fixture and sets it (the APKs cached by the fixture's
   files and the Gradle wrapper); the arm64 legs skip it (Google's build tools exist for x86_64 Linux only, and no job
-  passes them the APKs). Actions are off on this fork (the owner's choice), so the workflow steps have not run. It took
-  138 s in the arm64 image on an M1 Max (217 checks, limit 900 s).
+  passes them the APKs). Actions are off on this fork (the owner's choice), so the workflow steps have not run. On a
+  busy M1 Max the Mac's cold checks alone (`gms-check.py all --cold`) took 871 s, so the part has a leg of its own with
+  a 1500 s limit; its time in the image has not been measured since the sign-in, billing and location checks grew.
 - `scripts/gms-fcm-loopback-check.py` (`quick-checks`; a few seconds, after `build.sh`; needs only the JDK) checks the
   `--fcm real` protocol code (`dev.apksim.gms.fcm`) against TLS servers of its own on the loopback: TLS isolation from
   the app's settings, checkin, register3 and its refusals, MCS delivery, port fallback, offline, login errors, the priority
@@ -575,7 +576,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   on GitHub, release notes already published, which the changelog page repeats). In a built copy the host is
   otherwise only in the changelog page (GitHub's release notes link to the site) and its entry in `search.json`;
   the version picker, `versions.json` and every link between pages are relative.
-- `.github/workflows/ci.yml`: `build` (the runtime, the test app including `:app:assembleMinified` in one Gradle invocation overlapped with `scripts/build.sh`, and the Linux image with a GHCR BuildKit registry cache `ghcr.io/aglose/apksim-candidate:buildcache-amd64`), beside it `quick-checks` (`scripts/run-quick-checks.py -j 4`, all image-free checks in parallel — add new image-free quick checks to `CHECKS` in `scripts/run-quick-checks.py`, not as inline steps in `ci.yml`; then, as a step of its own, `instrument-check.py`, `capacity-check.py` and `suites-check.py`, which depend on when processes overlap), then seven balanced `linux` legs (`app`, `serve`, `device-replay`, `crawl`, `affected`, `tests`, `tests-extra`: `scripts/ci-smoke.sh` runs independent lanes in parallel via `run_lanes`, keeping disjoint host ports per part — 7400/7401 main, 7403/7405/7407/7409/7410 aux, 7470/7480/7490 device, 7495-7498 replay/crawl, 7402-7405 serve, 7469 flutter — and writing `$OUT/lane-*.log`; `drive.py` accepts `APKSIM_DRIVE_TRIES` so free-port probes skip the 20 s retry loop; `crawl-check.py` supports `--parallel N` and `--signal-after-timing` so its timing-sensitive baseline/seeded walks run uncontended; `affected-check.py` uses `--shards 3`; `tests-extra` shards `--realtime-clock` across 4 cores, parallelizes the small mode runs, and keeps the hang and observer-gate checks alone), and `linux-smoke`, the required check, which passes when `changes`, `build`, `quick-checks` and every leg did.
+- `.github/workflows/ci.yml`: `build` (the runtime, the test app including `:app:assembleMinified` in one Gradle invocation overlapped with `scripts/build.sh`, and the Linux image with a GHCR BuildKit registry cache `ghcr.io/aglose/apksim-candidate:buildcache-amd64`), beside it `quick-checks` (`scripts/run-quick-checks.py -j 4`, all image-free checks in parallel — add new image-free quick checks to `CHECKS` in `scripts/run-quick-checks.py`, not as inline steps in `ci.yml`; then, as a step of its own, `instrument-check.py`, `capacity-check.py` and `suites-check.py`, which depend on when processes overlap), then eight balanced `linux` legs (`app`, `serve`, `device-replay`, `gms`, `crawl`, `affected`, `tests`, `tests-extra`: `scripts/ci-smoke.sh` runs independent lanes in parallel via `run_lanes`, keeping disjoint host ports per part — 7400/7401 main, 7403/7405/7407/7409/7410 aux, 7470/7480/7490 device, 7495-7498 replay/crawl, 7402-7405 serve, 7469 flutter — and writing `$OUT/lane-*.log`; `drive.py` accepts `APKSIM_DRIVE_TRIES` so free-port probes skip the 20 s retry loop; `crawl-check.py` supports `--parallel N` and `--signal-after-timing` so its timing-sensitive baseline/seeded walks run uncontended; `affected-check.py` uses `--shards 3`; `tests-extra` shards `--realtime-clock` across 4 cores, parallelizes the small mode runs, and keeps the hang and observer-gate checks alone), and `linux-smoke`, the required check, which passes when `changes`, `build`, `quick-checks` and every leg did.
   The test app's APKs are built by `.github/actions/linux-build` only when the Actions cache lacks them: the key is
   `testapks/composeapp/**`, the action file, the runtime's `*.gradle.kts` (so a new library reaches the Gradle cache), the task list, the JDK and the ISO week, so **an input of that build from
   anywhere else must be added to the key**, or the checks run an old APK. `build`, `quick-checks` (restore only; on a
@@ -585,7 +586,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   (`actions/cache` sits before `setup-gradle`, and post steps run in reverse). Jobs whose runtime only goes into an
   image pass `flatten: 'false'` (the image build flattens the framework jar itself), and `build` and `build-arm64` have
   `docker-build.sh` write the image to a tar file (`APKSIM_IMAGE_TAR`) instead of loading it and saving it again.
-  The `device-replay` leg caches the Play services fixture's APKs as `gms-apks-`, keyed by `testapks/gms-fixture/**` and
+  The `gms` leg caches the Play services fixture's APKs as `gms-apks-`, keyed by `testapks/gms-fixture/**` and
   the Gradle wrapper alone (no JDK or week: its dependencies are pinned, and a newer runner SDK or JDK does not rebuild
   them), so an input from anywhere else must be added to that key; a build that misses the cache is tried three times.
   `run_lanes` in `ci-smoke.sh` ends each lane's output with the seconds it took.
