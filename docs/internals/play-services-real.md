@@ -11,9 +11,9 @@ splits), checks in with `android.googleapis.com/checkin` (GSF ID in shared prefe
 and opens MinuteMaid's sign-in WebView (`gms signin`), which stays up. A real account's address and password, typed by
 hand in the window, pass (a made-up address typed by `type` was once answered "This browser or app may not be secure").
 "I agree" then hung: the page ends by moving to a `#close` fragment, and the token cookie is read in `onPageFinished`,
-which apksim did not call for a fragment (webview.md). Fixed, but **sign-in has not been completed since**: the token
-exchange and the account add have not run. Not done: GSF's providers for a second process, the Play Store (vending),
-cross-instance binds, billing.
+which apksim did not call for a fragment (webview.md). Fixed; the token exchange then failed on Cronet's certificate
+check (table below), also fixed. **Sign-in has not been completed since**: the account add has not run. Not done: GSF's
+providers for a second process, the Play Store (vending), cross-instance binds, billing.
 
 ## What it took
 
@@ -40,6 +40,7 @@ Real mode only:
 | Mainline service managers, `statsmanager`, the `android` package | `RealGms` |
 | Slice grants to absent packages, `ParcelFileDescriptor.detachFd`, a PendingIntent's creator uid | `ShadowRealGms*` |
 | Its Conscrypt: `Socket.impl.fd` (NIO sockets, no SOCKS) and authType `GENERIC` | `RealGms.plainSockets`, `RealGmsTrust` |
+| Cronet asks about an ECDSA server with authType `RSA` (the sign-in's token exchange failed, `net_error -202`; `X509Util`'s log line says why) | `RealGmsTrust` reads no authType for a server, as Android |
 | `isTetheringSupported` on the main thread waited for good on Robolectric's silent `tethering` | `RealGms.tethering` answers unsupported |
 | Every permission it requests, and `ACCOUNT_MANAGER` | `RealGms.grantPrivileged` |
 | `org.apache.http.legacy` | `scripts/gms-real-setup.py`, added by the launcher |
@@ -66,8 +67,8 @@ None in CI: the APKs are Google's and the user's. By hand: the launch in `docs/p
 
 ## Open
 
-- Sign-in past "I agree" is unchecked. `RealGmsAccounts` stores an account an app adds (checked from a test app), not
-  yet one Play services adds. Cronet's requests at startup fail certificate verification (`net_error -202`).
+- Sign-in past the token exchange is unchecked. `RealGmsAccounts` stores an account an app adds (checked from a test
+  app), not yet one Play services adds.
 - GSF runs only as `--peer`: its gservices provider answers nothing. Play Store and the bind, provider and broadcast
   brokering between the app, Play services and Play Store are not done.
 - `gms signin` installs a handler that prints uncaught exceptions before Play services' own kills the process.
