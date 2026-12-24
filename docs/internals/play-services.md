@@ -133,7 +133,7 @@ transitions start from), `location next cancel`, `fcm mode`, real FCM's `fcm dis
 real FCM), and `availability` and its `next cancel`. Purchases with their payment, pause and price-change state,
 enrolled programs, the billing country and prices, passwords, passkeys, added products, the advertising ID and its
 limit, the notification delegate and the local token are in the data slot already. Registrations: activity update and
-transition requests (`Activities`), and from `Fixes` the location updates to a PendingIntent, the geofences with the
+transition requests (`Activities`), sleep requests (`Sleep`), and from `Fixes` the location updates to a PendingIntent, the geofences with the
 side of each the app was last told (and a report waiting for its responsiveness), so a fix after the restore is compared
 with that instead of triggering the initial trigger again, and, for a replay alone, mock mode with its last location.
 Safe Browsing's session and `integrity expire`'s providers end with the process: the app starts its own again.
