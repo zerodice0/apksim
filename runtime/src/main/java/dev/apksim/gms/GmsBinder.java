@@ -30,16 +30,25 @@ public abstract class GmsBinder extends Binder {
 
   /**
    * Binder's own does nothing for a binder of this process. Kept, so that the client hears of it when this instance's
-   * successor replaces it, as when the service's process dies: Play Core fails the requests it waits on only then.
+   * successor replaces it, as when the service's process dies: Play Core fails the requests it waits on only then. Once
+   * replaced, linking throws DeadObjectException, as on a dead binder (IBinder's linkToDeath declares it; Binder's,
+   * which this overrides, does not).
    */
   @Override
   public void linkToDeath(DeathRecipient recipient, int flags) {
-    if (owner != null && !outlivesInstance()) owner.link(recipient);
+    if (owner != null && !outlivesInstance() && !owner.link(this, recipient)) {
+      GmsBinder.<RuntimeException>sneak(new DeadObjectException(descriptor + " is dead"));
+    }
   }
 
   @Override
   public boolean unlinkToDeath(DeathRecipient recipient, int flags) {
-    return owner != null && owner.unlink(recipient);
+    return outlivesInstance() || owner != null && owner.unlink(this, recipient);
+  }
+
+  @SuppressWarnings("unchecked")
+  private static <T extends Throwable> void sneak(Throwable e) throws T {
+    throw (T) e;
   }
 
   /**
