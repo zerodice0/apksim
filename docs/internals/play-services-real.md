@@ -15,7 +15,11 @@ which apksim did not call for a fragment (webview.md). Fixed; the token exchange
 check (table below), also fixed. **A sign-in then completed**: the account is in `real-accounts.json` and is there after
 a restart (no password stored by AccountManager; where Play services keeps its token was not looked at). Token requests
 for scopes were then refused (`UNREGISTERED_ON_API_CONSOLE`) because the legacy signature was the rotated key, also
-fixed. Not done: GSF's providers for a second process, the Play Store (vending), cross-instance binds, billing.
+fixed. 
+**The Play Store answers billing** (2026-12-24, `scripts/gms-real-run.py`, the test app `testapks/gms-fixture`):
+`billing.connect code=0`, `queryPurchases` returns an empty list and `queryProductDetails` returns Google's answer for a
+package with no products (`unfetched=…:3`, product not found). Not done: `launchBillingFlow` (no PendingIntent across
+apps, below).
 
 ## What it took
 
@@ -47,6 +51,12 @@ Real mode only:
 | Every permission it requests, and `ACCOUNT_MANAGER` | `RealGms.grantPrivileged` |
 | Its `client_sig` is the first certificate of its rotated key (general) | `ApkSigners.certificatesOf`, `ShadowSimPackageManager` |
 | `org.apache.http.legacy` | `scripts/gms-real-setup.py`, added by the launcher |
+| Its gservices provider names `exported` and its authority by resources (general) | `SystemLink.resolveReferences`, `Arsc` |
+| The Play Store reads the GSF ID from gservices once, at start | `gms-real-run.py` starts it after Play services filled gservices |
+| Another app binds the non-exported account authenticator, as AccountManagerService does | `RealGms.systemService` |
+| The authenticator asks its caller for `ACCOUNT_MANAGER`; a refused oneway call is silent | `RealGms.forAccountManager` |
+| The authenticator's response is called from another app: it has to be a Binder | `RealGmsAccounts.response` |
+| A Play Store `:background` service cast the main process's objects and ended the instance | `BoundServices.settle` logs and drops it |
 
 serve, beam and mcp refuse `real` (it signs in to Google on the host).
 
@@ -72,7 +82,10 @@ None in CI: the APKs are Google's and the user's. By hand: the launch in `docs/p
 
 - DroidGuard (the device attestation VM Play services downloads) fails with `VM.init() failed`; check-in and sign-in
   succeed without it. Whether the Play Store or a purchase is refused for it is not known.
-- GSF runs only as `--peer`: its gservices provider answers nothing. Play Store and the bind, provider and broadcast
-  brokering between the app, Play services and Play Store are not done.
+- On SDK 35 and later Play services itself serves `content://com.google.android.gsf.gservices` (GSF's own provider is
+  switched off by a resource). Whether GSF's instance is needed at all has not been checked.
+- A PendingIntent does not cross instances: the Play Store's buy sheet (`BUY_INTENT`) and Play services' resolutions
+  are PendingIntents. A purchase also needs the app and a product in a Play Console, which the fixture does not have.
+- `apksim os` passes no `--play-services`; the broker script opens no windows.
 - `gms signin` installs a handler that prints uncaught exceptions before Play services' own kills the process.
 
