@@ -16,9 +16,10 @@ import javax.net.ssl.TrustManagerFactorySpi;
 import javax.net.ssl.X509TrustManager;
 
 /**
- * --play-services real: the default TrustManagerFactory, SunJSSE's PKIX but for Android's Conscrypt, which asks it about
- * a TLS 1.3 server with authType "GENERIC" (Android's trust managers take it). SunJSSE's refused it ("Unknown authType:
- * GENERIC"), and Play services' check-in failed. Roots and checks stay SunJSSE's.
+ * --play-services real: the default TrustManagerFactory, SunJSSE's PKIX but for authType, which Android's trust manager
+ * does not read for a server. SunJSSE's does: it refused Conscrypt's "GENERIC" (TLS 1.3; Play services' check-in failed)
+ * and Cronet's "RSA" for a certificate whose key may only sign (the sign-in's token exchange failed with
+ * ERR_CERT_AUTHORITY_INVALID). Roots and every other check stay SunJSSE's.
  */
 public final class RealGmsTrust extends TrustManagerFactorySpi {
   private static final String ALGORITHM = "ApksimAndroid";
@@ -76,7 +77,8 @@ public final class RealGmsTrust extends TrustManagerFactorySpi {
 
     @Override
     public void checkServerTrusted(X509Certificate[] chain, String authType) throws CertificateException {
-      pkix.checkServerTrusted(chain, "GENERIC".equals(authType) ? "UNKNOWN" : authType);
+      // "UNKNOWN" asks only that the key may sign, as every TLS server's now does.
+      pkix.checkServerTrusted(chain, "UNKNOWN");
     }
 
     @Override
