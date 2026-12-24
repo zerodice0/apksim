@@ -9,7 +9,7 @@ import android.provider.Settings;
  * reads it from its first line of startup. Running instances got none of it before onCreate (the host's networks only
  * after it, from Host.run), and one app's onCreate died on a normal permission's check (BLUETOOTH).
  */
-final class InstallState {
+public final class InstallState {
   private InstallState() {}
 
   static void beforeApplicationOnCreate(Application app) {
@@ -330,6 +330,17 @@ final class InstallState {
     if (protection == android.content.pm.PermissionInfo.PROTECTION_DANGEROUS) return runtime;
     if (protection == android.content.pm.PermissionInfo.PROTECTION_SIGNATURE) return own;
     return false;  // signatureOrSystem, internal, or a level this does not know
+  }
+
+  /** The framework's own permission of that name, as getPermissionInfo answers it on a device, or null. */
+  public static android.content.pm.PermissionInfo frameworkPermission(String name) {
+    Integer level = name == null ? null : frameworkProtection().get(name);
+    if (level == null) return null;
+    android.content.pm.PermissionInfo info = new android.content.pm.PermissionInfo();
+    info.name = name;
+    info.packageName = "android";
+    info.protectionLevel = level;
+    return info;
   }
 
   private static java.util.Map<String, Integer> frameworkProtection;
