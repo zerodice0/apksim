@@ -588,6 +588,15 @@ operations other than WAIT and WAKE; inotify, recvmmsg, netlink (Go lists no net
 later); a bad pointer is a crash where the kernel says EFAULT. `svc` with another number than 0, or in code made at run time, still ends with
 SIGSYS (host.md "Fatal signals"; `gaps-fixture`). A 4 KB-aligned library of this kind under `--move-shared-data` was not tried. On x86_64 Linux nothing is rewritten: Go's slot there (`fs:0x10`) is glibc's.
 
+## What a device answers
+
+`getauxval` and `/proc/self/auxv` answer one auxiliary vector (`bionic.c` `AUXV`): the 16 KB page, `AT_HWCAP` of every
+Apple Silicon Mac (FP, ASIMD, AES, PMULL, SHA1, SHA2, CRC32, atomics and the rest; not CPUID, whose registers EL0
+cannot read here), 100 clock ticks, not secure. Before, `getauxval` answered 0 to all but the page size, so a library
+that picks its NEON or crypto paths by `AT_HWCAP` took a CPU without them, which no arm64 device is
+(`NativeLoaderTest.auxiliaryVectorIsADevices`). `/proc/cpuinfo` and `/proc/self/statm`: storage-and-device.md
+"`/proc` on the Mac".
+
 ## System properties
 
 `__system_property_get`, `_find`, `_read` and `_read_callback` (`bionic_common.c`, both hosts) answer what

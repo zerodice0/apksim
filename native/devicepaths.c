@@ -34,6 +34,7 @@
 #include <sys/mount.h>
 #include <sys/clonefile.h>
 #include <copyfile.h>
+#include <mach/mach.h>
 #include <sys/xattr.h>
 #else
 #include <dlfcn.h>
@@ -146,7 +147,70 @@ static const char *map_system(const char *p, char *buf) {
   return p;
 }
 
+#ifdef __APPLE__
+// The files of /proc that apps read and a Mac lacks, written into proc_dir each time one is asked for: cpuinfo (a block
+// per CPU, the features of bionic.c's AT_HWCAP) and self's statm (this process's memory, in the 16 KB pages sysconf
+// names). Linux has its own.
+static char proc_dir[PATH_MAX];
+static size_t proc_dir_len;
+static volatile int proc_on;
+
+static size_t proc_cpuinfo(char *out, size_t size) {
+  size_t n = 0;
+#ifdef __aarch64__
+  long cpus = sysconf(_SC_NPROCESSORS_CONF);
+  for (long i = 0; i < cpus && n < size; i++) {
+    n += (size_t)snprintf(out + n, size - n,
+                          "processor\t: %ld\nBogoMIPS\t: 48.00\n"
+                          "Features\t: fp asimd aes pmull sha1 sha2 crc32 atomics fphp asimdhp jscvt fcma lrcpc sha3 asimddp "
+                          "sha512 asimdfhm dit\n"
+                          "CPU implementer\t: 0x61\nCPU architecture: 8\nCPU variant\t: 0x0\nCPU part\t: 0x000\n"
+                          "CPU revision\t: 0\n\n",
+                          i);
+  }
+#endif
+  return n < size ? n : size - 1;
+}
+
+// size resident shared text lib data dt; shared is what is resident and not the process's own anonymous memory.
+static size_t proc_statm(char *out, size_t size) {
+  task_vm_info_data_t info;
+  mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+  if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) != KERN_SUCCESS) return 0;
+  uint64_t page = 16384, resident = info.resident_size, own = info.internal;
+  uint64_t shared = resident > own ? resident - own : 0;
+  int n = snprintf(out, size, "%llu %llu %llu 1 0 %llu 0\n", (unsigned long long)(info.virtual_size / page),
+                   (unsigned long long)(resident / page), (unsigned long long)(shared / page), (unsigned long long)(own / page));
+  return n > 0 && (size_t)n < size ? (size_t)n : 0;
+}
+
+/** [name] in proc_dir, holding what [fill] writes now; false when it cannot be written. */
+static int proc_file(const char *name, size_t (*fill)(char *, size_t), char *buf) {
+  char text[32768], tmp[PATH_MAX];
+  size_t n = fill(text, sizeof text);
+  if (!n || !join(buf, proc_dir, proc_dir_len, name) || !join(tmp, proc_dir, proc_dir_len, "/new.XXXXXX")) return 0;
+  int saved = errno, fd = mkstemp(tmp);
+  int ok = fd >= 0 && write(fd, text, n) == (ssize_t)n && !fchmod(fd, 0444);  // read-only, as a device's are
+  if (fd >= 0) close(fd);
+  ok = ok && !rename(tmp, buf);
+  if (!ok && fd >= 0) unlink(tmp);
+  errno = saved;
+  return ok;
+}
+
+static const char *map_proc(const char *p, char *buf) {
+  if (!strcmp(p, "/proc/cpuinfo")) return proc_file("/cpuinfo", proc_cpuinfo, buf) ? buf : p;
+  char own[64];
+  snprintf(own, sizeof own, "/proc/%d/statm", (int)getpid());
+  if (!strcmp(p, "/proc/self/statm") || !strcmp(p, own)) return proc_file("/statm", proc_statm, buf) ? buf : p;
+  return p;
+}
+#endif
+
 static const char *map(const char *p, char *buf) {
+#ifdef __APPLE__
+  if (proc_on && p && p[0] == '/' && p[1] == 'p' && p[2] == 'r' && under(p, "/proc")) return map_proc(p, buf);
+#endif
   if ((fonts_on || certs_on) && p && p[0] == '/' && ((p[1] == 's' && under(p, "/system")) || (p[1] == 'a' && under(p, "/apex"))))
     return map_system(p, buf);
   if (!active || !device_path(p)) return p;
@@ -932,6 +996,27 @@ JNIEXPORT jboolean JNICALL Java_dev_apksim_DevicePaths_nativeSystemFonts(JNIEnv 
   (*env)->ReleaseStringUTFChars(env, folder, f);
   return ok;
 }
+
+#ifdef __APPLE__
+/** Answer /proc/cpuinfo and this process's statm with files written into [folder] (absolute, existing). */
+JNIEXPORT jboolean JNICALL Java_dev_apksim_DevicePaths_nativeProc(JNIEnv *env, jclass c, jstring folder) {
+  (void)c;
+  const char *f = (*env)->GetStringUTFChars(env, folder, NULL);
+  if (!f) return JNI_FALSE;
+  proc_on = 0;
+  __sync_synchronize();
+  size_t n = strlen(f);
+  jboolean ok = n && n + 32 < sizeof proc_dir ? JNI_TRUE : JNI_FALSE;
+  if (ok) {
+    memcpy(proc_dir, f, n + 1);
+    proc_dir_len = n;
+  }
+  __sync_synchronize();
+  proc_on = ok;
+  (*env)->ReleaseStringUTFChars(env, folder, f);
+  return ok;
+}
+#endif
 
 /**
  * Map /system/etc/security/cacerts and /apex/com.android.conscrypt/cacerts to [folder] (absolute; Android's

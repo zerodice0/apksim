@@ -117,6 +117,14 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   the final stage's JRE's too. Checked on the arm64 Linux image (2026-12-21): it was built, holds 143 certificates in
   `work/runtime/cacerts`, `NativeLoaderTest` and `DeviceIdentityTest` ran 87 tests there (73 passed, 14 skipped, 0 failed),
   and the corpus's four Flutter apps were `ok`. Dart's TLS itself was not checked end to end on Linux.
+- `/proc` on the Mac (`DevicePaths.proc`, the same library): `/proc/cpuinfo` and this process's `/proc/self/statm` (and
+  `/proc/PID/statm`) are written into the scratch folder each time they are asked for and answered from there, to Java and
+  native code alike; a Mac has no `/proc`, and both failed with ENOENT, which no device does (Flutter's engine reads both
+  as it starts and for its memory). cpuinfo is a block per CPU with the features of the `AT_HWCAP` that `getauxval` and
+  `/proc/self/auxv` answer (native.md "What a device answers"), Apple's implementer code and no part number; statm is the
+  process's virtual, resident, shared and own memory in the 16 KB pages `sysconf` names. Linux has its own. Not done:
+  the rest of `/proc` (`meminfo`, `self/status`, `self/maps`, `sys/...`), `realpath` of the two answers the host path, and
+  an x86_64 Mac gets an empty cpuinfo. `NativeLoaderTest.procCpuinfoAndStatmAreThere`.
 - `MediaStoreProvider`: MediaStore, the content provider `media`, over the files of `/sdcard` (in a test run,
   Robolectric's temp folder for it). Robolectric puts its `FakeMediaProvider` there (`robolectric.installFakeMediaProvider`,
   which `SimRunner` now turns off): random file names, a video refused in Downloads, no IS_PENDING, sizes or owners, so

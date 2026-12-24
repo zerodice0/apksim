@@ -285,6 +285,15 @@ class NativeLoaderTest {
   // /proc/self/exe is a link, as Dart's Platform.resolvedExecutable reads it (a Flutter app's VM crashed without it).
   @Test fun procSelfExeIsALink() = assertEquals("ok", libc("procExe"))
 
+  @Test fun auxiliaryVectorIsADevices() = assertEquals("ok", libc("auxv"))
+
+  // Engines read these (Flutter's: cpuinfo, and statm for its memory); the app's Java code reads them too.
+  @Test fun procCpuinfoAndStatmAreThere() {
+    assertEquals("ok", libc("procFiles"))
+    assertTrue(java.io.File("/proc/cpuinfo").readText().startsWith("processor\t:"))
+    assertEquals(7, java.io.File("/proc/self/statm").readText().trim().split(" ").size)
+  }
+
   // prctl names the calling thread and reads the name back (Cronet's jni_zero reads it).
   @Test fun prctlSetsAndGetsTheThreadName() = assertEquals("ok", libc("prctlName"))
 
