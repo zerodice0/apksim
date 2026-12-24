@@ -88,6 +88,28 @@ class BindServiceTest {
     assertEquals(listOf("create", "bind", "unbind", "destroy"), NullBindingService.events.toList())
   }
 
+  /**
+   * A bind made while the unbind that destroys the service is still waiting on the main thread makes a new service,
+   * as on a device: it is not handed the binder of the destroyed one.
+   */
+  @Test
+  fun bindingAsTheServiceIsDestroyedMakesANewOne() {
+    NullBindingService.events.clear()
+    val first = Recording()
+    val second = Recording()
+    val intent = Intent(context, NullBindingService::class.java)
+    instrumentation.runOnMainSync { assertTrue(context.bindService(intent, first, Context.BIND_AUTO_CREATE)) }
+    waitFor { first.calls == 1 }
+    instrumentation.runOnMainSync {
+      context.unbindService(first)
+      assertTrue(context.bindService(intent, second, Context.BIND_AUTO_CREATE))
+    }
+    waitFor { second.calls == 1 }
+    assertEquals(listOf("create", "bind", "unbind", "destroy", "create", "bind"), NullBindingService.events.toList())
+    instrumentation.runOnMainSync { context.unbindService(second) }
+    waitFor { NullBindingService.events.size == 8 }
+  }
+
   private fun waitFor(condition: () -> Boolean) {
     for (i in 0 until 100) {
       instrumentation.waitForIdleSync()

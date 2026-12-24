@@ -124,7 +124,10 @@ BIND_AUTO_CREATE binding is left) and never onServiceDisconnected; connections b
 the service get onServiceDisconnected and onBindingDied, and are not connected again. As on the API 36 emulator (`NullBindingTest`), the
 service class initializes on the main thread, onBind gets the first binding's intent for its filter even if that
 binding ended before the service ran, and a connection bound twice hears of a binder once but of a null binding once
-per binding (LoadedApk's ServiceDispatcher). Intents a binder was registered for through ShadowApplication (the FCM
+per binding (LoadedApk's ServiceDispatcher). A bind that runs while the service is being destroyed (waiting on the main
+looper, which Robolectric's destroy() runs after onDestroy) makes a new service rather than getting the old binder:
+Google Play services closes its binders in onDestroy and ended with "IBinder used after unbindService"
+(`BindServiceTest`). Intents a binder was registered for through ShadowApplication (the FCM
 service below) stay Robolectric's. A bind no installed service resolves (another app's: a companion app, Play
 services) returns false and never calls back, and unbinding that connection calls nothing either, as on a device;
 Robolectric returned true and called onServiceConnected(null, null), then onServiceDisconnected(null) on unbind, which
