@@ -5,8 +5,10 @@ center an app links to, alternative billing, user choice billing, external offer
 billing choice before and after `gms billing enroll`, the billing config and the features, the added products
 a later launch sells, signatures made with --billing-key (keys from openssl) and that neither a recording nor a test
 bundle's repro.sh names the key, Play Billing 4.1.0 and 5.2.1 and the old AIDL's calls
-(testapks/gms-fixture/billing-legacy), and a --billing or --billing-key that does not load. With the switch off the
-library says billing is unavailable."""
+(testapks/gms-fixture/billing-legacy), and a --billing or --billing-key that does not load. Base plans and offers with their eligibility, and a subscription's life
+by the app's clock: renewals through the offer's phases, each management action's flow, a pause, the grace period,
+account hold and expiry; the billing country of --billing and `gms billing country`. With the switch off the library
+says billing is unavailable."""
 import base64
 import json
 import os
@@ -29,6 +31,18 @@ CATALOG = json.dumps({"products": [{"id": PRODUCT, "type": "inapp", "price": "0.
 SUBSCRIPTIONS = json.dumps([{"id": BASIC, "type": "subs", "price": "1.99", "currency": "USD"},
                             {"id": PRO, "type": "subs", "price": "4.50", "currency": "EUR", "period": "P1Y"}])
 OPTIONS = ["--no-network", "--permissions", "grant"]
+# Two base plans; a free trial and introductory price for new subscribers, and an offer for those who have the plan.
+OFFERS = json.dumps({"country": "JP", "products": [{"id": BASIC, "type": "subs", "currency": "USD", "basePlans": [
+    {"id": "monthly", "price": "4.99", "period": "P1M", "tags": ["m"], "gracePeriod": "P3D", "offers": [
+        {"id": "trial", "tags": ["free"], "eligibility": "new-subscription", "phases": [
+            {"price": "0", "period": "P1W"}, {"price": "0.99", "period": "P1M", "cycles": 2}]}]},
+    {"id": "yearly", "price": "39.99", "period": "P1Y", "offers": [
+        {"id": "switch", "eligibility": "upgrade:" + BASIC, "phases": [{"price": "29.99", "period": "P1Y"}]}]}]}]})
+MONTHLY = "monthly#m{4990000 P1M 1 0}"
+YEARLY = "yearly{39990000 P1Y 1 0}"
+TRIAL = "monthly/trial#m#free{0 P1W 2 1, 990000 P1M 2 2, 4990000 P1M 1 0}"
+SWITCH = "yearly/switch{29990000 P1Y 2 1, 39990000 P1Y 1 0}"
+ACTIVE = f"[{BASIC}:state=1]"
 BOUGHT = f"[{PRODUCT}:state=1]"  # Purchase.PurchaseState.PURCHASED
 PENDING = f"[{PRODUCT}:state=2]"
 
@@ -89,6 +103,7 @@ def run(ctx):
     developer_billing(ctx)
     several_products(ctx)
     subscription_center(ctx)
+    offers_and_lifecycle(ctx)
     old_libraries(ctx)
     config_and_features(ctx)
     saved_products(ctx)
@@ -213,7 +228,7 @@ def payment_problems(ctx):
 
     payment(ctx, app, subscription, "grace")
     answer = app.command("gms billing purchases")
-    ctx.expect(answer.endswith("unacknowledged payment-grace"), f"`gms billing purchases`: {answer}")
+    ctx.expect(" unacknowledged payment-grace period-end=" in answer, f"`gms billing purchases`: {answer}")
     line = press(app, "querySubscriptions", "billing.subscriptions ")
     expect_line(ctx, line, "billing.subscriptions code=0 ", f"purchases=[{BASIC}:state=1]", "the grace period serves it")
     app.mark()
@@ -259,18 +274,23 @@ def programs(ctx):
     line = app.wait_line("programs.connect ")
     ctx.expect(line == "programs.connect code=0", f"connected: {line}")
 
-    # Not enrolled: as devices answered alternative billing's availability; the others' codes are not measured.
+    # Not enrolled, as devices answered.
     for button, want in (("altAvailable", "programs.alternativeAvailable code=3"),
-                         ("altDetails", "programs.alternativeDetails code=-2"),
-                         ("offerAvailable", "programs.offerAvailable code=-2"),
-                         ("offerDetails", "programs.offerDetails code=-2"),
+                         ("altDetails", "programs.alternativeDetails code=3"),
+                         ("offerAvailable", "programs.offerAvailable code=3"),
+                         ("offerDetails", "programs.offerDetails code=3"),
                          ("linkAvailable", "programs.linkAvailable code=3 program=1"),
                          ("linkDetails", "programs.linkDetails code=3"),
                          ("programAvailable", "programs.programAvailable code=3 program=3"),
                          ("programDetails", "programs.programDetails code=3")):
         says(ctx, app, button, want, "not enrolled")
-    for button, item in (("altDialog", "programs.alternativeDialogClosed"), ("offerDialog", "programs.offerDialogClosed")):
-        says(ctx, app, button, item + " code=-2", "not enrolled")
+    for button, item, shows, code in (("altDialog", "programs.alternativeDialogClosed", "not in the alternative", 1),
+                                      ("offerDialog", "programs.offerDialogClosed", "Server error.", 6)):
+        app.mark()
+        app.command("tap-text " + button)
+        on_screen(ctx, app, shows, "OK")
+        line = app.wait_line(item + " ")
+        ctx.expect(line == f"{item} code={code}", f"not enrolled: {line}")
     says(ctx, app, "launchLink", "programs.link code=3", "not enrolled")
 
     for program in ("alternative-billing-only", "external-offer", "external-content-link"):
@@ -332,7 +352,7 @@ def programs(ctx):
     enroll(ctx, app, "external-offer", on=False)
     app.open("gmsfixture://programs")
     app.wait_line("programs.connect ")
-    says(ctx, app, "offerAvailable", "programs.offerAvailable code=-2", "no longer enrolled")
+    says(ctx, app, "offerAvailable", "programs.offerAvailable code=3", "no longer enrolled")
 
 
 def user_choice(ctx):
@@ -389,13 +409,16 @@ def developer_billing(ctx):
     ctx.expect(line == "programs.connect code=0", f"connected: {line}")
     for button, want in (("payAvailable", "programs.payAvailable code=3 program=4"),
                          ("payDetails", "programs.payDetails code=3"),
-                         ("choiceAvailable", "programs.choiceAvailable code=3 program=5 screen=0 link=false"),
+                         ("choiceAvailable", "programs.choiceAvailable code=6 program=5 screen=0 link=false"),
                          ("choiceDetails", "programs.choiceDetails code=3"),
                          ("choiceInfo", "programs.choiceInfo code=3"),
-                         ("choiceLink", "programs.choiceLink code=3"),
-                         # The library itself refuses it below API version 29: apksim answers 27.
-                         ("programInfo", "programs.programInfo code=-2")):
+                         ("choiceLink", "programs.choiceLink code=3")):
         says(ctx, app, button, want, "not enrolled")
+    app.mark()
+    app.command("tap-text programInfo")
+    on_screen(ctx, app, "Something went wrong.", "OK")
+    line = app.wait_line("programs.programInfo ")
+    ctx.expect(line == "programs.programInfo code=1", f"the information screen, not enrolled: {line}")
     line = press(app, "buyWithChoice", "programs.updated ")
     ctx.expect(line == "programs.updated code=0 purchases=1", f"not enrolled: bought with no choice: {line}")
     app.command("gms billing clear")
@@ -487,7 +510,7 @@ def subscription_center(ctx):
     line = app.wait_line("billing.resumed ")
     expect_line(ctx, line, "billing.resumed code=0 ", f"purchases=[{BASIC}:state=1 cancelled]", "cancelled")
     answer = app.command("gms billing purchases")
-    ctx.expect(answer.endswith(" canceled"), f"`gms billing purchases`: {answer}")
+    ctx.expect(" canceled period-end=" in answer, f"`gms billing purchases`: {answer}")
     app.quit()
 
     app = ctx.launch(options, fresh=False)
@@ -501,6 +524,130 @@ def subscription_center(ctx):
     on_screen(ctx, app, "It renews automatically.", "Close")
     line = app.wait_line("billing.resumed ")
     expect_line(ctx, line, "billing.resumed code=0 ", f"purchases=[{BASIC}:state=1]", "closed: unchanged")
+
+
+def clock(ctx, app, at):
+    answer = app.command("clock " + at)
+    ctx.expect(answer.startswith(at[:10]), f"`clock {at}`: {answer}")
+
+
+def state(ctx, app, want, what):
+    """`gms billing purchases`: the one subscription's line ends as `want` says, after its token and product."""
+    answer = app.command("gms billing purchases")
+    words = answer.split(" ", 1)
+    ctx.expect(len(words) == 2 and words[1].startswith(f"{BASIC} subs ") and want in answer, f"{what}: {answer}")
+
+
+def listed(ctx, app, active, suspended, what):
+    """What an app is told it owns, without and with includeSuspendedSubscriptions."""
+    says(ctx, app, "querySubscriptions", "billing.subscriptions " + active, what)
+    says(ctx, app, "querySuspended", "billing.suspended " + suspended, what + ", suspended ones too")
+
+
+def flow(ctx, app, action, shows, button, code, purchases):
+    """One management action's flow: its dialog (which says `shows`) and button, the flow's answer and what the purchases
+    listener is told."""
+    app.mark()
+    app.command("tap-text flow" + action)
+    on_screen(ctx, app, shows, button)
+    line = app.wait_line("billing.manage ")
+    ctx.expect(line == f"billing.manage {action} code={code}", f"the flow of {action}: {line}")
+    line = app.wait_line("billing.updated ")
+    ctx.expect(line == f"billing.updated code=0 purchases={purchases}", f"the listener after {action}: {line}")
+
+
+def offers_and_lifecycle(ctx):
+    """Base plans and offers, and a subscription's life by the app's clock."""
+    options = [*OPTIONS, "--billing", OFFERS]
+    app = ctx.launch(options)
+    clock(ctx, app, "2030-01-01T00:00:00Z")
+    app.open("gmsfixture://subscriptions")
+    line = app.wait_line("billing.connect ")
+    ctx.expect(line == "billing.connect code=0", f"connected: {line}")
+    says(ctx, app, "queryOffers", f"billing.offers {TRIAL}; {MONTHLY}; {YEARLY}", "a new account's offers")
+    says(ctx, app, "subscribeFirstOffer", "billing.flow code=0", "the trial's flow")
+    line = app.wait_line("billing.updated ")
+    ctx.expect(line == f"billing.updated code=0 purchases={ACTIVE}", f"the trial: {line}")
+    state(ctx, app, "period-end=2030-01-08T00:0", "the free week")
+    says(ctx, app, "listActions", f"billing.actions {BASIC}:CANCEL,PAUSE", "an active one's actions")
+    # The free week, then two months at the introductory price, then the plan's months.
+    for at, end in (("2030-01-09", "2030-02-08"), ("2030-02-09", "2030-03-08"), ("2030-03-09", "2030-04-08")):
+        clock(ctx, app, at + "T00:00:00Z")
+        state(ctx, app, f"period-end={end}T00:0", f"renewed by {at}")
+
+    flow(ctx, app, "CANCEL", "Cancel this subscription?", "Cancel subscription", 0, f"[{BASIC}:state=1 cancelled]")
+    says(ctx, app, "listActions", f"billing.actions {BASIC}:RESTORE", "a cancelled one's actions")
+    flow(ctx, app, "PAUSE", "not available", "OK", 1, f"[{BASIC}:state=1 cancelled]")  # while cancelled
+    flow(ctx, app, "RESTORE", "it renews again", "Resubscribe", 0, ACTIVE)
+    flow(ctx, app, "PAUSE", "1 month", "1 month", 0, ACTIVE)
+    says(ctx, app, "listActions", f"billing.actions {BASIC}:CANCEL,RESUME", "a scheduled pause's actions")
+    state(ctx, app, "period-end=2030-04-08T00:0", "served until the period ends")
+    ctx.expect(app.command("gms billing purchases").endswith(" pause=P1M"), "the pause is scheduled")
+    app.quit()
+
+    app = ctx.launch(options, fresh=False)
+    clock(ctx, app, "2030-04-09T00:00:00Z")
+    app.open("gmsfixture://subscriptions")
+    app.wait_line("billing.connect ")
+    listed(ctx, app, "[]", f"[{BASIC}:state=1 suspended]", "paused")
+    state(ctx, app, " paused resumes=2030-05-08T00:0", "paused for a month, after a restart")
+    flow(ctx, app, "RESUME", "Resume it now?", "Resume", 0, ACTIVE)
+    state(ctx, app, "period-end=2030-05-09T00:0", "resumed: billed from then")
+
+    token_ = token(app)
+    answer = app.command(f"gms billing pause {token_} P1W")
+    ctx.expect(answer == "error: a pause of this plan is P1M, P2M, P3M", f"a monthly plan's pause: {answer}")
+    answer = app.command(f"gms billing pause {token_} P2M")
+    ctx.expect(answer.startswith("ok: "), f"`gms billing pause`: {answer}")
+    clock(ctx, app, "2030-05-10T00:00:00Z")
+    state(ctx, app, " paused resumes=2030-07-09T00:0", "paused for two months")
+    clock(ctx, app, "2030-07-10T00:00:00Z")
+    state(ctx, app, "period-end=2030-08-09T00:0", "resumed by itself")
+
+    # The grace period (P3D) serves it, account hold does not, and the payment made restarts its billing.
+    payment(ctx, app, token_, "grace")
+    listed(ctx, app, ACTIVE, ACTIVE, "in the grace period")
+    clock(ctx, app, "2030-07-14T00:00:00Z")
+    listed(ctx, app, "[]", f"[{BASIC}:state=1 suspended]", "on account hold after it")
+    says(ctx, app, "listActions", f"billing.actions {BASIC}:CANCEL,FIX_PAYMENT", "on hold")
+    flow(ctx, app, "FIX_PAYMENT", "Fix your payment method", "Update payment method", 0, ACTIVE)
+    state(ctx, app, "period-end=2030-08-14T00:0", "recovered: billed from then")
+
+    payment(ctx, app, token_, "grace")
+    clock(ctx, app, "2030-09-13T00:00:00Z")  # past the 60 days of grace and hold
+    listed(ctx, app, "[]", "[]", "expired after account hold")
+    answer = app.command("gms billing purchases")
+    ctx.expect(answer == "no purchases", f"expired: {answer}")
+    flow(ctx, app, "CANCEL", "not available", "OK", 1, "[]")  # it is gone
+    says(ctx, app, "queryOffers", f"billing.offers {MONTHLY}; {YEARLY}", "the trial is not offered again")
+    says(ctx, app, "subscribeFirstOffer", "billing.flow code=0", "the plan alone")
+    app.wait_line("billing.updated ")
+    state(ctx, app, "period-end=2030-10-13T00:0", "no free week")
+    says(ctx, app, "queryOffers", f"billing.offers {MONTHLY}; {SWITCH}; {YEARLY}", "the offer for who has it")
+    flow(ctx, app, "CANCEL", "Cancel this subscription?", "Cancel subscription", 0, f"[{BASIC}:state=1 cancelled]")
+    clock(ctx, app, "2030-10-14T00:00:00Z")
+    listed(ctx, app, "[]", "[]", "a cancelled one expires at its period's end")
+    answer = app.command("gms")
+    ctx.expect(answer.endswith("unknown codes: none"), f"no transaction went unanswered: {answer}")
+    app.quit()
+
+    # The free trial's offer token, kept by the app after the account has had the trial.
+    app = ctx.launch(options)
+    clock(ctx, app, "2031-01-01T00:00:00Z")
+    app.open("gmsfixture://subscriptions")
+    app.wait_line("billing.connect ")
+    says(ctx, app, "queryOffers", f"billing.offers {TRIAL}; {MONTHLY}; {YEARLY}", "--fresh: a new account again")
+    says(ctx, app, "subscribeRemembered", "billing.flow code=0", "the trial again")
+    app.wait_line("billing.updated ")
+    flow(ctx, app, "CANCEL", "Cancel this subscription?", "Cancel subscription", 0, f"[{BASIC}:state=1 cancelled]")
+    clock(ctx, app, "2031-01-09T00:00:00Z")
+    listed(ctx, app, "[]", "[]", "cancelled in the free week, it ends with it")
+    app.mark()
+    app.command("tap-text subscribeRemembered")
+    on_screen(ctx, app, "not available for purchase", "OK")
+    line = app.wait_line("billing.updated ")
+    ctx.expect(line == "billing.updated code=6 purchases=null", f"a trial taken twice: {line}")
+    app.quit()
 
 
 def old_library(ctx, apk, version):
@@ -562,12 +709,30 @@ def config_and_features(ctx):
     line = press(app, "listFeatures", "billing.features ")
     # As on a device whose Play Store is as new: the library answers from the API version alone.
     ctx.expect(line == "billing.features subscriptions=0 subscriptionsUpdate=0 priceChangeConfirmation=0 aaa=0 bbb=0 "
-                       "fff=0 ggg=0 jjj=0 kkk=0 nnn=0", f"the features: {line}")
+                       "fff=0 ggg=0 jjj=0 kkk=0 nnn=0 ccc=0 ddd=0 eee=0 hhh=0 iii=0 lll=0 mmm=0 ooo=0 ppp=0 qqq=5",
+               f"the features: {line}")
     billing_config(ctx, app, "US")
     app.command("locale fr-FR")
     app.command("wait 500")
     open_screen(ctx, app)
     billing_config(ctx, app, "FR")
+    for command, country in (("DE", "DE"), ("default", "FR")):
+        answer = app.command("gms billing country " + command)
+        ctx.expect(answer == f"ok: the billing country is {country}", f"`gms billing country {command}`: {answer}")
+        billing_config(ctx, app, country)
+    answer = app.command("gms billing country de")
+    ctx.expect(answer == "error: a country is two capital letters like FR: de", f"a bad country: {answer}")
+    app.quit()
+
+    app = ctx.launch([*OPTIONS, "--billing", OFFERS, "--locale", "ko-KR"])
+    open_screen(ctx, app)
+    billing_config(ctx, app, "JP")  # --billing's country before the locale's
+    answer = app.command("gms billing country US")
+    ctx.expect(answer == "ok: the billing country is US", f"`gms billing country`: {answer}")
+    app.quit()
+    app = ctx.launch([*OPTIONS, "--billing", OFFERS], fresh=False)
+    open_screen(ctx, app)
+    billing_config(ctx, app, "US")  # the command's before --billing's, and kept
     app.quit()
 
     app = ctx.launch([*OPTIONS, "--locale", "ko-KR"])
@@ -747,6 +912,10 @@ def bad_option(ctx):
     catalog = json.dumps([{"id": "good", "price": "0.99", "currency": "USD"},
                           {"id": "bad", "price": "1,99", "currency": "USD"}])
     refused(ctx, ["--billing", catalog], "price is a number like 0.99: 1,99", "a bad --billing")
+    offer = {"id": "trial", "eligibility": "lapsed", "phases": [{"price": "0", "period": "P1W"}]}
+    plans = json.dumps([{"id": "s", "type": "subs", "currency": "USD", "basePlans": [
+        {"id": "m", "price": "1", "period": "P1M", "offers": [offer]}]}])
+    refused(ctx, ["--billing", plans], "offer trial: eligibility is developer", "a bad offer")
     with tempfile.NamedTemporaryFile(mode="w", suffix=".pem") as key:
         key.write("not a key\n")
         key.flush()

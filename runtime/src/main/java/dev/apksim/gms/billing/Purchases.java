@@ -10,12 +10,17 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.Period;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.ListIterator;
 import java.util.Map;
 import java.util.Set;
 import org.json.JSONArray;
@@ -23,10 +28,12 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
- * What the simulated account owns and has bought, the alternative billing and offer programs its app is in, and the
- * outcome the next purchase has. All but the outcome is kept in {@code <slot>.device/gms/billing.json} (written at each
- * change; in memory only in a test run), so a later launch restores it and --fresh has none. Numbers are counted in that
- * file, so the same purchases made in the same order have the same order IDs and tokens.
+ * What the simulated account owns and has bought, its billing country if `gms billing country` set one, the alternative
+ * billing and offer programs its app is in, and the outcome the next purchase has. All but the outcome is kept in
+ * {@code <slot>.device/gms/billing.json} (written at each change; in memory only in a test run), so a later launch
+ * restores it and --fresh has none. Numbers are counted in that file, so the same purchases made in the same order have
+ * the same order IDs and tokens. A subscription's state follows the app's clock (`clock`, SimClock): every read first
+ * renews, pauses, resumes, holds or expires what is due.
  */
 final class Purchases implements RestartState.Holder {
   /** purchaseState in a purchase's JSON: what Play writes, and what Purchase.getPurchaseState reads as PENDING. */
@@ -49,15 +56,66 @@ final class Purchases implements RestartState.Holder {
   static final String GRACE = "grace";
   static final String HOLD = "hold";
 
+  /** Grace period and account hold together: Play's default account hold is 60 days less the grace period. */
+  private static final Duration RECOVERY = Duration.ofDays(60);
+
+  /** The subscription management actions of Play Billing, by their names; price confirmations are not simulated. */
+  static final List<String> ACTIONS = List.of("CANCEL", "RESTORE", "PAUSE", "RESUME", "FIX_PAYMENT");
+
+  /**
+   * A subscription's billing: {@code end}, the end of the period paid for (0 while the purchase is pending);
+   * {@code period}, the base plan's; {@code intro}, the periods of the offer's phases still to come; {@code grace}, the
+   * grace period in days; {@code pause}, the length of a pause scheduled for {@code end}, or null; {@code resumes}, when
+   * a paused subscription resumes, 0 when it is not paused.
+   */
+  record Term(long end, String period, List<String> intro, int grace, String pause, long resumes) {
+    /** A term not begun: its first period is {@code intro}'s first, or {@code period}. */
+    static Term of(String period, List<String> intro, int grace) {
+      return new Term(0, period, List.copyOf(intro), grace, null, 0);
+    }
+
+    /** The next period, started at {@code from}. */
+    Term next(long from) {
+      String length = intro.isEmpty() ? period : intro.get(0);
+      return new Term(plus(from, length), period, intro.isEmpty() ? intro : List.copyOf(intro.subList(1, intro.size())),
+          grace, pause, 0);
+    }
+
+    Term withEnd(long end) {
+      return new Term(end, period, intro, grace, pause, resumes);
+    }
+
+    Term withPause(String pause) {
+      return new Term(end, period, intro, grace, pause, resumes);
+    }
+
+    /** Paused from {@code end} for the scheduled length. */
+    Term paused() {
+      return new Term(end, period, intro, grace, null, plus(end, pause));
+    }
+
+    /** The pause lengths Play offers: weeks for a weekly plan, months for a longer one. */
+    List<String> pauses() {
+      Period p = Period.parse(period);
+      return p.getYears() == 0 && p.getMonths() == 0
+          ? List.of("P1W", "P2W", "P3W", "P4W") : List.of("P1M", "P2M", "P3M");
+    }
+
+    private static long plus(long from, String period) {
+      return Instant.ofEpochMilli(from).atZone(ZoneOffset.UTC).plus(Period.parse(period)).toInstant().toEpochMilli();
+    }
+  }
+
   /**
    * One purchase; {@code number} is its place in the slot's count. {@code products}: more than one for several one-time
    * products bought at once, or a subscription with add-ons. {@code replaces}: of a pending subscription change, the
    * token of the subscription it takes the place of once paid; else null. {@code payment}: {@link #GRACE} or
    * {@link #HOLD} while a subscription's payment is declined; else null. {@code canceled}: a subscription cancelled in
-   * the Play Store, which no longer renews.
+   * the Play Store, which no longer renews. {@code term}: a subscription's billing, else null.
    */
   record Purchase(int number, List<String> products, String type, String token, long time, boolean pending,
-      boolean acknowledged, String accountId, String profileId, String replaces, String payment, boolean canceled) {
+      boolean acknowledged, String accountId, String profileId, String replaces, String payment, boolean canceled,
+      Term term) {
     /** The first product: the one a purchase of one has. */
     String productId() {
       return products.get(0);
@@ -65,17 +123,40 @@ final class Purchases implements RestartState.Holder {
 
     Purchase withState(boolean pending, boolean acknowledged) {
       return new Purchase(number, products, type, token, time, pending, acknowledged, accountId, profileId,
-          pending ? replaces : null, payment, canceled);
+          pending ? replaces : null, payment, canceled, term);
     }
 
     Purchase withPayment(String payment) {
       return new Purchase(number, products, type, token, time, pending, acknowledged, accountId, profileId, replaces,
-          payment, canceled);
+          payment, canceled, term);
     }
 
     Purchase withCanceled(boolean canceled) {
       return new Purchase(number, products, type, token, time, pending, acknowledged, accountId, profileId, replaces,
-          payment, canceled);
+          payment, canceled, term);
+    }
+
+    Purchase withTerm(Term term) {
+      return new Purchase(number, products, type, token, time, pending, acknowledged, accountId, profileId, replaces,
+          payment, canceled, term);
+    }
+
+    boolean paused() {
+      return term != null && term.resumes() != 0;
+    }
+
+    /** Not served: on account hold or paused. Listed only to an app that asks for suspended subscriptions. */
+    boolean suspended() {
+      return HOLD.equals(payment) || paused();
+    }
+
+    /** The management actions this subscription has now (of {@link #ACTIONS}). */
+    List<String> actions() {
+      if (term == null || pending) return List.of();
+      if (paused()) return List.of("CANCEL", "RESUME");
+      if (canceled) return List.of("RESTORE");
+      if (payment != null) return List.of("CANCEL", "FIX_PAYMENT");
+      return term.pause() != null ? List.of("CANCEL", "RESUME") : List.of("CANCEL", "PAUSE");
     }
 
     /** The product IDs as a purchase's JSON names them: productId, and productIds too for more than one. */
@@ -101,7 +182,9 @@ final class Purchases implements RestartState.Holder {
           .put("purchaseState", pending ? PENDING : PURCHASED).put("purchaseToken", token).put("quantity", 1)
           .put("acknowledged", acknowledged);
       if (type.equals("subs")) json.put("autoRenewing", !canceled);
-      if (HOLD.equals(payment)) json.put("suspended", true);
+      if (suspended()) json.put("suspended", true);
+      List<String> actions = actions();
+      if (!actions.isEmpty()) json.put("subscriptionClientActions", new JSONArray(actions));
       if (accountId != null) json.put("obfuscatedAccountId", accountId);
       if (profileId != null) json.put("obfuscatedProfileId", profileId);
       if (update != null) {
@@ -124,6 +207,8 @@ final class Purchases implements RestartState.Holder {
   private int count;
   /** How many external transaction tokens were made. */
   private int external;
+  /** The billing country of `gms billing country`, or null. */
+  private String country;
   private String next = "ok";
   /** The saved file did not read: the next save keeps it under another name rather than writing over it. */
   private boolean unread;
@@ -145,6 +230,7 @@ final class Purchases implements RestartState.Holder {
       JSONArray accepted = saved.optJSONArray("informed");
       for (int i = 0; accepted != null && i < accepted.length(); i++) informed.add(accepted.getString(i));
       external = saved.optInt("external");
+      country = string(saved, "country");
       count = savedCount;
       owned.addAll(read);
       for (Purchase purchase : bought) if (!purchase.pending()) remember(purchase);
@@ -162,11 +248,28 @@ final class Purchases implements RestartState.Holder {
       JSONArray ids = o.optJSONArray("productIds");
       if (ids == null) products.add(o.getString("productId"));
       else for (int p = 0; p < ids.length(); p++) products.add(ids.getString(p));
-      read.add(new Purchase(o.getInt("number"), products, o.getString("type"), o.getString("token"),
-          o.getLong("time"), o.getBoolean("pending"), o.getBoolean("acknowledged"), string(o, "accountId"),
-          string(o, "profileId"), string(o, "replaces"), string(o, "payment"), o.optBoolean("canceled")));
+      String type = o.getString("type");
+      long time = o.getLong("time");
+      boolean pending = o.getBoolean("pending");
+      read.add(new Purchase(o.getInt("number"), products, type, o.getString("token"), time, pending,
+          o.getBoolean("acknowledged"), string(o, "accountId"), string(o, "profileId"), string(o, "replaces"),
+          string(o, "payment"), o.optBoolean("canceled"),
+          type.equals("subs") ? term(o.optJSONObject("term"), pending ? 0 : time) : null));
     }
     return read;
+  }
+
+  /** A saved term; a file of before terms were kept has a monthly one from the purchase's time. */
+  private static Term term(JSONObject o, long time) throws JSONException {
+    if (o == null) {
+      Term term = Term.of("P1M", List.of(), 7);
+      return time == 0 ? term : term.next(time);
+    }
+    List<String> intro = new ArrayList<>();
+    JSONArray periods = o.getJSONArray("intro");
+    for (int i = 0; i < periods.length(); i++) intro.add(periods.getString(i));
+    return new Term(o.getLong("end"), o.getString("period"), intro, o.getInt("grace"), string(o, "pause"),
+        o.optLong("resumes"));
   }
 
   private static String string(JSONObject o, String name) throws JSONException {
@@ -199,12 +302,82 @@ final class Purchases implements RestartState.Holder {
   }
 
   synchronized List<Purchase> all() {
+    settle();
     return new ArrayList<>(owned);
   }
 
-  /** The last paid purchase of each product, consumed and refunded ones too. */
+  /** The last paid purchase of each product, consumed, refunded and expired ones too. */
   synchronized List<Purchase> history() {
+    settle();
     return new ArrayList<>(new LinkedHashSet<>(history.values()));
+  }
+
+  /** Whether the product was ever bought as a subscription. */
+  synchronized boolean subscribed(String productId) {
+    Purchase past = history.get(productId);
+    return past != null && past.type().equals("subs");
+  }
+
+  /** Whether any subscription of the app was ever bought. */
+  synchronized boolean subscribed() {
+    for (Purchase past : history.values()) if (past.type().equals("subs")) return true;
+    return false;
+  }
+
+  /** Whether a served subscription has the product. */
+  synchronized boolean entitled(String productId) {
+    settle();
+    for (Purchase purchase : owned) {
+      if (purchase.type().equals("subs") && !purchase.pending() && !purchase.suspended()
+          && purchase.products().contains(productId)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Brings every subscription to the app's clock: renewed, paused, resumed, held or expired. */
+  private void settle() {
+    long now = SimClock.currentTimeMillis();
+    boolean changed = false;
+    for (ListIterator<Purchase> each = owned.listIterator(); each.hasNext();) {
+      Purchase before = each.next();
+      Purchase after = at(before, now);
+      if (after == before) continue;
+      changed = true;
+      if (after == null) {
+        each.remove();
+        gms.log("billing", "subscription " + String.join(" + ", before.products()) + " expired");
+      } else {
+        each.set(after);
+        history.replaceAll((id, p) -> p.token().equals(after.token()) ? after : p);
+      }
+    }
+    if (changed) save();
+  }
+
+  /** The purchase as it stands at {@code now}; null once it has expired. */
+  private static Purchase at(Purchase p, long now) {
+    if (p.term() == null || p.pending()) return p;
+    while (true) {
+      Term term = p.term();
+      if (term.resumes() != 0) {
+        if (now < term.resumes()) return p;
+        p = p.withTerm(term.next(term.resumes()));
+      } else if (GRACE.equals(p.payment())) {
+        if (now < term.end() + Duration.ofDays(term.grace()).toMillis()) return p;
+        if (p.canceled()) return null;
+        p = p.withPayment(HOLD);
+      } else if (HOLD.equals(p.payment())) {
+        return now < term.end() + RECOVERY.toMillis() ? p : null;
+      } else if (now < term.end()) {
+        return p;
+      } else if (p.canceled()) {
+        return null;
+      } else {
+        p = p.withTerm(term.pause() != null ? term.paused() : term.next(term.end()));
+      }
+    }
   }
 
   private void remember(Purchase purchase) {
@@ -213,22 +386,75 @@ final class Purchases implements RestartState.Holder {
 
   /** The first subscription whose payment is declined, or null. */
   synchronized Purchase declined() {
+    settle();
     for (Purchase purchase : owned) if (purchase.payment() != null) return purchase;
     return null;
   }
 
-  /** Sets (or, with null, settles) a paid subscription's payment problem. False if no paid subscription has the token. */
-  synchronized boolean payment(String token, String payment) {
+  /**
+   * A paid subscription's renewal payment is declined ({@link #GRACE} or {@link #HOLD}, from now), or, with null, paid:
+   * after the grace period the renewal date stands, after account hold the next period starts now. The reason it cannot
+   * be, or null.
+   */
+  synchronized String payment(String token, String payment) {
+    Purchase purchase = subscription(token);
+    if (purchase == null) return "no paid subscription " + token;
+    Term term = purchase.term();
+    long now = SimClock.currentTimeMillis();
+    if (payment == null) {
+      if (HOLD.equals(purchase.payment())) purchase = purchase.withTerm(term.next(now));
+    } else if (purchase.paused() || purchase.canceled()) {
+      // No renewal is charged.
+      return token + (purchase.paused() ? " is paused" : " is canceled");
+    } else {
+      // The renewal that was declined was due now (or, set again, when the first decline was).
+      long due = Math.min(term.end(), now);
+      // Account hold set directly is as if the grace period had just passed.
+      if (payment.equals(HOLD)) due = Math.min(due, now - Duration.ofDays(term.grace()).toMillis());
+      purchase = purchase.withTerm(term.withEnd(due));
+    }
+    update(purchase.withPayment(payment));
+    return null;
+  }
+
+  /**
+   * Cancels (or restores) a paid subscription's renewal. A cancelled one is served until its period (or grace period)
+   * ends; one paused or on account hold has nothing paid for and expires at once. False if no paid subscription has the
+   * token.
+   */
+  synchronized boolean cancel(String token, boolean canceled) {
     Purchase purchase = subscription(token);
     if (purchase == null) return false;
-    update(purchase.withPayment(payment));
+    if (canceled && purchase.suspended()) {
+      owned.removeIf(p -> p.token().equals(token));
+      save();
+    } else {
+      update(purchase.withCanceled(canceled).withTerm(purchase.term().withPause(null)));
+    }
     return true;
   }
 
-  /** Cancels (or restores) a paid subscription's renewal. */
-  synchronized void cancel(String token, boolean canceled) {
+  /** Schedules a pause of {@code length} for the end of the period. The reason it cannot be, or null. */
+  synchronized String pause(String token, String length) {
     Purchase purchase = subscription(token);
-    if (purchase != null) update(purchase.withCanceled(canceled));
+    if (purchase == null) return "no paid subscription " + token;
+    if (!purchase.actions().contains("PAUSE")) return token + " cannot be paused now";
+    List<String> lengths = purchase.term().pauses();
+    if (!lengths.contains(length)) return "a pause of this plan is " + String.join(", ", lengths);
+    update(purchase.withTerm(purchase.term().withPause(length)));
+    return null;
+  }
+
+  /**
+   * Resumes a paused subscription now (its next period starts now), or drops a scheduled pause. False if there is
+   * neither.
+   */
+  synchronized boolean resume(String token) {
+    Purchase purchase = subscription(token);
+    if (purchase == null || !purchase.actions().contains("RESUME")) return false;
+    Term term = purchase.term().withPause(null);
+    update(purchase.withTerm(purchase.paused() ? term.next(SimClock.currentTimeMillis()) : term));
+    return true;
   }
 
   /** The paid subscription with this token, or null. */
@@ -265,6 +491,16 @@ final class Purchases implements RestartState.Holder {
     if (informed.add(program)) save();
   }
 
+  /** The billing country of `gms billing country`, or null. */
+  synchronized String country() {
+    return country;
+  }
+
+  synchronized void country(String code) {
+    country = code;
+    save();
+  }
+
   /** A new external transaction token: what an app reports a sale outside Play with. Google knows none of them. */
   synchronized String externalToken() {
     int number = ++external;
@@ -273,29 +509,43 @@ final class Purchases implements RestartState.Holder {
   }
 
   synchronized Purchase byToken(String token) {
+    settle();
     for (Purchase purchase : owned) if (purchase.token().equals(token)) return purchase;
     return null;
   }
 
-  /** Whether a purchase other than the one with the token {@code except} (or any, with null) has the product. */
+  /**
+   * Whether a purchase other than the one with the token {@code except} (or any, with null) has the product. A
+   * subscription on account hold does not count: it may be bought again.
+   */
   synchronized boolean owns(String productId, String except) {
+    settle();
     for (Purchase purchase : owned) {
-      if (!purchase.token().equals(except) && purchase.products().contains(productId)) return true;
+      if (!purchase.token().equals(except) && !HOLD.equals(purchase.payment())
+          && purchase.products().contains(productId)) {
+        return true;
+      }
     }
     return false;
   }
 
   /**
    * A new purchase, in place of {@code replaced} (a subscription's old token, or null): at once if it is paid; while it
-   * is pending the old one stays, until {@link #complete}.
+   * is pending the old one stays, until {@link #complete}. {@code term}: a subscription's, not begun; else null.
    */
   synchronized Purchase buy(List<String> products, String type, boolean pending, String accountId, String profileId,
-      String replaced) {
+      String replaced, Term term) {
+    settle();
     int number = ++count;
-    if (!pending) owned.removeIf(p -> p.token().equals(replaced));
+    long now = SimClock.currentTimeMillis();
+    if (!pending) {
+      // A subscription on account hold bought again gives way to the new purchase.
+      owned.removeIf(p -> p.token().equals(replaced)
+          || HOLD.equals(p.payment()) && p.products().stream().anyMatch(products::contains));
+    }
     Purchase purchase = new Purchase(number, List.copyOf(products), type,
-        "apksim." + number + "." + hash(products.get(0), number), SimClock.currentTimeMillis(), pending, false,
-        accountId, profileId, pending ? replaced : null, null, false);
+        "apksim." + number + "." + hash(products.get(0), number), now, pending, false, accountId, profileId,
+        pending ? replaced : null, null, false, term == null || pending ? term : term.next(now));
     owned.add(purchase);
     if (!pending) remember(purchase);
     save();
@@ -313,11 +563,13 @@ final class Purchases implements RestartState.Holder {
     Purchase pending = byToken(token);
     if (pending == null || !pending.pending()) return null;
     Purchase paid = pending.withState(false, false);
-    owned.replaceAll(p -> p == pending ? paid : p);
+    if (paid.term() != null) paid = paid.withTerm(paid.term().next(SimClock.currentTimeMillis()));
+    Purchase result = paid;
+    owned.replaceAll(p -> p == pending ? result : p);
     owned.removeIf(p -> p.token().equals(pending.replaces()));
-    remember(paid);
+    remember(result);
     save();
-    return paid;
+    return result;
   }
 
   /** Puts the changed purchase where the one with its token is. */
@@ -358,10 +610,14 @@ final class Purchases implements RestartState.Holder {
   private static JSONArray write(Collection<Purchase> purchases) throws JSONException {
     JSONArray list = new JSONArray();
     for (Purchase p : purchases) {
+      Term term = p.term();
       list.put(p.named(new JSONObject()).put("number", p.number()).put("type", p.type())
           .put("token", p.token()).put("time", p.time()).put("pending", p.pending())
           .put("acknowledged", p.acknowledged()).putOpt("accountId", p.accountId()).putOpt("profileId", p.profileId())
-          .putOpt("replaces", p.replaces()).putOpt("payment", p.payment()).put("canceled", p.canceled()));
+          .putOpt("replaces", p.replaces()).putOpt("payment", p.payment()).put("canceled", p.canceled())
+          .putOpt("term", term == null ? null : new JSONObject().put("end", term.end()).put("period", term.period())
+              .put("intro", new JSONArray(term.intro())).put("grace", term.grace()).putOpt("pause", term.pause())
+              .put("resumes", term.resumes())));
     }
     return list;
   }
@@ -369,9 +625,11 @@ final class Purchases implements RestartState.Holder {
   private void save() {
     if (file == null) return;
     try {
+      // (history() would settle, and save again from inside this save.)
       JSONObject saved = new JSONObject().put("count", count).put("purchases", write(owned))
-          .put("history", write(history())).put("enrolled", new JSONArray(enrolled))
-          .put("informed", new JSONArray(informed)).put("external", external);
+          .put("history", write(new ArrayList<>(new LinkedHashSet<>(history.values()))))
+          .put("enrolled", new JSONArray(enrolled)).put("informed", new JSONArray(informed))
+          .put("external", external).putOpt("country", country);
       if (unread) {
         Path kept = file.resolveSibling(file.getFileName() + ".bad-" + System.currentTimeMillis());
         Files.move(file, kept);

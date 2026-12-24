@@ -196,8 +196,8 @@ final class Catalog {
   }
 
   /**
-   * Why inline `--billing` JSON holds no products the instance can sell (an array, or `{"products": [...]}`), or null.
-   * Checked as the app is added: an instance that refuses its products ends every session of that app.
+   * Why inline `--billing` JSON holds no products the instance can sell (dev.apksim.BillingSpec), or null. Checked as the
+   * app is added: an instance that refuses its products ends every session of that app.
    */
   private static String billingRefusal(String v) {
     Object json;
@@ -206,23 +206,12 @@ final class Catalog {
     } catch (IOException | RuntimeException e) {
       return "not JSON: " + e.getMessage();
     }
-    if (!((json instanceof Map<?, ?> m ? m.get("products") : json) instanceof List<?> products)) {
-      return "an array of products, or {\"products\": [...]}";
+    try {
+      dev.apksim.BillingSpec.read(json);
+      return null;
+    } catch (IllegalArgumentException e) {
+      return e.getMessage();
     }
-    for (int i = 0; i < products.size(); i++) {
-      if (!(products.get(i) instanceof Map<?, ?> p)) return "product " + (i + 1) + " is not an object";
-      String why = dev.apksim.BillingSpec.refusal(field(p, "id", null), field(p, "type", "inapp"), field(p, "price", null),
-          field(p, "currency", null), field(p, "period", "P1M"));
-      if (why != null) return "product " + (i + 1) + ": " + why;
-    }
-    return null;
-  }
-
-  /** A product's field as the instance's org.json reads it (a number as its digits), or {@code fallback} when absent. */
-  private static String field(Map<?, ?> product, String name, String fallback) {
-    if (!product.containsKey(name)) return fallback;
-    Object v = product.get(name);
-    return v instanceof Double d && Double.isFinite(d) ? java.math.BigDecimal.valueOf(d).toPlainString() : String.valueOf(v);
   }
 
   /** The options as given, if every one is allowed ({@link #LAUNCH_OPTIONS}) with a plain value; else the reason. */

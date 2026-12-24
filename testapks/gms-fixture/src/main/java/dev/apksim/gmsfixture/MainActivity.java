@@ -93,6 +93,7 @@ public class MainActivity extends Activity {
           break;
         }
         case "billing": screen = new BillingScreen(this); break;
+        case "subscriptions": screen = new SubscriptionsScreen(this); break;
         case "programs": screen = new ProgramsScreen(this); break;
         case "integrity": screen = new IntegrityScreen(this); break;
         case "adsid": screen = new AdIdScreen(this); break;
@@ -104,8 +105,8 @@ public class MainActivity extends Activity {
       screen.open();
       return;
     }
-    for (String each : new String[] {"availability", "location", "fcm", "signin", "billing", "programs", "integrity",
-        "adsid", "safetynet"}) {
+    for (String each : new String[] {"availability", "location", "fcm", "signin", "billing", "subscriptions", "programs",
+        "integrity", "adsid", "safetynet"}) {
       button(each, () -> open(new Intent(Intent.ACTION_VIEW, Uri.parse("gmsfixture://" + each))));
     }
   }

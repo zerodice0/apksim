@@ -18,10 +18,10 @@ import org.robolectric.shadow.api.Shadow;
 import org.robolectric.util.ReflectionHelpers;
 
 /**
- * The Play Store's screens that wait for a person, drawn as dialogs over the activity that asked: in-app messages and
- * the information dialogs of alternative billing and offers (over the billing library's transparent proxies), and the
- * subscription center an app links to (over the app's own activity, paused meanwhile). A test presses their buttons as
- * it presses the app's.
+ * The Play Store's screens that wait for a person, drawn as dialogs over the activity that asked: in-app messages, the
+ * information dialogs of alternative billing and offers and the subscription management actions (over the billing
+ * library's transparent proxies), and the subscription center an app links to (over the app's own activity, paused
+ * meanwhile). A test presses their buttons as it presses the app's.
  */
 public final class StoreScreens implements GmsActivity {
   private static final String ACTION = "dev.apksim.gms.billing.SCREEN";
@@ -41,6 +41,7 @@ public final class StoreScreens implements GmsActivity {
     }
     switch (String.valueOf(intent.getStringExtra("screen"))) {
       case "message" -> message(request);
+      case "manage" -> manage(request);
       case "alternative-billing" -> show(request, "Alternative billing",
           "This app offers purchases that are not billed by Google Play.", chosen -> {
             if (chosen == 0) Purchases.of(gms).inform(Purchases.ALTERNATIVE_ONLY);
@@ -54,6 +55,13 @@ public final class StoreScreens implements GmsActivity {
       case "external-offer" -> show(request, "Leaving Google Play",
           "This app offers purchases outside Google Play.", chosen -> finish(request, chosen == 0), "Continue",
           "Cancel");
+      // The information screens of an app not in the program, as devices showed them.
+      case "alternative-billing-unavailable" -> show(request, "Alternative billing",
+          "This app is not in the alternative billing program.", chosen -> finish(request, false), "OK");
+      case "program-unavailable" -> show(request, "Choose how to pay", "Something went wrong.",
+          chosen -> finish(request, false), "OK");
+      case "server-error" -> show(request, "Error", "Server error.", chosen -> request.finish(Activity.RESULT_CANCELED,
+          new Intent().putExtras(BillingService.result(BillingService.ERROR))), "OK");
       case "external-link" -> {
         String uri = intent.getStringExtra("uri");
         show(request, "Leaving Google Play", "You are leaving the app for " + uri, chosen -> {
@@ -76,11 +84,71 @@ public final class StoreScreens implements GmsActivity {
     Purchases.Purchase purchase = owned.byToken(token);
     String name = purchase == null ? "your subscription" : String.join(" + ", purchase.products());
     show(request, "Payment declined", "Fix your payment method to keep " + name + ".", chosen -> {
-      boolean fixed = chosen == 0 && owned.payment(token, null);
+      boolean fixed = chosen == 0 && owned.payment(token, null) == null;
       Intent result = new Intent().putExtra("IN_APP_MESSAGE_RESPONSE_CODE", fixed ? 1 : 0);
       if (fixed) result.putExtra("IN_APP_MESSAGE_PURCHASE_TOKEN", token);
       request.finish(Activity.RESULT_OK, result);
     }, "Update payment method", "Not now");
+  }
+
+  /**
+   * One subscription management action (launchSubscriptionManagementActionFlow). Done, the flow is answered OK and the
+   * purchases listener is told the purchase as it is now; dismissed, USER_CANCELED. An action the subscription does not
+   * have now says so, then answers USER_CANCELED and tells the listener the purchase as it is.
+   */
+  private static void manage(GmsActivityRequest request) {
+    Gms gms = request.gms();
+    Purchases owned = Purchases.of(gms);
+    String token = request.intent().getStringExtra("token");
+    String action = request.intent().getStringExtra("action");
+    Purchases.Purchase purchase = owned.byToken(token);
+    if (purchase == null || !purchase.actions().contains(action)) {
+      show(request, "Subscription", "This action is not available.", chosen -> {
+        finish(request, false);
+        told(gms, token);
+      }, "OK");
+      return;
+    }
+    String name = String.join(" + ", purchase.products());
+    IntConsumer done = chosen -> {
+      boolean ok = chosen >= 0 && switch (action) {
+        case "CANCEL" -> chosen == 0 && owned.cancel(token, true);
+        case "RESTORE" -> chosen == 0 && owned.cancel(token, false);
+        case "PAUSE" -> owned.pause(token, purchase.term().pauses().get(chosen)) == null;
+        case "RESUME" -> chosen == 0 && owned.resume(token);
+        default -> chosen == 0 && owned.payment(token, null) == null;  // FIX_PAYMENT
+      };
+      finish(request, ok);
+      if (ok) {
+        gms.log("billing", "subscription " + name + ": " + action);
+        told(gms, token);
+      }
+    };
+    switch (action) {
+      case "CANCEL" -> show(request, name, "Cancel this subscription?", done, "Cancel subscription", "Keep");
+      case "RESTORE" -> show(request, name, "Resubscribe: it renews again.", done, "Resubscribe", "Close");
+      case "PAUSE" -> {
+        List<String> lengths = purchase.term().pauses();
+        String[] items = lengths.stream().map(StoreScreens::length).toArray(String[]::new);
+        open(request, "Pause " + name + " for", builder -> {}, items, done);
+      }
+      case "RESUME" -> show(request, name,
+          purchase.paused() ? "Resume it now?" : "Keep it from pausing?", done, "Resume", "Close");
+      default -> show(request, name, "Fix your payment method to keep it.", done, "Update payment method", "Not now");
+    }
+  }
+
+  /** Tells the app's purchases listener the purchase with the token as it is now; none for one that is gone. */
+  private static void told(Gms gms, String token) {
+    Purchases.Purchase now = Purchases.of(gms).byToken(token);
+    BillingService.updated(gms, now == null ? List.of() : List.of(now));
+  }
+
+  /** "1 week", "3 months" for an ISO 8601 pause length. */
+  private static String length(String period) {
+    String unit = period.endsWith("W") ? "week" : "month";
+    String count = period.substring(1, period.length() - 1);
+    return count + " " + unit + (count.equals("1") ? "" : "s");
   }
 
   /**
@@ -115,7 +183,8 @@ public final class StoreScreens implements GmsActivity {
         show(request, "Subscriptions", "You have no subscriptions of this app.", chosen -> left.run(), "Close");
       } else {
         String[] names = listed.stream()
-            .map(p -> String.join(" + ", p.products()) + (p.canceled() ? " (cancelled)" : " (active)"))
+            .map(p -> String.join(" + ", p.products())
+                + (p.paused() ? " (paused)" : p.canceled() ? " (cancelled)" : " (active)"))
             .toArray(String[]::new);
         open(request, "Subscriptions", builder -> {}, names, chosen -> {
           if (chosen < 0) left.run();
@@ -128,15 +197,20 @@ public final class StoreScreens implements GmsActivity {
   private static void subscription(GmsActivityRequest request, Purchases.Purchase purchase, Runnable left) {
     Gms gms = request.gms();
     String name = String.join(" + ", purchase.products());
-    String state = purchase.canceled() ? "Cancelled: it does not renew."
+    boolean paused = purchase.paused();
+    String state = paused ? "Paused." : purchase.canceled() ? "Cancelled: it does not renew."
         : purchase.payment() != null ? "Its last payment was declined." : "It renews automatically.";
+    String change = paused ? "Resume" : purchase.canceled() ? "Resubscribe" : "Cancel subscription";
     show(request, name, state, chosen -> {
       if (chosen == 0) {
-        Purchases.of(gms).cancel(purchase.token(), !purchase.canceled());
-        gms.log("billing", "subscription " + name + (purchase.canceled() ? " restored" : " cancelled"));
+        Purchases owned = Purchases.of(gms);
+        if (paused ? owned.resume(purchase.token()) : owned.cancel(purchase.token(), !purchase.canceled())) {
+          gms.log("billing", "subscription " + name + (paused ? " resumed"
+              : purchase.canceled() ? " restored" : " cancelled"));
+        }
       }
       left.run();
-    }, purchase.canceled() ? "Resubscribe" : "Cancel subscription", "Close");
+    }, change, "Close");
   }
 
   private static void pause(Activity activity) {

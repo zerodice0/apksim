@@ -3,6 +3,9 @@ package dev.apksim.gms.billing;
 import android.icu.text.NumberFormat;
 import android.icu.util.Currency;
 import dev.apksim.BillingSpec;
+import dev.apksim.BillingSpec.Offer;
+import dev.apksim.BillingSpec.Plan;
+import dev.apksim.BillingSpec.Product;
 import dev.apksim.gms.Gms;
 import dev.apksim.gms.RestartState;
 import java.io.IOException;
@@ -12,12 +15,14 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -28,33 +33,8 @@ import org.json.JSONObject;
  * --fresh has none; where both name an ID, a launch sells --billing's.
  */
 public final class Catalog implements RestartState.Holder {
-  /** One product; {@code period} is a subscription's ISO 8601 billing period, null for a one-time product. */
-  record Product(String id, String type, BigDecimal price, String currency, String title, String description,
-      String period) {
-    /** The JSON a ProductDetails (and an older client's SkuDetails) is made from. */
-    String details() throws JSONException {
-      long micros = price.movePointRight(6).longValueExact();
-      NumberFormat format = NumberFormat.getCurrencyInstance(Locale.getDefault());
-      format.setCurrency(Currency.getInstance(currency));
-      String formatted = format.format(price);
-      JSONObject json = new JSONObject().put("productId", id).put("type", type).put("title", title).put("name", title)
-          .put("description", description).put("price", formatted).put("price_amount_micros", micros)
-          .put("price_currency_code", currency);
-      JSONObject offer = new JSONObject().put("offerIdToken", "apksim.offer." + id);
-      if (period == null) {
-        json.put("oneTimePurchaseOfferDetails",
-            offer.put("formattedPrice", formatted).put("priceAmountMicros", micros).put("priceCurrencyCode", currency));
-      } else {
-        // One base plan with one phase that recurs for ever (recurrenceMode 1: INFINITE_RECURRING).
-        JSONObject phase = new JSONObject().put("billingPeriod", period).put("formattedPrice", formatted)
-            .put("priceAmountMicros", micros).put("priceCurrencyCode", currency).put("recurrenceMode", 1)
-            .put("billingCycleCount", 0);
-        offer.put("basePlanId", "base").put("offerTags", new JSONArray()).put("pricingPhases", new JSONArray().put(phase));
-        json.put("subscriptionPeriod", period).put("subscriptionOfferDetails", new JSONArray().put(offer));
-      }
-      return json.toString();
-    }
-  }
+  /** A subscription's base plan and the offer on it a purchase takes; null for none. */
+  record Choice(Plan plan, Offer offer) {}
 
   private final Gms gms;
   /** Where the added products are saved; null in a test run, which keeps them in memory. */
@@ -69,6 +49,8 @@ public final class Catalog implements RestartState.Holder {
   private boolean unread;
   /** --billing's JSON as this launch read it, in order. */
   private final List<String> options = new ArrayList<>();
+  /** --billing's "country" (the last that names one), or null. */
+  private String country;
 
   private Catalog(Gms gms) {
     this.gms = gms;
@@ -102,11 +84,10 @@ public final class Catalog implements RestartState.Holder {
       try {
         String json = option.startsWith("{") || option.startsWith("[") ? option : Files.readString(Path.of(option));
         options.add(json);
-        JSONArray list = json.trim().startsWith("[") ? new JSONArray(json) : new JSONObject(json).getJSONArray("products");
-        for (int p = 0; p < list.length(); p++) {
-          Product product = product(list.getJSONObject(p));
-          products.put(product.id(), product);
-        }
+        Object value = json.trim().startsWith("[") ? plain(new JSONArray(json)) : plain(new JSONObject(json));
+        BillingSpec.Options read = BillingSpec.read(value);
+        for (Product product : read.products()) products.put(product.id(), product);
+        if (read.country() != null) country = read.country();
       } catch (IOException e) {
         throw bad(option, e.toString(), e);
       } catch (JSONException | IllegalArgumentException e) {
@@ -115,13 +96,29 @@ public final class Catalog implements RestartState.Holder {
     }
   }
 
+  /** org.json's values as the maps and lists BillingSpec reads. */
+  private static Object plain(Object value) throws JSONException {
+    if (value instanceof JSONObject object) {
+      Map<String, Object> map = new LinkedHashMap<>();
+      for (Iterator<String> keys = object.keys(); keys.hasNext();) {
+        String key = keys.next();
+        map.put(key, plain(object.get(key)));
+      }
+      return map;
+    }
+    if (value instanceof JSONArray array) {
+      List<Object> list = new ArrayList<>();
+      for (int i = 0; i < array.length(); i++) list.add(plain(array.get(i)));
+      return list;
+    }
+    return value;
+  }
+
   /** The products an earlier launch added. One that --billing also has is sold as --billing says. */
   private void readSaved() {
     try {
-      JSONArray list = new JSONObject(Files.readString(file, StandardCharsets.UTF_8)).getJSONArray("products");
-      List<Product> saved = new ArrayList<>();
-      for (int i = 0; i < list.length(); i++) saved.add(product(list.getJSONObject(i)));
-      for (Product product : saved) {
+      Object value = plain(new JSONObject(Files.readString(file, StandardCharsets.UTF_8)));
+      for (Product product : BillingSpec.read(value).products()) {
         added.put(product.id(), product);
         products.putIfAbsent(product.id(), product);
       }
@@ -137,18 +134,14 @@ public final class Catalog implements RestartState.Holder {
     return new IllegalArgumentException("bad --billing: " + why + " (in " + value + ")", cause);
   }
 
-  private static Product product(JSONObject o) throws JSONException {
-    String id = o.getString("id");
-    return product(id, o.optString("type", "inapp"), o.getString("price"), o.getString("currency"),
-        o.optString("title", id), o.optString("description", ""), o.optString("period", "P1M"));
+  /** `gms billing product add`'s product. Checked: an IllegalArgumentException says what is wrong. */
+  static Product product(String id, String type, String price, String currency, String title) {
+    return BillingSpec.product(Map.of("id", id, "type", type, "price", price, "currency", currency, "title", title));
   }
 
-  /** Checked: an IllegalArgumentException says what is wrong. */
-  static Product product(String id, String type, String price, String currency, String title, String description,
-      String period) {
-    String why = BillingSpec.refusal(id, type, price, currency, period);
-    if (why != null) throw new IllegalArgumentException(why);
-    return new Product(id, type, new BigDecimal(price), currency, title, description, type.equals("subs") ? period : null);
+  /** --billing's country, or null. */
+  String country() {
+    return country;
   }
 
   /** `gms billing product add`: sold from now on, in place of one with the same ID, and saved. */
@@ -183,8 +176,14 @@ public final class Catalog implements RestartState.Holder {
     List<String> commands = new ArrayList<>();
     for (String id : commanded) {
       Product p = products.get(id);
-      commands.add(p == null ? "gms billing product remove " + id : "gms billing product add " + id + " " + p.type() + " "
-          + p.price().toPlainString() + " " + p.currency() + " " + p.title());
+      if (p == null) {
+        commands.add("gms billing product remove " + id);
+        continue;
+      }
+      // (A subscription the command added has one base plan, with its price.)
+      BigDecimal price = p.price() != null ? p.price() : p.plans().get(0).price();
+      commands.add("gms billing product add " + id + " " + p.type() + " " + price.toPlainString() + " " + p.currency()
+          + " " + p.title());
     }
     return commands;
   }
@@ -199,15 +198,93 @@ public final class Catalog implements RestartState.Holder {
     return new ArrayList<>(products.values());
   }
 
+  /**
+   * The plan and offer an offer token names; with none (a client before offers), the first base plan. Null for a token no
+   * plan or eligible offer has.
+   */
+  static Choice choose(Product product, String token, Predicate<Offer> eligible) {
+    if (token == null) return new Choice(product.plans().get(0), null);
+    for (Plan plan : product.plans()) {
+      if (plan.token().equals(token)) return new Choice(plan, null);
+      for (Offer offer : plan.offers()) {
+        if (offer.token().equals(token) && eligible.test(offer)) return new Choice(plan, offer);
+      }
+    }
+    return null;
+  }
+
+  /**
+   * The JSON a ProductDetails (and an older client's SkuDetails) is made from: of a subscription, each base plan's
+   * eligible offers and then the plan itself. The flat price and period, which older clients read, are the first base
+   * plan's.
+   */
+  static String details(Product product, Predicate<Offer> eligible) throws JSONException {
+    BigDecimal price = product.price() != null ? product.price() : product.plans().get(0).price();
+    String currency = product.currency();
+    JSONObject json = new JSONObject().put("productId", product.id()).put("type", product.type())
+        .put("title", product.title()).put("name", product.title()).put("description", product.description())
+        .put("price", formatted(price, currency)).put("price_amount_micros", micros(price))
+        .put("price_currency_code", currency);
+    if (product.price() != null) {
+      json.put("oneTimePurchaseOfferDetails", new JSONObject().put("offerIdToken", "apksim.offer." + product.id())
+          .put("formattedPrice", formatted(price, currency)).put("priceAmountMicros", micros(price))
+          .put("priceCurrencyCode", currency));
+      return json.toString();
+    }
+    JSONArray offers = new JSONArray();
+    for (Plan plan : product.plans()) {
+      // The plan's own phase recurs for ever (recurrenceMode 1: INFINITE_RECURRING).
+      JSONObject recurring = phase(plan.price(), currency, plan.period(), 1, 0);
+      for (Offer offer : plan.offers()) {
+        if (!eligible.test(offer)) continue;
+        JSONArray phases = new JSONArray();
+        // Each phase before it for its number of periods (2: FINITE_RECURRING).
+        for (BillingSpec.Phase each : offer.phases()) {
+          phases.put(phase(each.price(), currency, each.period(), 2, each.cycles()));
+        }
+        phases.put(recurring);
+        List<String> tags = new ArrayList<>(plan.tags());
+        tags.addAll(offer.tags());
+        offers.put(new JSONObject().put("offerIdToken", offer.token()).put("basePlanId", plan.id())
+            .put("offerId", offer.id()).put("offerTags", new JSONArray(tags)).put("pricingPhases", phases));
+      }
+      offers.put(new JSONObject().put("offerIdToken", plan.token()).put("basePlanId", plan.id())
+          .put("offerTags", new JSONArray(plan.tags())).put("pricingPhases", new JSONArray().put(recurring)));
+    }
+    return json.put("subscriptionPeriod", product.plans().get(0).period()).put("subscriptionOfferDetails", offers)
+        .toString();
+  }
+
+  private static JSONObject phase(BigDecimal price, String currency, String period, int recurrence, int cycles)
+      throws JSONException {
+    return new JSONObject().put("billingPeriod", period)
+        .put("formattedPrice", price.signum() == 0 ? "Free" : formatted(price, currency))
+        .put("priceAmountMicros", micros(price)).put("priceCurrencyCode", currency).put("recurrenceMode", recurrence)
+        .put("billingCycleCount", cycles);
+  }
+
+  private static long micros(BigDecimal price) {
+    return price.movePointRight(6).longValueExact();
+  }
+
+  private static String formatted(BigDecimal price, String currency) {
+    NumberFormat format = NumberFormat.getCurrencyInstance(Locale.getDefault());
+    format.setCurrency(Currency.getInstance(currency));
+    return format.format(price);
+  }
+
   /** Written as purchases are (Purchases.save): renamed into place, an unread file kept under another name. */
   private void save() {
     if (file == null) return;
     try {
       JSONArray list = new JSONArray();
+      // (Added ones have a single price: a subscription's is its one base plan's.)
       for (Product p : added.values()) {
-        list.put(new JSONObject().put("id", p.id()).put("type", p.type()).put("price", p.price().toPlainString())
+        Plan plan = p.price() == null ? p.plans().get(0) : null;
+        list.put(new JSONObject().put("id", p.id()).put("type", p.type())
+            .put("price", (plan == null ? p.price() : plan.price()).toPlainString())
             .put("currency", p.currency()).put("title", p.title()).put("description", p.description())
-            .putOpt("period", p.period()));
+            .putOpt("period", plan == null ? null : plan.period()));
       }
       if (unread) {
         Path kept = file.resolveSibling(file.getFileName() + ".bad-" + System.currentTimeMillis());
