@@ -59,8 +59,8 @@ keeps its grants, and what it does with a registration whose permission was take
 | Activity recognition and the Sleep API | The activity and the sleep events you name | `gms activity`, `gms sleep` |
 | Fused device orientation | The pose of the simulated sensors | `sensor`, `rotate` |
 | Firebase Cloud Messaging | A registration token (`--fcm`), messages you send, proxied notifications | `gms fcm`, `push` |
-| Google sign-in (Credential Manager, One Tap and `GoogleSignIn`) | Your test account, a cancel or an error; or a real sign-in with Google's ID token | `--google-account`, `gms signin` |
-| Google API access (`AuthorizationClient`, `GoogleAuthUtil`, server auth codes) | A consent screen, then fake access tokens and codes | `gms signin consent` |
+| Google sign-in (Credential Manager, One Tap and `GoogleSignIn`) | Your test account, a cancel or an error; or [a real sign-in](#a-real-google-sign-in) with Google's ID token | `--google-account`, `gms signin` |
+| Google API access (`AuthorizationClient`, `GoogleAuthUtil`, server auth codes) | A consent screen, then fake access tokens and codes; or with a real sign-in, Google's consent screen, access tokens and codes | `gms signin consent` |
 | Passwords and passkeys (Credential Manager, One Tap) | Saved in the data slot and given back; passkeys sign real WebAuthn answers, for sites that list the app | `gms signin password`, `gms signin passkey` |
 | Play Billing | Your products and offers, the outcome of each purchase, subscriptions that renew, pause, expire or have declined payments, alternative billing and offer programs | `--billing`, `--billing-key`, `gms billing`, `clock` |
 | Play Integrity (classic and standard requests, remediation dialogs) | A test token with the verdicts you choose, or an error, and a stand-in dialog. Google rejects the token | `gms integrity` |
@@ -436,29 +436,33 @@ another one.
 `GoogleSignInOptions.requestServerAuthCode` puts the code into the `GoogleSignInAccount` (no consent screen: the sign-in
 is the consent).
 
-**Both are fake.** A token starts with `ya29.apksim-` and a code with `4/apksim-`; they follow from the account and the
-scopes, or the client ID, so every run has the same ones. **Google's APIs refuse the token, and your server's exchange of
-the code at Google's token endpoint fails** (`invalid_grant`). To test what your server does after an exchange, have its
-test build accept the code.
+**Both are fake with a made-up account.** A token starts with `ya29.apksim-` and a code with `4/apksim-`; they follow
+from the account and the scopes, or the client ID, so every run has the same ones. **Google's APIs refuse the token, and
+your server's exchange of the code at Google's token endpoint fails** (`invalid_grant`). To test what your server does
+after an exchange, have its test build accept the code, or use [a real sign-in](#a-real-google-sign-in), whose tokens and
+codes are Google's.
 
 ### A real Google sign-in
 
 With `--google-account oauth`, a sign-in opens your Mac's browser at Google. You choose your account and sign in there,
-and the app gets **the ID token Google issued for the server client ID it asked for** (`aud`), with the app's nonce. The
-email and name come from the token. apksim never sees your password.
+and the app gets **what Google issued for the web client it asked as**: the ID token (`aud`, with the app's nonce), and
+where it asks for access, an **access token** for the scopes you allowed and a **server auth code**. The email and name
+come from the ID token. apksim never sees your password, needs no client secret, and never exchanges the code.
 
-**Tried against Google** (2026-12-24, the web client of a new Cloud project): Google's `tokeninfo` confirms the ID token
-the app got, with `iss` `https://accounts.google.com`, `aud` the web client's ID, the app's `nonce` and an RS256
-signature. The browser's last page says "Signed in. You can close this tab and go back to your app."; close the tab
-yourself. apksim's own checks use a stand-in for Google's servers. Whether your server, or Firebase Auth, accepts the
-token is for you to see, and a token's nonce can differ from a device's ([below](#differences-of-a-real-sign-in)).
+**Tried against Google** (the web client of a new Cloud project): for the ID token (2026-12-24), Google's `tokeninfo`
+confirms what the app got, with `iss` `https://accounts.google.com`, `aud` the web client's ID, the app's `nonce` and an
+RS256 signature. apksim's own checks use a stand-in for Google's servers. Whether your server, or Firebase Auth, accepts
+the ID token is for you to see, and a token's nonce can differ from a device's ([below](#differences-of-a-real-sign-in)).
 
 **Set up once**, in the [Google Cloud Console](https://console.cloud.google.com/auth/clients), for the **web** client
-whose ID the app passes as `serverClientId` (`setServerClientId`, `requestIdToken`):
+whose ID the app passes as `serverClientId` (`setServerClientId`, `requestIdToken`, `requestServerAuthCode`,
+`requestOfflineAccess`):
 
 1. Add `http://localhost:8642/apksim-oauth` to its **Authorized redirect URIs**, exactly so. For another port, launch
    with `--google-account oauth:PORT` and register that one.
 2. While the project's consent screen is in testing, add your account to its test users.
+3. For scopes beyond the sign-in's, add them on the project's **Data access** page and enable their APIs, as the app's
+   release needs anyway.
 
 ```bash
 apksim --play-services sim --google-account oauth app.apk
@@ -472,41 +476,81 @@ on. In a container, apksim listens on the container's own loopback, which the ho
 | You | The app gets |
 |---|---|
 | sign in | the account and its ID token |
-| deny access in the browser | a cancel (`GetCredentialCancellationException`, or 12501) |
+| deny access in the browser | a cancel (`GetCredentialCancellationException`, 12501, or `ApiException` 16 from `authorize`) |
 | close the tab, or do nothing for 5 minutes | a cancel, after those 5 minutes |
 | ask to sign in again while one waits | a cancel for the first; the browser opens for the new one |
 
-A client ID or redirect URI that Google does not accept stays on Google's error page, so the app gets the cancel after
-5 minutes. A token that does not verify, a port another program holds or a second apksim waiting on the same port is an
-error (`GetCredentialUnknownException`, or status 8); `network offline` is status 7. `gms signin` says which.
+A client ID, redirect URI or scope that Google does not accept stays on Google's error page, so the app gets the cancel
+after 5 minutes. A token that does not verify, a port another program holds or a second apksim waiting on the same port
+is an error (`GetCredentialUnknownException`, or status 8); `network offline` is status 7. `gms signin` says which.
+
+#### Access tokens and server auth codes of a real sign-in
+
+| The app calls | It gets |
+|---|---|
+| `AuthorizationClient.authorize` | A live token at once. Scopes you allowed before are asked of Google silently. Else `hasResolution()`, whose screen opens Google's consent in the browser |
+| `…requestOfflineAccess` | The same, with a new server auth code each time, so never without the browser |
+| `GoogleSignIn` with `requestServerAuthCode` or `requestScopes` | The browser's sign-in and consent; the account has the code, and `GoogleAuthUtil` then the token |
+| `GoogleAuthUtil.getToken("oauth2:…")` | A live token, or a silent fetch while the caller waits, else `UserRecoverableAuthException`, whose Intent opens the browser |
+| `…("audience:server:client_id:…")` | The ID token of that client, in the same way |
+
+- **A silent request still opens a browser tab**, which answers at once when you are signed in to Google there and have
+  allowed the scopes (Google's `prompt=none`); close it yourself. It happens when the access token has expired (an hour),
+  after `clearToken`, and after apksim or the app restarts, for tokens are kept in memory only. When Google wants you, or nothing
+  answers in 30 s, the app gets the consent screen or `UserRecoverableAuthException`, as for a new scope.
+- **Scopes you leave unticked** on Google's screen are not in the token or in `getGrantedScopes()`.
+  `GoogleAuthUtil`'s recovery is `RESULT_CANCELED` unless all it asked were allowed.
+- **Offline** (`network offline`), a live token is still given; a new one is `ApiException` 7 from `authorize` and an
+  `IOException` from `getToken`.
+- **`revokeAccess` does not revoke at Google**: apksim forgets its tokens, and the next request shows Google's consent
+  screen again. To remove the grant, use [your Google Account](https://myaccount.google.com/connections).
+- **A request that names no client ID** (`authorize` without offline access, `GoogleAuthUtil`'s `oauth2:`) is made as
+  the web client the app last named, else as its `default_web_client_id` string (the Google Services Gradle plugin's).
+  With neither, it fails as on a device whose OAuth client is missing: status 10, or `UNREGISTERED_ON_API_CONSOLE`. A
+  device's token is for the app's Android client; this one is for your web client, of the same project.
+- `gms signin consent deny` answers the next consent without the browser; `allow` cannot answer for Google.
+
+**Your server's exchange of the code** must send apksim's redirect URI, where for a device's code it sends your web
+app's or an empty one:
+
+```bash
+curl https://oauth2.googleapis.com/token \
+  -d grant_type=authorization_code -d "code=$CODE" \
+  -d "client_id=$WEB_CLIENT_ID" -d "client_secret=$WEB_CLIENT_SECRET" \
+  -d redirect_uri=http://localhost:8642/apksim-oauth
+```
+
+(with `oauth:PORT`, that port). Any other `redirect_uri` is `redirect_uri_mismatch`. So give the test build of your
+server the redirect URI to use for apksim's codes. A code works once, and soon expires. It brings a refresh token on your
+first consent for the client, or with `forceCodeForRefreshToken`, as a device's does.
 
 #### Differences of a real sign-in
 
 **Different from a device and from the made-up account:**
 
-- The old `GoogleSignIn` API signs in only with `requestIdToken`: without a server client ID there is nothing to ask
-  Google for, and the request is canceled.
-- The token's `azp` is your web client, where a device's has the Android client. There is no server auth code or access
-  token, whatever scopes the app asks for: `AuthorizationClient.authorize` fails with status 8 and
-  `GoogleAuthUtil.getToken` throws. Account linking works, without naming an account.
+- The old `GoogleSignIn` API needs a web client ID too: `requestIdToken`'s or `requestServerAuthCode`'s, or else one
+  found as above. With none, the request is canceled.
+- The ID token's `azp` is your web client, where a device's has the Android client.
 - "Sign in with Google", One Tap's `getSignInIntent` and a saved sign-in sheet's "Sign in with Google in your browser"
   open the browser instead of an account screen, and `gms signin next ok` cannot skip it.
 - With `filterByAuthorizedAccounts=true` no browser opens until an account has signed in to the app; after that the
   browser opens, and another account than those is no credential.
-- A request without a nonce gets a token with one of apksim's, which the app does not know (the flow that needs no client
-  secret requires one). `GoogleSignIn` takes no nonce, so it is always so there. **A server that compares the token's
+- A request without a nonce gets a token with one of apksim's, which the app does not know (the flows that need no client
+  secret require one). `GoogleSignIn` takes no nonce, so it is always so there. **A server that compares the token's
   nonce with one the app sends can reject such a sign-in** (Supabase Auth refuses a token that has a nonce when the
   request has none), though the same app signs in on a device.
+- `silentSignIn` answers from the library's saved account; once its token has expired it asks for a new sign-in.
 - `gms signin next cancel|error CODE` still answers one request without the browser. `gms signin account EMAIL` replaces
   the real sign-in with that made-up account until apksim quits.
-- The token and your email are real. **Do not share a data slot, a recording or a test bundle made after a real
+- The tokens, codes and your email are real. **Do not share a data slot, a recording or a test bundle made after a real
   sign-in:**
-  - The app keeps what it gets: the old `GoogleSignIn` library saves the account and its token in the app's data, which a
-    recording copies, and the app may send the token on, which the network tap shows. A token lasts an hour.
+  - The app keeps what it gets: the old `GoogleSignIn` library saves the account, its ID token and server auth code in the
+    app's data, which a recording copies, and the app may send tokens on, which the network tap shows. A token lasts an
+    hour; an access token opens what you allowed.
   - apksim prints your email in `gms signin` and in its log (each sign-in's `ok EMAIL` line; the sign-in address, when
-    the app names your account).
-  - apksim keeps which accounts have signed in to the app, and the scopes they granted, in the slot's `gms/private`
-    folder, which recordings and moves to another machine leave out.
+    the app names your account). It prints and writes no token or code of its own.
+  - apksim keeps which accounts have signed in to the app, the scopes they granted and the web client ID, in the slot's
+    `gms/private` folder, which recordings and moves to another machine leave out.
 - It cannot be combined with `--instrument`, `--network replay` or `--no-network`, and `apksim serve` and `beam` refuse
   it, since the browser would open on the server.
 
@@ -519,11 +563,17 @@ APKSIM_LOGCAT=1 ./apksim --play-services sim --google-account oauth --control 74
 # in another terminal
 python3 scripts/drive.py 7400 'open gmsfixture://signin?serverClientId=YOUR_ID.apps.googleusercontent.com' \
   'wait 1000' 'tap-text Print ID token'
+# access token and server auth code
+python3 scripts/drive.py 7400 \
+  'open gmsfixture://signin/auth?serverClientId=YOUR_ID.apps.googleusercontent.com&account=YOUR_EMAIL' \
+  'wait 1000' 'tap-text Authorize offline'
 ```
 
 The log prints `signin.token ok id=… token=…`. Check the token at
 `https://oauth2.googleapis.com/tokeninfo?id_token=TOKEN`: `aud` is your client ID and `nonce` is `gms-fixture-nonce`.
-`tap-text GoogleSignIn` tries the older API.
+`tap-text GoogleSignIn` tries the older API. **Authorize offline** opens Google's screen for the Drive file scope, then
+prints `auth.offline ok token=… code=…`: check the token at
+`https://oauth2.googleapis.com/tokeninfo?access_token=TOKEN`.
 
 ### Passwords and passkeys
 

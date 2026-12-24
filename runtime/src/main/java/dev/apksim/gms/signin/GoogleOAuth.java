@@ -1,5 +1,6 @@
 package dev.apksim.gms.signin;
 
+import android.content.res.Resources;
 import dev.apksim.HostOs;
 import dev.apksim.gms.Gms;
 import dev.apksim.gms.fcm.Https;
@@ -25,14 +26,19 @@ import java.nio.channels.SocketChannel;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.security.Signature;
 import java.security.spec.RSAPublicKeySpec;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
+import java.util.Collection;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.StringJoiner;
 import java.util.function.Consumer;
 import org.json.JSONArray;
@@ -40,11 +46,14 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
- * --google-account oauth: the person signs in with Google in the computer's browser, and the app gets the ID token Google
- * issued for the server client ID it asked for. OpenID Connect's implicit flow (response_type=id_token), which needs no
- * client secret: Google sends the browser back to a page on the loopback with the token in the URL's fragment, and that
- * page posts it here. apksim never sees a password. One sign-in waits at a time: a new one cancels the last, so that an
- * app can try again after its tab was closed. A closed or forgotten tab is a cancel after {@link #TIMEOUT_SECONDS}.
+ * --google-account oauth: the person signs in with Google in the computer's browser, and the app gets what Google issued
+ * for the web client it named: an ID token, and where it asked for access, an access token and a server auth code.
+ * OpenID Connect's implicit and hybrid flows (response_type id_token, token and code), which need no client secret:
+ * Google sends the browser back to a page on the loopback with them in the URL's fragment, and that page posts them
+ * here. apksim never sees a password, and never exchanges the code. One sign-in the person is to answer waits at a time:
+ * a new one cancels the last, so that an app can try again after its tab was closed. A closed or forgotten tab is a
+ * cancel after {@link #TIMEOUT_SECONDS}. A silent one (prompt=none), which asks Google for what it gives unasked, waits
+ * {@link #SILENT_TIMEOUT_SECONDS} and cancels nothing. The access tokens are kept in memory only.
  */
 final class GoogleOAuth {
   static final int DEFAULT_PORT = 8642;
@@ -53,11 +62,15 @@ final class GoogleOAuth {
   private static final String KEYS_HOST = "www.googleapis.com";
   private static final String KEYS_PATH = "/oauth2/v3/certs";
   private static final int TIMEOUT_SECONDS = 300;
+  static final int SILENT_TIMEOUT_SECONDS = 30;
+  /** A token this close to Google's end of it is not given out again. */
+  private static final int EXPIRY_MARGIN_SECONDS = 60;
+  private static final String SCOPE_PREFIX = "https://www.googleapis.com/auth/userinfo.";
   private static final int MAX_REQUEST_BYTES = 64 << 10;
   /** CommonStatusCodes. */
-  private static final int NETWORK_ERROR = 7;
+  static final int NETWORK_ERROR = 7;
   private static final int INTERNAL_ERROR = 8;
-  private static final int DEVELOPER_ERROR = 10;
+  static final int DEVELOPER_ERROR = 10;
   /** Posts the fragment Google's redirect carries, which the browser sends to no server, back to the same address. */
   private static final String RELAY = """
       <!doctype html><meta charset="utf-8"><title>apksim sign-in</title><p id="said">Finishing the sign-in…</p>
@@ -71,25 +84,50 @@ final class GoogleOAuth {
       </script>
       """;
 
-  /** What one sign-in asks of Google. nonce, hostedDomain and loginHint: null when the app named none. */
-  record Ask(String clientId, String nonce, String hostedDomain, String loginHint) {}
+  /**
+   * What one flow asks of Google. nonce, hostedDomain and loginHint: null when the app named none. scopes: beyond
+   * openid, email and profile, which every flow asks. prompt: Google's parameter; null leaves it to Google, which then
+   * asks only for what the person has not allowed. includeGranted: a token for what was allowed before too.
+   */
+  record Ask(String clientId, String nonce, String hostedDomain, String loginHint, List<String> scopes,
+      boolean accessToken, boolean serverAuthCode, String prompt, boolean includeGranted) {
+    /**
+     * A sign-in: the ID token alone. Always the chooser: without it a browser that is signed in and has consented
+     * answers with no one asked.
+     */
+    Ask(String clientId, String nonce, String hostedDomain, String loginHint) {
+      this(clientId, nonce, hostedDomain, loginHint, List.of(), false, false, "select_account", false);
+    }
+
+    boolean silent() {
+      return "none".equals(prompt);
+    }
+  }
+
+  /** A flow's ID token (in account) and, with accessToken, its access token, while Google's lasts. */
+  record Held(String clientId, Accounts.Account account, String accessToken, Set<String> scopes, long until) {}
 
   private final class Pending {
-    final int port;
     final Ask ask;
     final String state = random();
-    /** The app's nonce, or one of apksim's: the implicit flow requires one. */
+    /** The app's nonce, or one of apksim's: the flows with an ID token require one. */
     final String nonce;
     final Consumer<Accounts.Outcome> then;
+    final long seconds;
+    final long deadline;
+    boolean opened;  // the server thread's
     volatile boolean done;
     /** An answer with this sign-in's state is being checked: the time limit no longer ends it. */
     volatile boolean answered;
 
-    Pending(int port, Ask ask, Consumer<Accounts.Outcome> then) {
-      this.port = port;
+    Pending(Ask ask, Consumer<Accounts.Outcome> then) {
       this.ask = ask;
       this.nonce = ask.nonce() == null || ask.nonce().isEmpty() ? random() : ask.nonce();
       this.then = then;
+      String timeout = System.getProperty("apksim.googleOAuthTimeout");
+      long limit = ask.silent() ? SILENT_TIMEOUT_SECONDS : TIMEOUT_SECONDS;
+      seconds = timeout != null && timeout.matches("[0-9]{1,5}") ? Math.min(limit, Integer.parseInt(timeout)) : limit;
+      deadline = System.nanoTime() + seconds * 1_000_000_000L;
     }
 
     /** Gives the sign-in its answer, on the main thread, once: false when it already had one. */
@@ -97,7 +135,7 @@ final class GoogleOAuth {
       synchronized (GoogleOAuth.this) {
         if (done) return false;
         done = true;
-        if (pending == this) pending = null;
+        waiting.remove(state);
       }
       gms.onMain(() -> then.accept(outcome));
       return true;
@@ -105,7 +143,11 @@ final class GoogleOAuth {
   }
 
   private final Gms gms;
-  private Pending pending;
+  /** The flows the loopback waits for, by their state. */
+  private final Map<String, Pending> waiting = new LinkedHashMap<>();
+  private boolean serving;
+  /** The newest first. */
+  private final List<Held> held = new ArrayList<>();
 
   private GoogleOAuth(Gms gms) {
     this.gms = gms;
@@ -119,6 +161,57 @@ final class GoogleOAuth {
     });
   }
 
+  /**
+   * The web client a request is for: the one it names, else the one the app last named, else its
+   * default_web_client_id string (google-services' name for it). null: none, so there is nothing to ask Google as.
+   */
+  String clientId(String named) {
+    if (named != null && !named.isEmpty()) return named;
+    String last = Accounts.of(gms).remembered(Accounts.CLIENT);
+    if (last != null) return last;
+    Resources resources = gms.app().getResources();
+    int id = resources.getIdentifier("default_web_client_id", "string", gms.app().getPackageName());
+    String own = id == 0 ? "" : resources.getString(id);
+    return own.isEmpty() ? null : own;
+  }
+
+  /**
+   * The newest live token Google gave this client for the account that covers scopes: with accessToken an access token,
+   * else one with just the ID token. null: the browser has to be asked.
+   */
+  synchronized Held held(String clientId, String email, Collection<String> scopes, boolean accessToken) {
+    held.removeIf(t -> t.until() <= System.currentTimeMillis());
+    for (Held t : held) {
+      if (t.clientId().equals(clientId) && t.account().email().equalsIgnoreCase(email)
+          && (!accessToken || t.accessToken() != null && covers(t.scopes(), scopes))) return t;
+    }
+    return null;
+  }
+
+  /** clearToken. */
+  synchronized void forget(String token) {
+    held.removeIf(t -> token.equals(t.accessToken()) || token.equals(t.account().google().idToken()));
+  }
+
+  /** revokeAccess. */
+  synchronized void forgetAll() {
+    held.clear();
+  }
+
+  /** Whether granted has scope: Google names email and profile by their userinfo URLs too. */
+  static boolean has(Collection<String> granted, String scope) {
+    if (granted.contains(scope)) return true;
+    if (scope.equals("email") || scope.equals("profile")) return granted.contains(SCOPE_PREFIX + scope);
+    return scope.startsWith(SCOPE_PREFIX) && granted.contains(scope.substring(SCOPE_PREFIX.length()));
+  }
+
+  static boolean covers(Collection<String> granted, Collection<String> scopes) {
+    for (String scope : scopes) {
+      if (!has(granted, scope)) return false;
+    }
+    return true;
+  }
+
   /** The checks' fake Google (APKSIM_GOOGLE_OAUTH_TEST), or null: then everything a sign-in trusts is Google's. */
   static String testServer() {
     return System.getProperty("apksim.googleOAuthTest");
@@ -130,51 +223,63 @@ final class GoogleOAuth {
 
   /** Opens the sign-in and answers {@code then} later, on the main thread: OK with the account, CANCEL or ERROR. */
   void signIn(int port, Ask ask, Consumer<Accounts.Outcome> then) {
-    Pending made = new Pending(port, ask, then);
-    Pending last;
-    synchronized (this) {
-      last = pending;
-      pending = made;
+    Pending made = new Pending(ask, then);
+    if (!ask.silent()) {
+      List<Pending> replaced;
+      synchronized (this) {
+        replaced = waiting.values().stream().filter(p -> !p.ask.silent()).toList();
+      }
+      for (Pending last : replaced) last.finish(canceled("a new sign-in replaced it"));
     }
-    if (last != null) last.finish(canceled("a new sign-in replaced it"));
     if (ask.clientId() == null || ask.clientId().isEmpty()) {
       made.finish(failed(DEVELOPER_ERROR, "the request names no server client ID"));
     } else if (Net.offline()) {
       made.finish(failed(NETWORK_ERROR, "the network is offline"));
     } else {
-      new Thread(() -> serve(made), "apksim-gms-oauth").start();
+      synchronized (this) {
+        waiting.put(made.state, made);
+        if (serving) return;
+        serving = true;
+      }
+      new Thread(() -> serve(port), "apksim-gms-oauth").start();
     }
   }
 
-  private void close() {
-    Pending last;
-    synchronized (this) {
-      last = pending;
-      pending = null;
-    }
-    if (last != null) last.done = true;  // its client is gone
+  private synchronized void close() {
+    for (Pending p : waiting.values()) p.done = true;  // their clients are gone
+    waiting.clear();
   }
 
-  /** Listens on the loopback, opens the browser there and waits until the sign-in has its answer. */
-  private void serve(Pending p) {
-    String timeout = System.getProperty("apksim.googleOAuthTimeout");
-    long seconds = timeout != null && timeout.matches("[0-9]{1,5}") ? Integer.parseInt(timeout) : TIMEOUT_SECONDS;
-    long deadline = System.nanoTime() + seconds * 1_000_000_000L;
+  /** Listens on the loopback, opens the browser there and waits until no sign-in is left without its answer. */
+  private void serve(int port) {
     try (Selector selector = Selector.open()) {
       List<ServerSocketChannel> servers = new ArrayList<>(2);
       try {
         // "localhost" is either, as the browser resolves it. Where there is an IPv6 loopback it must be apksim's too:
         // whatever else holds the port there would get the browser's answer.
-        servers.add(listen(selector, "127.0.0.1", p.port));
+        servers.add(listen(selector, "127.0.0.1", port));
         if (NetworkInterface.getByInetAddress(InetAddress.getByName("::1")) != null) {
-          servers.add(listen(selector, "::1", p.port));
+          servers.add(listen(selector, "::1", port));
         }
-        if (p.done) return;
-        open(p);
-        while (!p.done) {
-          if (!p.answered && System.nanoTime() >= deadline) {
-            p.finish(canceled("no answer from the browser in " + seconds + " s"));
-            break;
+        while (true) {
+          List<Pending> now;
+          synchronized (this) {
+            now = List.copyOf(waiting.values());
+          }
+          for (Pending p : now) {
+            if (!p.opened) {
+              p.opened = true;
+              open(port, p);
+            } else if (!p.answered && System.nanoTime() >= p.deadline) {
+              p.finish(canceled("no answer from the browser in " + p.seconds + " s"));
+            }
+          }
+          synchronized (this) {
+            if (waiting.isEmpty()) {
+              // Under the lock, so that the next sign-in starts a server of its own.
+              serving = false;
+              return;
+            }
           }
           selector.select(100);
           for (SelectionKey key : selector.selectedKeys()) {
@@ -182,7 +287,7 @@ final class GoogleOAuth {
             if (accepted == null) continue;
             accepted.configureBlocking(true);
             // A thread each: a browser may open a connection it sends nothing on.
-            new Thread(() -> handle(p, accepted.socket()), "apksim-gms-oauth-request").start();
+            new Thread(() -> handle(port, accepted.socket()), "apksim-gms-oauth-request").start();
           }
           selector.selectedKeys().clear();
         }
@@ -190,7 +295,14 @@ final class GoogleOAuth {
         for (ServerSocketChannel server : servers) server.close();
       }
     } catch (IOException | RuntimeException e) {
-      p.finish(failed(INTERNAL_ERROR, "cannot wait for the browser on " + redirectUri(p.port) + ": " + e));
+      List<Pending> failed;
+      synchronized (this) {
+        serving = false;
+        failed = List.copyOf(waiting.values());
+      }
+      for (Pending p : failed) {
+        p.finish(failed(INTERNAL_ERROR, "cannot wait for the browser on " + redirectUri(port) + ": " + e));
+      }
     }
   }
 
@@ -218,18 +330,26 @@ final class GoogleOAuth {
     }
   }
 
-  private void open(Pending p) {
+  private void open(int port, Pending p) {
+    Ask ask = p.ask;
+    Set<String> scopes = new LinkedHashSet<>(List.of("openid", "email", "profile"));
+    for (String scope : ask.scopes()) {
+      if (!has(scopes, scope)) scopes.add(scope);
+    }
     Map<String, String> query = new LinkedHashMap<>();
-    query.put("client_id", p.ask.clientId());
-    query.put("redirect_uri", redirectUri(p.port));
-    query.put("response_type", "id_token");
-    query.put("scope", "openid email profile");
+    query.put("client_id", ask.clientId());
+    query.put("redirect_uri", redirectUri(port));
+    query.put("response_type",
+        (ask.serverAuthCode() ? "code " : "") + (ask.accessToken() ? "token " : "") + "id_token");
+    query.put("scope", String.join(" ", scopes));
     query.put("nonce", p.nonce);
     query.put("state", p.state);
-    // Always the chooser: without it a browser that is signed in and has consented answers with no one asked.
-    query.put("prompt", "select_account");
-    if (p.ask.hostedDomain() != null && !p.ask.hostedDomain().isEmpty()) query.put("hd", p.ask.hostedDomain());
-    if (p.ask.loginHint() != null) query.put("login_hint", p.ask.loginHint());
+    if (ask.prompt() != null) query.put("prompt", ask.prompt());
+    // As a device's offline access: the server's exchange of the code gives a refresh token on the first consent.
+    if (ask.serverAuthCode()) query.put("access_type", "offline");
+    if (ask.includeGranted()) query.put("include_granted_scopes", "true");
+    if (ask.hostedDomain() != null && !ask.hostedDomain().isEmpty()) query.put("hd", ask.hostedDomain());
+    if (ask.loginHint() != null) query.put("login_hint", ask.loginHint());
     StringJoiner encoded = new StringJoiner("&");
     query.forEach((name, value) -> encoded.add(name + "=" + URLEncoder.encode(value, StandardCharsets.UTF_8)));
     // A check's fake Google on the loopback, which also stands for the browser.
@@ -246,7 +366,7 @@ final class GoogleOAuth {
   }
 
   /** One HTTP request of the browser's: the relay page, or what it posts. */
-  private void handle(Pending p, Socket socket) {
+  private void handle(int port, Socket socket) {
     try (socket) {
       socket.setSoTimeout(10_000);
       InputStream in = new BufferedInputStream(socket.getInputStream());
@@ -268,17 +388,23 @@ final class GoogleOAuth {
         body = RELAY;
       } else if (request[0].equals("POST") && length >= 0 && length <= MAX_REQUEST_BYTES) {
         Map<String, String> form = form(new String(in.readNBytes(length), StandardCharsets.UTF_8));
-        if (!p.state.equals(form.get("state")) || p.done) {
-          // Not this sign-in's: it goes on waiting.
+        Pending p;
+        synchronized (this) {
+          p = waiting.get(form.getOrDefault("state", ""));
+        }
+        if (p == null) {
+          // Not a waiting sign-in's: they go on waiting.
           gms.log("signin", "rejected an answer with another state");
           status = 400;
           body = "This is not the sign-in apksim is waiting for.";
         } else {
           p.answered = true;
-          Accounts.Outcome outcome = outcome(p, form);
+          Accounts.Outcome outcome = outcome(port, p, form);
+          if (outcome.kind() == Accounts.Kind.OK) keep(p, outcome);
           // Canceled meanwhile (a newer sign-in): the app has had that answer.
           body = !p.finish(outcome) ? "This sign-in has already ended. You can close this tab."
               : outcome.kind() == Accounts.Kind.OK ? "Signed in. You can close this tab and go back to your app."
+              : p.ask.silent() ? "Google asks you first: go back to your app. You can close this tab."
               : "Not signed in: " + outcome.why() + ". You can close this tab.";
         }
       } else {
@@ -316,14 +442,30 @@ final class GoogleOAuth {
   }
 
   /** What Google's answer, which has this sign-in's state, gives the app. */
-  private Accounts.Outcome outcome(Pending p, Map<String, String> form) {
+  private Accounts.Outcome outcome(int port, Pending p, Map<String, String> form) {
     String error = form.get("error");
     if (error != null) {
       return error.equals("access_denied") ? canceled("access denied in the browser")
           : failed(INTERNAL_ERROR, "Google answered " + error);
     }
+    Accounts.Grant grant = null;
+    if (p.ask.accessToken() || p.ask.serverAuthCode()) {
+      String token = form.get("access_token");
+      String code = form.get("code");
+      String lasts = form.getOrDefault("expires_in", "");
+      if (p.ask.accessToken() && (token == null || !lasts.matches("[0-9]{1,9}"))) {
+        return failed(INTERNAL_ERROR, "Google's answer has no access token");
+      }
+      if (p.ask.serverAuthCode() && code == null) return failed(INTERNAL_ERROR, "Google's answer has no auth code");
+      long until = token == null ? 0
+          : System.currentTimeMillis() + (Long.parseLong(lasts) - EXPIRY_MARGIN_SECONDS) * 1000;
+      Set<String> scopes = new LinkedHashSet<>(List.of(form.getOrDefault("scope", "").split(" ")));
+      scopes.remove("");
+      grant = new Accounts.Grant(token, until, scopes, code);
+    }
     try {
-      return new Accounts.Outcome(Accounts.Kind.OK, account(p, form.getOrDefault("id_token", "")), 0, false, null);
+      return new Accounts.Outcome(Accounts.Kind.OK, account(p, form.getOrDefault("id_token", ""), grant), 0, false,
+          null, grant);
     } catch (IOException e) {
       return failed(NETWORK_ERROR, "Google's keys were not read: " + e.getMessage());
     } catch (GeneralSecurityException | JSONException | RuntimeException e) {
@@ -331,8 +473,27 @@ final class GoogleOAuth {
     }
   }
 
-  /** The token's account, once its signature and claims hold. */
-  private Accounts.Account account(Pending p, String token)
+  /** What later requests are answered with, and the web client of those that name none. */
+  private void keep(Pending p, Accounts.Outcome outcome) {
+    Accounts accounts = Accounts.of(gms);
+    accounts.remember(Accounts.CLIENT, p.ask.clientId());
+    if (p.ask.prompt() != null && p.ask.prompt().startsWith("consent")) accounts.remember(Accounts.REVOKED, null);
+    Accounts.Grant grant = outcome.grant();
+    boolean token = grant != null && grant.accessToken() != null;
+    synchronized (this) {
+      // The older ones this one stands for go, so that clearToken leaves no other to be given out for the same scopes.
+      held.removeIf(t -> t.clientId().equals(p.ask.clientId())
+          && t.account().email().equalsIgnoreCase(outcome.account().email())
+          && (t.accessToken() == null || token && covers(grant.scopes(), t.scopes())));
+      // An ID token's hour, as Google's: account() has checked that it has not passed.
+      held.add(0, new Held(p.ask.clientId(), outcome.account(), token ? grant.accessToken() : null,
+          token ? grant.scopes() : Set.of(),
+          token ? grant.until() : System.currentTimeMillis() + (IdToken.LIFETIME - EXPIRY_MARGIN_SECONDS) * 1000));
+    }
+  }
+
+  /** The token's account, once its signature and claims hold, and grant is the one it was issued with. */
+  private Accounts.Account account(Pending p, String token, Accounts.Grant grant)
       throws IOException, GeneralSecurityException, JSONException {
     String[] parts = token.split("\\.");
     if (parts.length != 3) throw new GeneralSecurityException("no ID token");
@@ -349,12 +510,24 @@ final class GoogleOAuth {
     if (!claims.optString("nonce").equals(p.nonce)) throw new GeneralSecurityException("another nonce");
     // Google's clock and this computer's, not the app's (--clock), with a minute between them.
     if (claims.optLong("exp") * 1000 < System.currentTimeMillis() - 60_000) throw new GeneralSecurityException("expired");
+    if (grant != null) {
+      bound(claims, "at_hash", grant.accessToken());
+      bound(claims, "c_hash", grant.serverAuthCode());
+    }
     String email = claims.optString("email");
     String sub = claims.optString("sub");
     if (!email.matches(Accounts.EMAIL) || sub.isEmpty()) throw new GeneralSecurityException("no email or subject");
     String name = claims.optString("name");
     return new Accounts.Account(email, name.isEmpty() ? email.substring(0, email.indexOf('@')) : name, sub,
         text(claims, "picture"), new Accounts.Google(token, text(claims, "given_name"), text(claims, "family_name"), text(claims, "hd")));
+  }
+
+  /** OpenID Connect's at_hash and c_hash: the left half of the value's SHA-256, where the token says one. */
+  private static void bound(JSONObject claims, String claim, String value) throws GeneralSecurityException {
+    if (value == null || !claims.has(claim)) return;
+    byte[] hash = MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.US_ASCII));
+    String expected = Base64.getUrlEncoder().withoutPadding().encodeToString(Arrays.copyOf(hash, hash.length / 2));
+    if (!claims.optString(claim).equals(expected)) throw new GeneralSecurityException("another " + claim);
   }
 
   private static String text(JSONObject claims, String name) {
@@ -408,10 +581,10 @@ final class GoogleOAuth {
   }
 
   private static Accounts.Outcome canceled(String why) {
-    return new Accounts.Outcome(Accounts.Kind.CANCEL, null, 0, false, why);
+    return new Accounts.Outcome(Accounts.Kind.CANCEL, null, 0, false, why, null);
   }
 
   private static Accounts.Outcome failed(int code, String why) {
-    return new Accounts.Outcome(Accounts.Kind.ERROR, null, code, false, why);
+    return new Accounts.Outcome(Accounts.Kind.ERROR, null, code, false, why, null);
   }
 }

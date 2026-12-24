@@ -1,10 +1,13 @@
 """--google-account oauth, the real Google sign-in in a browser, against a fake Google in this script
 (APKSIM_GOOGLE_OAUTH_TEST), which this script also browses to: what apksim asks it for, the app's nonce, its token given
 to the app unchanged, both sign-in APIs, a denied and a forgotten sign-in, an answer with another state, tokens that do
-not verify, the hosted domain, a new sign-in replacing a waiting one, a busy port, and the launches that refuse it.
-Nothing reaches Google. Needs openssl, and ports 7501 and 7504 free. Real Google is checked by hand
+not verify, the hosted domain, a new sign-in replacing a waiting one, a busy port, and the launches that refuse it; and
+access tokens and server auth codes through AuthorizationClient, GoogleSignIn and GoogleAuthUtil: kept, silent, expired,
+cleared, revoked, denied, partly allowed, offline, and the web client of a request that names none. Nothing reaches
+Google. Needs openssl, and ports 7501 and 7504 free. Real Google is checked by hand
 (docs/play-services.md "A real Google sign-in")."""
 import base64
+import hashlib
 import http.client
 import http.server
 import json
@@ -26,6 +29,7 @@ PORT = 7501
 SERVE_PORT = 7504
 REDIRECT = f"http://localhost:{PORT}/apksim-oauth"
 EMAIL = "fake@example.org"
+DRIVE = "https://www.googleapis.com/auth/drive.file"
 ASKED = "sign in with Google in your browser: "
 
 
@@ -43,6 +47,11 @@ class Google:
         self.mode = "ok"
         self.extra = {}
         self.issued = []
+        self.tokens = []
+        self.codes = []
+        self.consented = set()
+        self.unticked = set()
+        self.expires = 3599
         google = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -56,11 +65,7 @@ class Google:
                     self.wfile.write(body)
                     return
                 asked = {name: values[0] for name, values in parse_qs(url.query).items()}
-                answer = {"state": asked["state"]}
-                if google.mode == "denied":
-                    answer["error"] = "access_denied"
-                else:
-                    answer["id_token"] = google.token(asked)
+                answer = google.answer(asked)
                 self.send_response(302)
                 self.send_header("Location", asked["redirect_uri"] + "#" + urlencode(answer))
                 self.send_header("Content-Length", "0")
@@ -73,15 +78,45 @@ class Google:
         self.url = f"http://127.0.0.1:{self.server.server_port}"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
+    def answer(self, asked):
+        """What the redirect carries: what was asked for, less the scopes left unticked, as Google's screen allows."""
+        answer = {"state": asked["state"]}
+        types = asked["response_type"].split()
+        scopes = asked["scope"].split()
+        if self.mode == "denied":
+            return {**answer, "error": "access_denied"}
+        if asked.get("prompt") == "none" and not set(scopes) <= self.consented:
+            return {**answer, "error": "interaction_required"}
+        granted = [scope for scope in scopes if scope not in self.unticked]
+        if asked.get("include_granted_scopes") == "true":
+            granted += sorted(self.consented - self.unticked - set(granted))
+        self.consented = (self.consented - self.unticked) | set(granted)
+        hashes = {}
+        if "token" in types:
+            self.tokens.append(f"ya29.fake-{len(self.tokens)}")
+            named = [f"https://www.googleapis.com/auth/userinfo.{scope}" for scope in ("email", "profile")
+                     if scope in granted]
+            answer.update(access_token=self.tokens[-1], token_type="Bearer", expires_in=self.expires,
+                          scope=" ".join(dict.fromkeys(granted + named)))
+            hashes["at_hash"] = half_hash(self.tokens[-1])
+        if "code" in types:
+            self.codes.append(f"4/fake-{len(self.codes)}")
+            answer["code"] = self.codes[-1]
+            hashes["c_hash"] = half_hash(self.codes[-1])
+        if self.mode == "another-token":
+            answer["access_token"] = "ya29.somebody-elses"
+        answer["id_token"] = self.token(asked, hashes)
+        return answer
+
     def openssl(self, *args, data=None):
         return subprocess.run(["openssl", *map(str, args)], input=data, capture_output=True, check=True).stdout
 
-    def token(self, asked):
+    def token(self, asked, hashes):
         now = int(time.time())
         claims = {"iss": "https://accounts.google.com", "azp": asked["client_id"], "aud": asked["client_id"],
                   "sub": "110000000000000000001", "email": EMAIL, "email_verified": True, "name": "Fake Person",
                   "given_name": "Fake", "family_name": "Person", "nonce": asked["nonce"], "iat": now,
-                  "exp": now + 3600, **self.extra}
+                  "exp": now + 3600, **hashes, **self.extra}
         claims.update({"wrong-audience": {"aud": "another-client"}, "wrong-nonce": {"nonce": "another-nonce"},
                        "wrong-issuer": {"iss": "https://accounts.example.org"}, "expired": {"exp": now - 600}}
                       .get(self.mode, {}))
@@ -91,6 +126,11 @@ class Google:
         token = signed + "." + b64(self.openssl("dgst", "-sha256", "-sign", key, data=signed.encode()))
         self.issued.append(token)
         return token
+
+
+def half_hash(value):
+    """OpenID Connect's at_hash and c_hash."""
+    return b64(hashlib.sha256(value.encode()).digest()[:16])
 
 
 def request(url, method="GET", body=None):
@@ -188,6 +228,8 @@ def run(ctx):
             os.environ.pop("APKSIM_GOOGLE_OAUTH_TIMEOUT", None)
             flows(ctx, google)
             others(ctx, google)
+            access(ctx, google)
+            default_client(ctx, google)
             os.environ["APKSIM_GOOGLE_OAUTH_TIMEOUT"] = "3"
             forgotten(ctx)
         finally:
@@ -296,18 +338,14 @@ def flows(ctx, google):
 
 
 def others(ctx, google):
-    """The other sign-in APIs: One Tap and the sign-in intent go to the browser, nothing is authorized, account linking
-    names no account, and the grants of a real account stay out of what a recording copies."""
+    """The other sign-in APIs: One Tap and the sign-in intent go to the browser, account linking names no account, and
+    the grants of a real account stay out of what a recording copies."""
     app = screen(ctx, link="gmsfixture://signin/auth")
     no_browser(ctx, app, "One Tap authorized", "onetap.authorized", "failure ")
     sign_in(ctx, app, "One Tap Google", "onetap.google", "ok id=" + EMAIL)
     sign_in(ctx, app, "Sign-in intent", "intent.signin", "ok id=" + EMAIL)
     command(ctx, app, "gms signin next ok")  # which cannot skip the browser
     sign_in(ctx, app, "One Tap authorized", "onetap.authorized", "ok id=" + EMAIL)
-    no_browser(ctx, app, "Authorize", "auth.drive", "failure ")
-    status(ctx, app, "error 8 (not simulated with --google-account oauth)")
-    no_browser(ctx, app, "AuthUtil token", "util.token", "failure ")
-    status(ctx, app, "(not simulated with --google-account oauth) -> Unknown")
     # No account screen before the linking's own: adding an account there would end the sign-in in the browser.
     tap(ctx, app, "Link account")
     app.command("wait 2000")
@@ -324,6 +362,174 @@ def others(ctx, google):
     ctx.expect(not kept, f"a real account's address is only under gms/private: {kept}")
     private = slot / "private/signin-grants.properties"
     ctx.expect(private.is_file() and "fake" in private.read_text(), f"its grants are there: {private}")
+
+
+def params(url):
+    return {name: values[0] for name, values in parse_qs(urlsplit(url).query).items()}
+
+
+def next_url(ctx, app, what, after=None):
+    """The address apksim opens next (after: one it has opened since the tap), or None."""
+    found = []
+
+    def ready():
+        urls = [line.split(ASKED, 1)[1] for line in app.output[app.since:] if ASKED in line]
+        found[:] = [url for url in urls if url != after]
+        return bool(found)
+
+    app._wait(ready, 30)
+    ctx.expect(bool(found), f"{what}: apksim opened a browser address")
+    return found[-1] if found else None
+
+
+def allow(ctx, app, button, item, *wants):
+    """Presses button, answers where apksim sends the browser, and checks what the app got. Returns what was asked and
+    the line."""
+    tap(ctx, app, button)
+    url = next_url(ctx, app, button)
+    if url is None:
+        return {}, ""
+    browse(url)
+    return params(url), result(ctx, app, button, item, *wants) or ""
+
+
+def access(ctx, google):
+    """The authorization API, GoogleSignIn's server auth code and GoogleAuthUtil: access tokens and codes are Google's."""
+    google.consented.clear()
+    app = screen(ctx, link="gmsfixture://signin/auth?account=" + EMAIL)
+    # Nothing has named a web client yet, and the fixture has no default_web_client_id.
+    no_browser(ctx, app, "Authorize", "auth.drive", "failure ", " code=10:")
+    no_browser(ctx, app, "AuthUtil token", "util.token", "failure ", "UNREGISTERED_ON_API_CONSOLE")
+
+    asked, _ = allow(ctx, app, "Authorize offline", "auth.offline", "ok ", DRIVE)
+    want = {"client_id": CLIENT_ID, "redirect_uri": REDIRECT, "response_type": "code token id_token",
+            "scope": "openid email profile " + DRIVE, "access_type": "offline", "include_granted_scopes": "true",
+            "prompt": "select_account"}
+    ctx.expect(asked.items() >= want.items(), f"what apksim asks for offline access: {asked}")
+    line = app.wait_line("auth.offline ") or ""
+    token = google.tokens[-1]
+    ctx.expect(f"token={token} code={google.codes[-1]} " in line, f"Google's token and code, as they are: {line}")
+
+    # A live token is given at once, to whoever asks for no more: no client ID is named by these.
+    no_browser(ctx, app, "Authorize", "auth.drive", f"ok token={token} code=null")
+    no_browser(ctx, app, "AuthUtil token", "util.token", "ok token=" + token)
+    no_browser(ctx, app, "AuthUtil ID token", "util.idtoken", "ok token=" + google.issued[-1])
+
+    # A server auth code is used once: a new one is fetched, silently for what was allowed before.
+    used = google.codes[-1]
+    asked, line = allow(ctx, app, "Authorize offline", "auth.offline", "ok ")
+    ctx.expect(asked.get("prompt") == "none" and asked.get("login_hint") == EMAIL, f"asked silently: {asked}")
+    ctx.expect(google.codes[-1] != used and f"code={google.codes[-1]} " in line, f"a new server auth code: {line}")
+
+    # A cleared token is not given out again.
+    token = google.tokens[-1]
+    tap(ctx, app, "Clear access token")
+    result(ctx, app, "Clear access token", "auth.clear", "ok")
+    asked, line = allow(ctx, app, "Authorize", "auth.drive", "ok ")
+    ctx.expect(asked.get("prompt") == "none" and f"token={google.tokens[-1]} " in line and token not in line,
+               f"a new token after clearToken: {line}")
+    # GoogleAuthUtil's caller waits for the browser, as for a device's fetch. An expired token is fetched again.
+    google.expires = 62  # a minute before Google's end it is not given out, so 2 s
+    no_browser(ctx, app, "AuthUtil token", "util.token", "ok token=" + google.tokens[-1])
+    tap(ctx, app, "AuthUtil clear")
+    result(ctx, app, "AuthUtil clear", "util.clear", "ok")
+    asked, line = allow(ctx, app, "AuthUtil token", "util.token", "ok token=")
+    short = google.tokens[-1]
+    ctx.expect(asked.get("prompt") == "none" and line.endswith(short), f"a token fetched while the app waits: {line}")
+    time.sleep(3)
+    google.expires = 3599
+    _, line = allow(ctx, app, "AuthUtil token", "util.token", "ok token=")
+    ctx.expect(google.tokens[-1] != short and line.endswith(google.tokens[-1]), f"a new token once it expired: {line}")
+
+    # Access taken away at Google: the silent request is answered with the consent screen.
+    google.consented.clear()
+    tap(ctx, app, "Authorize offline")
+    silent = next_url(ctx, app, "access taken away")
+    if silent:
+        ctx.expect(params(silent).get("prompt") == "none", "asked silently first")
+        browse(silent)
+        consent = next_url(ctx, app, "then the consent screen", after=silent)
+        if consent:
+            ctx.expect("prompt" not in params(consent), f"Google's own screen: {params(consent)}")
+            browse(consent)
+            result(ctx, app, "allowed again", "auth.offline", "ok ", DRIVE)
+
+    # revokeAccess: the next consent is asked for, though Google's grant stands. Denied, then only partly allowed.
+    tap(ctx, app, "Revoke authorization")
+    result(ctx, app, "Revoke authorization", "auth.revoke", "ok")
+    google.mode = "denied"
+    asked, _ = allow(ctx, app, "Authorize", "auth.drive", "failure resultCode=0 ", " code=16:")
+    ctx.expect(asked.get("prompt") == "consent select_account", f"the consent screen again after revoke: {asked}")
+    google.mode = "ok"
+    google.unticked = {DRIVE}
+    _, line = allow(ctx, app, "Authorize", "auth.drive", "ok ")
+    ctx.expect(DRIVE not in line, f"a scope left unticked is not granted: {line}")
+    tap(ctx, app, "AuthUtil token")
+    recovery = next_url(ctx, app, "the unticked scope's recovery")
+    if recovery:
+        browse(recovery)
+        ctx.expect(app.wait_line("util.token denied resultCode=0") is not None, "unticked again: canceled")
+    google.unticked = set()
+    tap(ctx, app, "AuthUtil token")
+    recovery = next_url(ctx, app, "the recovery")
+    if recovery:
+        browse(recovery)
+        ctx.expect(app.wait_line("util.token ok token=" + google.tokens[-1]) is not None, "allowed: the token")
+
+    # Offline: a live token is still given; a new one is a network error.
+    ctx.expect(app.command("network offline") == "network: offline", "network offline")
+    no_browser(ctx, app, "AuthUtil token", "util.token", "ok token=" + google.tokens[-1])
+    tap(ctx, app, "AuthUtil clear")
+    result(ctx, app, "AuthUtil clear", "util.clear", "ok")
+    no_browser(ctx, app, "AuthUtil token", "util.token", "failure ", "NetworkError")
+    no_browser(ctx, app, "Authorize", "auth.drive", "failure ", " code=7:")
+    app.command("network online")
+
+    # Another account than GoogleAuthUtil named; `gms signin consent deny` answers without the browser.
+    tap(ctx, app, "Revoke authorization")
+    result(ctx, app, "Revoke authorization", "auth.revoke", "ok")
+    google.extra = {"email": "other@example.org", "sub": "110000000000000000002"}
+    tap(ctx, app, "AuthUtil token")
+    recovery = next_url(ctx, app, "another account")
+    if recovery:
+        browse(recovery)
+        ctx.expect(app.wait_line("util.token denied resultCode=0") is not None, "another account is no answer")
+    google.extra = {}
+    google.mode = "another-token"  # not the one the ID token's at_hash says
+    allow(ctx, app, "Authorize", "auth.drive", "failure resultCode=0 ", " code=8:")
+    google.mode = "ok"
+    command(ctx, app, "gms signin consent deny")
+    no_browser(ctx, app, "Authorize", "auth.drive", "failure resultCode=0 ", " code=16:")
+
+    # The old GoogleSignIn's requestServerAuthCode, and the token that came with it.
+    asked, line = allow(ctx, app, "Server auth code", "legacy.code", "ok email=" + EMAIL)
+    ctx.expect(asked.get("response_type") == "code token id_token" and asked.get("access_type") == "offline"
+               and DRIVE in asked.get("scope", ""), f"what GoogleSignIn asks for: {asked}")
+    ctx.expect(f"code={google.codes[-1]} " in line, f"GoogleSignIn's server auth code is Google's: {line}")
+    no_browser(ctx, app, "AuthUtil token", "util.token", "ok token=" + google.tokens[-1])
+
+    slot = Path(re.search(r" data=(.*?) clockAheadMs=", app.command("stats")).group(1) + ".device") / "gms"
+    app.quit()
+    secrets = google.tokens + google.codes + google.issued
+    leaked = [line[:120] for line in app.output if "gms-fixture: " not in line and any(s in line for s in secrets)]
+    ctx.expect(not leaked, f"apksim logs no token or code: {leaked[:3]}")
+    kept = [path.name for path in slot.rglob("*") if path.is_file() and any(s.encode() in path.read_bytes() for s in secrets)]
+    ctx.expect(not kept, f"apksim writes no token or code to the slot: {kept}")
+
+
+def default_client(ctx, google):
+    """A request that names no client ID, in an app that has google-services' default_web_client_id (the noAdId build)."""
+    apk = ctx.apk.parents[1] / "noAdId/gms-fixture-noAdId.apk"
+    if not ctx.expect(apk.is_file(), f"{apk} (testapks/gms-fixture/build.sh)"):
+        return
+    google.consented.clear()
+    app = ctx.launch(["--google-account", f"oauth:{PORT}"], apk=apk)
+    app.open("gmsfixture://signin/auth")
+    app.command("wait 1000")
+    asked, _ = allow(ctx, app, "Authorize", "auth.drive", "ok ", DRIVE)
+    ctx.expect(asked.get("client_id") == CLIENT_ID and asked.get("response_type") == "token id_token",
+               f"asked as the app's web client: {asked}")
+    app.quit()
 
 
 def forgotten(ctx):

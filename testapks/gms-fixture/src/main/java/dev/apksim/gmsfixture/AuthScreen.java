@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.content.IntentSender;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.os.Bundle;
 import android.util.Base64;
 import com.google.android.gms.auth.GoogleAuthUtil;
@@ -38,6 +39,8 @@ import org.json.JSONObject;
 /**
  * gmsfixture://signin/auth: One Tap, the sign-in and phone number hint intents, saving a password, the authorization
  * API, a server auth code from GoogleSignIn and GoogleAuthUtil. GoogleAuthUtil names the account tester@example.com.
+ * The authorization API, the server auth code and GoogleAuthUtil take the link's serverClientId and account (for
+ * --google-account oauth), and "Authorize" names no client ID, as an app that only calls Google's APIs itself.
  * "Watch lifecycle" logs what the Application's ActivityLifecycleCallbacks hear.
  */
 final class AuthScreen extends Screen {
@@ -59,6 +62,8 @@ final class AuthScreen extends Screen {
   private String accessToken;
   private String utilToken;
   private String utilScope;
+  private String clientId = CLIENT_ID;
+  private String email = EMAIL;
 
   AuthScreen(MainActivity activity) {
     super(activity);
@@ -66,6 +71,11 @@ final class AuthScreen extends Screen {
 
   @Override
   void open() {
+    Uri link = activity.getIntent().getData();
+    if (link != null && link.getQueryParameter("serverClientId") != null) {
+      clientId = link.getQueryParameter("serverClientId");
+    }
+    if (link != null && link.getQueryParameter("account") != null) email = link.getQueryParameter("account");
     activity.columns = 2;
     activity.button("One Tap", () -> oneTap("onetap.all", google(false), password(), passkeys()));
     activity.button("One Tap Google", () -> oneTap("onetap.google", google(false), null, null));
@@ -106,7 +116,7 @@ final class AuthScreen extends Screen {
     activity.button("List activities", this::listActivities);
     activity.button("Authorize", () -> authorize("auth.drive", request(DRIVE).build()));
     activity.button("Authorize offline",
-        () -> authorize("auth.offline", request(DRIVE).requestOfflineAccess(CLIENT_ID).build()));
+        () -> authorize("auth.offline", request(DRIVE).requestOfflineAccess(clientId).build()));
     activity.button("Authorize basic", () -> authorize("auth.basic", request("email", "profile").build()));
     activity.button("Clear access token", () -> Identity.getAuthorizationClient(activity)
         .clearToken(ClearTokenRequest.builder().setToken(String.valueOf(accessToken)).build())
@@ -116,18 +126,18 @@ final class AuthScreen extends Screen {
         }));
     activity.button("Revoke authorization", () -> Identity.getAuthorizationClient(activity)
         .revokeAccess(RevokeAccessRequest.builder().setScopes(Collections.singletonList(new Scope(DRIVE)))
-            .setAccount(new Account(EMAIL, "com.google")).build())
+            .setAccount(new Account(email, "com.google")).build())
         .addOnCompleteListener(task -> {
           if (task.isSuccessful()) Report.line("auth.revoke", "ok");
           else Report.failure("auth.revoke", task.getException());
         }));
     activity.button("Server auth code", () -> {
       GoogleSignInOptions options = new GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
-          .requestEmail().requestScopes(new Scope(DRIVE)).requestServerAuthCode(CLIENT_ID).build();
+          .requestEmail().requestScopes(new Scope(DRIVE)).requestServerAuthCode(clientId).build();
       activity.startActivityForResult(GoogleSignIn.getClient(activity, options).getSignInIntent(), SERVER_CODE);
     });
     activity.button("AuthUtil token", () -> utilToken("util.token", "oauth2:" + DRIVE));
-    activity.button("AuthUtil ID token", () -> utilToken("util.idtoken", "audience:server:client_id:" + CLIENT_ID));
+    activity.button("AuthUtil ID token", () -> utilToken("util.idtoken", "audience:server:client_id:" + clientId));
     activity.button("AuthUtil clear", () -> new Thread(() -> {
       try {
         GoogleAuthUtil.clearToken(activity, utilToken);
@@ -290,7 +300,7 @@ final class AuthScreen extends Screen {
     utilScope = scope;
     new Thread(() -> {
       try {
-        utilToken = GoogleAuthUtil.getToken(activity, new Account(EMAIL, "com.google"), scope);
+        utilToken = GoogleAuthUtil.getToken(activity, new Account(email, "com.google"), scope);
         Report.line(item, "ok token=" + utilToken);
       } catch (UserRecoverableAuthException e) {
         Report.line(item, "recoverable " + e.getMessage());

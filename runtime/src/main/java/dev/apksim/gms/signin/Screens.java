@@ -285,6 +285,35 @@ final class Screens {
   }
 
   /**
+   * --google-account oauth's consent: the browser, where Google's own screen asks, and signedIn gives the result from
+   * what came back. `gms signin consent deny` answers without it; `allow` cannot answer for Google.
+   */
+  static Content browser(Accounts accounts, Accounts.Outcome taken, GoogleOAuth.Ask ask, String asked,
+      Function<Accounts.Outcome, Result> signedIn) {
+    return act(page -> page.await(waiting -> {
+      if (Boolean.FALSE.equals(accounts.takeConsent())) {
+        accounts.answered(asked, "consent denied");
+        waiting.finish(Result.canceled());
+        return;
+      }
+      accounts.google(taken, ask, answer -> {
+        if (waiting.over()) return;  // backed out of meanwhile
+        waiting.finish(switch (answer.kind()) {
+          case CANCEL -> {
+            accounts.answered(asked, "canceled (" + answer.why() + ")");
+            yield Result.canceled();
+          }
+          case ERROR -> {
+            accounts.answered(asked, "error " + answer.code() + ": " + answer.why());
+            yield Result.failed(new Wire.Status(answer.code(), answer.why(), null));
+          }
+          case OK, NO_ACCOUNT -> signedIn.apply(answer);
+        });
+      });
+    }));
+  }
+
+  /**
    * Choose the account, or add one (it becomes the simulated account, as `gms signin account`'s): only one in the hosted
    * domain the app asked for (null: any).
    */
