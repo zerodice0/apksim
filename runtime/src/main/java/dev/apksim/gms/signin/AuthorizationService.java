@@ -11,6 +11,7 @@ import dev.apksim.gms.GmsCall;
 import dev.apksim.gms.GmsService;
 import dev.apksim.gms.SafeParcel;
 import dev.apksim.gms.Wire;
+import dev.apksim.net.Net;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -19,7 +20,9 @@ import java.util.Set;
 /**
  * Identity.getAuthorizationClient: IAuthorizationService. authorize answers with a fake access token and, for offline
  * access, a fake server auth code when the account has granted every scope, and else with a PendingIntent whose screen
- * asks for consent. revokeAccess forgets what was granted, and clearToken throws an access token away.
+ * asks for consent. With --google-account oauth both are Google's: a live token is given at once, what was allowed before
+ * is asked of Google silently (a server auth code is new each time), and the consent screen is Google's in the browser.
+ * revokeAccess forgets what was granted, and clearToken throws an access token away.
  */
 public final class AuthorizationService implements GmsService {
   private static final String DESCRIPTOR = "com.google.android.gms.auth.api.identity.internal.IAuthorizationService";
@@ -29,8 +32,6 @@ public final class AuthorizationService implements GmsService {
   private static final int CLEAR_TOKEN = 4;
   /** CommonStatusCodes. */
   private static final int INVALID_ACCOUNT = 5;
-  /** CommonStatusCodes. */
-  private static final int INTERNAL_ERROR = 8;
 
   @Override
   public Feature[] features() {
@@ -93,18 +94,15 @@ public final class AuthorizationService implements GmsService {
           null, null);
       return;
     }
-    if (accounts.oauth()) {
-      // A sign-in in the browser gives an ID token for the client that asked, and no access to anything.
-      accounts.answered(asked, "error " + INTERNAL_ERROR + " (not simulated with --google-account oauth)");
-      answer(gms, callback, new Wire.Status(INTERNAL_ERROR, "apksim: --google-account oauth authorizes nothing", null),
-          null, null);
-      return;
-    }
     if (outcome.kind() == Accounts.Kind.CANCEL) {
       resolve(gms, callback, Screens.answer(() -> {
         accounts.answered(asked, "canceled");
         return Screens.Result.canceled();
       }));
+      return;
+    }
+    if (accounts.oauth()) {
+      real(gms, accounts, request, outcome, asked, callback);
       return;
     }
     Accounts.Account account = outcome.account();
@@ -124,6 +122,103 @@ public final class AuthorizationService implements GmsService {
     resolve(gms, callback, Screens.consent(accounts, account, request.hostedDomain, request.scopes, asked,
         allowed -> Screens.Result.ok("authorization_result",
             Parcels.bytes(p -> write(p, authorized(accounts, allowed, request), null)))));
+  }
+
+  /** authorize with --google-account oauth. */
+  private static void real(Gms gms, Accounts accounts, Request request, Accounts.Outcome taken, String asked,
+      IBinder callback) {
+    GoogleOAuth oauth = GoogleOAuth.of(gms);
+    String clientId = oauth.clientId(request.serverClientId);
+    if (clientId == null) {
+      String why = "no web client ID: sign in with one first, or give the app a default_web_client_id string";
+      accounts.answered(asked, "error " + GoogleOAuth.DEVELOPER_ERROR + " (" + why + ")");
+      answer(gms, callback, new Wire.Status(GoogleOAuth.DEVELOPER_ERROR, "apksim: " + why, null), null, null);
+      return;
+    }
+    String email = request.account != null ? request.account.name : accounts.remembered(Accounts.ACCOUNT);
+    boolean allowed = email != null && !request.forceCode && accounts.ungranted(email, true, request.scopes).isEmpty();
+    if (allowed && !request.offline) {
+      GoogleOAuth.Held held = oauth.held(clientId, email, request.scopes, true);
+      if (held != null && Accounts.domainRefusal(held.account(), request.hostedDomain) == null) {
+        Authorized result = real(accounts, request, held.account(), held.accessToken(), held.scopes(), null);
+        accounts.answered(asked, "ok " + email);
+        answer(gms, callback, Wire.Status.SUCCESS, result, null);
+        return;
+      }
+    }
+    boolean consent = request.forceCode || accounts.remembered(Accounts.REVOKED) != null;
+    String prompt = consent ? email == null ? "consent select_account" : "consent"
+        : email == null ? "select_account" : null;
+    Screens.Content screen = Screens.browser(accounts, taken, ask(clientId, email, request, prompt), asked, answer -> {
+      String refusal = refusal(request, answer.account());
+      if (refusal != null) {
+        accounts.answered(asked, "canceled (" + refusal + ")");
+        return Screens.Result.canceled();
+      }
+      Authorized result = real(accounts, request, answer);
+      accounts.answered(asked, "ok " + answer.account().email());
+      return Screens.Result.ok("authorization_result", Parcels.bytes(p -> write(p, result, null)));
+    });
+    if (!allowed) {
+      // As a device, which has to ask its server: no consent screen without the network.
+      if (Net.offline()) offline(gms, accounts, asked, callback);
+      else {
+        accounts.answered(asked, "needs consent");
+        resolve(gms, callback, screen);
+      }
+      return;
+    }
+    accounts.google(taken, ask(clientId, email, request, "none"), answer -> {
+      if (answer.kind() == Accounts.Kind.OK && answer.account().email().equalsIgnoreCase(email)
+          && refusal(request, answer.account()) == null) {
+        Authorized result = real(accounts, request, answer);
+        accounts.answered(asked, "ok " + answer.account().email());
+        answer(gms, callback, Wire.Status.SUCCESS, result, null);
+      } else if (answer.kind() == Accounts.Kind.ERROR && answer.code() == GoogleOAuth.NETWORK_ERROR) {
+        offline(gms, accounts, asked, callback);
+      } else {
+        // Google wants the person: its consent screen, or a sign-in.
+        accounts.answered(asked, "needs consent");
+        resolve(gms, callback, screen);
+      }
+    });
+  }
+
+  private static GoogleOAuth.Ask ask(String clientId, String email, Request request, String prompt) {
+    return new GoogleOAuth.Ask(clientId, null, request.hostedDomain, email, request.scopes, true, request.offline,
+        prompt, !request.onlyRequested);
+  }
+
+  private static void offline(Gms gms, Accounts accounts, String asked, IBinder callback) {
+    accounts.answered(asked, "error " + GoogleOAuth.NETWORK_ERROR + " (no network)");
+    answer(gms, callback, new Wire.Status(GoogleOAuth.NETWORK_ERROR, null, null), null, null);
+  }
+
+  /** Why the browser's account is not the one the request is for, or null. */
+  private static String refusal(Request request, Accounts.Account account) {
+    if (request.account != null && !request.account.name.equalsIgnoreCase(account.email())) {
+      return account.email() + " signed in, not " + request.account.name;
+    }
+    return Accounts.domainRefusal(account, request.hostedDomain);
+  }
+
+  private static Authorized real(Accounts accounts, Request request, Accounts.Outcome answer) {
+    Accounts.Grant grant = answer.grant();
+    return real(accounts, request, answer.account(), grant.accessToken(), grant.scopes(), grant.serverAuthCode());
+  }
+
+  /** The scopes the request has of Google's: those asked for and allowed, and what was allowed before, as authorized(). */
+  private static Authorized real(Accounts accounts, Request request, Accounts.Account account, String token,
+      Set<String> has, String code) {
+    List<String> asked = request.scopes.stream().filter(scope -> GoogleOAuth.has(has, scope)).toList();
+    accounts.grant(account, asked);
+    Set<String> scopes = new LinkedHashSet<>(asked);
+    if (!request.onlyRequested) {
+      for (String scope : accounts.granted(account)) {
+        if (GoogleOAuth.has(has, scope)) scopes.add(scope);
+      }
+    }
+    return new Authorized(code, token, List.copyOf(scopes), account);
   }
 
   private static void resolve(Gms gms, IBinder callback, Screens.Content screen) {

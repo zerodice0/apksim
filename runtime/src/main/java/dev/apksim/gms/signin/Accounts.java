@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Properties;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -97,10 +98,16 @@ final class Accounts implements RestartState.Holder {
   enum Kind { OK, NO_ACCOUNT, CANCEL, ERROR }
 
   /**
-   * What a sign-in answers: account with OK only, code with ERROR only; preset when `gms signin next ok` chose it, which
-   * answers without asking; why: what a real sign-in failed on.
+   * What a real flow gives beyond the ID token: an access token and when it is no longer given out (the computer's
+   * millis), the scopes Google says it has, and a server auth code. Each null or empty where it was not asked for.
    */
-  record Outcome(Kind kind, Account account, int code, boolean preset, String why) {}
+  record Grant(String accessToken, long until, Set<String> scopes, String serverAuthCode) {}
+
+  /**
+   * What a sign-in answers: account with OK only, code with ERROR only; preset when `gms signin next ok` chose it, which
+   * answers without asking; why: what a real sign-in failed on; grant: a real flow's that asked for access.
+   */
+  record Outcome(Kind kind, Account account, int code, boolean preset, String why, Grant grant) {}
 
   /** Why the account is no credential in the hosted domain the app asked for (null: in any), or null. */
   static String domainRefusal(Account account, String hostedDomain) {
@@ -128,6 +135,14 @@ final class Accounts implements RestartState.Holder {
   /** "scopes.EMAIL": the scopes granted to the app; "cleared.TOKEN": access tokens the app threw away. */
   private static final String GRANTS = "signin-grants.properties";
   private static final String GRANTS_REAL = "private/signin-grants.properties";
+  /** What a real sign-in remembers for the requests that do not say (GoogleOAuth). */
+  private static final String OAUTH = "private/oauth.properties";
+  /** The web client the app last named. */
+  static final String CLIENT = "client";
+  /** The account that last signed in or allowed something. */
+  static final String ACCOUNT = "account";
+  /** revokeAccess since the last consent: Google's consent screen is to show again. */
+  static final String REVOKED = "revoked";
 
   private final Gms gms;
   private Account account;
@@ -151,6 +166,7 @@ final class Accounts implements RestartState.Holder {
   /** The grants, and a real sign-in's. */
   private Properties grants;
   private Properties grantsReal;
+  private Properties oauth;
 
   private Accounts(Gms gms) {
     this.gms = gms;
@@ -237,13 +253,32 @@ final class Accounts implements RestartState.Holder {
   synchronized Outcome take() {
     Kind kind = next;
     next = null;
-    if (kind == Kind.CANCEL || kind == Kind.ERROR) return new Outcome(kind, null, nextCode, false, null);
+    if (kind == Kind.CANCEL || kind == Kind.ERROR) return new Outcome(kind, null, nextCode, false, null, null);
     Account account = account();
-    return new Outcome(account == null ? Kind.NO_ACCOUNT : Kind.OK, account, 0, kind != null, null);
+    return new Outcome(account == null ? Kind.NO_ACCOUNT : Kind.OK, account, 0, kind != null, null, null);
+  }
+
+  /** A scope signing in grants: no consent of its own. */
+  static boolean basic(String scope) {
+    return BASIC_SCOPES.contains(scope);
   }
 
   synchronized boolean oauth() {
     return oauthPort != 0;
+  }
+
+  /** A real sign-in's CLIENT, ACCOUNT or REVOKED, or null. */
+  synchronized String remembered(String key) {
+    if (oauth == null) oauth = load(OAUTH);
+    return oauth.getProperty(key);
+  }
+
+  /** null forgets it. */
+  synchronized void remember(String key, String value) {
+    if (Objects.equals(remembered(key), value)) return;
+    if (value == null) oauth.remove(key);
+    else oauth.setProperty(key, value);
+    save(OAUTH, oauth, "what a real sign-in remembers");
   }
 
   /**
@@ -279,19 +314,32 @@ final class Accounts implements RestartState.Holder {
 
   /** The scopes of these the app has not been granted by the account: what a consent screen has to ask. */
   synchronized List<String> ungranted(Account account, Collection<String> scopes) {
-    Set<String> granted = granted(account);
-    boolean signedIn = isAuthorized(account);
+    return ungranted(account.email(), account.google() != null, scopes);
+  }
+
+  /** As above for an address: real when it is a real sign-in's. */
+  synchronized List<String> ungranted(String email, boolean real, Collection<String> scopes) {
+    Set<String> granted = granted(email, real);
+    boolean signedIn = isAuthorized(email, real);
     List<String> missing = new ArrayList<>();
     for (String scope : scopes) {
-      if (!granted.contains(scope) && !(signedIn && BASIC_SCOPES.contains(scope))) missing.add(scope);
+      // Google's consent knows email and profile by their userinfo URLs too.
+      if (!(real ? GoogleOAuth.has(granted, scope) : granted.contains(scope))
+          && !(signedIn && BASIC_SCOPES.contains(scope))) {
+        missing.add(scope);
+      }
     }
     return missing;
   }
 
   /** Every scope granted to the app. */
   synchronized Set<String> granted(Account account) {
+    return granted(account.email(), account.google() != null);
+  }
+
+  private Set<String> granted(String email, boolean real) {
     Set<String> scopes = new LinkedHashSet<>();
-    for (String scope : grants(account.google() != null).getProperty("scopes." + account.email(), "").split(" ")) {
+    for (String scope : grants(real).getProperty("scopes." + email, "").split(" ")) {
       if (!scope.isEmpty()) scopes.add(scope);
     }
     return scopes;
@@ -316,6 +364,7 @@ final class Accounts implements RestartState.Holder {
    * other the app passes may be a real one, and the file is in recordings.
    */
   synchronized void clearToken(String token) {
+    if (oauthPort != 0) GoogleOAuth.of(gms).forget(token);
     if (token.startsWith(FakeTokens.ACCESS) && grants(false).put("cleared." + token, "1") == null) {
       save(GRANTS, grants, "scopes granted to this app");
     }
@@ -337,16 +386,21 @@ final class Accounts implements RestartState.Holder {
     if (consent != null) then += ", next consent " + (consent ? "allow" : "deny");
     if (waits) then += ", next GoogleSignIn screen waits";
     String tokens = oauthPort == 0 ? IdToken.WARNING
-        : GoogleOAuth.testServer() == null ? "ID tokens are Google's" : "test keys, not Google's";
+        : GoogleOAuth.testServer() == null ? "tokens and server auth codes are Google's" : "test keys, not Google's";
     return "google account " + who + ", next " + then + ", last: " + last + "; " + tokens;
   }
 
   synchronized boolean isAuthorized(Account account) {
-    return authorized(account.google() != null).containsKey(account.email());
+    return isAuthorized(account.email(), account.google() != null);
+  }
+
+  synchronized boolean isAuthorized(String email, boolean real) {
+    return authorized(real).containsKey(email);
   }
 
   synchronized void authorize(Account account) {
     boolean real = account.google() != null;
+    if (real) remember(ACCOUNT, account.email());  // whom a request that names nobody is for
     Properties accounts = authorized(real);
     if (accounts.put(account.email(), "1") != null) return;
     save(real ? AUTHORIZED_REAL : AUTHORIZED, accounts, "accounts that have signed in to this app");
@@ -362,6 +416,12 @@ final class Accounts implements RestartState.Holder {
     save(GRANTS, cleared.isEmpty() ? null : cleared, "scopes granted to this app");
     save(GRANTS_REAL, null, null);
     if (authorized(false).isEmpty() && authorized(true).isEmpty()) return false;
+    if (oauthPort != 0) {
+      // Google's grant stays; its consent screen is shown again, as after a device's revoke.
+      GoogleOAuth.of(gms).forgetAll();
+      remember(ACCOUNT, null);
+      remember(REVOKED, "1");
+    }
     authorized = new Properties();
     authorizedReal = new Properties();
     save(AUTHORIZED, null, null);

@@ -67,7 +67,8 @@ fake DOM: the queue, refusals, the replay, focus after a list is redrawn, and th
 page in a real browser is not checked in CI.
 
 mcp takes `--play-services`, `--google-account` (`oauth` too: the browser is the user's own, and nothing signs
-in without them), `--fcm` (`off` or `local`) and `--billing` (inline JSON, at most 16 KB
+in or is allowed access without them; after that an app gets tokens for what they allowed as on a device, by a browser
+tab that answers itself, "A real sign-in"), `--fcm` (`off` or `local`) and `--billing` (inline JSON, at most 16 KB
 a value; the instance checks the products and a launch with a bad one fails with its reason), not `--billing-key`.
 
 `dev.apksim.GmsGate` (JDK types only) is the one symbol code that runs for every app may touch:
@@ -1304,42 +1305,70 @@ token as it is. A new API that needs an account or an ID token goes through the 
 **The other sign-in APIs.** No account screen opens: it would add a simulated account, which ends the mode. "Sign in with
 Google" and `getSignInIntent` open the browser (`Screens.Page.await` says so on the latter's screen), a saved sign-in
 sheet of Credential Manager or One Tap has one "Sign in with Google in your browser" entry, and `gms signin next ok`
-cannot skip the browser. The flow gives an ID token alone, so `authorize` answers status 8 and `GoogleAuthUtil.getToken`
-`Unknown`; account linking names no account. A real account's scopes are kept in `gms/private`.
+cannot skip the browser. Account linking names no account.
 
-**The flow** is OpenID Connect's implicit one: `https://accounts.google.com/o/oauth2/v2/auth` with
-`response_type=id_token`, `scope=openid email profile`, the server client ID, the app's nonce (else 24 random bytes: the
-flow requires one), a random `state`, `prompt=select_account` (without it a browser that is signed in and has consented
-redirects back with no one asked), `hd` and `login_hint` when the app named a hosted domain or account, and
-`redirect_uri=http://localhost:PORT/apksim-oauth` (8642 unless `oauth:PORT` says). Google redirects there with
-`id_token` or `error`, and `state`, in the URL's fragment, which no server receives: the page apksim serves posts it
-back. Chosen over:
+**The flows** are OpenID Connect's implicit and hybrid ones: `https://accounts.google.com/o/oauth2/v2/auth` with
+`response_type=id_token`, and `token` and `code` before it when the request wants access or a server auth code;
+`scope=openid email profile` and the request's; the web client ID, the app's nonce (else 24 random bytes: the flows
+require one), a random `state`, `hd` and `login_hint` when the app named a hosted domain or account (or one is
+remembered), and `redirect_uri=http://localhost:PORT/apksim-oauth` (8642 unless `oauth:PORT` says). With a code also
+`access_type=offline`, and with access `include_granted_scopes=true` unless the request opted out. `prompt` is
+`select_account` for a sign-in (without it a browser that is signed in and has consented redirects back with no one
+asked), `consent` after `revokeAccess` and for `forceCodeForRefreshToken`, `none` for a silent fetch, else absent.
+Google redirects there with `id_token`, `access_token`, `expires_in`, `scope` and `code`, or `error`, and `state`, in
+the URL's fragment, which no server receives: the page apksim serves posts it back. Chosen over:
 
 - **Code with PKCE.** A web client's code is exchanged only with its client secret (Google's discovery document lists
   `client_secret_post` and `client_secret_basic` alone for the token endpoint), which the user would have to give apksim
   in a file. An installed-app client needs none, but its ID token's `aud` is that client, not the app's server client ID.
+  The hybrid flow gives the access token and leaves the code for the app's server, so apksim needs no secret at all.
 - **`response_mode=form_post`.** It saves the page's script, but posts from an https page to http, which a browser may
   warn about. The loopback handler takes the same form either way.
 
 **Constraints:** the client is a web client with exactly that redirect URI (the port cannot be any); Google's guidance
-prefers the code flow to the implicit one, and could restrict it; the token passes through the browser (its fragment is
-wiped from the history entry); no `serverAuthCode` (a code would be tied to this redirect URI, which the app's server
-does not exchange with) and no access token.
+prefers the code flow to the implicit one, and could restrict it; the tokens pass through the browser (the fragment is
+wiped from the history entry). A server auth code is tied to the redirect URI, so the app's server must send
+`http://localhost:PORT/apksim-oauth` when it exchanges one (docs/play-services.md says how).
+
+**Tokens and grants.** `GoogleOAuth.Held` keeps each flow's account (with its ID token) and access token **in memory
+only**, until a minute before Google's `expires_in` (an ID token: an hour); a newer one stands for those whose scopes it
+covers, `clearToken` forgets one and `revokeAccess` all. What the account allowed is `Accounts`' grants, the same as a
+simulated account's but in `gms/private`, where `oauth.properties` also has the web client the app last named, the
+account last signed in and whether `revokeAccess` came since the last consent. Silent (`prompt=none`) flows are made only
+for scopes granted there, so Google is asked for nothing the person has not allowed to this app. A silent flow waits
+30 s, cancels no other and is not canceled by a sign-in. Server auth codes are never kept: a request for one always
+asks Google.
+
+**What a request is made as.** Its server client ID; `authorize` without offline access and `oauth2:` name none, so
+then the app's last, else its `default_web_client_id` string (`GoogleOAuth.clientId`), else status 10 or
+`UNREGISTERED_ON_API_CONSOLE`. A device uses the app's Android client, which has no redirect URI apksim could use.
+
+| Request | Live token or ID token held | Granted before | Not granted |
+|---|---|---|---|
+| `authorize` | given at once (with offline access: never) | silent flow, then the screen if Google wants the person | `hasResolution()` |
+| `getToken` | given at once | silent flow while the caller waits (never on the main thread), else `NeedPermission` | `NeedPermission` |
+| `GoogleSignIn` with scopes or `requestServerAuthCode` | | the chooser in the browser | the chooser and Google's consent |
+
+The consent screen of `authorize` and `getToken` is `Screens.browser`: it says the sign-in is in the browser and finishes
+with what came back; `gms signin consent deny` answers it instead (`allow` cannot answer for Google). `getToken`'s
+another account than the named one, and `GoogleSignIn`'s unticked scopes, are not granted.
 
 **The loopback** listens on `127.0.0.1`, and on `::1` where an interface has it, only while a sign-in waits, on
 `apksim-gms-oauth` threads; a port it cannot bind there fails the sign-in, whatever the reason, since whoever holds it
-would get the browser's answer. An answer with another `state` is rejected (400) and the sign-in goes on waiting. One
-waits at a time: a new one cancels the last. The time limit does not end a sign-in whose answer is being checked, and the
-browser is told when its sign-in had already ended. The token is checked before the app gets it: RS256 against the keys
+would get the browser's answer. An answer with no waiting flow's `state` is rejected (400) and they go on waiting. One
+server answers all waiting flows; one sign-in for the person waits at a time: a new one cancels the last. The time limit
+does not end a sign-in whose answer is being checked, and the browser is told when its sign-in had already ended. The ID
+token is checked before the app gets anything: RS256 against the keys
 at `https://www.googleapis.com/oauth2/v3/certs` (fetched at each sign-in by `fcm.Https`, so that nothing the app set for
 its HTTPS applies; the network tap lists the request and the conditions apply to it, and a failed TLS handshake as a
 failed connect; it goes direct, not through the JVM's proxy that `--fcm real` uses), `iss`, `aud`, `nonce`, `exp` on
-the computer's clock, `email` and `sub`. apksim logs the authorization URL and the account's email, never the token.
+the computer's clock, `at_hash` and `c_hash` where it has them, `email` and `sub`. apksim logs the authorization URL and
+the account's email, never a token or code; the flight recorder and the network tap see none of the loopback's requests.
 
 **Waiting.** The app's activities may be relaunched while the browser is open (`recreate`, a rotation, a new locale):
 `ActivityResults` knows a requester by its `ActivityController`, so the new instance gets the result, as on a device.
 
-| Case | `CommonStatusCodes` (`GoogleSignIn`) | Credential Manager |
+| Case | `CommonStatusCodes` (`GoogleSignIn`; `authorize`'s screen 16) | Credential Manager |
 |---|---|---|
 | `access_denied`, no answer in 300 s, a newer sign-in | 12501 | `TYPE_USER_CANCELED` |
 | no client ID | 10 | `TYPE_UNKNOWN` |
@@ -1352,10 +1381,12 @@ against `hd`, not the email's domain. `filterByAuthorizedAccounts` with no accou
 `NoCredentialException` without the browser. A replay does not restore `oauth`.
 
 **Not done:** canceling the browser sign-in when the app cancels its request (a Credential Manager request that was
-cancelled is just not answered), keeping a token for a later
-request (`silentSignIn` still answers from the library's saved account).
+cancelled is just not answered), refreshing without a browser tab (there is no refresh token without the client secret),
+a silent ID token for `silentSignIn` (it still answers from the library's saved account) or for Credential Manager, and
+revoking at Google. The codes and exceptions of `authorize` and `getToken` are from the libraries' constants and
+behaviour, not compared with a device.
 
-**Checks.** `scripts/gms_checks/oauth.py` runs both APIs against a fake Google in the script:
+**Checks.** `scripts/gms_checks/oauth.py` runs the sign-ins and the access APIs against a fake Google in the script:
 `APKSIM_GOOGLE_OAUTH_TEST=http://127.0.0.1:PORT` (`-Dapksim.googleOAuthTest`) replaces the authorization endpoint with
 `PORT/auth` and the keys with `PORT/certs` and opens no browser, so the script requests the logged URL itself.
 `APKSIM_GOOGLE_OAUTH_TIMEOUT` (`-Dapksim.googleOAuthTimeout`) shortens the 300 s. With the first set, the launcher says

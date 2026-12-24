@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <!-- google-services' name for the web client, which a request that names none goes by with google-account oauth. -->
+  <string name="default_web_client_id" translatable="false">000000000000-gmsfixture-fake.apps.googleusercontent.com</string>
+</resources>
