@@ -21,6 +21,23 @@ java -cp "$BT/lib/d8.jar" com.android.tools.r8.D8 --release --min-api 26 --lib "
 java -cp "$BT/lib/d8.jar" com.android.tools.r8.D8 --release --min-api 26 --lib "$ANDROID_JAR" --output "$OUT/m2" "$OUT/lib.jar"
 cp "$OUT/m1/classes.dex" "$HERE/multidex/classes.dex"
 cp "$OUT/m2/classes.dex" "$HERE/multidex/classes2.dex"
+# The class cache's enum fixture (scripts/check-class-cache-enum.sh): the class using an enum, and two builds of the
+# enum, each a DEX file of its own.
+for v in v1 v2; do javac --release 11 -nowarn -d "$OUT/cache-$v" "$HERE/src-cache/$v/fixture/CacheColor.java"; done
+javac --release 11 -nowarn -d "$OUT/cache-use" -cp "$OUT/cache-v1" "$HERE/src-cache/use/fixture/CacheColorUse.java"
+for d in cache-v1 cache-v2 cache-use; do java -cp "$HERE/../../work/lib/*" "$HERE/RetargetSuper.java" "$OUT/$d"; done
+mkdir -p "$HERE/enum-cache"
+dex() {  # OUTPUT CLASSES...
+  local to="$1" one="$OUT/one"
+  shift
+  rm -rf "$one" && mkdir -p "$one"
+  java -cp "$BT/lib/d8.jar" com.android.tools.r8.D8 --release --min-api 26 --lib "$ANDROID_JAR" --classpath "$OUT/cache-v1" \
+    --output "$one" "$@"
+  cp "$one/classes.dex" "$HERE/enum-cache/$to"
+}
+dex color-1.dex "$OUT/cache-v1/fixture/"*.class
+dex color-2.dex "$OUT/cache-v2/fixture/"*.class
+dex use.dex "$OUT/cache-use/fixture/"*.class
 mkdir -p "$OUT/dex"
 java -cp "$BT/lib/d8.jar" com.android.tools.r8.R8 --release --min-api 26 --lib "$ANDROID_JAR" \
   --pg-conf "$HERE/rules.pro" --output "$OUT/dex" "$OUT/in.jar"
