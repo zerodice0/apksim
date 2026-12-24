@@ -101,8 +101,8 @@ public class ShadowSimBroadcastReceiver extends ShadowBroadcastReceiver {
       }
       if (mine != null) reflector(Real.class, realReceiver).setPendingResult(mine);
     }
-    if ((intent.getFlags() & Intent.FLAG_RECEIVER_REGISTERED_ONLY) != 0 && declared(realReceiver)) {
-      // A device delivers these to registered receivers only; an ordered one goes on to the next.
+    if (!ImplicitBroadcasts.reachesManifest(intent, RuntimeEnvironment.getApplication()) && declared(realReceiver)) {
+      // A device delivers this to registered receivers only; an ordered one goes on to the next.
       BroadcastReceiver.PendingResult unused = realReceiver.getPendingResult();
       if (unused != null) unused.finish();
       return;

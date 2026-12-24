@@ -27,8 +27,8 @@ import org.robolectric.shadows.ShadowApplication;
  *
  * <p>The receiver's side: `system broadcast INTENT` delivers it to this app's receivers that another app may reach, as
  * the device's BroadcastQueue picks them: a receiver registered with RECEIVER_EXPORTED, or with neither flag by an app
- * targeting below 34; a manifest receiver that is exported, and only for an explicit broadcast once the app targets 26
- * (Android 8's limit on implicit broadcasts). The sender's receiverPermission must be held by this app, and a
+ * targeting below 34; a manifest receiver that is exported, and that the broadcast reaches (ImplicitBroadcasts: Android
+ * 8's limit on implicit ones). The sender's receiverPermission must be held by this app, and a
  * receiver's own permission (registerReceiver's broadcastPermission) by the sender, whose manifest says what it asked
  * for. Each receiver runs on its handler (the main thread unless it gave one), and getSentFromUid/getSentFromPackage
  * name the sender. An ordered broadcast reaches the other apps as a plain one: its result stays with the sender's own
@@ -106,10 +106,10 @@ final class RemoteBroadcasts {
     if (permission != null && pm.checkPermission(permission, app.getPackageName()) != PackageManager.PERMISSION_GRANTED) {
       return "ok 0 (" + app.getPackageName() + " does not hold " + permission + ")";
     }
+    in = ImplicitBroadcasts.withPermission(app, in, permission);
     int target = app.getApplicationInfo().targetSdkVersion;
     Map<String, Boolean> manifest = manifestReceivers(app);
     SystemLink.Peer from = SystemLink.peer(sender);
-    boolean explicit = to != null;
     int n = 0;
     List<ShadowApplication.Wrapper> wrappers = Shadows.shadowOf(app).getRegisteredReceivers();
     for (ShadowApplication.Wrapper w : wrappers) {
@@ -122,8 +122,7 @@ final class RemoteBroadcasts {
       boolean exported = fromManifest ? manifestExported
           : (w.flags & Context.RECEIVER_EXPORTED) != 0 || ((w.flags & Context.RECEIVER_NOT_EXPORTED) == 0 && target < 34);
       if (!exported) continue;
-      if (fromManifest && !explicit && target >= 26) continue;
-      if (fromManifest && (in.getFlags() & Intent.FLAG_RECEIVER_REGISTERED_ONLY) != 0) continue;
+      if (fromManifest && !ImplicitBroadcasts.reachesManifest(in, app)) continue;
       if (c != null) {
         if (!c.getClassName().equals(cls)) continue;
       } else if (w.intentFilter.match(in.getAction(), in.getType(), in.getScheme(), in.getData(), in.getCategories(), "apksim") < 0) {

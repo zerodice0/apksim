@@ -1101,7 +1101,8 @@ final class AdbShell {
           case "-W" -> p.wait = true;
           case "--brief" -> p.brief = true;
           // --splashscreen-show-icon: Android Studio's Run sends it.
-          case "-S", "-D", "-N", "--splashscreen-show-icon", "--receiver-foreground", "--receiver-registered-only", "--track-allocation", "--streaming" -> {
+          case "--receiver-registered-only" -> in.addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY);
+          case "-S", "-D", "-N", "--splashscreen-show-icon", "--receiver-foreground", "--track-allocation", "--streaming" -> {
             // Restart, debugger and profiler options: nothing to do here.
           }
           case "--user", "-R", "-P", "--start-profiler", "--sampling", "--attach-agent", "--display", "--windowingMode",
