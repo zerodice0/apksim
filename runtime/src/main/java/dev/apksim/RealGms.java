@@ -40,6 +40,7 @@ final class RealGms {
     RealGmsTrust.install();
     RealGmsAccounts.install();
     tethering();
+    new Handler(Looper.getMainLooper()).post(RealGms::reportUncaught);  // after the app has set its handler
     for (String t : System.getProperty("apksim.dbgTags", "").split(",")) {
       if (!t.isEmpty()) org.robolectric.shadows.ShadowLog.setLoggable(t, android.util.Log.VERBOSE);
     }
@@ -149,7 +150,7 @@ final class RealGms {
 
   /**
    * Play services' uncaught-exception handler kills the process without saying why (its crash report goes to Google):
-   * prints the exception first. Installed by `gms signin`, after the app has set its handler.
+   * prints the exception first.
    */
   private static void reportUncaught() {
     Thread.UncaughtExceptionHandler app = Thread.getDefaultUncaughtExceptionHandler();
@@ -161,7 +162,6 @@ final class RealGms {
   }
 
   private static void signIn(Context app) {
-    reportUncaught();
     AccountManager.get(app).addAccount(RealGmsAccounts.TYPE, null, null, null, null, future -> {
       try {
         Bundle result = future.getResult();

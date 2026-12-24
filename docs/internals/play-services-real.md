@@ -12,8 +12,10 @@ and opens MinuteMaid's sign-in WebView (`gms signin`), which stays up. A real ac
 hand in the window, pass (a made-up address typed by `type` was once answered "This browser or app may not be secure").
 "I agree" then hung: the page ends by moving to a `#close` fragment, and the token cookie is read in `onPageFinished`,
 which apksim did not call for a fragment (webview.md). Fixed; the token exchange then failed on Cronet's certificate
-check (table below), also fixed. **Sign-in has not been completed since**: the account add has not run. Not done: GSF's
-providers for a second process, the Play Store (vending), cross-instance binds, billing.
+check (table below), also fixed. **A sign-in then completed**: the account is in `real-accounts.json` and is there after
+a restart (no password stored by AccountManager; where Play services keeps its token was not looked at). Token requests
+for scopes were then refused (`UNREGISTERED_ON_API_CONSOLE`) because the legacy signature was the rotated key, also
+fixed. Not done: GSF's providers for a second process, the Play Store (vending), cross-instance binds, billing.
 
 ## What it took
 
@@ -43,6 +45,7 @@ Real mode only:
 | Cronet asks about an ECDSA server with authType `RSA` (the sign-in's token exchange failed, `net_error -202`; `X509Util`'s log line says why) | `RealGmsTrust` reads no authType for a server, as Android |
 | `isTetheringSupported` on the main thread waited for good on Robolectric's silent `tethering` | `RealGms.tethering` answers unsupported |
 | Every permission it requests, and `ACCOUNT_MANAGER` | `RealGms.grantPrivileged` |
+| Its `client_sig` is the first certificate of its rotated key (general) | `ApkSigners.certificatesOf`, `ShadowSimPackageManager` |
 | `org.apache.http.legacy` | `scripts/gms-real-setup.py`, added by the launcher |
 
 serve, beam and mcp refuse `real` (it signs in to Google on the host).
@@ -67,8 +70,8 @@ None in CI: the APKs are Google's and the user's. By hand: the launch in `docs/p
 
 ## Open
 
-- Sign-in past the token exchange is unchecked. `RealGmsAccounts` stores an account an app adds (checked from a test
-  app), not yet one Play services adds.
+- DroidGuard (the device attestation VM Play services downloads) fails with `VM.init() failed`; check-in and sign-in
+  succeed without it. Whether the Play Store or a purchase is refused for it is not known.
 - GSF runs only as `--peer`: its gservices provider answers nothing. Play Store and the bind, provider and broadcast
   brokering between the app, Play services and Play Store are not done.
 - `gms signin` installs a handler that prints uncaught exceptions before Play services' own kills the process.
