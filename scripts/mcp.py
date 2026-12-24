@@ -49,6 +49,7 @@ DEVICE = {"appearance": r"dark|light|toggle", "locale": r"[A-Za-z]{2,3}([-_][A-Z
                  r"|billing( product (add [A-Za-z0-9_.]{1,150} (inapp|subs) [0-9]{1,9}(\.[0-9]{1,6})? [A-Z]{3}( [^\r\n]{1,80})?"
                  r"|remove [A-Za-z0-9_.]{1,150}|clear)| next (ok|cancel|pending|error -?[0-9]{1,3})| purchases"
                  r"| (refund|complete) [A-Za-z0-9_.-]{1,200}| clear)?"
+                 r"|availability( (ok|[1239]|next (ok|cancel)))?"
                  r"|integrity( verdict( (device|app|licensing|sdk|recent|access|protect|recall|location|account)"
                  r"=[A-Za-z0-9_,]{1,250})+"
                  r"| optin( (all|labels|attributes|recent|recall|access|protect|location|account|testing)=(on|off))+"
@@ -1121,7 +1122,7 @@ TOOLS = [
               "protect=.. recall=.. location=.. account=.., integrity optin all=on|off, integrity next error CODE|dialog RESULT, "
               "integrity expire, "
               "activity STILL|WALKING|RUNNING|ON_BICYCLE|IN_VEHICLE|ON_FOOT|TILTING|UNKNOWN [CONFIDENCE], adsid "
-              "[reset|limit on|off], safetynet verifyapps on|off|harmful add PACKAGE CATEGORY|clear).", S(
+              "[reset|limit on|off], safetynet verifyapps on|off|harmful add PACKAGE CATEGORY|clear, availability ok|1|2|3|9|next cancel).", S(
         {"setting": {"type": "string", "enum": sorted(DEVICE)}, "value": STR}, ["setting"])),
     ("nodes", "The screen as compact lines: ref \"label\" click|field. text filters by substring; selector lists its "
               "matches with #tag, role and actions.", S({"text": STR, "selector": SEL, "bounds": {"type": "boolean"}})),

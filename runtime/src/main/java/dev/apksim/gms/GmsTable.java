@@ -72,6 +72,7 @@ final class GmsTable {
       case "activity" -> "dev.apksim.gms.location.ActivityCommand";
       case "adsid" -> "dev.apksim.gms.adid.AdIdCommand";
       case "safetynet" -> "dev.apksim.gms.safetynet.SafetyNetCommand";
+      case "availability" -> "dev.apksim.gms.Availability";
       default -> null;
     };
   }

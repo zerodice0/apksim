@@ -1,5 +1,6 @@
 """The switch and the common base: the fixture's lines with the simulation off are those of a runtime without it
-(baseline-off.txt), nothing of dev.apksim.gms loads or runs then, and with it on Play services is available."""
+(baseline-off.txt), nothing of dev.apksim.gms loads or runs then, and with it on Play services is available until
+`gms availability` says otherwise."""
 from pathlib import Path
 import re
 
@@ -115,6 +116,54 @@ def resolutions(ctx, app):
         ctx.expect(line == f"availability.resolved {how} resultCode=0", f"the {how} comes back cancelled: {line}")
 
 
+def tap(ctx, app, text):
+    app.command("wait 1000")
+    answer = app.command("tap-text " + text)
+    ctx.expect(not answer.startswith("not found"), f"availability: tapped {text}: {answer}")
+
+
+def expect_code(ctx, app, button, code):
+    """Presses the fixture's button and checks the availability line it logs, or the one of opening the screen."""
+    if button:
+        app.mark()
+        tap(ctx, app, button)
+    else:
+        app.open("gmsfixture://availability")
+    line = app.wait_line("availability ")
+    ctx.expect(line is not None and line.startswith(f"availability code={code} "), f"the library finds {code}: {line}")
+
+
+def repairs(ctx, app):
+    """`gms availability` leaves Play services missing, out of date, disabled or signed by another: the library answers
+    that code, its dialog's button leads to the page that repairs it, and what was connected is disconnected."""
+    for code, name, button in ((1, "SERVICE_MISSING", "Install"), (2, "SERVICE_VERSION_UPDATE_REQUIRED", "Update"),
+                               (3, "SERVICE_DISABLED", "Enable")):
+        answer = app.command(f"gms availability {code}")
+        ctx.expect(answer == f"ok: availability: {code} {name}", f"availability {code}: {answer}")
+        expect_code(ctx, app, None, code)
+        tap(ctx, app, "fix dialog")
+        tap(ctx, app, button)
+        line = app.wait_line("availability.resolved dialog ")
+        ctx.expect(line == "availability.resolved dialog resultCode=-1", f"{name}: the page repairs it: {line}")
+        expect_code(ctx, app, "check", 0)
+    app.command("gms availability 2")
+    app.command("gms availability next cancel")
+    expect_code(ctx, app, None, 2)
+    tap(ctx, app, "fix dialog")
+    tap(ctx, app, "Update")
+    line = app.wait_line("availability.resolved dialog ")
+    ctx.expect(line == "availability.resolved dialog resultCode=0", f"a cancelled page comes back so: {line}")
+    expect_code(ctx, app, "check", 2)
+    tap(ctx, app, "make available")
+    tap(ctx, app, "Update")
+    line = app.wait_line("availability.made ")
+    ctx.expect(line == "availability.made ok", f"makeGooglePlayServicesAvailable succeeds: {line}")
+    app.command("gms availability 9")
+    expect_code(ctx, app, None, 9)
+    app.command("gms availability ok")
+    expect_code(ctx, app, "check", 0)
+
+
 def sim(ctx):
     app = ctx.launch(OPTIONS)
     app.open("gmsfixture://availability")
@@ -123,6 +172,7 @@ def sim(ctx):
     signers(ctx, app)
     resolutions(ctx, app)
     ctx.expect("apksim-gms-" not in app.threads(), "no apksim-gms- thread while no API is used")
+    repairs(ctx, app)  # before a client is connected: its own error dialog would cover the screen's buttons
     answer = app.command("gms")
     ctx.expect(answer.startswith("play services sim, fcm off"), "`gms` reports the simulation: " + answer)
     # A service this build does not implement is refused (the client sees API_UNAVAILABLE) and listed.
@@ -131,4 +181,9 @@ def sim(ctx):
     app.command("wait 1000")
     answer = app.command("gms")
     ctx.expect("location" in answer, "`gms` says what became of the location service: " + answer)
+    app.mark()
+    app.command("gms availability 3")
+    ctx.expect(any("gms: location: disconnected: Play services changed" in line for line in app.output),
+               "a connected client is disconnected when Play services is disabled")
+    app.command("gms availability ok")
     ctx.expect(app.process.poll() is None, "the app is still running")

@@ -37,7 +37,7 @@ yet, the verdict, the activity and `gms fcm mode`.
 
 | The app uses | With `--play-services sim` | Controlled by |
 |---|---|---|
-| `GoogleApiAvailability` | Play services are available; the screens that would fix an error come back cancelled | |
+| `GoogleApiAvailability` | Play services are available, unless you say they are missing, out of date, disabled or invalid | `gms availability` |
 | Fused location, geofences, mock mode | Fixes from the simulated location | `--location`, `location` |
 | Activity recognition | The activity you name | `gms activity` |
 | Firebase Cloud Messaging | A registration token (`--fcm`), messages you send, proxied notifications | `gms fcm`, `push` |
@@ -49,6 +49,28 @@ yet, the verdict, the activity and `gms fcm mode`.
 | SafetyNet | Attestation and reCAPTCHA fail as on a device now, Verify Apps works, Safe Browsing lookups fail ([SafetyNet](#safetynet)) | `gms safetynet` |
 | Google Maps | No map: run the app with [`--engine droidsim`](droidsim-engine.md) | |
 | Wearable, analytics and other modules | Refused, as on a device whose Play services lacks them | |
+
+## When Play services are unavailable
+
+`gms availability CODE` puts Play services in the state of one of the errors the library calls resolvable, to try what
+your app does about it:
+
+| Code | `GoogleApiAvailability` answers | The library's dialog offers |
+|---|---|---|
+| `1` | `SERVICE_MISSING` | Install: the Play Store's page |
+| `2` | `SERVICE_VERSION_UPDATE_REQUIRED` | Update: the Play Store's page |
+| `3` | `SERVICE_DISABLED` | Enable: the Settings page |
+| `9` | `SERVICE_INVALID` | Nothing that repairs it |
+
+The page that the error's resolution opens (from the dialog's button, the `PendingIntent` or
+`makeGooglePlayServicesAvailable`) repairs codes 1 to 3 and comes back with `RESULT_OK`, as if you had pressed Install,
+Update or Enable there. After `gms availability next cancel` the next one comes back cancelled instead. `gms availability
+ok` repairs any of them, and `gms availability` reports the state.
+
+The change disconnects the app's clients of Play services, and while they are missing or disabled no new one connects.
+It lasts until the app quits (through the app restarting its own process), and every test starts with Play services
+available. It does not change what the Play Store (Billing, Integrity) or Credential Manager answer, and no package
+broadcast is sent.
 
 ## Location
 
@@ -676,7 +698,8 @@ To move off SafetyNet, see [Play Integrity](#play-integrity).
 
   A session's own tab may send `gms` commands over its socket and is answered `r gms: …`: `gms`, `gms fcm`,
   `gms fcm mode off|local`, `gms fcm forget-device`, and the `gms signin …`, `gms billing …`, `gms integrity …`,
-  `gms activity …`, `gms adsid …` and `gms safetynet …` commands above. `gms fcm mode real`, `connect` and `disconnect` are refused, a view-only link sends
+  `gms activity …`, `gms adsid …`, `gms safetynet …` and `gms availability …` commands above. `gms fcm mode real`,
+  `connect` and `disconnect` are refused, a view-only link sends
   nothing, and a session on a real device has no stand-in.
 
   A tab can also send `push …` (answered `r push: …`), with or without the stand-in, so `--fcm local` can be tried there

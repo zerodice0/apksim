@@ -1,18 +1,21 @@
 package dev.apksim.gms;
 
 import android.app.Activity;
+import android.content.Intent;
 
 /**
- * Where GoogleApiAvailability sends the user to resolve an error (its getErrorResolutionIntent, which the error dialog's
- * button, getErrorResolutionPendingIntent and the library's GoogleApiActivity use): Play services' page in the Play Store
- * (missing, or too old) or in Settings (disabled). There is nothing to update or enable here, so the user backs out, and
- * the requester gets RESULT_CANCELED, as from either page on a device.
+ * The page an availability error's resolution opens: Play services' page in the Play Store (missing or out of date) or in
+ * Settings (disabled). What `gms availability` broke, it repairs as its button would, and comes back RESULT_OK, which
+ * has GoogleApiActivity retry; with nothing for it to do, or after `gms availability next cancel`, it comes back
+ * cancelled, as backing out of the page.
  */
 public final class Resolution implements GmsActivity {
   @Override
   public void start(GmsActivityRequest request) {
-    request.gms().log("availability", "asked to resolve an error with " + request.intent().getAction() + " "
-        + request.intent().getData() + ": answered RESULT_CANCELED, as backing out of that page");
-    request.finish(Activity.RESULT_CANCELED, null);
+    Gms gms = request.gms();
+    boolean store = Intent.ACTION_VIEW.equals(request.intent().getAction());
+    boolean repaired = Availability.resolve(gms, store);
+    gms.log("availability", (store ? "the Play Store's page" : "the Settings page") + (repaired ? ": repaired" : ": cancelled"));
+    request.finish(repaired ? Activity.RESULT_OK : Activity.RESULT_CANCELED, null);
   }
 }
