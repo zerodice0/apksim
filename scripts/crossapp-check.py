@@ -13,7 +13,8 @@ Checked:
   PackageManager in Application.onCreate, before the system has said a word (an app that looks for a companion app or
   binds its service at startup found nothing when `system peer` was the only way);
 - package visibility: the test app names the peer in <queries> and sees it; the peer, with no <queries>, does not see
-  the test app (both in PackageManager, on their screens);
+  the test app (both in PackageManager, on their screens), neither when started with it as `--peer` nor after `system
+  peer`;
 - the test app's startActivityForResult with the peer's implicit ANSWER action goes to the peer, which shows the
   question, and its answer comes back to the test app ("answer: ok, 42 from dev.apksim.peer");
 - Decline comes back as cancelled;
@@ -126,7 +127,7 @@ def main():
     launcher, app_apk, peer_apk = sys.argv[1:4]
     app_apk, peer_apk = os.path.relpath(app_apk), os.path.relpath(peer_apk)
     app = Instance(launcher, app_apk, "app", ("--peer", peer_apk))
-    peer = Instance(launcher, peer_apk, "peer")
+    peer = Instance(launcher, peer_apk, "peer", ("--peer", app_apk))
     failures = []
 
     def fail(what):
@@ -151,6 +152,12 @@ def main():
         else:
             fail("the test app, started with --peer, did not have the peer from its start: "
                  + ", ".join(re.findall(r"peer installed: [^|\n\"]*", app.ctl("nodes"))))
+
+        # The peer was started with the test app named too, and its <queries> do not name it.
+        if peer.shows("sees the test app: no"):
+            ok("--peer shows an app no more than <queries> allow")
+        else:
+            fail("the peer, started with --peer, sees the test app, which is not in its <queries>")
 
         # 1. Each learns about the other; visibility follows <queries>.
         a = app.ctl(f"system peer {peer.apk}")
