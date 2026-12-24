@@ -20,6 +20,9 @@ import org.robolectric.shadows.ShadowActivity;
  * delivering them to the system, so without this a requester waits forever. In the app: the started activity's
  * setResult goes back when it finishes. Leaving the app: document and photo pickers open a Mac file panel and return
  * the file as a content:// URI (PickedFiles); anything else is cancelled, as if the user pressed Back.
+ *
+ * <p>A configuration change (a rotation) recreates the requester and the started activity as other objects with the
+ * same controllers, so both are followed by controller, as the system follows them by token.
  */
 final class ActivityResults {
   /**
@@ -59,6 +62,26 @@ final class ActivityResults {
   /** An in-app activity started for a result: its result goes to the requester when it finishes. */
   void started(ActivityController<? extends Activity> c, Activity requester, Intent intent) {
     inApp.put(c, new Request(requester, intent));
+  }
+
+  /**
+   * `process-death` rebuilt the activities, each with a new controller: the requests follow them, as the system keeps a
+   * result for the record and not for the instance. {@code old} and {@code now} are the same activities in order.
+   */
+  void rebuilt(List<ActivityController<? extends Activity>> old, List<ActivityController<? extends Activity>> now) {
+    Map<Object, ActivityController<?>> next = new IdentityHashMap<>();
+    for (int i = 0; i < old.size(); i++) next.put(old.get(i), now.get(i));
+    Map<Object, Request> followed = new IdentityHashMap<>();
+    inApp.forEach((key, r) -> followed.put(next.containsKey(key) ? next.get(key) : key, follow(r, next)));
+    inApp.clear();
+    inApp.putAll(followed);
+    elsewhere.replaceAll((id, r) -> follow(r, next));
+    if (picking != null) picking = follow(picking, next);
+  }
+
+  private static Request follow(Request r, Map<Object, ActivityController<?>> next) {
+    ActivityController<?> now = r.controller() == null ? null : next.get(r.controller());
+    return now == null ? r : new Request(now, (Activity) now.get(), r.intent());
   }
 
   private static Object key(Activity a) {
@@ -205,5 +228,11 @@ final class ActivityResults {
     Activity requester = r.requester();
     if (requester.isDestroyed()) return;
     shadowOf(requester).receiveResult(r.intent(), code, data);
+  }
+
+  /** What {@code a} is now: the instance its controller has, another one after a recreation. */
+  static Activity current(Activity a) {
+    ActivityController<?> c = TestActivities.controller(a);
+    return c == null ? a : c.get();
   }
 }

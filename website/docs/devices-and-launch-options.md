@@ -216,7 +216,7 @@ at all. The app runs and renders the same in each; click the Dock icon to bring 
 | `--biometrics enrolled\|auto` | Start with a fingerprint enrolled (`auto` also answers every `BiometricPrompt` with a match, for headless walks and tests) |
 | `--play-services off\|sim` | `sim` turns on a [stand-in for Google Play services and the Play Store](play-services.md) (default `off`: the app sees none) |
 | `--fcm off\|local\|real` | With `--play-services sim`: how the app gets a push token; `real` registers with Google's push servers ([read first](play-services.md#real-push-messages)) |
-| `--google-account EMAIL[,NAME]\|oauth[:PORT]\|none` | With `--play-services sim`: the test account Google sign-in answers with, or `oauth` for [a real sign-in in the browser](play-services.md#a-real-google-sign-in) |
+| `--google-account EMAIL[,NAME][,PHOTO_URL]\|oauth[:PORT]\|none` | With `--play-services sim`: the test account Google sign-in answers with, or `oauth` for [a real sign-in in the browser](play-services.md#a-real-google-sign-in) |
 | `--billing FILE\|JSON\|none` | With `--play-services sim`: the products the simulated Play Store sells. Repeatable |
 | `--billing-key FILE\|none` | With `--play-services sim`: an RSA private key for testing that [signs the simulated purchases](play-services.md#signed-purchases) |
 | `--soft-keyboard` | Draw a soft keyboard for text fields, with real IME insets |

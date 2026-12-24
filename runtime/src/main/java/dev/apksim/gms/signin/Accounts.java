@@ -14,9 +14,14 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Properties;
+import java.util.Set;
 import java.util.function.Consumer;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * The Google account of an Application's sign-ins (the simulated one, or with --google-account oauth the one the person
@@ -26,19 +31,49 @@ import java.util.function.Consumer;
  */
 final class Accounts implements RestartState.Holder {
   /**
-   * name is never null: the email's local part when none was given. sub: the account's stable ID, 21 digits. google: what
-   * Google's ID token of a real sign-in says beyond these; null for a simulated account.
+   * name is never null: the email's local part when none was given. sub: the account's stable 21-digit ID. photo: the
+   * profile picture's URL, or null. google: what Google's ID token of a real sign-in says beyond these; null for a
+   * simulated account.
    */
-  record Account(String email, String name, String sub, Google google) {
+  record Account(String email, String name, String sub, String photo, Google google) {
     static Account of(String email, String name) {
+      return of(email, name, null);
+    }
+
+    static Account of(String email, String name, String photo) {
       String shown = name == null || name.isBlank() ? email.substring(0, email.indexOf('@')) : name.trim();
       try {
         byte[] hash = MessageDigest.getInstance("SHA-256").digest(email.getBytes(StandardCharsets.UTF_8));
         String digits = new BigInteger(1, hash).mod(BigInteger.TEN.pow(20)).toString();
-        return new Account(email, shown, "1" + "0".repeat(20 - digits.length()) + digits, null);
+        return new Account(email, shown, "1" + "0".repeat(20 - digits.length()) + digits, photo, null);
       } catch (NoSuchAlgorithmException e) {
         throw new AssertionError(e);
       }
+    }
+
+    /**
+     * --google-account's EMAIL[,NAME][,PHOTO_URL]: the URL is what follows the first ",http://" or ",https://", so that a
+     * name with a comma in it stays a name.
+     */
+    static Account parse(String spec) {
+      String photo = null;
+      Matcher url = PHOTO_IN_SPEC.matcher(spec);
+      if (url.find()) {
+        photo = spec.substring(url.start() + 1);
+        spec = spec.substring(0, url.start());
+      }
+      int comma = spec.indexOf(',');
+      return comma < 0 ? of(spec, null, photo) : of(spec.substring(0, comma), spec.substring(comma + 1), photo);
+    }
+
+    /**
+     * The Google Workspace domain (an ID token's `hd`): a real account's token says it, which may not be its email's; a
+     * simulated one's is the address's, but none for a consumer address.
+     */
+    String hostedDomain() {
+      if (google != null) return google.hostedDomain();
+      String domain = email.substring(email.indexOf('@') + 1);
+      return domain.equalsIgnoreCase("gmail.com") || domain.equalsIgnoreCase("googlemail.com") ? null : domain;
     }
 
     /** A real account's is null where its token has none. */
@@ -61,29 +96,38 @@ final class Accounts implements RestartState.Holder {
 
   enum Kind { OK, NO_ACCOUNT, CANCEL, ERROR }
 
-  /** What a sign-in answers: account with OK only, code with ERROR only; why: what a real sign-in failed on. */
-  record Outcome(Kind kind, Account account, int code, String why) {}
+  /**
+   * What a sign-in answers: account with OK only, code with ERROR only; preset when `gms signin next ok` chose it, which
+   * answers without asking; why: what a real sign-in failed on.
+   */
+  record Outcome(Kind kind, Account account, int code, boolean preset, String why) {}
 
   /** Why the account is no credential in the hosted domain the app asked for (null: in any), or null. */
   static String domainRefusal(Account account, String hostedDomain) {
     if (hostedDomain == null || hostedDomain.isEmpty()) return null;
-    String domain = account.email().substring(account.email().indexOf('@') + 1);
-    // A real account's token says its hosted domain (hd), which may not be its email's.
-    if (account.google() != null) domain = account.google().hostedDomain();
+    String domain = account.hostedDomain();
     // "*" asks for any hosted (Google Workspace) domain, which a consumer address has not.
-    boolean matches = hostedDomain.equals("*")
-        ? domain != null && !domain.equalsIgnoreCase("gmail.com") && !domain.equalsIgnoreCase("googlemail.com")
-        : hostedDomain.equalsIgnoreCase(domain);
+    boolean matches = domain != null && (hostedDomain.equals("*") || domain.equalsIgnoreCase(hostedDomain));
     return matches ? null : account.email() + " is not in the hosted domain " + hostedDomain;
   }
 
   /** What an account's email address is. */
   static final String EMAIL = "[^@,\\s]+@[^@,\\s]+";
 
+  static final String PHOTO_URL = "https?://\\S+";
+  private static final Pattern PHOTO_IN_SPEC = Pattern.compile(",(?=https?://)");
+
+  /** Scopes that signing in grants: what an ID token carries. */
+  private static final Set<String> BASIC_SCOPES = Set.of("openid", "email", "profile",
+      "https://www.googleapis.com/auth/userinfo.email", "https://www.googleapis.com/auth/userinfo.profile");
+
   private static final String AUTHORIZED = "signin.properties";
   /** A real sign-in's addresses: in gms/private, which recordings leave out. */
   private static final String AUTHORIZED_REAL = "private/signin.properties";
   private static final String CHOSEN = "signin-account.properties";
+  /** "scopes.EMAIL": the scopes granted to the app; "cleared.TOKEN": access tokens the app threw away. */
+  private static final String GRANTS = "signin-grants.properties";
+  private static final String GRANTS_REAL = "private/signin-grants.properties";
 
   private final Gms gms;
   private Account account;
@@ -93,13 +137,18 @@ final class Accounts implements RestartState.Holder {
   private int oauthPort;
   /** `gms signin account` was given at this launch: it then holds over --google-account through a restart. */
   private boolean commanded;
-  /** `gms signin next`: CANCEL or ERROR for one request, else null. */
+  /** `gms signin next`: OK, CANCEL or ERROR for one request, else null. */
   private Kind next;
   private int nextCode;
+  /** `gms signin consent`: what the next consent screen answers without showing; null: it is shown. */
+  private Boolean consent;
   private String last = "none";
   /** The accounts that have signed in to the app: the simulated ones, and real sign-ins'. */
   private Properties authorized;
   private Properties authorizedReal;
+  /** The grants, and a real sign-in's. */
+  private Properties grants;
+  private Properties grantsReal;
 
   private Accounts(Gms gms) {
     this.gms = gms;
@@ -110,9 +159,7 @@ final class Accounts implements RestartState.Holder {
       if (option.equals("oauth") || option.startsWith("oauth:")) {
         oauthPort = option.length() == 5 ? GoogleOAuth.DEFAULT_PORT : Integer.parseInt(option.substring(6));
       } else {
-        int comma = option.indexOf(',');
-        account = comma < 0 ? Account.of(option, null)
-            : Account.of(option.substring(0, comma), option.substring(comma + 1));
+        account = Account.parse(option);
       }
     }
   }
@@ -132,32 +179,41 @@ final class Accounts implements RestartState.Holder {
       saved = new Properties();
       saved.setProperty("email", account.email());
       saved.setProperty("name", account.name());
+      if (account.photo() != null) saved.setProperty("photo", account.photo());
     }
     save(CHOSEN, saved, "the account of gms signin account");
   }
 
-  private Account account() {
+  synchronized Account account() {
     if (!chosen) {
       chosen = true;
       Properties saved = load(CHOSEN);
       String email = saved.getProperty("email");
-      if (email != null && email.matches(EMAIL)) account = Account.of(email, saved.getProperty("name"));
+      if (email != null && email.matches(EMAIL)) {
+        account = Account.of(email, saved.getProperty("name"), saved.getProperty("photo"));
+      }
       else if (email != null) gms.log("signin", CHOSEN + " ignored: not an email address");
     }
     return account;
   }
 
-  /** `gms signin next`: what one request answers; OK clears an earlier choice. */
+  /** `gms signin next`: what one request answers, in place of what the user would do. */
   synchronized void next(Kind kind, int code) {
-    next = kind == Kind.OK ? null : kind;
+    next = kind;
     nextCode = code;
   }
 
   @Override
   public synchronized List<String> restartCommands() {
     List<String> commands = new ArrayList<>();
-    if (commanded) commands.add("gms signin account " + (account == null ? "none" : account.email() + " " + account.name()));
-    if (next != null) commands.add("gms signin next " + (next == Kind.ERROR ? "error " + nextCode : "cancel"));
+    if (commanded) {
+      commands.add("gms signin account " + (account == null ? "none"
+          : account.email() + " " + account.name() + (account.photo() == null ? "" : " " + account.photo())));
+    }
+    if (next != null) {
+      commands.add("gms signin next " + (next == Kind.ERROR ? "error " + nextCode : next == Kind.OK ? "ok" : "cancel"));
+    }
+    if (consent != null) commands.add("gms signin consent " + (consent ? "allow" : "deny"));
     return commands;
   }
 
@@ -165,9 +221,9 @@ final class Accounts implements RestartState.Holder {
   synchronized Outcome take() {
     Kind kind = next;
     next = null;
-    if (kind != null) return new Outcome(kind, null, nextCode, null);
+    if (kind == Kind.CANCEL || kind == Kind.ERROR) return new Outcome(kind, null, nextCode, false, null);
     Account account = account();
-    return account == null ? new Outcome(Kind.NO_ACCOUNT, null, 0, null) : new Outcome(Kind.OK, account, 0, null);
+    return new Outcome(account == null ? Kind.NO_ACCOUNT : Kind.OK, account, 0, kind != null, null);
   }
 
   synchronized boolean oauth() {
@@ -193,6 +249,62 @@ final class Accounts implements RestartState.Holder {
     return !authorized(true).isEmpty();
   }
 
+  /** `gms signin consent`; null shows the screen again. */
+  synchronized void consent(Boolean allow) {
+    consent = allow;
+  }
+
+  /** What `gms signin consent` chose for this consent, which uses it up; null: ask. */
+  synchronized Boolean takeConsent() {
+    Boolean chosen = consent;
+    consent = null;
+    return chosen;
+  }
+
+  /** The scopes of these the app has not been granted by the account: what a consent screen has to ask. */
+  synchronized List<String> ungranted(Account account, Collection<String> scopes) {
+    Set<String> granted = granted(account);
+    boolean signedIn = isAuthorized(account);
+    List<String> missing = new ArrayList<>();
+    for (String scope : scopes) {
+      if (!granted.contains(scope) && !(signedIn && BASIC_SCOPES.contains(scope))) missing.add(scope);
+    }
+    return missing;
+  }
+
+  /** Every scope granted to the app. */
+  synchronized Set<String> granted(Account account) {
+    Set<String> scopes = new LinkedHashSet<>();
+    for (String scope : grants(account.google() != null).getProperty("scopes." + account.email(), "").split(" ")) {
+      if (!scope.isEmpty()) scopes.add(scope);
+    }
+    return scopes;
+  }
+
+  /** A grant of scopes: the account has also signed in to the app by it. */
+  synchronized void grant(Account account, Collection<String> scopes) {
+    authorize(account);
+    Set<String> all = granted(account);
+    if (!all.addAll(scopes)) return;
+    boolean real = account.google() != null;
+    grants(real).setProperty("scopes." + account.email(), String.join(" ", all));
+    save(real ? GRANTS_REAL : GRANTS, grants(real), "scopes granted to this app");
+  }
+
+  synchronized boolean isCleared(String token) {
+    return grants(false).containsKey("cleared." + token);
+  }
+
+  /**
+   * clearToken: the next token for the same account and scopes is another one. Only apksim's own tokens are kept: any
+   * other the app passes may be a real one, and the file is in recordings.
+   */
+  synchronized void clearToken(String token) {
+    if (token.startsWith(FakeTokens.ACCESS) && grants(false).put("cleared." + token, "1") == null) {
+      save(GRANTS, grants, "scopes granted to this app");
+    }
+  }
+
   /** Records a request and what it got, for `gms signin`. */
   synchronized void answered(String request, String answer) {
     last = request + " -> " + answer;
@@ -202,8 +314,11 @@ final class Accounts implements RestartState.Holder {
   synchronized String status() {
     Account account = account();
     String who = oauthPort != 0 ? "oauth (browser sign-in, " + GoogleOAuth.redirectUri(oauthPort) + ")"
-        : account == null ? "none" : account.email() + " (" + account.name() + ")";
-    String then = next == null ? "ok" : next == Kind.ERROR ? "error " + nextCode : "cancel";
+        : account == null ? "none" : account.email() + " (" + account.name() + ")"
+            + (account.photo() == null ? "" : " photo " + account.photo());
+    String then = next == null ? "ok" : next == Kind.OK ? "ok without asking"
+        : next == Kind.ERROR ? "error " + nextCode : "cancel";
+    if (consent != null) then += ", next consent " + (consent ? "allow" : "deny");
     String tokens = oauthPort == 0 ? IdToken.WARNING
         : GoogleOAuth.testServer() == null ? "ID tokens are Google's" : "test keys, not Google's";
     return "google account " + who + ", next " + then + ", last: " + last + "; " + tokens;
@@ -222,6 +337,13 @@ final class Accounts implements RestartState.Holder {
 
   /** revokeAccess: no account has signed in to this app any more. False when none had. */
   synchronized boolean revoke() {
+    // The grants go; the tokens the app threw away stay thrown away.
+    Properties cleared = new Properties();
+    for (String key : grants(false).stringPropertyNames()) if (key.startsWith("cleared.")) cleared.setProperty(key, "1");
+    grants = cleared;
+    grantsReal = new Properties();
+    save(GRANTS, cleared.isEmpty() ? null : cleared, "scopes granted to this app");
+    save(GRANTS_REAL, null, null);
     if (authorized(false).isEmpty() && authorized(true).isEmpty()) return false;
     authorized = new Properties();
     authorizedReal = new Properties();
@@ -237,6 +359,15 @@ final class Accounts implements RestartState.Holder {
     }
     if (authorizedReal == null) authorizedReal = load(AUTHORIZED_REAL);
     return authorizedReal;
+  }
+
+  private Properties grants(boolean real) {
+    if (!real) {
+      if (grants == null) grants = load(GRANTS);
+      return grants;
+    }
+    if (grantsReal == null) grantsReal = load(GRANTS_REAL);
+    return grantsReal;
   }
 
   /** The slot's file, empty when there is none (or no slot: a test run keeps all in memory). */

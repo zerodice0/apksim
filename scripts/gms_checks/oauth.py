@@ -10,6 +10,7 @@ import http.server
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import subprocess
@@ -164,9 +165,9 @@ def no_browser(ctx, app, button, item, *wants):
     ctx.expect(asked_url(app, 1) is None, f"{button}: no browser")
 
 
-def screen(ctx, fresh=True):
+def screen(ctx, fresh=True, link="gmsfixture://signin"):
     app = ctx.launch(["--google-account", f"oauth:{PORT}"], fresh=fresh)
-    app.open("gmsfixture://signin")
+    app.open(link)
     app.command("wait 1000")
     return app
 
@@ -186,6 +187,7 @@ def run(ctx):
             os.environ["APKSIM_GOOGLE_OAUTH_TEST"] = google.url
             os.environ.pop("APKSIM_GOOGLE_OAUTH_TIMEOUT", None)
             flows(ctx, google)
+            others(ctx, google)
             os.environ["APKSIM_GOOGLE_OAUTH_TIMEOUT"] = "3"
             forgotten(ctx)
         finally:
@@ -293,6 +295,37 @@ def flows(ctx, google):
     ctx.expect(not leaked, f"apksim logs no token: {leaked[:3]}")
 
 
+def others(ctx, google):
+    """The other sign-in APIs: One Tap and the sign-in intent go to the browser, nothing is authorized, account linking
+    names no account, and the grants of a real account stay out of what a recording copies."""
+    app = screen(ctx, link="gmsfixture://signin/auth")
+    no_browser(ctx, app, "One Tap authorized", "onetap.authorized", "failure ")
+    sign_in(ctx, app, "One Tap Google", "onetap.google", "ok id=" + EMAIL)
+    sign_in(ctx, app, "Sign-in intent", "intent.signin", "ok id=" + EMAIL)
+    command(ctx, app, "gms signin next ok")  # which cannot skip the browser
+    sign_in(ctx, app, "One Tap authorized", "onetap.authorized", "ok id=" + EMAIL)
+    no_browser(ctx, app, "Authorize", "auth.drive", "failure ")
+    status(ctx, app, "error 8 (not simulated with --google-account oauth)")
+    no_browser(ctx, app, "AuthUtil token", "util.token", "failure ")
+    status(ctx, app, "(not simulated with --google-account oauth) -> Unknown")
+    # No account screen before the linking's own: adding an account there would end the sign-in in the browser.
+    tap(ctx, app, "Link account")
+    app.command("wait 2000")
+    tap(ctx, app, "Cancel")
+    result(ctx, app, "linking canceled", "link", "link resultCode=0")
+    status(ctx, app, f"oauth (browser sign-in, {REDIRECT})")
+    app.open("gmsfixture://signin")
+    app.command("wait 1000")
+    sign_in(ctx, app, "GoogleSignIn", "signin.legacy", "ok resultCode=-1 email=" + EMAIL)
+    slot = Path(re.search(r" data=(.*?) clockAheadMs=", app.command("stats")).group(1) + ".device") / "gms"
+    app.quit()
+    kept = [path.name for path in slot.glob("*.properties") if EMAIL.replace("@", "\\@") in path.read_text()
+            or EMAIL in path.read_text()]
+    ctx.expect(not kept, f"a real account's address is only under gms/private: {kept}")
+    private = slot / "private/signin-grants.properties"
+    ctx.expect(private.is_file() and "fake" in private.read_text(), f"its grants are there: {private}")
+
+
 def forgotten(ctx):
     """With a 3 s limit: a tab nobody answers in is a cancel; a port in use is an error."""
     app = screen(ctx)
@@ -321,7 +354,7 @@ def refusals(ctx):
                  ([*oauth, "--network", "replay", recording], "cannot go with --network replay"),
                  ([*oauth, "--instrument", ctx.apk], "not --instrument"),
                  (["--google-account", "oauth"], "needs --play-services sim"),
-                 (["--play-services", "sim", "--google-account", "oauth:70000"], "takes EMAIL[,NAME], oauth[:PORT]")]
+                 (["--play-services", "sim", "--google-account", "oauth:70000"], "takes EMAIL[,NAME][,PHOTO_URL], oauth[:PORT]")]
         for options, why in cases:
             run = subprocess.run([str(ROOT / "apksim"), "--headless", *map(str, options), str(ctx.apk)], cwd=ROOT,
                                  capture_output=True, text=True, timeout=60)

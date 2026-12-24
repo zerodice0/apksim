@@ -49,6 +49,7 @@ final class IdToken {
       JSONObject claims = new JSONObject().put("iss", "https://accounts.google.com").put("azp", audience)
           .put("aud", audience).put("sub", account.sub()).put("email", account.email()).put("email_verified", true)
           .put("name", account.name()).put("given_name", account.givenName()).putOpt("family_name", account.familyName())
+          .putOpt("hd", account.hostedDomain()).putOpt("picture", account.photo())
           .putOpt("nonce", nonce).put("iat", issuedAt).put("exp", issuedAt + LIFETIME);
       Base64.Encoder base64 = Base64.getUrlEncoder().withoutPadding();
       String signed = base64.encodeToString(header.toString().getBytes(StandardCharsets.UTF_8)) + "."

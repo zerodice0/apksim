@@ -35,6 +35,7 @@ import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.Collections;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -44,16 +45,16 @@ import org.json.JSONObject;
  * --google-account oauth). gmsfixture://signin/keys has Credential Manager's passwords and passkeys instead.
  */
 final class SignInScreen extends Screen {
-  private static final String CLIENT_ID = "000000000000-gmsfixture-fake.apps.googleusercontent.com";
+  static final String CLIENT_ID = "000000000000-gmsfixture-fake.apps.googleusercontent.com";
   private static final String NONCE = "gms-fixture-nonce";
   private static final String DOMAIN = "corp.example";
   private static final int LEGACY = 4;
   private static final String USER = "fixture-user";
   private static final String PASSWORD = "fixture-password";
   /** The passkeys' relying party, and the challenges its "server" sends. */
-  private static final String RP_ID = "gmsfixture.example";
+  static final String RP_ID = "gmsfixture.example";
   private static final String REGISTER_CHALLENGE = "gms-fixture-register";
-  private static final String SIGN_IN_CHALLENGE = "gms-fixture-sign-in";
+  static final String SIGN_IN_CHALLENGE = "gms-fixture-sign-in";
 
   private final CancellationSignal cancel = new CancellationSignal();
   private String clientId = CLIENT_ID;
@@ -76,6 +77,9 @@ final class SignInScreen extends Screen {
     activity.button("Credential Manager", () -> credential("signin.credential", googleId(false, null)));
     activity.button("Authorized accounts", () -> credential("signin.authorized", googleId(true, null)));
     activity.button("Nonce", () -> credential("signin.nonce", googleId(false, NONCE)));
+    activity.columns = 2;
+    activity.button("Google button", () -> credential("signin.siwg",
+        new GetSignInWithGoogleOption.Builder(CLIENT_ID).setNonce(NONCE).build()));
     activity.button("Sign in with Google", () -> credential("signin.button",
         new GetSignInWithGoogleOption.Builder(clientId).setNonce(NONCE).setHostedDomainFilter(DOMAIN).build()));
     activity.button("Hosted domain", () -> credential("signin.domain", new GetGoogleIdOption.Builder()
@@ -104,9 +108,15 @@ final class SignInScreen extends Screen {
   }
 
   private void keys() {
+    activity.columns = 2;
     activity.button("Save password",
         () -> create("signin.save", new CreatePasswordRequest(USER, PASSWORD)));
     activity.button("Get password", () -> credential("signin.password", new GetPasswordOption()));
+    activity.button("Get password itself",
+        () -> credential("signin.auto", new GetPasswordOption(Collections.emptySet(), true)));
+    activity.button("Get saved", () -> credential("signin.saved", new GetPasswordOption(),
+        new GetPublicKeyCredentialOption("{\"rpId\":\"" + RP_ID + "\",\"challenge\":\""
+            + base64Url(SIGN_IN_CHALLENGE) + "\"}"), googleId(false, null)));
     activity.button("Create passkey", () -> createPasskey("signin.register", null));
     activity.button("Create passkey again", () -> createPasskey("signin.again", passkey));
     activity.button("Get passkey", () -> getPasskey("signin.passkey", RP_ID, null));
@@ -181,11 +191,11 @@ final class SignInScreen extends Screen {
     return "android:apk-key-hash:" + base64Url(MessageDigest.getInstance("SHA-256").digest(signer.toByteArray()));
   }
 
-  private static String base64Url(String text) {
+  static String base64Url(String text) {
     return base64Url(text.getBytes(StandardCharsets.UTF_8));
   }
 
-  private static String base64Url(byte[] bytes) {
+  static String base64Url(byte[] bytes) {
     return Base64.encodeToString(bytes, Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
   }
 
@@ -211,9 +221,11 @@ final class SignInScreen extends Screen {
    * Logs item "ok id=EMAIL", with " nonce=VALUE" when the ID token has one; a password "ok id=ID password=PASSWORD", a
    * passkey "ok json=RESPONSE".
    */
-  private void credential(String item, CredentialOption option) {
+  private void credential(String item, CredentialOption... options) {
     try {
-      GetCredentialRequest request = new GetCredentialRequest.Builder().addCredentialOption(option).build();
+      GetCredentialRequest.Builder builder = new GetCredentialRequest.Builder();
+      for (CredentialOption option : options) builder.addCredentialOption(option);
+      GetCredentialRequest request = builder.build();
       CredentialManager.create(activity).getCredentialAsync(activity, request, cancel, activity.getMainExecutor(),
           new CredentialManagerCallback<GetCredentialResponse, GetCredentialException>() {
             @Override
@@ -229,6 +241,7 @@ final class SignInScreen extends Screen {
                 try {
                   GoogleIdTokenCredential id = GoogleIdTokenCredential.createFrom(credential.getData());
                   Report.line(item, "ok id=" + id.getId() + nonce(id.getIdToken())
+                      + (id.getProfilePictureUri() == null ? "" : " photo=" + id.getProfilePictureUri())
                       + (item.equals("signin.token") ? " token=" + id.getIdToken() : ""));
                 } catch (RuntimeException | JSONException e) {
                   Report.failure(item, e);

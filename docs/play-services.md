@@ -20,7 +20,7 @@ exceptions are ones you ask for separately: `--fcm real` ([Real push messages](#
 |---|---|---|---|
 | `--play-services` | `off`, `sim` | `off` | The stand-in for Play services and the Play Store |
 | `--fcm` | `off`, `local`, `real` | `off` | How the app gets a push registration token |
-| `--google-account` | `EMAIL[,NAME]`, `oauth[:PORT]` or `none` | none | The account Google sign-in answers with: a made-up one, or with `oauth` [your own, signed in in the browser](#a-real-google-sign-in) |
+| `--google-account` | `EMAIL[,NAME][,PHOTO_URL]`, `oauth[:PORT]` or `none` | none | The account Google sign-in answers with: a made-up one, or with `oauth` [your own, signed in in the browser](#a-real-google-sign-in) |
 | `--billing` | a JSON file or inline JSON, repeatable, or `none` | none | The products the Play Store sells |
 | `--billing-key` | an RSA private key file (PEM or PKCS#8 DER), or `none` | none | [Signs the purchases](#signed-purchases) |
 
@@ -41,8 +41,9 @@ yet, the verdict, the activity and `gms fcm mode`.
 | Fused location, geofences, mock mode | Fixes from the simulated location | `--location`, `location` |
 | Activity recognition | The activity you name | `gms activity` |
 | Firebase Cloud Messaging | A registration token (`--fcm`), messages you send, proxied notifications | `gms fcm`, `push` |
-| Google sign-in (Credential Manager and `GoogleSignIn`) | Your test account, a cancel or an error; or a real sign-in with Google's ID token | `--google-account`, `gms signin` |
-| Passwords and passkeys (Credential Manager) | Saved in the data slot and given back; passkeys sign real WebAuthn answers | `gms signin password`, `gms signin passkey` |
+| Google sign-in (Credential Manager, One Tap and `GoogleSignIn`) | Your test account, a cancel or an error; or a real sign-in with Google's ID token | `--google-account`, `gms signin` |
+| Google API access (`AuthorizationClient`, `GoogleAuthUtil`, server auth codes) | A consent screen, then fake access tokens and codes | `gms signin consent` |
+| Passwords and passkeys (Credential Manager, One Tap) | Saved in the data slot and given back; passkeys sign real WebAuthn answers, for sites that list the app | `gms signin password`, `gms signin passkey` |
 | Play Billing | Your products, and the outcome of each purchase | `--billing`, `--billing-key`, `gms billing` |
 | Play Integrity (classic and standard requests, remediation dialogs) | A test token with the verdicts you choose, or an error, and a stand-in dialog. Google rejects the token | `gms integrity` |
 | Advertising ID (`AdvertisingIdClient`) | An ID of the data slot's own, or zeros ([Advertising ID](#advertising-id)) | `gms adsid` |
@@ -241,43 +242,97 @@ arrives until you clear the app's data (`--fresh`) or the app asks for a token a
 
 ## Google sign-in
 
-Sign-in is answered without an account chooser, for both Credential Manager (Sign in with Google) and the older
-`GoogleSignIn` API, unless you ask for [a real sign-in](#a-real-google-sign-in).
+A request for your Google account alone, with Credential Manager's `GetGoogleIdOption`, One Tap's `beginSignIn` or the
+older `GoogleSignIn` API, is answered at once from your test account, with no account chooser. The "Sign in with Google" button
+(`GetSignInWithGoogleOption`) and One Tap's `getSignInIntent` open an account screen, as a device does: choose the
+account, or **Use another account** and type any address, which becomes the account (as `gms signin account` sets it).
+Back, or a tap outside it, is `GetCredentialCancellationException`, "[16] Cancelled by user." (`getSignInIntent`:
+`RESULT_CANCELED` with code 16). The screen opens with no account too. With a hosted domain it offers only accounts in
+it, and with none in it goes straight to adding one, as `GoogleSignIn` with `setHostedDomain` then does (Back:
+`SIGN_IN_CANCELLED`, 12501).
+In [a real sign-in](#a-real-google-sign-in) you sign in in your browser, and no account screen opens.
 
-| Command | The next sign-in answers |
+The account, consent, saved sign-in, linking, phone number and save screens are activities of apksim's, as on a device
+they are Play services': your activity is paused under them, and their result arrives as usual, also after a rotation.
+Your `ActivityLifecycleCallbacks`, androidx.test's lifecycle monitor and `PackageManager`'s lists of your app's
+activities do not have them. The `activity` control command names the one shown `dev.apksim.gms.signin.ScreenActivity`.
+Espresso, unlike on a device, finds their views, and Espresso Intents records the start of a screen apksim opens for
+Credential Manager.
+
+| Command | Does |
 |---|---|
-| `gms signin account EMAIL [NAME]` | with this account (`none`: no account), also after a restart of the app |
-| `gms signin next cancel` | the user cancelled |
-| `gms signin next error CODE` | an error with this status code |
-| `gms signin next ok` | with the account again |
+| `gms signin account EMAIL [NAME] [PHOTO_URL]` | Sign-in answers with this account (`none`: no account), also after a restart of the app |
+| `gms signin next cancel` | The next request: the user cancelled |
+| `gms signin next error CODE` | The next request: an error with this status code |
+| `gms signin next ok` | The next request: answered without a sheet or screen (the account, the phone number, the newest saved sign-in); a save goes through. Consent screens are `gms signin consent`'s |
+| `gms signin consent allow\|deny` | Answers the next consent screen without showing it (`ask` shows it again) |
+| `gms signin phone NUMBER\|none` | The number the phone number hint offers |
 
 `gms signin` shows the account and the last request, and `gms signin jwks` the public key of the ID tokens
 ([below](#verifying-the-id-token)). The account of `gms signin account` is kept in the data slot until `--fresh`;
 `--google-account` wins over it.
 
+The account's photo is the `PHOTO_URL` (`http` or `https`) you give, or none: it is the credential's
+`profilePictureUri`, `GoogleSignInAccount.getPhotoUrl()` with the `profile` scope, and the ID token's `picture`. apksim
+does not fetch it; your app does, as any image. An address outside `gmail.com` and `googlemail.com` counts as a Google
+Workspace account: its ID token has the `hd` claim, the address's domain.
+
 **Easy to take for a fault:**
 
 - A request with `filterByAuthorizedAccounts=true` finds no credential, even with an account set, until the app has
-  signed in with that account once, as on a device. `revokeAccess` forgets that it has, and fails with
+  signed in with that account once, as on a device. `revokeAccess` forgets that it has, and in `GoogleSignIn` fails with
   `SIGN_IN_REQUIRED` (4) when no account had signed in.
-- When the app asks for a hosted domain that your account's address is not in, there is no credential:
-  `NoCredentialException` in Credential Manager, `SIGN_IN_CANCELLED` (12501) in `GoogleSignIn` (not compared with a
-  device; the "Sign in with Google" button differs, below). A hosted domain of `*` takes any address but a `gmail.com`
-  one.
-- When the app names another account than yours (`setAccountName`), `GoogleSignIn` fails with `INVALID_ACCOUNT` (5), as
-  on a device.
+- When the app asks `GetGoogleIdOption` for a hosted domain that your account's address is not in, there is
+  no credential: `NoCredentialException` in Credential Manager (not compared with a device). A hosted domain of `*` takes
+  any address but a `gmail.com` one.
+- When the app names another account than yours (`setAccountName`, `setAccount`), `GoogleSignIn` and
+  `AuthorizationClient` fail with `INVALID_ACCOUNT` (5), as on a device.
 
 **Different from a device:**
 
 - apksim cannot check your server client ID, so any one gets a sign-in. A device with a client ID that Google does not
-  know answers `GetGoogleIdOption` with `NoCredentialException`. In [a real sign-in](#a-real-google-sign-in) Google
-  checks it.
-- With no account, or none in the hosted domain the app asks for, a device's "Sign in with Google" button
-  (`GetSignInWithGoogleOption`) opens a screen to choose or add one, and backing out of it is
-  `GetCredentialCancellationException`. A device with accounts does this too. apksim answers `NoCredentialException` at
-  once.
+  know answers `GetGoogleIdOption` with `NoCredentialException`.
+- The screens are plain ones of apksim's, with no screen lock asked for.
 
-There is no server auth code, access token, `hd` claim (a real sign-in's token has Google's), photo or One Tap.
+### One Tap
+
+`Identity.getSignInClient(...).beginSignIn` offers the same credentials as Credential Manager: saved passkeys, saved
+passwords and the account's ID token, with `filterByAuthorizedAccounts` and `gms signin next` as above. Its
+`PendingIntent` gives the `SignInCredential` to `getSignInCredentialFromIntent`: at once for the ID token alone, after a
+sheet as Credential Manager's for passwords and passkeys ([below](#passwords-and-passkeys)). With nothing to offer, `beginSignIn` fails with `ApiException` code 16 (`CANCELED`), "Cannot find a
+matching credential.", and a cancel is `RESULT_CANCELED` with the same code (not compared with a device). `signOut`
+succeeds.
+
+`getSignInIntent` opens the account screen. `getPhoneNumberHintIntent` offers the number of `gms signin phone`, and with
+none (the default) fails with `ApiException` 16, "No phone number is found on this device.".
+`Identity.getCredentialSavingClient().savePassword` asks **Save** or **Never** (`RESULT_CANCELED`), and a saved password
+is the one Credential Manager and One Tap give. Neither the hint's nor the save screen's results have been compared with
+a device.
+
+`saveAccountLinkingToken` asks **Agree and continue** or **Cancel** to link your app's account with the Google account
+(`gms signin consent` answers it), then starts your `consentPendingIntent`: your screen's `RESULT_OK` with
+`EXTRA_TOKEN` finishes the linking with `RESULT_OK`, anything else with `RESULT_CANCELED`. **The code goes nowhere:**
+Google would now ask your token endpoint for tokens with it, and apksim does not. Test that part of your server by
+sending it the request Google would.
+
+### Access tokens and server auth codes
+
+`Identity.getAuthorizationClient(...).authorize` answers with the granted scopes and a fake access token, and with
+`requestOfflineAccess` a fake server auth code. A scope the app does not have yet comes back as `hasResolution()`: its
+`PendingIntent` opens a consent screen with **Allow** and **Deny** (and first the account screen, when no account is
+set). The scopes of a sign-in (`openid`, `email`, `profile`) need no consent once the account has signed in. Deny and
+Back are `RESULT_CANCELED` with code 16. `revokeAccess` forgets the grants, and `clearToken` makes the next access token
+another one.
+
+`GoogleAuthUtil.getToken` shares the grants: `oauth2:SCOPES` gives the same access token, or throws
+`UserRecoverableAuthException` whose Intent opens the consent screen; `audience:server:client_id:ID` gives an ID token.
+`GoogleSignInOptions.requestServerAuthCode` puts the code into the `GoogleSignInAccount` (no consent screen: the sign-in
+is the consent).
+
+**Both are fake.** A token starts with `ya29.apksim-` and a code with `4/apksim-`; they follow from the account and the
+scopes, or the client ID, so every run has the same ones. **Google's APIs refuse the token, and your server's exchange of
+the code at Google's token endpoint fails** (`invalid_grant`). To test what your server does after an exchange, have its
+test build accept the code.
 
 ### A real Google sign-in
 
@@ -321,7 +376,10 @@ error (`GetCredentialUnknownException`, or status 8); `network offline` is statu
 - The old `GoogleSignIn` API signs in only with `requestIdToken`: without a server client ID there is nothing to ask
   Google for, and the request is canceled.
 - The token's `azp` is your web client, where a device's has the Android client. There is no server auth code or access
-  token, whatever scopes the app asks for.
+  token, whatever scopes the app asks for: `AuthorizationClient.authorize` fails with status 8 and
+  `GoogleAuthUtil.getToken` throws. Account linking works, without naming an account.
+- "Sign in with Google", One Tap's `getSignInIntent` and a saved sign-in sheet's "Sign in with Google in your browser"
+  open the browser instead of an account screen, and `gms signin next ok` cannot skip it.
 - With `filterByAuthorizedAccounts=true` no browser opens until an account has signed in to the app; after that the
   browser opens, and another account than those is no credential.
 - A request without a nonce gets a token with one of apksim's, which the app does not know (the flow that needs no client
@@ -336,8 +394,8 @@ error (`GetCredentialUnknownException`, or status 8); `network offline` is statu
     recording copies, and the app may send the token on, which the network tap shows. A token lasts an hour.
   - apksim prints your email in `gms signin` and in its log (each sign-in's `ok EMAIL` line; the sign-in address, when
     the app names your account).
-  - apksim keeps which accounts have signed in to the app in the slot's `gms/private` folder, which recordings and
-    moves to another machine leave out.
+  - apksim keeps which accounts have signed in to the app, and the scopes they granted, in the slot's `gms/private`
+    folder, which recordings and moves to another machine leave out.
 - It cannot be combined with `--instrument`, `--network replay` or `--no-network`, and `apksim serve` and `beam` refuse
   it, since the browser would open on the server.
 
@@ -360,27 +418,79 @@ The log prints `signin.token ok id=… token=…`. Check the token at
 
 A password the app saves with Credential Manager (`CreatePasswordRequest`) is given back to a `GetPasswordOption`
 request. A passkey the app registers (`CreatePublicKeyCredentialRequest`) signs its later `GetPublicKeyCredentialOption`
-requests. Nothing asks you to confirm: the request's first option that has a credential answers, with the last saved
-password or passkey that the request allows, and `gms signin next cancel|error CODE` applies to these requests too.
+requests. As on a device, a sheet comes up before an app gets one: **Continue** for the only one, or a choice among all
+that the request allows, newest first (with the Google account, when the request has a Google option too). The only
+password comes without a sheet when its option allows choosing it by itself (`isAutoSelectAllowed`, One Tap's
+`setAutoSelectEnabled`). Back is `GetCredentialCancellationException`, "[16] Cancelled by user.". `gms signin next ok`
+answers the next request without the sheet, with the first it would list, and `next cancel|error CODE` applies to these
+requests too. No screen lock is asked for.
+
+Saving one asks too (**Continue**): Back is `CreateCredentialCancellationException`, "[16] Cancelled by user.". `gms
+signin next ok` saves without the sheet (also `savePassword`, without its screen), `next cancel` cancels and `next error
+CODE` fails the request. A request that cannot be carried out (a site that does not list the app, `excludeCredentials`)
+fails before the sheet.
+
+A password saved on a website, as Chrome saves one, is added with `gms signin password add ID PASSWORD https://SITE`.
+Your app gets it only when both sides name each other, as on a device: your manifest's `asset_statements` includes the
+site's `assetlinks.json` (or states its web target), and that file gives your app `get_login_creds`.
 
 | Command | Does |
 |---|---|
-| `gms signin password add ID PASSWORD` | Saves a password (one word), replacing the ID's |
+| `gms signin password add ID PASSWORD [https://SITE]` | Saves a password (one word), the app's or a website's, replacing the ID's |
 | `gms signin password remove ID`, `gms signin password clear` | Removes one, or all |
 | `gms signin password list` | Lists the IDs, the passwords masked |
 | `gms signin passkey list`, `gms signin passkey clear` | Lists the passkeys (site, user, credential ID), or removes them |
+| `gms signin securitykey connect [no-uv]`, `disconnect` | Plugs a virtual security key in (`no-uv`: without a PIN), or takes it out |
+| `gms signin securitykey list`, `gms signin securitykey reset` | Lists the key's credentials, or removes them |
 
 Both are kept in the data slot, readable by your user alone, until `--fresh`, and are left out of recordings and of a
 move of the data to another machine (`apksim beam`'s "With its data"). apksim's log and recordings show the password of
 a `gms signin password` command as `*`; what your app logs itself is not changed.
 
 A passkey is a real P-256 key pair, and its answers are WebAuthn's JSON, so a test server can verify them: attestation
-`none`, algorithm ES256, a signature counter of 0, and the origin `android:apk-key-hash:` followed by the base64url
-SHA-256 of your APK's signing certificate. Your server has to accept that origin, as it does for a device; a debug build
-has another one than a release build.
+`none`, algorithm ES256, and the origin `android:apk-key-hash:` followed by the base64url SHA-256 of your APK's signing
+certificate. Your server has to accept that origin, as it does for a device; a debug build has another one than a
+release build. The device's passkeys are synced ones, as Google Password Manager's: their data says backup eligible and
+backed up, and their signature counter stays 0.
 
-**Not the same as on a device:** the site's Digital Asset Links file is not checked, so an app that is not listed there
-can use passkeys here and cannot on a device. There is no security key or another device's passkey.
+`authenticatorSelection` and these extensions are acted on: `credProps`, `largeBlob` (`support`, `write`, `read`) and
+`prf` (`eval`, `evalByCredential`). The device's authenticator always verifies the user. One Tap's passkey result has
+`prf`'s values but no `largeBlob`, which its library cannot carry.
+
+**A security key.** While `gms signin securitykey connect` has one plugged in, a request that allows it (no
+`authenticatorAttachment`, or `cross-platform`) makes its credential on the key, and a sign-in offers the key's
+credentials that the request allows before the device's. Its passkeys are not backed up, it counts its signatures, and a credential made with
+`residentKey` `discouraged` (or unset) is found only by `allowCredentials` and names no user. With `no-uv` it cannot
+verify the user: `userVerification` `required` fails with a `NotAllowedError`. A request for `cross-platform` with no
+key connected is cancelled at once, where a device waits for one.
+
+**A browser's origin.** An app with `android.permission.CREDENTIAL_MANAGER_SET_ORIGIN` can ask for a web origin, as a
+privileged browser does (`setOrigin`): the RP ID has to be the origin's host or a parent domain of it (`https`, or
+`http://localhost`; a parent domain that is not a public suffix), the site's `assetlinks.json` is not read, and with a `clientDataHash` that hash is signed and the
+answer's `clientDataJSON` is `{}`. A device's Google Password Manager takes an origin only from the browsers on its
+list; apksim takes it from any app with the permission.
+
+**The site has to list your app**, as for a device
+([Digital Asset Links](https://developer.android.com/identity/sign-in/credential-manager#add-support-dal)). At each
+registration and sign-in apksim reads `https://<rpId>/.well-known/assetlinks.json`: a statement with the relation
+`delegate_permission/common.get_login_creds` for your package and signing certificate, served with status 200 (no
+redirect) as `application/json`. `include` statements are followed. Else the request fails with a `DataError`
+(`CreatePublicKeyCredentialDomException`, `GetPublicKeyCredentialDomException`), "RP ID cannot be validated.", and
+apksim's log says which package and SHA-256 the file has to list.
+
+- The relying party ID may not be a public suffix (`com`, `co.uk`, `github.io`): anyone registers under those. Nor an IP
+  address.
+- The request goes through apksim's network layer: the [network tap](https://apksim.dev/latest/network/) shows it,
+  `--network record` and `replay` keep and answer it, and offline or with `--no-network` it fails. When the site cannot
+  be reached, a passkey that was made while the site listed the app still signs in, and no new one is made.
+- A site that only your computer reaches works with `--network-host RP=ADDR:PORT` and `--network-trust CERT`. A device
+  has Google fetch the file, so it needs a public site.
+- A file is used again for as long as its server says (`Cache-Control: max-age` or `Expires`, 8 days at most, on the
+  app's clock), and for an hour when it says nothing; `no-store` reads it every time. It is kept in memory, so a restart
+  of the app reads it anew. What a device shows for each of these cases has not been compared.
+
+**Not simulated:** passkeys on another device (hybrid: a QR code and a phone nearby), which need the other device and
+Bluetooth.
 
 ### Verifying the ID token
 
@@ -675,10 +785,12 @@ To move off SafetyNet, see [Play Integrity](#play-integrity).
 
 ## Tests, browser sessions and recordings
 
-- **Determinism.** Apart from `--fcm real` and `--google-account oauth`, the account's ID follows from its email, and
-  order IDs and purchase tokens from the order of purchases. A local token stays the same only while the install does,
-  and the advertising ID while the data slot does: `--fresh` or a new data slot gives another. Passkeys are new keys
-  each time one is registered. Times follow the app's clock, which is the computer's unless `--clock` sets it.
+- **Determinism.** Apart from `--fcm real` and `--google-account oauth`, the account's ID follows from its email, access
+  tokens and server auth codes from what was asked, and order IDs and purchase tokens from the order of purchases. A
+  passkey's `assetlinks.json` is read from the site, so its answer is what the site says (or what a recording replays). A
+  local token stays the same only while the install does, and the advertising ID while the data slot does: `--fresh` or a
+  new data slot gives another. Passkeys are new keys each time one is registered. Times follow the app's clock, which is
+  the computer's unless `--clock` sets it.
 - **Instrumented tests** (`--instrument`) take the same options, and a test can run `gms` commands through
   `UiAutomation.executeShellCommand("apksim gms …")`. Every test starts with an empty stand-in. Sign-in and purchases
   give their results as in a running instance: the app's `onActivityResult`, `ActivityResultLauncher` or purchases
@@ -723,8 +835,9 @@ To move off SafetyNet, see [Play Integrity](#play-integrity).
   `gms signin account` are in the data slot, which the recording carries (a recorded `--google-account` wins over that
   account). So is what the [advertising ID](#advertising-id) is made from, a random seed and the number of resets: the
   replay's app gets the recorded ID, and whoever has the recording can work out the IDs the app had. Use `--fresh` or
-  another data slot afterwards to part the two. Not restored from before the point a replay starts: what `gms signin next`, `gms billing next`,
-  `gms integrity`, `gms activity` or `gms safetynet` set, geofences and mock mode, and a removal or replacement of one of `--billing`'s
+  another data slot afterwards to part the two. Not restored from before the point a replay starts: what `gms signin next`,
+  `gms signin consent`, `gms billing next`, `gms integrity`, `gms activity` or `gms safetynet` set, geofences and mock
+  mode, and a removal or replacement of one of `--billing`'s
   products.
 - **Saved passwords and passkeys** are not in a recording. A replay that reads one saved before the recording's start
   finds no credential. A `gms signin password add` in a recording keeps the ID, not the password.

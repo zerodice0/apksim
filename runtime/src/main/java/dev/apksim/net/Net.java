@@ -1357,6 +1357,36 @@ public final class Net {
     else c.setSSLSocketFactory(f);
   }
 
+  /**
+   * TLS as a process of its own has it: the JDK's trust store and --network-trust, and none of what the app set. What the
+   * engine verifies servers with, and what apksim's requests in place of another process's use (Digital Asset Links).
+   */
+  public static SSLSocketFactory platformTls() throws java.security.GeneralSecurityException, IOException {
+    javax.net.ssl.SSLContext ctx;
+    try {
+      ctx = javax.net.ssl.SSLContext.getInstance("TLS", "SunJSSE");
+    } catch (java.security.NoSuchProviderException | java.security.NoSuchAlgorithmException e) {
+      ctx = javax.net.ssl.SSLContext.getInstance("TLS");
+    }
+    if (!hasTrust()) {
+      ctx.init(null, null, null);
+    } else {
+      java.security.KeyStore ks = java.security.KeyStore.getInstance(
+          java.nio.file.Path.of(System.getProperty("java.home"), "lib", "security", "cacerts").toFile(), (char[]) null);
+      int n = 0;
+      try (InputStream in = trustStream()) {
+        for (java.security.cert.Certificate c : java.security.cert.CertificateFactory.getInstance("X.509").generateCertificates(in)) {
+          ks.setCertificateEntry("apksim-trust-" + n++, c);
+        }
+      }
+      javax.net.ssl.TrustManagerFactory tmf =
+          javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
+      tmf.init(ks);
+      ctx.init(null, tmf.getTrustManagers(), null);
+    }
+    return ctx.getSocketFactory();
+  }
+
   /** Remembers each socket its TLS is layered on (or opened by it), as Net.connect does for app sockets. */
   static final class TrackingFactory extends SSLSocketFactory {
     private final SSLSocketFactory inner;

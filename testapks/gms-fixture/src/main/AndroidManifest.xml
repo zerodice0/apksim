@@ -6,12 +6,15 @@
   <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
   <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+  <!-- As a browser has: the signin/webauthn screen asks for passkeys of a web origin. -->
+  <uses-permission android:name="android.permission.CREDENTIAL_MANAGER_SET_ORIGIN" />
 
   <application
       android:name=".FixtureApp"
       android:allowBackup="false"
       android:label="GMS fixture"
       android:theme="@android:style/Theme.Material.Light.NoActionBar">
+    <meta-data android:name="asset_statements" android:resource="@string/asset_statements" />
     <activity
         android:name=".MainActivity"
         android:exported="true"
@@ -27,6 +30,9 @@
         <data android:scheme="gmsfixture" />
       </intent-filter>
     </activity>
+    <activity
+        android:name=".LinkConsentActivity"
+        android:exported="false" />
     <receiver
         android:name=".FenceReceiver"
         android:exported="false" />

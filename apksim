@@ -270,7 +270,8 @@ Common options (each is listed with its values in the README, "Devices and launc
   --float-on-top                keep the Mac window above other apps' windows (Window > Float on Top)
   --network record|replay FILE, --network-profile offline|3g|lossy
   --play-services off|sim       a stand-in for Google Play services and the Play Store (default off), and with sim:
-                                --fcm off|local|real, --google-account EMAIL[,NAME]|oauth[:PORT]|none, --billing FILE|JSON|none,
+                                --fcm off|local|real, --google-account EMAIL[,NAME][,PHOTO_URL]|oauth[:PORT]|none,
+                                --billing FILE|JSON|none,
                                 --billing-key FILE|none (RSA private key that signs the purchases)
   --ui-inspect names,recompositions,attributes   the `ui` inspection's switches on from the first screen (docs/ui-inspection.md)
   --record-profile FILE, --record-startup-profile FILE   a Baseline Profile of what this run executes (docs/baseline-profile.md)
@@ -833,13 +834,13 @@ while [[ -z "${SERVE:-}" && $# -gt 1 ]]; do
     # FCM with it: off (default), local (tokens made here, messages by `push`) or real (Google's push servers).
     --fcm) [[ "$2" == off || "$2" == local || "$2" == real ]] || { echo "--fcm takes off, local or real" >&2; exit 2; }
       FCM="$2"; shift 2 ;;
-    # The Google account sign-ins answer with: a simulated EMAIL[,NAME]; oauth[:PORT], a real sign-in in the browser that
-    # comes back to http://localhost:PORT (dev.apksim.gms.signin.GoogleOAuth); or none to drop an earlier one (a saved
-    # option's).
+    # The Google account sign-ins answer with: a simulated EMAIL[,NAME][,PHOTO_URL]; oauth[:PORT], a real sign-in in the
+    # browser that comes back to http://localhost:PORT (dev.apksim.gms.signin.GoogleOAuth); or none to drop an earlier
+    # one (a saved option's).
     --google-account)
       [[ "$2" == none || "$2" =~ ^[^@,[:space:]]+@[^@,[:space:]]+(,.*)?$ || "$2" == oauth ]] \
         || { [[ "$2" =~ ^oauth:([1-9][0-9]{0,4})$ ]] && ((BASH_REMATCH[1] <= 65535)); } \
-        || { echo "--google-account takes EMAIL[,NAME], oauth[:PORT] or none" >&2; exit 2; }
+        || { echo "--google-account takes EMAIL[,NAME][,PHOTO_URL], oauth[:PORT] or none" >&2; exit 2; }
       GOOGLE_ACCOUNT="$2"; [[ "$2" == none ]] && GOOGLE_ACCOUNT=""; shift 2 ;;
     # The products the simulated Play Store sells: a JSON file or inline JSON. Repeatable; a file is passed as an absolute
     # path, as --health's is. none drops the ones before it.

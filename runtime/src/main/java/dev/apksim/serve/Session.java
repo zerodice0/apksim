@@ -2943,7 +2943,7 @@ final class Session {
     // someone using it.
     if (!cmd.startsWith("vsync ") && !cmd.startsWith("maxfps ") && !cmd.equals("network failures")
         && !cmd.matches("gms( (fcm|signin|billing|integrity|activity|adsid|safetynet|availability))?|gms billing purchases"
-            + "|gms signin (jwks|(password|passkey) list)")) lastInput = System.currentTimeMillis();
+            + "|gms signin (jwks|(password|passkey|securitykey) list)")) lastInput = System.currentTimeMillis();
     if (cmd.startsWith("touch ")) lastTouch = cmd.startsWith("touch down ") || cmd.startsWith("touch move ") ? cmd : null;
     trackSetting(cmd);
     if (viewers != null && cmd.startsWith("maxfps ")) {
@@ -3478,8 +3478,10 @@ final class Session {
     if (t.equals("gms") || t.startsWith("gms ")) {
       String s = t.replaceAll("[\\p{Cntrl}\\s]+", " ");  // one line, split on spaces (a name or a title has them)
       return s.matches("gms( fcm( mode (off|local)| forget-device)?"
-          + "| signin( account (none|[^ @,]+@[^ @,]+( .{1,80})?)| next (ok|cancel|error [0-9]{1,5})| jwks"
-          + "| password (add [^ ]{1,100} [^ ]{1,100}|remove [^ ]{1,100}|clear|list)| passkey (list|clear))?"
+          + "| signin( account (none|[^ @,]+@[^ @,]+( .{1,80})?( https?://[^ ]{1,1000})?)| next (ok|cancel|error [0-9]{1,5})"
+          + "| consent (allow|deny|ask)| jwks| phone (none|\\+?[0-9]{3,20})"
+          + "| securitykey (connect( no-uv)?|disconnect|list|reset)"
+          + "| password (add [^ ]{1,100} [^ ]{1,100}( https://[A-Za-z0-9.-]{1,253})?|remove [^ ]{1,100}|clear|list)| passkey (list|clear))?"
           + "| billing( product (add [A-Za-z0-9_.]{1,150} (inapp|subs) [0-9]{1,9}(\\.[0-9]{1,6})? [A-Z]{3}( .{1,80})?"
           + "|remove [A-Za-z0-9_.]{1,150}|clear)| next (ok|cancel|pending|error -?[0-9]{1,3})| purchases"
           + "| (complete|refund) [A-Za-z0-9_.-]{1,200}| clear)?"

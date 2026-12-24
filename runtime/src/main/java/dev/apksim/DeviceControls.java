@@ -1644,6 +1644,9 @@ public final class DeviceControls {
       if (hiddenBy != null) savedOnStop.put(c, b);
       stack.push(c);
     }
+    java.util.List<ActivityController<? extends Activity>> rebuilt = new java.util.ArrayList<>(stack);
+    java.util.Collections.reverse(rebuilt);  // bottom first, as old
+    results.rebuilt(old, rebuilt);
     Host.arrange(new java.util.ArrayList<>(stack), hiddenBy != null);  // those a see-through top shows, too
     return "ok, " + old.size() + " activit" + (old.size() == 1 ? "y" : "ies") + " rebuilt from saved state";
   }

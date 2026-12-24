@@ -323,7 +323,7 @@ final class GoogleOAuth {
           : failed(INTERNAL_ERROR, "Google answered " + error);
     }
     try {
-      return new Accounts.Outcome(Accounts.Kind.OK, account(p, form.getOrDefault("id_token", "")), 0, null);
+      return new Accounts.Outcome(Accounts.Kind.OK, account(p, form.getOrDefault("id_token", "")), 0, false, null);
     } catch (IOException e) {
       return failed(NETWORK_ERROR, "Google's keys were not read: " + e.getMessage());
     } catch (GeneralSecurityException | JSONException | RuntimeException e) {
@@ -354,7 +354,7 @@ final class GoogleOAuth {
     if (!email.matches(Accounts.EMAIL) || sub.isEmpty()) throw new GeneralSecurityException("no email or subject");
     String name = claims.optString("name");
     return new Accounts.Account(email, name.isEmpty() ? email.substring(0, email.indexOf('@')) : name, sub,
-        new Accounts.Google(token, text(claims, "given_name"), text(claims, "family_name"), text(claims, "hd")));
+        text(claims, "picture"), new Accounts.Google(token, text(claims, "given_name"), text(claims, "family_name"), text(claims, "hd")));
   }
 
   private static String text(JSONObject claims, String name) {
@@ -408,10 +408,10 @@ final class GoogleOAuth {
   }
 
   private static Accounts.Outcome canceled(String why) {
-    return new Accounts.Outcome(Accounts.Kind.CANCEL, null, 0, why);
+    return new Accounts.Outcome(Accounts.Kind.CANCEL, null, 0, false, why);
   }
 
   private static Accounts.Outcome failed(int code, String why) {
-    return new Accounts.Outcome(Accounts.Kind.ERROR, null, code, why);
+    return new Accounts.Outcome(Accounts.Kind.ERROR, null, code, false, why);
   }
 }

@@ -14,7 +14,6 @@ import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.security.KeyStore;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateFactory;
 import java.util.ArrayList;
@@ -27,11 +26,9 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
-import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
-import javax.net.ssl.TrustManagerFactory;
 
 /**
  * apksim's in-process network, for the connections something must stand in the way of (Net.route): they arrive here
@@ -197,26 +194,7 @@ final class NetEngine {
   // ------------------------------------------------------------------ upstream
 
   private synchronized SSLSocketFactory upstreamTls() throws Exception {
-    if (upstreamTls != null) return upstreamTls;
-    SSLContext ctx;
-    try {
-      ctx = SSLContext.getInstance("TLS", "SunJSSE");
-    } catch (Exception e) {
-      ctx = SSLContext.getInstance("TLS");
-    }
-    if (!Net.hasTrust()) {
-      ctx.init(null, null, null);
-    } else {
-      KeyStore ks = KeyStore.getInstance(java.nio.file.Path.of(System.getProperty("java.home"), "lib", "security", "cacerts").toFile(), (char[]) null);
-      int n = 0;
-      try (InputStream in = Net.trustStream()) {
-        for (Certificate c : CertificateFactory.getInstance("X.509").generateCertificates(in)) ks.setCertificateEntry("apksim-trust-" + n++, c);
-      }
-      TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
-      tmf.init(ks);
-      ctx.init(null, tmf.getTrustManagers(), null);
-    }
-    upstreamTls = ctx.getSocketFactory();
+    if (upstreamTls == null) upstreamTls = Net.platformTls();
     return upstreamTls;
   }
 
