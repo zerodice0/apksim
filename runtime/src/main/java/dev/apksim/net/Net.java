@@ -35,6 +35,7 @@ import javax.net.ssl.HostnameVerifier;
 import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLHandshakeException;
 import javax.net.ssl.SSLPeerUnverifiedException;
+import javax.net.ssl.SSLSession;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
 
@@ -132,7 +133,10 @@ public final class Net {
   private static final Map<String, SSLSocketFactory> lentTls = new java.util.concurrent.ConcurrentHashMap<>();
   private static final java.util.concurrent.atomic.AtomicLong tlsTokens = new java.util.concurrent.atomic.AtomicLong();
 
-  /** The raw socket a tunnelling FakeTlsSocket is layering real TLS on (this thread): not wrapped again. */
+  /**
+   * The raw socket apksim is layering real TLS on with a factory and will handshake itself (this thread: a tunnelling
+   * FakeTlsSocket, the engine): not wrapped again.
+   */
   static final ThreadLocal<Socket> tunnelling = new ThreadLocal<>();
 
   static String lendTls(SSLSocketFactory f) {
@@ -1388,7 +1392,25 @@ public final class Net {
 
   /** What a verifier stands for: the JDK's default (which refuses every name) and apksim's stand for Android's. */
   private static HostnameVerifier android(HostnameVerifier v) {
+    if (v instanceof Asked asked) return asked.app;
     return v == ANSWERED || v.getClass().getName().equals("javax.net.ssl.HttpsURLConnection$DefaultHostnameVerifier") ? ANDROID : v;
+  }
+
+  /**
+   * A connection's own verifier: it stands for the app's and is not the JDK's default. The JDK asks it when its own name
+   * check fails, after the socket has asked the app's: a session that passed is not asked about twice.
+   */
+  private static final class Asked implements HostnameVerifier {
+    final HostnameVerifier app;
+
+    Asked(HostnameVerifier app) {
+      this.app = app;
+    }
+
+    @Override
+    public boolean verify(String host, SSLSession session) {
+      return session.getValue(ForwardingSslSocket.PASSED) == app || app.verify(host, session);
+    }
   }
 
   /**
@@ -1410,13 +1432,16 @@ public final class Net {
    * only when its own check finds no name, so one that pins or refuses never ran, and a certificate that names the host in
    * its CN alone passed where a device refuses it. The connection is given a verifier that is not the JDK's default, so
    * that the JDK checks after the handshake, and still refuses what it refused before.
+   *
+   * <p>Only the JDK's connections: a library's own HttpsURLConnection (OkHttp 3's OkUrlFactory, com.android.okhttp's) runs
+   * its verifier at every handshake itself, and may not take a factory it cannot see into.
    */
   private static void verifyWith(HttpsURLConnection c, HostnameVerifier verifier) {
-    if (c instanceof OfflineConnection.Https) return;
-    HostnameVerifier own = c.getHostnameVerifier();
-    if (own != ANSWERED && android(own) == ANDROID) c.setHostnameVerifier(ANDROID);
+    if (!c.getClass().getName().equals("sun.net.www.protocol.https.HttpsURLConnectionImpl")) return;
+    verifier = android(verifier);
+    if (c.getHostnameVerifier() != ANSWERED) c.setHostnameVerifier(new Asked(verifier));
     SSLSocketFactory now = c.getSSLSocketFactory();
-    SSLSocketFactory next = verifying(unverified(now), android(verifier));
+    SSLSocketFactory next = verifying(unverified(now), verifier);
     if (next != now) c.setSSLSocketFactory(next);
   }
 
@@ -1471,6 +1496,22 @@ public final class Net {
     c.setSSLSocketFactory(unverified(c.getSSLSocketFactory()));
     // apksim's stand-in keeps the verifier it was given; else the JDK's check alone, which asks this when it fails.
     if (c.getHostnameVerifier() != ANSWERED) c.setHostnameVerifier((name, session) -> false);
+  }
+
+  /** startHandshake, unless `s` says it has had one: Android's sockets ignore a second, the JDK's renegotiate. */
+  public static void handshake(SSLSocket s) throws IOException {
+    boolean done;
+    try {
+      done = s.getApplicationProtocol() != null;  // null until a handshake, one a first read or write made included
+    } catch (UnsupportedOperationException e) {
+      done = false;  // an app's own SSLSocket without Java 9's ALPN methods (a wrapper around another)
+    }
+    if (!done) s.startHandshake();
+  }
+
+  /** Whether apksim is layering TLS with an app's factory on a socket of its own, and will handshake it itself. */
+  public static boolean handshakesItself() {
+    return tunnelling.get() != null;
   }
 
   /** A socket of SSLCertificateSocketFactory's, which ignores a second startHandshake, as Android's does. */

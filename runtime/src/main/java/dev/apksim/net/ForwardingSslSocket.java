@@ -10,6 +10,7 @@ import java.net.SocketAddress;
 import java.net.SocketException;
 import java.nio.channels.SocketChannel;
 import java.util.List;
+import java.util.Locale;
 import java.util.function.BiFunction;
 import javax.net.ssl.HandshakeCompletedListener;
 import javax.net.ssl.HostnameVerifier;
@@ -30,10 +31,13 @@ import javax.net.ssl.SSLSocket;
  * <li>SSLCertificateSocketFactory's ({@link Net#handshakingOnce}), which may come handshaken.
  * </ul>
  *
- * <p>The last two ignore startHandshake on a connection that has had one, as Android's sockets do; the JDK's starts a
- * renegotiation, which TLS 1.2 servers refuse.
+ * <p>The last two ignore startHandshake on a connection that says it has had one ({@link Net#handshake}), as Android's
+ * sockets do; the JDK's starts a renegotiation, which TLS 1.2 servers refuse.
  */
 final class ForwardingSslSocket extends SSLSocket {
+  /** The session value naming the verifier that has passed it (Net.Asked). */
+  static final String PASSED = "apksim.verifiedBy";
+
   private final SSLSocket s;
   private final boolean tap;
   private final HostnameVerifier verifier;
@@ -115,8 +119,8 @@ final class ForwardingSslSocket extends SSLSocket {
   @Override public void removeHandshakeCompletedListener(HandshakeCompletedListener l) { s.removeHandshakeCompletedListener(l); }
   @Override
   public void startHandshake() throws IOException {
-    // The protocol is null until a handshake has settled it, the one a first read or write made included.
-    if (tap || s.getApplicationProtocol() == null) s.startHandshake();
+    if (tap) s.startHandshake();
+    else Net.handshake(s);
     if (verifier == null) return;
     // As Android's client names it: no brackets around an address, an international name in ASCII.
     String name = host.startsWith("[") ? host.substring(1, host.length() - 1) : host;
@@ -125,9 +129,16 @@ final class ForwardingSslSocket extends SSLSocket {
     } catch (IllegalArgumentException e) {
       // not a name IDNA maps: as it is
     }
-    if (!verifier.verify(name, s.getSession())) {
+    name = name.toLowerCase(Locale.US);
+    SSLSession session = s.getSession();
+    if (!verifier.verify(name, session)) {
       close();
       throw new SSLPeerUnverifiedException("Hostname " + name + " not verified");
+    }
+    try {
+      session.putValue(PASSED, verifier);  // the JDK's own check does not ask it again
+    } catch (UnsupportedOperationException e) {
+      // a provider's session that keeps nothing: the verifier is asked again when the JDK's check fails
     }
   }
 

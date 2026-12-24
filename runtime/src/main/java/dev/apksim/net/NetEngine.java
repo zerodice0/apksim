@@ -783,7 +783,13 @@ final class NetEngine {
 
     List<String> upgradeUpstream(SSLSocketFactory factory) throws Exception {
       up.setSoTimeout(timeout);  // the handshake gets the app's connect timeout; the watch starts after it
-      SSLSocket s = (SSLSocket) factory.createSocket(up, tlsHost, port, true);
+      SSLSocket s;
+      Net.tunnelling.set(up);  // handshaken below: SSLCertificateSocketFactory offers nothing of its own
+      try {
+        s = (SSLSocket) factory.createSocket(up, tlsHost, port, true);
+      } finally {
+        Net.tunnelling.remove();
+      }
       SSLParameters params = s.getSSLParameters();
       // An HTTP/2-only client with its own TLS checks the name itself, against the chain it is given (gRPC may expect
       // another than the one it connects to): as end to end, its socket is asked to only if the app asked it.
