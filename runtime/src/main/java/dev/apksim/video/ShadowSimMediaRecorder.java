@@ -33,6 +33,7 @@ public class ShadowSimMediaRecorder extends ShadowMediaRecorder {
   private byte[] pixels;
   /** The time of the newest picture, still in {@link #pixels}, when the rate control dropped it; else -1. */
   private long droppedUs = -1;
+  private long droppingSinceUs;  // the first of the pictures dropped since one was written (while droppedUs >= 0)
   private IOException failure;
 
   protected boolean hasAudio() { return sound; }
@@ -149,10 +150,12 @@ public class ShadowSimMediaRecorder extends ShadowMediaRecorder {
     b.copyPixelsToBuffer(ByteBuffer.wrap(pixels));
     byte[] unit = encoder.encode(pixels, b.getRowBytes(), us, pictures.count == 0);
     // Dropped by the rate control: later pictures follow the last one written, so the encoder goes on. stop writes
-    // this one after all if none follows.
+    // this one after all if none follows. After a second of nothing but drops, a new encoder takes this one.
     if (unit != null && unit.length == 0) {
+      if (droppedUs < 0) droppingSinceUs = us;
       droppedUs = us;
-      return;
+      if (us - droppingSinceUs < 1_000_000) return;
+      unit = null;
     }
     // A failed encode: as in FrameStream, a new encoder and a keyframe, so later pictures never depend on a missing one.
     if (unit == null) unit = encodeAfresh(b.getRowBytes(), us);

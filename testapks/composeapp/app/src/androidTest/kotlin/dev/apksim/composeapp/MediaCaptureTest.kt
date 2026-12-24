@@ -130,6 +130,7 @@ class MediaCaptureTest {
     } finally { recorder.release() }
     var samples = 0
     var keys = 0
+    var ms = 0L
     val e = MediaExtractor()
     try {
       e.setDataSource(file.path)
@@ -143,7 +144,7 @@ class MediaCaptureTest {
     val r = MediaMetadataRetriever()
     try {
       r.setDataSource(file.path)
-      val ms = checkNotNull(r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)).toLong()
+      ms = checkNotNull(r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)).toLong()
       val picture = checkNotNull(r.getFrameAtTime(ms * 1000, MediaMetadataRetriever.OPTION_CLOSEST))
       var reds = 0L
       var greens = 0L
@@ -156,7 +157,8 @@ class MediaCaptureTest {
       assertTrue("the last picture drawn is red; the movie ends on red $reds, green $greens ($samples samples)",
         reds > greens)
     } finally { r.release() }
-    assertTrue("$keys key frames in $samples samples", keys <= 2)
+    // The first, the last picture's, and one for each second of nothing but drops.
+    assertTrue("$keys key frames in $samples samples, $ms ms", keys <= 2 + ms / 1000)
   }
 
   @Test fun httpHeadersAndMovieBytesReachAllThreeReaders() {
