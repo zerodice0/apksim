@@ -12,6 +12,9 @@ GAPPS holds com.google.android.gms/, com.android.vending/ (their APKs) and com.g
 one after the other, each once the machine's 1-minute load is below 40, on the control ports printed (drive them with
 scripts/drive.py). With --window the app and the Play Store open windows (Play services and the Services Framework stay
 headless). Ctrl-C or SIGTERM quits them all.
+
+The logs hold the account's name: they are kept in the user's state folder (--logs chooses another of the user's own),
+readable by the user alone.
 """
 import argparse
 import itertools
@@ -20,6 +23,7 @@ import queue
 import re
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -29,6 +33,28 @@ from pathlib import Path
 MARK = "[apksim] system: "
 ROOT = Path(__file__).resolve().parent.parent
 PORTS = {"gsf": 7565, "gms": 7562, "vending": 7566, "app": 7561}
+
+
+def log_folder():
+    """The logs' default folder: in apksim's state folder of the user, not a shared one anybody can make first."""
+    state = Path.home() / "Library/Application Support" if sys.platform == "darwin" else Path(
+        os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+    return state / "apksim" / "gms-real-logs"
+
+
+def private_folder(folder):
+    """FOLDER, made if missing, or an exit: the user's own, no link, and nobody else's to write in."""
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = os.lstat(folder)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+        sys.exit(f"gms-real-run: {folder} is not a folder of yours that others cannot write to")
+
+
+def open_log(path, flags):
+    """A log for the user alone, whatever was there before; never through a link."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | flags, 0o600)
+    os.fchmod(fd, 0o600)
+    return fd
 
 
 class Instance:
@@ -51,8 +77,8 @@ class Instance:
              *options, *peers, self.apk],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
             bufsize=1, env=dict(os.environ, APKSIM_STANDBY="0", APKSIM_LOGCAT="1"))
-        # The log holds the account's name: the user's alone.
-        out = os.fdopen(os.open(log, os.O_WRONLY | os.O_CREAT | (os.O_APPEND if append else os.O_TRUNC), 0o600), "a" if append else "w")
+        # A restart goes on in the same log.
+        out = os.fdopen(open_log(log, os.O_APPEND if append else os.O_TRUNC), "a" if append else "w")
         threading.Thread(target=self._read, args=(self.proc, out), daemon=True).start()
         threading.Thread(target=self._send, args=(self.commands, self.ready), daemon=True).start()
 
@@ -203,10 +229,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("gapps", type=Path)
     parser.add_argument("app", type=Path)
-    parser.add_argument("--logs", type=Path, default=Path("/tmp/apksim-gms-real"))
+    parser.add_argument("--logs", type=Path, default=log_folder())
     parser.add_argument("--window", action="store_true", help="show the app's and the Play Store's screens")
     args = parser.parse_args()
-    args.logs.mkdir(mode=0o700, parents=True, exist_ok=True)
+    private_folder(args.logs)
     gapps, app = args.gapps.resolve(), args.app.resolve()
     gsf = gapps / "com.google.android.gsf" / "GoogleServicesFramework.apk"
     instances = [
