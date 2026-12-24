@@ -15,6 +15,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -61,6 +62,11 @@ class InstallPermissionsTest {
     assertThrows(PackageManager.NameNotFoundException::class.java) {
       context.packageManager.getPermissionInfo("android.permission.NO_SUCH_PERMISSION", 0)
     }
+    // What an app's own permission screen shows of one.
+    val camera = context.packageManager.getPermissionInfo(Manifest.permission.CAMERA, 0)
+    assertNotEquals(Manifest.permission.CAMERA, camera.loadLabel(context.packageManager).toString())
+    assertNotNull(camera.loadDescription(context.packageManager))
+    assertNotNull(camera.group)
   }
 
   /** Not with `-e permissions grant` (apksim's --permissions grant, an emulator's `adb install -g`). */
