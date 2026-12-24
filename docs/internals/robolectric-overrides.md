@@ -11,6 +11,10 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   descriptor as its int, so a bare descriptor cannot cross. `RemoteFds` subclasses `ShadowParcelFileDescriptor`
   (running instances; SimRunner adds it) and reads its private `file`, `origFile`, `origMode`, `lazyFileId`,
   `fileIdPledgedOnClose`, `filesInTransitById` and `NEXT_FILE_ID`: the same rule applies to them.
+- `RemotePendingIntents` (docs/multi-app.md "PendingIntents across apps") subclasses `ShadowPendingIntent` (running
+  instances; SimRunner adds it) and, for a stand-in of another app's, sets its private `savedIntents`, `savedContext` and
+  `flags`; it relies on every `send` overload of Robolectric's ending in the 7-argument one, and on `writeToParcel`
+  writing the number first. Re-check at every Robolectric upgrade: `scripts/crossapp-check.py` covers it.
 - `org.robolectric.internal.bytecode.InvokeDynamicSupport` and `ShadowInvalidator` (apksim's copies, ahead of
   Robolectric's on the class path): every framework call site is bound straight to its shadow or original, without
   Robolectric's SwitchPoint guard, fallback and per-site stack-trace cleaning (a quarter of a cold launch in method

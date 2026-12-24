@@ -3,6 +3,7 @@
 package dev.apksim.peer;
 
 import android.os.ParcelFileDescriptor;
+import android.app.PendingIntent;
 import dev.apksim.peer.IPeerCallback;
 
 interface IPeerService {
@@ -23,4 +24,11 @@ interface IPeerService {
 
     /** Reads what is left of a file the caller opened and handed over, from the descriptor's offset. */
     String readFile(in ParcelFileDescriptor file);
+
+    /** As a billing service's answer: "buy", a mutable PendingIntent for an activity that is not exported; "note", an
+     * immutable one for a broadcast receiver that is not exported. */
+    Bundle pendingIntents();
+
+    /** Whether this is the service's own "buy" PendingIntent come back: the same object. */
+    boolean isOwn(in PendingIntent sender);
 }

@@ -19,7 +19,7 @@ fixed.
 **The Play Store answers billing** (2026-12-24, `scripts/gms-real-run.py`, the test app `testapks/gms-fixture`):
 `billing.connect code=0`, `queryPurchases` returns an empty list and `queryProductDetails` returns Google's answer for a
 package with no products (`unfetched=…:3`, product not found). Not done: `launchBillingFlow` (no PendingIntent across
-apps, below).
+apps then; now done, "Open" below).
 
 ## What it took
 
@@ -84,8 +84,9 @@ None in CI: the APKs are Google's and the user's. By hand: the launch in `docs/p
   succeed without it. Whether the Play Store or a purchase is refused for it is not known.
 - On SDK 35 and later Play services itself serves `content://com.google.android.gsf.gservices` (GSF's own provider is
   switched off by a resource). Whether GSF's instance is needed at all has not been checked.
-- A PendingIntent does not cross instances: the Play Store's buy sheet (`BUY_INTENT`) and Play services' resolutions
-  are PendingIntents. A purchase also needs the app and a product in a Play Console, which the fixture does not have.
+- The Play Store's buy sheet (`BUY_INTENT`) and Play services' resolutions are PendingIntents; they cross instances as
+  docs/multi-app.md "PendingIntents across apps" says. A purchase also needs the app and a product in a Play Console,
+  which the fixture does not have.
 - `apksim os` passes no `--play-services`; the broker script opens no windows.
 - `gms signin` installs a handler that prints uncaught exceptions before Play services' own kills the process.
 

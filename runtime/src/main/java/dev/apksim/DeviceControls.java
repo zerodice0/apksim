@@ -1355,6 +1355,10 @@ public final class DeviceControls {
         String refused = null;
         try {
           intent = SystemLink.decode(a[3]);
+          if (RemotePendingIntents.isRequest(intent)) {  // another app sends a PendingIntent of this one, an activity's
+            if (hiddenBy != null) show();
+            return RemotePendingIntents.run(app, token, intent);
+          }
           // The sender's intent may carry a token of its own (one it was started with): only the system's counts here.
           intent.removeExtra(SystemLink.TOKEN_EXTRA);  // (unparcels the extras: a class it lacks throws here)
           if (token != 0) intent.putExtra(SystemLink.TOKEN_EXTRA, token);

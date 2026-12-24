@@ -36,12 +36,14 @@ import org.w3c.dom.NodeList;
  * (`[apksim] system: start ID INTENT APK`). The system opens that app and hands it the intent (`system deliver TOKEN
  * INTENT`); when an activity started for a result finishes there, its result goes back the same way (`[apksim]
  * system: result TOKEN CODE DATA`, then `system result ID CODE DATA` to the requester). Intents travel as base64 of
- * their Parcel. Without peers nothing here runs and an intent leaving the app is handled as before.
+ * their Parcel as {@link RemoteBinders} writes it (binders, files and PendingIntents in the extras go along). Without peers nothing here runs and an intent leaving the app is handled as before.
  */
 final class SystemLink {
   static final String MARK = "[apksim] system: ";
   /** The token an intent delivered by the system carries until the activity it starts is on the stack. */
   static final String TOKEN_EXTRA = "dev.apksim.system.token";
+  /** The package that asked for a result, with TOKEN_EXTRA: the started activity's getCallingPackage(). */
+  static final String CALLER_EXTRA = "dev.apksim.system.caller";
 
   /** An exported activity of another app and the filters it declares. */
   record PeerActivity(ComponentName name, List<IntentFilter> filters) {}
@@ -182,7 +184,8 @@ final class SystemLink {
 
   /** Hands an intent for another app to the system. {@code id} is this app's request (0: not for a result). */
   static void start(int id, Intent intent, ComponentName target) {
-    Intent out = new Intent(intent).setComponent(target);
+    Intent out = new Intent(intent).setComponent(target)
+        .putExtra(CALLER_EXTRA, org.robolectric.RuntimeEnvironment.getApplication().getPackageName());
     RemoteProviders.grantFor(out, target.getPackageName(), true);
     System.err.println(MARK + "start " + id + " " + encode(out) + " " + PEERS.get(target.getPackageName()).apk());
   }
@@ -196,7 +199,7 @@ final class SystemLink {
     Parcel p = Parcel.obtain();
     try {
       intent.writeToParcel(p, 0);
-      return Base64.getEncoder().encodeToString(p.marshall());
+      return Base64.getEncoder().encodeToString(RemoteBinders.encode(p));
     } finally {
       p.recycle();
     }
@@ -207,8 +210,7 @@ final class SystemLink {
     byte[] bytes = Base64.getDecoder().decode(b64);
     Parcel p = Parcel.obtain();
     try {
-      p.unmarshall(bytes, 0, bytes.length);
-      p.setDataPosition(0);
+      RemoteBinders.decode(bytes, p);
       return Intent.CREATOR.createFromParcel(p);
     } finally {
       p.recycle();

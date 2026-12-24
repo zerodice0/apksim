@@ -1,6 +1,7 @@
 package dev.apksim.composeapp
 
 import android.app.Activity
+import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.ContentValues
 import android.content.Context
@@ -11,6 +12,7 @@ import android.os.ParcelFileDescriptor
 import dev.apksim.peer.IPeerCallback
 import dev.apksim.peer.IPeerService
 import androidx.activity.compose.setContent
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -58,6 +60,13 @@ import androidx.compose.ui.unit.dp
  * - "Bind a private one": the peer's PrivateService is not exported, so the bind throws SecurityException.
  * - "Unbind": unbindService; no onServiceDisconnected, as on a device.
  *
+ * Its PendingIntents, across apps, got from the bound service as a billing library gets a purchase screen's:
+ * - "Get its PendingIntents": the "pending" line says who made the "buy" one, that a second answer's equals it, and
+ *   that handed back to the peer it is the peer's own object again.
+ * - "Buy": StartIntentSenderForResult on "buy" (the peer's activity is not exported) with a fill-in intent carrying a
+ *   question; the "bought" line shows the result.
+ * - "Send its note": send() on "note", a broadcast the peer's own receiver answers on the "broadcast" line.
+ *
  * Its provider and broadcasts, across apps (phase 4):
  * - "Use its provider": getType from the main thread (the peer's app is started for it while this thread waits), then
  *   on a worker thread insert, query, update, delete and call "whoami" on content://dev.apksim.peer.notes; the
@@ -81,6 +90,29 @@ class CrossAppActivity : androidx.activity.ComponentActivity() {
   private var providerFile by mutableStateOf("none yet")
   private var privateProvider by mutableStateOf("not tried")
   private var broadcast by mutableStateOf("none yet")
+  private var pending by mutableStateOf("none yet")
+  private var bought by mutableStateOf("none yet")
+  private var pendingIntents: android.os.Bundle? = null
+
+  private fun getPendingIntents() {
+    val p = peer ?: run { pending = "not bound"; return }
+    Thread({
+      val text = try {
+        val got = p.pendingIntents()
+        val buy = got.getParcelable<PendingIntent>("buy")!!
+        val again = p.pendingIntents().getParcelable<PendingIntent>("buy")
+        runOnUiThread { pendingIntents = got }
+        "from ${buy.creatorPackage}, equal again ${buy == again}, the peer's own back ${p.isOwn(again)}"
+      } catch (e: Exception) {
+        "failed: $e"
+      }
+      runOnUiThread { pending = text }
+    }, "crossapp-pending").start()
+  }
+
+  private val buy = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
+    bought = if (r.resultCode == Activity.RESULT_OK) "ok, ${r.data?.getStringExtra("answer")} from ${r.data?.getStringExtra("from")}" else "cancelled"
+  }
   private val pongReceiver = object : android.content.BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
       broadcast = "pong ${intent.getIntExtra("n", 0)} from ${intent.getStringExtra("from")} (sent by ${intent.getStringExtra("sender")}), " +
@@ -285,6 +317,26 @@ class CrossAppActivity : androidx.activity.ComponentActivity() {
               }
               OutlinedButton({ ping() }, Modifier.weight(1f)) {
                 Text("Ping the peer")
+              }
+            }
+            Text("Its PendingIntents", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 24.dp))
+            Text("pending: $pending", Modifier.padding(top = 8.dp))
+            Text("bought: $bought", Modifier.padding(top = 4.dp))
+            Button({ getPendingIntents() }, Modifier.fillMaxWidth().padding(top = 16.dp)) {
+              Text("Get its PendingIntents")
+            }
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              OutlinedButton({
+                val sender = pendingIntents?.getParcelable<PendingIntent>("buy") ?: return@OutlinedButton
+                bought = "asking"
+                buy.launch(IntentSenderRequest.Builder(sender.intentSender).setFillInIntent(Intent().putExtra("question", "buy it?")).build())
+              }, Modifier.weight(1f)) {
+                Text("Buy")
+              }
+              OutlinedButton({
+                pendingIntents?.getParcelable<PendingIntent>("note")?.send(this@CrossAppActivity, 0, Intent().putExtra("question", "ignored"))
+              }, Modifier.weight(1f)) {
+                Text("Send its note")
               }
             }
           }

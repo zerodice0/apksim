@@ -102,7 +102,8 @@ final class RemoteFds {
         ref = UNREADABLE;  // fine in this app; refused if it goes to another
       }
       super.writeToParcel(out, flags);
-      if (ref != null) RemoteBinders.mark(out, at, ref);
+      Ref described = ref;
+      if (described != null) RemoteBinders.mark(out, at, item -> mark(item, described));
     }
 
     @Implementation

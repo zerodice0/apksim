@@ -1620,6 +1620,11 @@ public class Host {
    * implicit intent gets the component it resolved to, on a copy, as a device's activity gets it (TestActivities.launch).
    */
   private void start(String name, Intent intent) throws Exception {
+    start(name, intent, null);
+  }
+
+  /** CALLER: the other app that started this one for a result (SystemLink), or null. */
+  private void start(String name, Intent intent, String caller) throws Exception {
     Intent started = intent.getComponent() == null
         ? new Intent(intent).setComponent(new ComponentName(System.getProperty("apksim.package"), name)) : intent;
     String className = AppInfo.activityClass(name);
@@ -1628,6 +1633,7 @@ public class Host {
       ActivityController<? extends Activity> top = stack.peek();
       if (top != null) top.pause();
       ActivityController<? extends Activity> c = Robolectric.buildActivity(cls, started);
+      if (caller != null) org.robolectric.Shadows.shadowOf(c.get()).setCallingPackage(caller);
       stack.push(c);
       Restarts.beforeCreate(className, started);
       c.setup();
@@ -1913,6 +1919,17 @@ public class Host {
       // Delivered by the system for another app (SystemLink): the token its result goes back under.
       int token = next.getIntExtra(SystemLink.TOKEN_EXTRA, 0);
       if (token != 0) next.removeExtra(SystemLink.TOKEN_EXTRA);
+      String caller = SystemLink.linked() ? next.getStringExtra(SystemLink.CALLER_EXTRA) : null;
+      if (caller != null) next.removeExtra(SystemLink.CALLER_EXTRA);
+      // Another app's PendingIntent started by this activity: that app sends it.
+      if (SystemLink.linked() && RemotePendingIntents.isRequest(next)) {
+        if (SystemLink.peer(c.getPackageName()) != null) {
+          SystemLink.start(forResult ? results.elsewhere(requester, next) : 0, next, c);
+        } else if (forResult) {
+          results.outside(requester, next);
+        }
+        continue;
+      }
       // --play-services sim: the Play Store's subscription center is the stand-in's (a for-result start gets there
       // through ActivityResults.outside), not a browser's. It comes up over the topmost activity that stays, as the one
       // that opens the link may finish at once.
@@ -1966,7 +1983,7 @@ public class Host {
       // (One started for another app's result is a new activity: an onNewIntent would lose its token.)
       if (!forResult && token == 0 && deliverToRunning(c.getClassName(), next)) continue;
       List<ActivityController<? extends Activity>> cleared = clearsTask(next) ? new ArrayList<>(stack) : List.of();
-      start(c.getClassName(), next);
+      start(c.getClassName(), next, token != 0 ? caller : null);
       // The task's earlier activities finish (issue 892), and a no-history one (a splash, a sign-in screen) once an
       // opaque start covers it, as a device finishes it on stop: the loops below stop and destroy them.
       Activity top = stack.peek().get();

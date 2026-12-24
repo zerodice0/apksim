@@ -1,7 +1,9 @@
 package dev.apksim.peer;
 
+import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Intent;
+import android.os.Bundle;
 import android.os.IBinder;
 import android.os.ParcelFileDescriptor;
 import android.os.RemoteException;
@@ -17,6 +19,8 @@ import java.nio.charset.StandardCharsets;
  * apksim://crossapp screen calls it across apps (scripts/crossapp-check.py).
  */
 public class PeerService extends Service {
+  private PendingIntent buy;
+
   private final IPeerService.Stub binder = new IPeerService.Stub() {
     @Override
     public int add(int a, int b) {
@@ -49,6 +53,22 @@ public class PeerService extends Service {
       } catch (IOException e) {
         throw new RemoteException(e.toString());
       }
+    }
+
+    @Override
+    public Bundle pendingIntents() {
+      buy = PendingIntent.getActivity(PeerService.this, 0, new Intent(PeerService.this, BuyActivity.class),
+          PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+      Bundle b = new Bundle();
+      b.putParcelable("buy", buy);
+      b.putParcelable("note", PendingIntent.getBroadcast(PeerService.this, 1,
+          new Intent(PeerService.this, NoteReceiver.class), PendingIntent.FLAG_IMMUTABLE));
+      return b;
+    }
+
+    @Override
+    public boolean isOwn(PendingIntent sender) {
+      return sender == buy;
     }
 
     @Override

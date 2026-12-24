@@ -166,8 +166,9 @@ os` does. `system peer` stays, for an app added later (an app already known keep
 PackageManager was given, also when its APK has changed since). `scripts/crossapp-check.py`
 starts the test app with it and reads what its Application.onCreate saw.
 
-Not done yet: `getCallingPackage()` in the other app, task flags
-(`NEW_TASK`, `CLEAR_TOP`) across apps, and a for-result activity the other app hands on with `FORWARD_RESULT`.
+An activity another app started for a result answers `getCallingPackage()` with that app's package. Not done yet:
+`getCallingActivity()` there, task flags (`NEW_TASK`, `CLEAR_TOP`) across apps, and a for-result activity the other app
+hands on with `FORWARD_RESULT`.
 
 ### Services across apps
 
@@ -243,6 +244,29 @@ the sending app.
 How it works: `[apksim] system: broadcast INTENT APK` (APK "-": every other running app) to the shell, then `system
 broadcast INTENT` to each app it is for (`dev.apksim.RemoteBroadcasts`); the sender's package, uid and permission
 travel as extras that the receiving side takes out.
+
+### PendingIntents across apps
+
+A PendingIntent one app hands another (a binder reply or argument, an AIDL `Bundle` as a billing service answers with, an
+intent's extras) arrives as a PendingIntent: `getCreatorPackage`, `getCreatorUid`, `isActivity` and the like name the
+app that made it, two from the same original are equal, and one handed back to its maker is that very object. Sending it
+(`send`, `Context.startIntentSender`) or starting its IntentSender for a result (`startIntentSenderForResult`,
+`ActivityResultContracts.StartIntentSenderForResult`) has the maker send its own original: the intent runs with the
+maker's permissions, so an activity of its own that is not exported opens, comes forward, sees the holder as
+`getCallingPackage()` and its result comes back; a broadcast or a service runs without showing anything. A fill-in
+intent and its flags are merged into a mutable one and ignored for an immutable one, and a one-shot one is cancelled by
+its maker.
+
+How it works: Robolectric writes a PendingIntent into a Parcel as its number in a list of this process.
+`RemotePendingIntents` marks that item, and `RemoteBinders` sends a marked one as {maker's package and uid, a random
+64-bit id, kind, flags}; the maker keeps the original under the id, and the receiving app gets a stand-in. Sending the
+stand-in makes a request (an intent of a made-up component in the maker's package, carrying the id, the fill-in and the
+flags) that goes through the system like any other: `start ID INTENT APK` for an activity (so the result takes the
+`system result` path), `broadcast INTENT APK` for a broadcast or a service. The maker's `system deliver` or `system
+broadcast` sees the request, looks the id up and calls `send()` on the original; only a holder of the id can ask. Not
+done: a maker that was restarted has forgotten its ids (nothing is sent; a result comes back cancelled), URI grants of
+a fill-in intent are not passed on, `cancel()` by the holder does nothing (a device refuses it), `OnFinished` is called
+as soon as the request is on its way, and `IntentSender` itself (not the PendingIntent) does not cross.
 
 ### Content providers across apps
 
