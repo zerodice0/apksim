@@ -24,6 +24,6 @@ def run(ctx):
     text = out.stdout + out.stderr
     log = ROOT / "work/gms-check/instrument.log"
     log.write_text(text)
-    ctx.expect(out.returncode == 0 and "OK (12 tests)" in text,
+    ctx.expect(out.returncode == 0 and "OK (16 tests)" in text,
                "sign-in, purchase and resolution results reach the tests, a test that ends during one leaves nothing,"
                f" requests left under way end, and the advertising ID answers in a later test ({log})")
