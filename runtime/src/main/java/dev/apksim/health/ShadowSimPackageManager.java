@@ -3,6 +3,7 @@ package dev.apksim.health;
 import android.app.ApplicationPackageManager;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.PermissionInfo;
 import android.content.pm.Signature;
 import android.content.pm.SigningDetails;
 import android.content.pm.SigningInfo;
@@ -39,6 +40,22 @@ public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
   /** Another app's package is installed: its certificates answer as the app's own do. */
   public static void peerInstalled(String packageName, String apk) {
     peerApks.put(packageName, apk);
+  }
+
+  /**
+   * The framework's permissions ("android.permission.…"), which a device's "android" package defines and Robolectric's
+   * PackageManager lacks: Play services reads ACTIVITY_RECOGNITION's level and refuses every caller when it has none.
+   */
+  @Implementation
+  @Override
+  protected PermissionInfo getPermissionInfo(String name, int flags) throws PackageManager.NameNotFoundException {
+    try {
+      return super.getPermissionInfo(name, flags);
+    } catch (PackageManager.NameNotFoundException e) {
+      PermissionInfo info = dev.apksim.InstallState.frameworkPermission(name);
+      if (info == null) throw e;
+      return info;
+    }
   }
 
   @Implementation

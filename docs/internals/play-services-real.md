@@ -54,6 +54,8 @@ Real mode only:
 | Its `client_sig` is the first certificate of its rotated key (general) | `ApkSigners.certificatesOf`, `ShadowSimPackageManager` |
 | `org.apache.http.legacy` | `scripts/gms-real-setup.py`, added by the launcher |
 | Its gservices provider names `exported` and its authority by resources (general) | `SystemLink.resolveReferences`, `Arsc` |
+| The Play Store's old `org.apache.http` path goes through `SSLCertificateSocketFactory` (general: network.md "Android's TLS names") | `AndroidOpenSsl`, `ShadowSimSSLCertificateSocketFactory` |
+| Activity recognition refused Play services' own modules: its server reads `android.permission.ACTIVITY_RECOGNITION`'s protection level and refuses when the PackageManager knows none (general: the framework's permissions answer `getPermissionInfo`) | `health/ShadowSimPackageManager`, `InstallState.frameworkPermission` |
 | The Play Store reads the GSF ID from gservices once, at start | `gms-real-run.py` starts it after Play services filled gservices |
 | Another app binds the non-exported account authenticator, as AccountManagerService does | `RealGms.systemService` |
 | The authenticator asks its caller for `ACCOUNT_MANAGER`; a refused oneway call is silent | `RealGms.forAccountManager` |
@@ -94,6 +96,9 @@ None in CI: the APKs are Google's and the user's. By hand: the launch in `docs/p
 
 ## Open
 
+- The `SSLCertificateSocketFactory` and activity recognition rows above were found in a real run's log and fixed from
+  the code (the permission check read in Play services' dex, both failures reproduced with the test app). Neither has
+  been run against the real Play services since.
 - An app may carry an integrity gate of its own: one game (Unity, two splits) started beside the real Play Store and
   Play services, and its publisher's gate then refused the device for its native library files, before any billing
   call. Not worked around, as with Play Integrity. So no real app has opened the buy sheet here yet: the PendingIntent

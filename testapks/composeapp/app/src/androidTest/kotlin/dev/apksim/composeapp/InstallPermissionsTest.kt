@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.NotificationManager
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
+import android.content.pm.PermissionInfo
 import android.hardware.Sensor
 import android.hardware.SensorManager
 import android.location.LocationManager
@@ -15,6 +16,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
 import org.junit.Assume.assumeTrue
@@ -44,6 +46,21 @@ class InstallPermissionsTest {
   @Test
   fun signaturePermissionsAreNot() {
     assertEquals(PackageManager.PERMISSION_DENIED, context.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS))
+  }
+
+  /** A device's "android" package defines them: Play services reads one's level before it serves activity recognition. */
+  @Test
+  fun thePlatformsPermissionsHaveTheirProtectionLevels() {
+    val info = context.packageManager.getPermissionInfo(Manifest.permission.ACTIVITY_RECOGNITION, 0)
+    assertEquals("android", info.packageName)
+    assertEquals(PermissionInfo.PROTECTION_DANGEROUS, info.protectionLevel and PermissionInfo.PROTECTION_MASK_BASE)
+    assertEquals(
+      PermissionInfo.PROTECTION_NORMAL,
+      context.packageManager.getPermissionInfo(Manifest.permission.VIBRATE, 0).protectionLevel and PermissionInfo.PROTECTION_MASK_BASE,
+    )
+    assertThrows(PackageManager.NameNotFoundException::class.java) {
+      context.packageManager.getPermissionInfo("android.permission.NO_SUCH_PERMISSION", 0)
+    }
   }
 
   /** Not with `-e permissions grant` (apksim's --permissions grant, an emulator's `adb install -g`). */
