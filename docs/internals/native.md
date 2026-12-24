@@ -588,6 +588,17 @@ operations other than WAIT and WAKE; inotify, recvmmsg, netlink (Go lists no net
 later); a bad pointer is a crash where the kernel says EFAULT. `svc` with another number than 0, or in code made at run time, still ends with
 SIGSYS (host.md "Fatal signals"; `gaps-fixture`). A 4 KB-aligned library of this kind under `--move-shared-data` was not tried. On x86_64 Linux nothing is rewritten: Go's slot there (`fs:0x10`) is glibc's.
 
+## System properties
+
+`__system_property_get`, `_find`, `_read` and `_read_callback` (`bionic_common.c`, both hosts) answer what
+`android.os.SystemProperties` answers the app's Java code: ElfLoader gives the shim the framework's properties (Robolectric's
+build.prop with apksim's overrides, such as the ABIs) before each library loads. Before, no property had a value, so a
+library read `""` for `ro.build.version.sdk` while Java read `37`, which no device does. The values are the framework's:
+`ro.product.model` is `robolectric` in both (`--build MODEL=...` changes `Build.MODEL`, not the property, as before).
+`NativeLoaderTest.systemPropertiesFindAndReadBack` checks the API level and the ABI through each reader. Not done:
+`SystemProperties.set` after the last library loaded does not reach native code; `__system_property_foreach`, `_serial`,
+`_wait` and `_find_nth` are missing imports, as before.
+
 ## What a library asks
 
 `APKSIM_NATIVE_TRACE=1` prints what the APK's own libraries ask of the device, one line each on stderr

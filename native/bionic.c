@@ -1490,19 +1490,6 @@ static int s_prctl(int o, long a, long b, long c, long d) {
   set_errno(EINVAL);
   return -1;
 }
-static int s_system_property_get(const char *n, char *v) {
-  if (v) v[0] = 0;
-  return 0;
-}
-// No property has a value (__system_property_get above answers ""), so none is found, as on Linux's shim. The
-// readers take the NULL a caller should not pass them.
-static const void *s_system_property_find(const char *n) { return NULL; }
-static void s_system_property_read_callback(const void *pi, void (*cb)(void *, const char *, const char *, uint32_t), void *cookie) {}
-static int s_system_property_read(const void *pi, char *name, char *value) {
-  if (name) name[0] = 0;
-  if (value) value[0] = 0;
-  return 0;
-}
 static int s_api_level(void) { return 37; }
 static void s_stack_chk_fail(void) {
   // Name the call instruction, so even a stripped library can be symbolized against the same build.
@@ -1901,8 +1888,6 @@ static const Entry table[] = {
     E("__android_log_print", log_print_thunk), E("__android_log_vprint", s_log_vprint), E("__android_log_write", s_log_write),
     E("__android_log_assert", log_assert_thunk),
     E("android_set_abort_message", s_set_abort_message), E("android_get_device_api_level", s_api_level),
-    E("__system_property_get", s_system_property_get), E("__system_property_find", s_system_property_find),
-    E("__system_property_read_callback", s_system_property_read_callback), E("__system_property_read", s_system_property_read),
     E("pthread_mutexattr_init", s_mutexattr_init), E("pthread_mutexattr_destroy", s_mutexattr_destroy),
     E("pthread_mutexattr_settype", s_mutexattr_settype), E("pthread_mutexattr_gettype", s_mutexattr_gettype),
     E("pthread_mutexattr_setprotocol", s_mutexattr_setprotocol), E("pthread_mutexattr_getprotocol", s_mutexattr_getprotocol),
