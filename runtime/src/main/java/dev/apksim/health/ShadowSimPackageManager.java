@@ -1,12 +1,14 @@
 package dev.apksim.health;
 
 import android.app.ApplicationPackageManager;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.PermissionInfo;
 import android.content.pm.Signature;
 import android.content.pm.SigningDetails;
 import android.content.pm.SigningInfo;
+import android.content.res.Resources;
 import android.os.Process;
 import dev.apksim.serve.ApkSigners;
 import java.nio.file.Path;
@@ -56,6 +58,14 @@ public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
       if (info == null) throw e;
       return info;
     }
+  }
+
+  /** A framework permission's label and description (PermissionInfo.loadLabel asks "android", with no ApplicationInfo). */
+  @Implementation
+  @Override
+  protected CharSequence getText(String packageName, int resid, ApplicationInfo appInfo) {
+    if (appInfo == null && "android".equals(packageName) && resid >>> 24 == 0x01) return Resources.getSystem().getText(resid);
+    return super.getText(packageName, resid, appInfo);
   }
 
   @Implementation
