@@ -1299,9 +1299,10 @@ request (`silentSignIn` still answers from the library's saved account).
 `APKSIM_GOOGLE_OAUTH_TEST=http://127.0.0.1:PORT` (`-Dapksim.googleOAuthTest`) replaces the authorization endpoint with
 `PORT/auth` and the keys with `PORT/certs` and opens no browser, so the script requests the logged URL itself.
 `APKSIM_GOOGLE_OAUTH_TIMEOUT` (`-Dapksim.googleOAuthTimeout`) shortens the 300 s. With the first set, the launcher says
-so, and `gms signin` and the log call the tokens a test server's. **Not checked against Google itself** (docs/play-services.md
-"A real Google sign-in" has the steps): neither the registration of the redirect URI, the consent screen, the relay page
-in a real browser, the fetch of the keys, nor what a server or Firebase Auth makes of the token.
+so, and `gms signin` and the log call the tokens a test server's. **Tried against Google once** (2026-12-24, the web
+client of a new Cloud project; docs/play-services.md "A real Google sign-in" has the steps): the redirect URI, the
+sign-in in a real browser and the token the app got, which Google's `tokeninfo` confirms (`iss`, `aud`, the app's nonce,
+RS256). **Not checked:** what a server or Firebase Auth makes of the token.
 
 ### Passwords and passkeys
 
