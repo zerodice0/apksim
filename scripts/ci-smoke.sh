@@ -19,7 +19,7 @@ cp "$APK" "$OUT/app.apk"
 drive() { python3 "$ROOT/scripts/drive.py" "$PORT" "$@"; }
 # SMOKE_PARTS (space-separated; default all) runs only some parts, as CI's parallel legs do: app (one instance driven
 # over the control channel, the adb device, --activity, the camera, crashes and exits), device (network, data slot, APK
-# cache, standby pool and spawn race, memory pressure), replay (replay, bisect, journeys, coverage, Baseline Profiles, screenshot tests), crawl,
+# cache, standby pool and spawn race, memory pressure), gms (the Play services stand-in, scripts/gms-check.py), replay (replay, bisect, journeys, coverage, Baseline Profiles, screenshot tests), crawl,
 # serve (with its standby at --max and a read-only cache folder) and flutter (the Flutter fixture's release build for the
 # image's ABI from FLUTTER_APKS, a folder with testapks/flutterapp's app-ABI-release.apk).
 part() { [[ " ${SMOKE_PARTS:-all} " == *" all "* || " ${SMOKE_PARTS:-all} " == *" $1 "* ]]; }
@@ -951,16 +951,18 @@ device_standby_and_pressure() {
     /checks/check-memory-pressure.sh app.apk apksim
 }
 run_lanes "slot::device_slot" "net-cache-crossapp::device_net_cache_crossapp" "standby-pressure::device_standby_and_pressure"
+fi  # device
 
+if part gms; then
 # The Play services simulation (scripts/gms-check.py, docs/internals/play-services.md) on its fixture: with the switch off
-# the app sees what a runtime without it gives, with sim the stand-in answers. After the lanes above: many cold launches
-# beside them would slow their memory checks.
+# the app sees what a runtime without it gives, with sim the stand-in answers. A part of its own: its many
+# cold launches take most of a leg.
 GMS_APKS="$ROOT/testapks/gms-fixture/build/outputs/apk"
 if [[ -f "$GMS_APKS/debug/gms-fixture-debug.apk" ]]; then
   # Mounted among the image's own scripts: gms-check.py takes its parent folder's parent for apksim's, and its
   # modules from scripts/gms_checks there. --init: python as PID 1 would ignore the SIGTERM that limit sends.
   GMS_NAME=apksim-gms-smoke-$$
-  if ! limit 900 docker run --rm --init --name "$GMS_NAME" --platform "$PLATFORM" \
+  if ! limit 1500 docker run --rm --init --name "$GMS_NAME" --platform "$PLATFORM" \
     -v "$ROOT/scripts/gms-check.py:/opt/apksim/scripts/gms-check.py:ro" \
     -v "$ROOT/scripts/gms_checks:/opt/apksim/scripts/gms_checks:ro" -v "$GMS_APKS:/gms-apk:ro" \
     --entrypoint python3 "$IMAGE" /opt/apksim/scripts/gms-check.py all --apk /gms-apk/debug/gms-fixture-debug.apk \
@@ -973,7 +975,7 @@ elif [[ "${SMOKE_GMS:-}" == required ]]; then
 else
   echo "gms fixture: skipped (no APK: testapks/gms-fixture/build.sh builds it with an Android SDK)"
 fi
-fi  # device
+fi  # gms
 
 if part replay; then
 replay_lane_main() {

@@ -498,7 +498,7 @@ passwords and the cache of their files on `signin/keys`, and sends WebAuthn requ
 runtime without the simulation, `--record-baseline`), no `dev.apksim.gms` class loads, no `apksim-gms-` thread, and a
 standby that served a `sim` launch gives an `off` one nothing of it, and the reverse.
 
-In CI, `gms-fcm-loopback-check.py` runs in `quick-checks`, and ci.yml's x86_64 `device-replay` leg builds the fixture
+In CI, `gms-fcm-loopback-check.py` runs in `quick-checks`, and ci.yml's x86_64 `gms` leg builds the fixture
 and runs `gms-check.py` through `ci-smoke.sh` (`SMOKE_GMS=required`); the arm64 legs skip it (scripts-docs-ci.md).
 Actions are off on this fork, so that leg has not run yet: run the check by hand, or through `ci-smoke.sh` after
 building the fixture.
