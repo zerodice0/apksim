@@ -22,6 +22,7 @@ class SecondActivity : Activity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     createdWith = intent.getStringExtra("from")
+    createdFlags = intent.flags
     val depth = intent.getIntExtra("depth", 1)
     taps = savedInstanceState?.getInt("taps") ?: 0
     val label = TextView(this).apply {
@@ -98,6 +99,7 @@ class SecondActivity : Activity() {
 
   companion object {
     @Volatile var createdWith: String? = null
+    var createdFlags = 0
     @Volatile var resumed = false
     private val COLOURS = intArrayOf(Color.rgb(140, 30, 30), Color.rgb(30, 110, 40), Color.rgb(30, 50, 140), Color.rgb(120, 90, 20))
   }

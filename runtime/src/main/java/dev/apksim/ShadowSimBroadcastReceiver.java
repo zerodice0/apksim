@@ -2,15 +2,20 @@ package dev.apksim;
 
 import static org.robolectric.util.reflector.Reflector.reflector;
 
+import android.app.Application;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import java.util.ArrayDeque;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 import org.robolectric.annotation.RealObject;
 import org.robolectric.shadow.api.Shadow;
+import org.robolectric.shadows.ShadowApplication;
 import org.robolectric.shadows.ShadowBroadcastPendingResult;
 import org.robolectric.shadows.ShadowBroadcastReceiver;
 import org.robolectric.util.ReflectionHelpers;
@@ -37,6 +42,28 @@ public class ShadowSimBroadcastReceiver extends ShadowBroadcastReceiver {
   interface Real {
     @Direct
     void setPendingResult(BroadcastReceiver.PendingResult result);
+  }
+
+  /** The receivers registered as the app was installed, among them Robolectric's for the manifest's <receiver>s. */
+  private static volatile List<ShadowApplication.Wrapper> installed = List.of();
+
+  /** Before the app's providers and onCreate register their own (InstallState). */
+  static void installed(Application app) {
+    installed = Shadows.shadowOf(app).getRegisteredReceivers();
+  }
+
+  /**
+   * Whether {@code receiver} is the one Robolectric registered for a <receiver>: the last of its class registered at
+   * install (Robolectric registers them after attachBaseContext). A receiver the app registers itself is not.
+   */
+  static boolean declared(BroadcastReceiver receiver) {
+    if (!RemoteBroadcasts.manifestReceivers(RuntimeEnvironment.getApplication())
+        .containsKey(receiver.getClass().getName())) return false;
+    BroadcastReceiver last = null;
+    for (ShadowApplication.Wrapper w : installed) {
+      if (w.broadcastReceiver.getClass() == receiver.getClass()) last = w.broadcastReceiver;
+    }
+    return last == receiver;
   }
 
   /** The result of the plain or sticky delivery that is about to run, if one was just set. */
@@ -73,6 +100,12 @@ public class ShadowSimBroadcastReceiver extends ShadowBroadcastReceiver {
         mine = queued.pollFirst();
       }
       if (mine != null) reflector(Real.class, realReceiver).setPendingResult(mine);
+    }
+    if ((intent.getFlags() & Intent.FLAG_RECEIVER_REGISTERED_ONLY) != 0 && declared(realReceiver)) {
+      // A device delivers these to registered receivers only; an ordered one goes on to the next.
+      BroadcastReceiver.PendingResult unused = realReceiver.getPendingResult();
+      if (unused != null) unused.finish();
+      return;
     }
     // The process is receiving while onReceive runs, and after goAsync until the result is finished (ProcessStates).
     String receiver = realReceiver.getClass().getName();

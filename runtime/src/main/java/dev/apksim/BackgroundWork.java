@@ -123,9 +123,13 @@ final class BackgroundWork {
     return services.containsKey(className);
   }
 
-  /** onTrimMemory to the started services, as ActivityThread tells them. */
-  void trim(int level) {
-    for (ServiceController<? extends Service> c : services.values()) c.get().onTrimMemory(level);
+  /** The services that run: started ones, running jobs' and those made for a fake binding. */
+  List<Service> services() {
+    List<Service> out = new ArrayList<>();
+    services.values().forEach(c -> out.add(c.get()));
+    runningJobs.values().forEach(c -> out.add(c.get()));
+    bound.values().forEach(c -> out.add(c.get()));
+    return out;
   }
 
   /**
@@ -279,7 +283,10 @@ final class BackgroundWork {
     runningJobs.entrySet().removeIf(e -> {
       if (!shadowOf((JobService) e.getValue().get()).getIsJobFinished()) {
         if (js.getPendingJob(e.getKey()) != null) return false;
-        ((JobService) e.getValue().get()).onStopJob(parameters.get(e.getKey()));  // cancelled while it ran
+        JobParameters p = parameters.get(e.getKey());  // cancelled while it ran, by the app
+        p.setStopReason(JobParameters.STOP_REASON_CANCELLED_BY_APP, JobParameters.INTERNAL_STOP_REASON_CANCELED,
+            "cancelled by the app");
+        ((JobService) e.getValue().get()).onStopJob(p);
       }
       finished(js, e.getKey(), e.getValue());
       return true;

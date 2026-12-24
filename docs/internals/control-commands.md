@@ -110,8 +110,8 @@ in the background for 60 s of its own clock, as a device's idle uid, they are st
 the app targets below API 26 or is exempt from battery optimizations; `settings put global activity_manager_constants
 background_settle_time=MILLIS` sets the time, as on a device; a start made while idle, which a device refuses, is run),
 JobScheduler jobs run once their
-delay passes (charging/idle ones wait for `jobs run ID`; a cancelled running one gets onStopJob; WorkManager rides on
-this), alarms fire on the simulated clock
+delay passes (charging/idle ones wait for `jobs run ID`; a cancelled running one gets onStopJob with
+STOP_REASON_CANCELLED_BY_APP; WorkManager rides on this), alarms fire on the simulated clock
 (Robolectric's auto-schedule) and reach manifest receivers. `jobs [run ID]`, `services`, `alarms` list them.
 Bound services (`BoundServices`, from `TestActivities.ShadowSimInstrumentation`'s bindService/unbindService, so in
 test runs and running instances alike): Robolectric never runs a service on bind and calls onServiceConnected with a

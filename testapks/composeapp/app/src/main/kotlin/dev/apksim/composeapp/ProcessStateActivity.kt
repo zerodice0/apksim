@@ -6,6 +6,7 @@ import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.app.job.JobInfo
 import android.app.job.JobParameters
@@ -22,6 +23,7 @@ import android.content.IntentFilter
 import android.content.ServiceConnection
 import android.content.res.Configuration
 import android.os.Binder
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
@@ -38,9 +40,12 @@ import android.widget.TextView
  * has the callbacks of the last time the app went away, in order, with the importance each read; "back" those of its
  * return. "away" is what onStop saw: the keyguard (locked, device locked, interactive), getRunningServices, the other
  * processes getRunningAppProcesses lists and getUidImportance. "usage" is UsageStatsManager's events for this app since
- * the intent. "intent" counts the intents.
+ * the intent. "intent" counts the intents, "manifest" the screen broadcasts ProcessStateScreenReceiver got, "stopped"
+ * the reason the job's last onStopJob was given. "trimmed" names the components that got onTrimMemory since the intent,
+ * "saves" counts onSaveInstanceState since the process started, "shared" says whether queryEvents has any event, "sent"
+ * whether the flags given to the Application's startIntentSender reached the intent.
  *
- * `?service=start|foreground|stop|stopService|remote|remoteStop|bind|unbind`, `?job=schedule|cancel`,
+ * `?service=start|foreground|stop|stopService|remote|remoteStop|bind|unbind`, `?job=schedule|cancel`, `?send=flags`,
  * `?settle=MILLIS|reset` (the system's background_settle_time, which only apksim lets an app write).
  */
 class ProcessStateActivity : Activity() {
@@ -107,6 +112,9 @@ class ProcessStateActivity : Activity() {
     intents++
     since = System.currentTimeMillis()
     history.clear()
+    trimmed.clear()
+    ProcessStateScreenReceiver.got.clear()
+    ProcessStateJob.stopReason = ""
     left.clear()
     back.clear()
     away = ""
@@ -155,6 +163,7 @@ class ProcessStateActivity : Activity() {
 
   override fun onSaveInstanceState(outState: Bundle) {
     super.onSaveInstanceState(outState)
+    saves++
     leaving("onSaveInstanceState")
   }
 
@@ -188,6 +197,11 @@ class ProcessStateActivity : Activity() {
       } catch (e: SecurityException) {
         Log.i("processstate", "settle: $e")  // a device: only the shell may
       }
+    }
+    if (data.getQueryParameter("send") == "flags") {
+      val pending = PendingIntent.getActivity(this, 1, Intent(this, SecondActivity::class.java), PendingIntent.FLAG_MUTABLE)
+      val flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION
+      applicationContext.startIntentSender(pending.intentSender, null, flags, flags, 0)
     }
     val jobs = getSystemService(JobScheduler::class.java)
     when (data.getQueryParameter("job")) {
@@ -267,6 +281,9 @@ class ProcessStateActivity : Activity() {
     return out.joinToString(" ")
   }
 
+  private fun shared(): Boolean =
+    getSystemService(UsageStatsManager::class.java).queryEvents(since, System.currentTimeMillis() + 1000).hasNextEvent()
+
   private fun read() {
     val now = importance()
     val events = events()
@@ -280,18 +297,26 @@ class ProcessStateActivity : Activity() {
     val now = "at start: $atStart\nintent: $intents\nhistory: ${history.joinToString(" ")}\n" +
       "left: ${left.entries.joinToString(", ") { "${it.key} ${it.value}".trim() }}\n" +
       "back: ${back.joinToString(" ")}\naway: $away\nservices: ${services()}\nprocesses: ${processes()}\n" +
-      "trim: $trimLevel\nusage: $usage"
+      "trim: $trimLevel\nusage: $usage\nmanifest: ${ProcessStateScreenReceiver.got.joinToString(" ")}\n" +
+      "stopped: ${ProcessStateJob.stopReason}\ntrimmed: ${trimmed.sorted().joinToString(" ")}\n" +
+      "saves: $saves\nshared: ${shared()}\nsent: ${SecondActivity.createdFlags and Intent.FLAG_ACTIVITY_NO_ANIMATION != 0}"
     if (text.text.toString() != now) text.text = now
   }
 
   private companion object {
     const val JOB = 4242
+    var saves = 0
   }
 }
 
 /** Started by ProcessStateActivity: "start" leaves it running, "foreground" calls startForeground, "stop" stops it. */
 class ProcessStateService : Service() {
   override fun onBind(intent: Intent?): IBinder? = null
+
+  override fun onTrimMemory(level: Int) {
+    super.onTrimMemory(level)
+    trimmed.add("service")
+  }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     when (intent?.action) {
@@ -322,5 +347,31 @@ class ProcessStateRemoteService : Service() {
 class ProcessStateJob : JobService() {
   override fun onStartJob(params: JobParameters): Boolean = true
 
-  override fun onStopJob(params: JobParameters): Boolean = false
+  override fun onStopJob(params: JobParameters): Boolean {
+    if (Build.VERSION.SDK_INT >= 31) stopReason = "${params.stopReason}"
+    return false
+  }
+
+  override fun onTrimMemory(level: Int) {
+    super.onTrimMemory(level)
+    trimmed.add("job")
+  }
+
+  companion object {
+    var stopReason = ""
+  }
 }
+
+/** A manifest receiver of the screen's broadcasts, which a device does not give an app targeting 26 or later. */
+class ProcessStateScreenReceiver : BroadcastReceiver() {
+  override fun onReceive(context: Context, intent: Intent) {
+    got.add(intent.action!!.substringAfterLast('.'))
+  }
+
+  companion object {
+    val got = mutableListOf<String>()
+  }
+}
+
+/** The components other than the activity that got onTrimMemory. */
+private val trimmed = mutableSetOf<String>()

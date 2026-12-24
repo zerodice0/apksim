@@ -608,29 +608,14 @@ public final class TestActivities {
     @Override
     public void startIntentSenderForResult(IntentSender intent, int requestCode, Intent fillInIntent, int flagsMask,
         int flagsValues, int extraFlags, Bundle options) throws IntentSender.SendIntentException {
-      Intent[] saved = null;
-      Intent own = null;
-      if ((fillInIntent != null || flagsMask != 0) && intent instanceof org.robolectric.fakes.RoboIntentSender sender) {
-        org.robolectric.shadows.ShadowPendingIntent pending = Shadow.extract(sender.getPendingIntent());
-        saved = pending.getSavedIntents();
-        if (!pending.isImmutable() && saved != null && saved.length > 0) {
-          // Robolectric sends the saved intents themselves: the merged copy stands in for the last one while it does.
-          own = saved[saved.length - 1];
-          Intent merged = new Intent(own);
-          if (fillInIntent != null) merged.fillIn(fillInIntent, pending.getFlags());
-          int mask = flagsMask & ~(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-              | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
-          merged.setFlags((merged.getFlags() & ~mask) | (flagsValues & mask));
-          saved[saved.length - 1] = merged;
-        }
-      }
+      Runnable restore = mergeForSend(intent, fillInIntent, flagsMask, flagsValues);
       Activity outer = sendingFor;
       sendingFor = realActivity;
       try {
         super.startIntentSenderForResult(intent, requestCode, fillInIntent, flagsMask, flagsValues, extraFlags, options);
       } finally {
         sendingFor = outer;
-        if (own != null) saved[saved.length - 1] = own;
+        restore.run();
       }
     }
 
@@ -639,6 +624,29 @@ public final class TestActivities {
       @org.robolectric.util.reflector.Direct
       void onBackPressed();
     }
+  }
+
+  /**
+   * While an IntentSender is sent, a mutable PendingIntent's last intent replaced by one with the fill-in intent and
+   * flags merged in, as the system does (PendingIntentRecord.sendInner): Robolectric sends its own alone, and drops the
+   * flags. An immutable one ignores them. Returns what puts the intent back.
+   */
+  private static Runnable mergeForSend(IntentSender intent, Intent fillInIntent, int flagsMask, int flagsValues) {
+    if (fillInIntent == null && flagsMask == 0 || !(intent instanceof org.robolectric.fakes.RoboIntentSender sender)) {
+      return () -> {};
+    }
+    org.robolectric.shadows.ShadowPendingIntent pending = Shadow.extract(sender.getPendingIntent());
+    Intent[] saved = pending.getSavedIntents();
+    if (pending.isImmutable() || saved == null || saved.length == 0) return () -> {};
+    // Robolectric sends the saved intents themselves: the merged copy stands in for the last one while it does.
+    Intent own = saved[saved.length - 1];
+    Intent merged = new Intent(own);
+    if (fillInIntent != null) merged.fillIn(fillInIntent, pending.getFlags());
+    int mask = flagsMask & ~(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+    merged.setFlags((merged.getFlags() & ~mask) | (flagsValues & mask));
+    saved[saved.length - 1] = merged;
+    return () -> saved[saved.length - 1] = own;
   }
 
   /** The activity inside startIntentSenderForResult (main thread). */
@@ -1009,6 +1017,18 @@ public final class TestActivities {
     protected ClassLoader getClassLoader() {
       android.app.LoadedApk apk = org.robolectric.util.reflector.Reflector.reflector(ContextImplReflector.class, self).getPackageInfo();
       return apk == null ? super.getClassLoader() : apk.getClassLoader();
+    }
+
+    /** A Service's or the Application's startIntentSender: its flags merged as an activity's are. */
+    @Implementation
+    protected void startIntentSender(IntentSender intent, Intent fillInIntent, int flagsMask, int flagsValues,
+        int extraFlags, Bundle options) throws IntentSender.SendIntentException {
+      Runnable restore = mergeForSend(intent, fillInIntent, flagsMask, flagsValues);
+      try {
+        super.startIntentSender(intent, fillInIntent, flagsMask, flagsValues, extraFlags, options);
+      } finally {
+        restore.run();
+      }
     }
 
     // A running instance runs the app's started services from these calls, in their order (BackgroundWork); a test run

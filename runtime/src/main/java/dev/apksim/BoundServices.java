@@ -144,9 +144,11 @@ final class BoundServices {
     }
   }
 
-  /** onTrimMemory to the services running here, as ActivityThread tells them. */
-  void trim(int level) {
-    for (Record r : records.values()) if (r.controller != null) r.controller.get().onTrimMemory(level);
+  /** The services running here. */
+  List<Service> services() {
+    List<Service> out = new ArrayList<>();
+    for (Record r : records.values()) if (r.controller != null) out.add(r.controller.get());
+    return out;
   }
 
   /** Binds an app service and returns true, or returns false when it is not one to bind here (Robolectric then does). */
