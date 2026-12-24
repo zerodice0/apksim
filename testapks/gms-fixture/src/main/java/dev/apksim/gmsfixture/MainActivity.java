@@ -98,6 +98,7 @@ public class MainActivity extends Activity {
         case "integrity": screen = new IntegrityScreen(this); break;
         case "adsid": screen = new AdIdScreen(this); break;
         case "safetynet": screen = new SafetyNetScreen(this); break;
+        case "accounts": screen = new AccountsScreen(this); break;  // --play-services real's: not on the menu
         default: Report.line("screen", "unknown " + name);
       }
     }

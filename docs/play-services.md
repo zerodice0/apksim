@@ -1105,14 +1105,17 @@ uncertified device's account sign-in needs that ID registered at <https://www.go
 signin` opens Google's sign-in screen, where you type your own password. The registration is for this data slot: keep
 it (`--fresh` starts a new device, which needs its own ID and registration).
 
+What real mode keeps (the registered device and the signed-in account) is outside the checkout, in
+`~/Library/Application Support/apksim/cache` (Linux: `~/.local/state/apksim/cache`). Keep it: `--fresh` or deleting it
+registers a new device with Google. Accounts are stored in `real-accounts.json` there, readable by you only; it holds
+the account's tokens, so treat it as a password. Through `AccountManager`,
+only Google's own apps reach a Google account's password and tokens, as on a device. That is no sandbox: an app runs as
+you and could open the file itself, so run only apps you trust with your account beside Google's. `--instrument` is not
+allowed in this mode.
+
 ## When to use a device
 
 Keep a real device, or an emulator with Google Play, for anything whose answer has to come from Google: a purchase,
 Play Integrity, or a map (or run the map with `--engine droidsim`). For a sign-in your production server verifies, you
 can try [`--google-account oauth`](#a-real-google-sign-in).
-
-What real mode keeps (the registered device and the signed-in account) is outside the checkout, in
-`~/Library/Application Support/apksim/cache` (Linux: `~/.local/state/apksim/cache`). Keep it: `--fresh` or deleting it
-registers a new device with Google. Accounts are stored in `real-accounts.json` there, readable by you only; it holds
-the account's tokens, so treat it as a password.
 

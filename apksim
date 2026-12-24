@@ -1079,6 +1079,7 @@ if [[ "${PLAY_SERVICES:-off}" != sim ]]; then
   [[ ${#BILLING[@]} == 0 ]] || { echo "--billing needs --play-services sim" >&2; exit 2; }
   [[ -z "${BILLING_KEY:-}" ]] || { echo "--billing-key needs --play-services sim" >&2; exit 2; }
   if [[ "${PLAY_SERVICES:-off}" == real ]]; then
+    [[ -z "${TEST_RUN:-}" ]] || { echo "--play-services real is for running an app, not --instrument (its tests could change the signed-in account)" >&2; exit 2; }
     EXTRA+=("-Dapksim.playServices=real")
     # What real mode keeps (the device Google's check-in registered, the signed-in account) must outlive a checkout:
     # from one, it goes where an installed release keeps data (docs/play-services.md). Never a standby: its sandbox was

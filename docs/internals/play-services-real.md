@@ -59,7 +59,7 @@ Real mode only:
 | Play services ends its own process when it takes on a new module (the Play Games one, asked for by a game); a bind sent to an app not yet listening was lost | `gms-real-run.py` starts an ended instance again and holds commands until it answers |
 | A Play Store `:background` service cast the main process's objects and ended the instance | `BoundServices.settle` logs and drops it |
 
-serve, beam and mcp refuse `real` (it signs in to Google on the host).
+serve, beam and mcp refuse `real` (it signs in to Google on the host), and so does `--instrument`.
 
 ## Checks
 
@@ -78,6 +78,13 @@ None in CI: the APKs are Google's and the user's. By hand: the launch in `docs/p
   Robolectric's `AccountManager` shadow out, so the framework's `AccountManager` runs. Accounts, passwords, user data
   and set tokens are in `DATA_ROOT/real-accounts.json` (mode 0600), read at each call. `getAuthToken` asks the
   authenticator each time (Play services declares custom tokens). One user: every account is visible to every package.
+- The calls that read or change credentials check the caller (this process's app), as AccountManagerService does
+  (`demand`): Google's own apps may manage every type; any other only a type other than com.google whose accounts it
+  added itself. `getAuthToken` sends the authenticator the caller's own package name. `--instrument` is refused with
+  `real`. The app's code still runs as the Mac's user, so nothing stops it opening the file. Checked by
+  `scripts/real-accounts-check.py`.
+- The authenticator is bound again at the next call after a bind that failed, timed out or ended (Play services
+  starting late or restarting). Not checked against a real Play services restart.
 
 ## Open
 
