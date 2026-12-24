@@ -1,7 +1,9 @@
 package dev.apksim;
 
 import android.accounts.AccountManager;
+import android.accounts.IAccountAuthenticator;
 import android.app.Application;
+import android.content.AttributionSource;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
@@ -13,6 +15,8 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.IInterface;
 import android.os.Looper;
+import android.os.PermissionEnforcer;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.HashMap;
@@ -28,6 +32,72 @@ final class RealGms {
   private RealGms() {}
 
   private static final Map<String, IBinder> BINDERS = new HashMap<>();
+
+  /**
+   * Whether CLASS is a service other apps reach though the manifest keeps it from them: Play services' account
+   * authenticator, which AccountManagerService binds. RealGmsAccounts is that service in each app's own process.
+   */
+  static boolean systemService(String className) {
+    return GmsGate.real() && RealGmsAccounts.AUTHENTICATOR.equals(className);
+  }
+
+  /**
+   * SERVICE, Play services' authenticator, as AccountManagerService calls it from another app. Each of its methods
+   * demands ACCOUNT_MANAGER of the caller, which only the system holds; here the calling app's AccountManagerService
+   * (RealGmsAccounts) is in that app's process. A refusal of these oneway calls is silent: the token never comes.
+   */
+  static IBinder forAccountManager(IBinder service) {
+    try {
+      Object stub = authenticatorStub(service, 2);
+      if (stub == null) {
+        System.err.println("[apksim] no account authenticator in " + service + ": it keeps its caller check");
+        return service;
+      }
+      Field enforcer = IAccountAuthenticator.Stub.class.getDeclaredField("mEnforcer");
+      enforcer.setAccessible(true);
+      enforcer.set(stub, new Granting());
+    } catch (ReflectiveOperationException e) {
+      System.err.println("[apksim] the account authenticator keeps its caller check: " + e);
+    }
+    return service;
+  }
+
+  /** OBJECT, or what its fields hold DEPTH deep (Play services hands out a wrapper), that is the authenticator. */
+  private static Object authenticatorStub(Object object, int depth) throws IllegalAccessException {
+    if (object instanceof IAccountAuthenticator.Stub) return object;
+    if (object == null || depth == 0) return null;
+    for (Class<?> c = object.getClass(); c != Object.class && c != Binder.class; c = c.getSuperclass()) {
+      for (Field f : c.getDeclaredFields()) {
+        if (f.getType().isPrimitive() || java.lang.reflect.Modifier.isStatic(f.getModifiers())) continue;
+        f.setAccessible(true);
+        Object found = authenticatorStub(f.get(object), depth - 1);
+        if (found != null) return found;
+      }
+    }
+    return null;
+  }
+
+  /** A PermissionEnforcer that grants. */
+  private static final class Granting extends PermissionEnforcer {
+    @Override
+    protected int checkPermission(String permission, AttributionSource source) {
+      return PackageManager.PERMISSION_GRANTED;
+    }
+
+    @Override
+    protected int checkPermission(String permission, int pid, int uid) {
+      return PackageManager.PERMISSION_GRANTED;
+    }
+
+    /** As RemoteProviders' Remote: Robolectric gives a framework class this accessor, which javac does not see. */
+    public Object $$robo$getData() {
+      try {
+        return PermissionEnforcer.class.getDeclaredField("__robo_data__").get(this);
+      } catch (ReflectiveOperationException e) {
+        return null;
+      }
+    }
+  }
 
   /**
    * ActivityThread.initializeMainlineModules' service managers, which a device sets in every app process and

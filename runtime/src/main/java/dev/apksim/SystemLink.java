@@ -53,7 +53,8 @@ final class SystemLink {
    * {@code sourceDir} is the same file as the app sees it and opens it (Storage.apkPath).
    */
   record Peer(String pkg, String apk, String sourceDir, String label, List<PeerActivity> activities,
-      List<PeerActivity> services, List<String> privateServices, List<PeerProvider> providers, List<String> permissions) {}
+      List<PeerActivity> services, List<String> privateServices, List<PeerProvider> providers, List<String> permissions,
+      long versionCode, String versionName, int targetSdk) {}
 
   /**
    * A content provider of another app, as its manifest declares it: its authorities, whether other apps may reach it
@@ -231,6 +232,7 @@ final class SystemLink {
     ai.sourceDir = ai.publicSourceDir = p.sourceDir();
     ai.flags |= ApplicationInfo.FLAG_INSTALLED;
     ai.enabled = true;
+    ai.targetSdkVersion = p.targetSdk();
     // A data folder of its own, kept with the app's slot: createPackageContext of a peer that shares its user ID
     // (Google Play services of the Google Services Framework) opens it, and failed with none ("No data directory").
     try {
@@ -242,6 +244,8 @@ final class SystemLink {
     PackageInfo pi = new PackageInfo();
     pi.packageName = p.pkg();
     pi.applicationInfo = ai;
+    pi.setLongVersionCode(p.versionCode());  // client libraries refuse a Play services or Play Store too old
+    pi.versionName = p.versionName();
     pm.installPackage(pi);
     dev.apksim.health.ShadowSimPackageManager.peerInstalled(p.pkg(), p.apk());
     for (PeerActivity a : p.services()) {
@@ -302,6 +306,7 @@ final class SystemLink {
   private static Peer parse(String apk) throws Exception {
     Path file = Storage.apkPath(apk);
     Element root = manifest(file);
+    resolveReferences(root, file);
     String pkg = root.getAttribute("package");
     int target = 0;
     NodeList sdk = root.getElementsByTagName("uses-sdk");
@@ -343,14 +348,47 @@ final class SystemLink {
         String exported = e.getAttribute("android:exported");
         boolean isExported = exported.isEmpty() ? !filters.isEmpty() && target < 31 : exported.equals("true");
         String name = qualify(pkg, e.getAttribute(alias ? "android:targetActivity" : "android:name"));
-        if (!isExported) {
+        if (!isExported && !RealGms.systemService(name)) {
           if (service) privateServices.add(name);
           continue;
         }
         (service ? services : activities).add(new PeerActivity(new ComponentName(pkg, name), filters));
       }
     }
-    return new Peer(pkg, apk, file.toString(), label, activities, services, privateServices, providers, permissions);
+    long version = (long) intOr(root.getAttribute("android:versionCodeMajor"), 0) << 32
+        | intOr(root.getAttribute("android:versionCode"), 0) & 0xffffffffL;
+    return new Peer(pkg, apk, file.toString(), label, activities, services, privateServices, providers, permissions,
+        version, root.getAttribute("android:versionName"), target);
+  }
+
+  /** A component's flags and authorities may name a resource of its APK: replaced by the value, in place. */
+  private static void resolveReferences(Element root, Path apk) throws IOException {
+    byte[] arsc = null;
+    NodeList all = root.getElementsByTagName("*");
+    for (int i = 0; i < all.getLength(); i++) {
+      Element e = (Element) all.item(i);
+      for (String attribute : new String[] {"android:exported", "android:enabled", "android:grantUriPermissions", "android:authorities"}) {
+        String value = e.getAttribute(attribute);
+        if (!value.startsWith("@0x")) continue;
+        if (arsc == null) {
+          try (ZipFile zip = new ZipFile(apk.toFile())) {
+            var entry = zip.getEntry("resources.arsc");
+            if (entry == null) return;
+            try (InputStream in = zip.getInputStream(entry)) {
+              arsc = in.readAllBytes();
+            }
+          }
+        }
+        int id = Integer.parseUnsignedInt(value.substring(3), 16);
+        if (attribute.equals("android:authorities")) {
+          String resolved = Arsc.stringValue(arsc, id);
+          if (resolved != null) e.setAttribute(attribute, resolved);
+        } else {
+          Long resolved = Arsc.intValue(arsc, id);
+          if (resolved != null) e.setAttribute(attribute, resolved == 0 ? "false" : "true");
+        }
+      }
+    }
   }
 
   private static IntentFilter filter(Element f) {
