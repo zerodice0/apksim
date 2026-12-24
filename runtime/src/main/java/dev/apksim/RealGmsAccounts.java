@@ -13,6 +13,7 @@ import android.content.Intent;
 import android.content.ServiceConnection;
 import android.os.Binder;
 import android.os.Bundle;
+import android.os.DeadObjectException;
 import android.os.IBinder;
 import android.os.IInterface;
 import android.os.Process;
@@ -33,6 +34,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -46,7 +48,8 @@ import org.json.JSONObject;
  * caches are kept in DATA_ROOT/real-accounts.json (owner-only, outside every data slot, so no recording copies it) and
  * read again at each call, so that instances of one device see the same accounts. The com.google authenticator is Play
  * services' own, bound in this process. Tokens of getAuthToken are asked for each time: Play services declares custom
- * tokens, which a device does not cache either. docs/internals/play-services-real.md.
+ * tokens, which a device does not cache either. The calls that read or change credentials check the caller, which is
+ * this process's app, as AccountManagerService does ({@link #demand}). docs/internals/play-services-real.md.
  */
 final class RealGmsAccounts {
   static final String TYPE = "com.google";
@@ -56,6 +59,7 @@ final class RealGmsAccounts {
 
   private static final Binder BINDER = new Binder();
   private static CompletableFuture<IAccountAuthenticator> authenticator;
+  private static ServiceConnection connection;
   private static final ExecutorService CALLS = Executors.newCachedThreadPool(r -> {
     Thread t = new Thread(r, "apksim-gms-accounts");
     t.setDaemon(true);
@@ -109,17 +113,17 @@ final class RealGmsAccounts {
         return accounts((String) a[0]);
       }
       case "getPassword" -> {
-        return read(state -> text(find(state, (Account) a[0]), "password"));
+        return read(state -> text(own(state, (Account) a[0]), "password"));
       }
       case "getUserData" -> {
         return read(state -> {
-          JSONObject account = find(state, (Account) a[0]);
+          JSONObject account = own(state, (Account) a[0]);
           return account == null ? null : text(account.optJSONObject("data"), (String) a[1]);
         });
       }
       case "peekAuthToken" -> {
         return read(state -> {
-          JSONObject account = find(state, (Account) a[0]);
+          JSONObject account = own(state, (Account) a[0]);
           return account == null ? null : text(account.optJSONObject("tokens"), (String) a[1]);
         });
       }
@@ -182,6 +186,8 @@ final class RealGmsAccounts {
         Bundle options = a[5] == null ? new Bundle() : (Bundle) a[5];
         options.putInt(AccountManager.KEY_CALLER_UID, Process.myUid());
         options.putInt(AccountManager.KEY_CALLER_PID, Process.myPid());
+        // The caller's own package, whatever it put there (a device refuses another's).
+        options.putString(AccountManager.KEY_ANDROID_PACKAGE_NAME, app().getPackageName());
         ask((IAccountManagerResponse) a[0], (auth, response) ->
             auth.getAuthToken(response, (Account) a[1], (String) a[2], options));
       }
@@ -212,7 +218,12 @@ final class RealGmsAccounts {
         });
       }
       default -> {
-        // Listeners, shared accounts, access grants: nothing to do on a one-user device.
+        // Listeners, shared accounts, access grants: nothing to do on a one-user device. A call that waits for an answer
+        // (renameAccount, editProperties, the account sessions...) is told it is not supported, or its caller's future
+        // would never end.
+        if (a != null && a.length > 0 && a[0] instanceof IAccountManagerResponse to) {
+          error(to, AccountManager.ERROR_CODE_UNSUPPORTED_OPERATION, method + " is not supported under --play-services real");
+        }
       }
     }
     return null;
@@ -227,18 +238,49 @@ final class RealGmsAccounts {
   private static synchronized CompletableFuture<IAccountAuthenticator> authenticator() {
     if (authenticator != null) return authenticator;
     CompletableFuture<IAccountAuthenticator> connected = authenticator = new CompletableFuture<>();
-    Intent service = new Intent("android.accounts.AccountAuthenticator").setClassName(GmsGate.GMS, AUTHENTICATOR);
-    boolean bound = app().bindService(service, new ServiceConnection() {
+    connection = new ServiceConnection() {
       @Override
       public void onServiceConnected(ComponentName name, IBinder b) {
         connected.complete(IAccountAuthenticator.Stub.asInterface(b));
       }
 
       @Override
-      public void onServiceDisconnected(ComponentName name) {}
-    }, Context.BIND_AUTO_CREATE);
-    if (!bound) connected.completeExceptionally(new IllegalStateException("the authenticator service did not bind"));
+      public void onServiceDisconnected(ComponentName name) {
+        drop(connected, "disconnected");
+      }
+
+      @Override
+      public void onBindingDied(ComponentName name) {
+        drop(connected, "ended its binding");
+      }
+
+      @Override
+      public void onNullBinding(ComponentName name) {
+        drop(connected, "answered no binder");
+      }
+    };
+    try {
+      Intent service = new Intent(AccountManager.ACTION_AUTHENTICATOR_INTENT).setClassName(GmsGate.GMS, AUTHENTICATOR);
+      if (!app().bindService(service, connection, Context.BIND_AUTO_CREATE)) drop(connected, "did not bind");
+    } catch (RuntimeException e) {
+      drop(connected, "was not bound: " + e);
+    }
     return connected;
+  }
+
+  /**
+   * Forgets a connection that failed, went silent or ended (Play services starting late, or again), so that the next
+   * call binds anew; the calls waiting on it fail.
+   */
+  private static synchronized void drop(CompletableFuture<IAccountAuthenticator> lost, String why) {
+    lost.completeExceptionally(new IllegalStateException("the authenticator service " + why));
+    if (lost != authenticator) return;
+    authenticator = null;
+    try {
+      app().unbindService(connection);
+    } catch (RuntimeException e) {
+      // It never bound.
+    }
   }
 
   /** Calls the authenticator on a thread of its own (it blocks on services), its answer passed to {@code to}. */
@@ -248,6 +290,7 @@ final class RealGmsAccounts {
       try {
         ask.run(connected.get(30, TimeUnit.SECONDS), response(to));
       } catch (Exception e) {
+        if (e instanceof TimeoutException || e instanceof DeadObjectException) drop(connected, "did not answer");
         System.err.println("[apksim] account authenticator: " + e);
         error(to, AccountManager.ERROR_CODE_REMOTE_EXCEPTION, e.toString());
       }
@@ -286,14 +329,16 @@ final class RealGmsAccounts {
   }
 
   private static boolean has(Account account, String[] features) {
+    CompletableFuture<IAccountAuthenticator> connected = authenticator();
     CompletableFuture<Boolean> answer = new CompletableFuture<>();
     try {
       IAccountAuthenticatorResponse response = response(
           result -> answer.complete(result.getBoolean(AccountManager.KEY_BOOLEAN_RESULT)),
           (code, message) -> answer.complete(false));
-      authenticator().get(30, TimeUnit.SECONDS).hasFeatures(response, account, features);
+      connected.get(30, TimeUnit.SECONDS).hasFeatures(response, account, features);
       return answer.get(30, TimeUnit.SECONDS);
     } catch (Exception e) {
+      if (e instanceof TimeoutException || e instanceof DeadObjectException) drop(connected, "did not answer");
       return false;
     }
   }
@@ -401,11 +446,35 @@ final class RealGmsAccounts {
     return null;
   }
 
+  /**
+   * AccountManagerService lets a type's credentials be read and changed by its authenticator's app and by privileged
+   * ones. Here: Google's own apps; and for a type other than com.google (Play services'), the app that added every
+   * account there is of it. Anything else gets a device's SecurityException. This guards the AccountManager API: an app
+   * runs as the Mac's user, so nothing stops its code opening the file itself.
+   */
+  private static void demand(JSONObject state, String type) {
+    String caller = app().getPackageName();
+    if (GmsGate.googleApp(caller)) return;
+    boolean theirs = TYPE.equals(type);
+    for (JSONObject account : all(state)) {
+      theirs |= account.optString("type").equals(type) && !account.optString("owner").equals(caller);
+    }
+    if (theirs) throw new SecurityException("caller " + caller + " cannot manage accounts of type " + type);
+  }
+
+  /** The account, for a caller that may manage it ({@link #demand}); null when there is none. */
+  private static JSONObject own(JSONObject state, Account account) {
+    demand(state, account.type);
+    return find(state, account);
+  }
+
   private static boolean add(JSONObject state, Account account, String password, Bundle data) {
+    demand(state, account.type);
     if (find(state, account) != null) return false;
     JSONObject made = new JSONObject();
     put(made, "name", account.name);
     put(made, "type", account.type);
+    put(made, "owner", app().getPackageName());
     put(made, "password", password);
     if (data != null) {
       for (String key : data.keySet()) put(object(made, "data"), key, data.getString(key));
@@ -422,6 +491,7 @@ final class RealGmsAccounts {
   }
 
   private static boolean remove(JSONObject state, Account account) {
+    demand(state, account.type);
     JSONArray accounts = state.optJSONArray("accounts");
     for (int i = 0; accounts != null && i < accounts.length(); i++) {
       JSONObject a = accounts.optJSONObject(i);
@@ -435,7 +505,7 @@ final class RealGmsAccounts {
 
   private static void set(Account account, java.util.function.Consumer<JSONObject> change) {
     write(state -> {
-      JSONObject a = find(state, account);
+      JSONObject a = own(state, account);
       if (a != null) change.accept(a);
       return a != null;
     });

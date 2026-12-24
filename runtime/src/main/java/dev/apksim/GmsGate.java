@@ -8,6 +8,7 @@ package dev.apksim;
 public final class GmsGate {
   public static final String GMS = "com.google.android.gms";
   public static final String VENDING = "com.android.vending";
+  public static final String GSF = "com.google.android.gsf";
 
   private GmsGate() {}
 
@@ -22,6 +23,11 @@ public final class GmsGate {
    */
   public static boolean real() {
     return "real".equals(System.getProperty("apksim.playServices"));
+  }
+
+  /** One of Google's own apps --play-services real runs: Play services, the Play Store, the Services Framework. */
+  public static boolean googleApp(String pkg) {
+    return GMS.equals(pkg) || VENDING.equals(pkg) || GSF.equals(pkg);
   }
 
   /** "off", "local" or "real" (--fcm); "off" unless {@link #on}. */

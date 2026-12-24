@@ -139,7 +139,7 @@ final class RealGms {
    */
   static void grantPrivileged(Application app) {
     String pkg = app.getPackageName();
-    if (!GmsGate.GMS.equals(pkg) && !GmsGate.VENDING.equals(pkg) && !"com.google.android.gsf".equals(pkg)) return;
+    if (!GmsGate.googleApp(pkg)) return;
     try {
       String[] asked = app.getPackageManager().getPackageInfo(pkg, PackageManager.GET_PERMISSIONS).requestedPermissions;
       var shadow = (ShadowApplication) org.robolectric.shadow.api.Shadow.extract(app);
