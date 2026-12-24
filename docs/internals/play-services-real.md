@@ -46,7 +46,7 @@ Real mode only:
 | Mainline service managers, `statsmanager`, the `android` package | `RealGms` |
 | Slice grants to absent packages, `ParcelFileDescriptor.detachFd`, a PendingIntent's creator uid | `ShadowRealGms*` |
 | Its Conscrypt: `Socket.impl.fd` (NIO sockets, no SOCKS) and authType `GENERIC` | `RealGms.plainSockets`, `RealGmsTrust` |
-| Cronet asks about an ECDSA server with authType `RSA` (the sign-in's token exchange failed, `net_error -202`; `X509Util`'s log line says why) | `RealGmsTrust` reads no authType for a server, as Android |
+| Cronet asks about an ECDSA server with authType `RSA` (the sign-in's token exchange failed, `net_error -202`; `X509Util`'s log line says why) | `RealGmsTrust` reads no authType for a server, as Android. It is an `X509ExtendedTrustManager`, or Conscrypt checks no host name (`scripts/check-real-trust.sh`) |
 | `isTetheringSupported` on the main thread waited for good on Robolectric's silent `tethering` | `RealGms.tethering` answers unsupported |
 | Every permission it requests, and `ACCOUNT_MANAGER` | `RealGms.grantPrivileged` |
 | Its `client_sig` is the first certificate of its rotated key (general) | `ApkSigners.certificatesOf`, `ShadowSimPackageManager` |
