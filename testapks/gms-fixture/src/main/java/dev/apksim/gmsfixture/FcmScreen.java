@@ -10,6 +10,8 @@ import com.google.firebase.installations.FirebaseInstallations;
 import com.google.firebase.installations.InstallationTokenResult;
 import com.google.firebase.messaging.FirebaseMessaging;
 import java.io.EOFException;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -194,10 +196,17 @@ final class FcmScreen extends Screen {
     }
   }
 
-  /** The whole token goes to files/fcm-token.txt; the log gets its first 12 characters. */
+  /**
+   * The whole token goes to files/fcm-token.txt; the log gets its first 12 characters. The file is renamed into place:
+   * getToken and onNewToken write it at once, and the check reads it after either's line.
+   */
   static void token(Context context, String item, String token) {
-    try (OutputStream out = context.openFileOutput("fcm-token.txt", Context.MODE_PRIVATE)) {
-      out.write(token.getBytes(StandardCharsets.UTF_8));
+    try {
+      File written = File.createTempFile("fcm-token", null, context.getFilesDir());
+      try (OutputStream out = new FileOutputStream(written)) {
+        out.write(token.getBytes(StandardCharsets.UTF_8));
+      }
+      if (!written.renameTo(new File(context.getFilesDir(), "fcm-token.txt"))) throw new IOException("not renamed");
     } catch (IOException e) {
       Report.failure(item, e);
     }
