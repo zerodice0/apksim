@@ -20,6 +20,28 @@ public interface Hierarchy {
     return field;
   }
 
+  /**
+   * An app's DEX files together, as the running app's translator sees them: {@code where} holds each class's file (an
+   * index into {@code dexes}) and definition, the first file to define it winning. For scripts and checks.
+   */
+  static Hierarchy of(java.util.List<DexFile> dexes, java.util.Map<String, int[]> where) {
+    return new Hierarchy() {
+      @Override
+      public Shape of(String cls, String name, String desc) {
+        int[] at = where.get(cls);
+        if (at == null) return null;
+        DexFile d = dexes.get(at[0]);
+        return new Shape(d.superclassOf(at[1]), d.interfacesOf(at[1]), d.declaresMethod(at[1], name, desc));
+      }
+
+      @Override
+      public String enumName(String cls, String field) {
+        int[] at = where.get(cls);
+        return at == null ? field : EnumNames.of(dexes.get(at[0]), at[1], field);
+      }
+    };
+  }
+
   /** One DEX file's view: what the translator knew before the app's other files were consulted. */
   static Hierarchy of(DexFile dex) {
     return new Hierarchy() {
