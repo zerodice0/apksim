@@ -1,13 +1,9 @@
 package dev.apksim;
 
 import android.accounts.AccountManager;
-import android.accounts.IAccountAuthenticator;
-import android.accounts.IAccountAuthenticatorResponse;
 import android.app.Application;
-import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
-import android.content.ServiceConnection;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
@@ -17,7 +13,6 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.IInterface;
 import android.os.Looper;
-import android.os.RemoteException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.HashMap;
@@ -43,6 +38,7 @@ final class RealGms {
     frameworkPackage(context);
     plainSockets();
     RealGmsTrust.install();
+    RealGmsAccounts.install();
     for (String t : System.getProperty("apksim.dbgTags", "").split(",")) {
       if (!t.isEmpty()) org.robolectric.shadows.ShadowLog.setLoggable(t, android.util.Log.VERBOSE);
     }
@@ -122,12 +118,11 @@ final class RealGms {
     pm.installPackage(pi);
   }
 
-  private static final String AUTHENTICATOR = "com.google.android.gms.auth.account.authenticator.GoogleAccountAuthenticatorService";
-
   /**
    * The `gms` command under --play-services real, on the Play services instance: {@code gms id} prints the GSF ID that
    * its check-in got (to register an uncertified device with), {@code gms signin} starts Google's own add-account screen
-   * as Settings does (the authenticator's addAccount).
+   * as Settings does (AccountManager.addAccount), {@code gms accounts} counts the accounts (no names: the answer is
+   * logged).
    */
   static String command(Context app, String[] a) {
     if (!app.getPackageName().equals(GmsGate.GMS)) return "error: gms: run it on the Google Play services instance";
@@ -142,63 +137,40 @@ final class RealGms {
         signIn(app);
         return "ok";
       }
+      case "accounts" -> {
+        return "accounts: " + RealGmsAccounts.accounts(null).length;
+      }
       default -> {
-        return "error: gms id|signin";
+        return "error: gms id|signin|accounts";
       }
     }
   }
 
-  /** AccountManagerService's part of adding an account: bind the authenticator, ask it, start the screen it answers with. */
-  private static void signIn(Context app) {
-    Handler main = new Handler(Looper.getMainLooper());
-    Intent service = new Intent("android.accounts.AccountAuthenticator").setClassName(GmsGate.GMS, AUTHENTICATOR);
-    boolean bound = app.bindService(service, new ServiceConnection() {
-      @Override
-      public void onServiceConnected(ComponentName name, IBinder binder) {
-        // On a binder thread on a device: Play services' authenticator blocks on services of its own there.
-        new Thread(() -> {
-          try {
-            IAccountAuthenticator.Stub.asInterface(binder)
-                .addAccount(authenticatorResponse(app, main), "com.google", null, null, new Bundle());
-          } catch (RemoteException | RuntimeException e) {
-            System.err.println("[apksim] gms signin: " + e);
-          }
-        }, "apksim-gms-signin").start();
-      }
-
-      @Override
-      public void onServiceDisconnected(ComponentName name) {}
-    }, Context.BIND_AUTO_CREATE);
-    if (!bound) System.err.println("[apksim] gms signin: the authenticator service did not bind");
+  /**
+   * Play services' uncaught-exception handler kills the process without saying why (its crash report goes to Google):
+   * prints the exception first. Installed by `gms signin`, after the app has set its handler.
+   */
+  private static void reportUncaught() {
+    Thread.UncaughtExceptionHandler app = Thread.getDefaultUncaughtExceptionHandler();
+    Thread.setDefaultUncaughtExceptionHandler((thread, e) -> {
+      System.err.println("[apksim] uncaught exception on " + thread.getName() + ":");
+      e.printStackTrace();
+      if (app != null) app.uncaughtException(thread, e);
+    });
   }
 
-  /** The response AccountManagerService hands an authenticator: the screen it answers with is started. */
-  private static IAccountAuthenticatorResponse authenticatorResponse(Context app, Handler main) {
-    Binder binder = new Binder();
-    IAccountAuthenticatorResponse response = (IAccountAuthenticatorResponse) Proxy.newProxyInstance(
-        IAccountAuthenticatorResponse.class.getClassLoader(), new Class<?>[] {IAccountAuthenticatorResponse.class},
-        (proxy, method, args) -> {
-          switch (method.getName()) {
-            case "onResult" -> {
-              Bundle result = (Bundle) args[0];
-              Intent screen = result == null ? null : result.getParcelable(AccountManager.KEY_INTENT, Intent.class);
-              if (screen == null) System.err.println("[apksim] gms signin: " + result);
-              else main.post(() -> app.startActivity(screen.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)));
-              return null;
-            }
-            case "onError" -> {
-              System.err.println("[apksim] gms signin: error " + args[0] + ": " + args[1]);
-              return null;
-            }
-            case "asBinder" -> { return binder; }
-            case "hashCode" -> { return System.identityHashCode(proxy); }
-            case "equals" -> { return proxy == args[0]; }
-            case "toString" -> { return "gms signin response"; }
-            default -> { return null; }
-          }
-        });
-    binder.attachInterface(response, "android.accounts.IAccountAuthenticatorResponse");
-    return response;
+  private static void signIn(Context app) {
+    reportUncaught();
+    AccountManager.get(app).addAccount(RealGmsAccounts.TYPE, null, null, null, null, future -> {
+      try {
+        Bundle result = future.getResult();
+        Intent screen = result.getParcelable(AccountManager.KEY_INTENT, Intent.class);
+        if (screen != null) app.startActivity(screen.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        else System.err.println("[apksim] gms signin: " + result.keySet());
+      } catch (Exception e) {
+        System.err.println("[apksim] gms signin: " + e);
+      }
+    }, new Handler(Looper.getMainLooper()));
   }
 
   /** A binder for a system service Robolectric has none for, or null. */

@@ -238,7 +238,9 @@ public final class Storage {
     if (appSlotFailure != null) throw appSlotFailure;
     if (appSlot == null) {
       try {
-        appSlot = dataDir(Path.of(System.getProperty("apksim.cacheRoot")), System.getProperty("apksim.package"));
+        // apksim.dataRoot (--play-services real from a checkout): where the slot outlives the checkout.
+        appSlot = dataDir(Path.of(System.getProperty("apksim.dataRoot", System.getProperty("apksim.cacheRoot"))),
+            System.getProperty("apksim.package"));
       } catch (IOException e) {
         appSlotFailure = e;
         throw e;

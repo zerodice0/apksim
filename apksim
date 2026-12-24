@@ -1078,7 +1078,21 @@ if [[ "${PLAY_SERVICES:-off}" != sim ]]; then
   [[ -z "${GOOGLE_ACCOUNT:-}" ]] || { echo "--google-account needs --play-services sim" >&2; exit 2; }
   [[ ${#BILLING[@]} == 0 ]] || { echo "--billing needs --play-services sim" >&2; exit 2; }
   [[ -z "${BILLING_KEY:-}" ]] || { echo "--billing-key needs --play-services sim" >&2; exit 2; }
-  [[ "${PLAY_SERVICES:-off}" != real ]] || EXTRA+=("-Dapksim.playServices=real")
+  if [[ "${PLAY_SERVICES:-off}" == real ]]; then
+    EXTRA+=("-Dapksim.playServices=real")
+    # What real mode keeps (the device Google's check-in registered, the signed-in account) must outlive a checkout:
+    # from one, it goes where an installed release keeps data (docs/play-services.md). Never a standby: its sandbox was
+    # fixed without that folder.
+    APKSIM_STANDBY=0
+    REAL_DATA="$STATE/cache"
+    if [[ "$STATE" == "$ROOT/work" ]]; then
+      if [[ "$OS" == Darwin ]]; then REAL_DATA="$HOME/Library/Application Support/apksim/cache"
+      else REAL_DATA="${XDG_STATE_HOME:-$HOME/.local/state}/apksim/cache"; fi
+      mkdir -p "$REAL_DATA/data"
+      REAL_DATA="$(cd "$REAL_DATA" && pwd -P)"
+      EXTRA+=("-Dapksim.dataRoot=$REAL_DATA")
+    fi
+  fi
 else
   resolve_gms_key
   EXTRA+=("-Dapksim.playServices=sim" "-Dapksim.gmsKey=$GMS_KEY")
@@ -1481,7 +1495,8 @@ if [[ "$OS" == Darwin && -z "${NO_SANDBOX:-}" && ( -n "${APKSIM_BEAM_SANDBOX:-}"
   X12="$(printf '[0-9a-f]%.0s' 1 2 3 4 5 6 7 8 9 10 11 12)"
   PROFILE="(version 1)(allow default)
 (deny file-write* (subpath \"$HOME\") (subpath \"$RH\")${REAL:+ (subpath \"$REAL\")} (subpath \"$RR\")${KEEP_OUT})
-(allow file-write* (subpath \"$STATE\"))${BUNDLES:+
+(allow file-write* (subpath \"$STATE\"))${REAL_DATA:+
+(allow file-write* (subpath \"$REAL_DATA\"))}${BUNDLES:+
 (allow file-write* (subpath \"$BUNDLES\"))}${COVERAGE_DIR:+
 (allow file-write* (subpath \"$COVERAGE_DIR\"))}${RECORD_DIR:+
 (allow file-write* (subpath \"$RECORD_DIR\"))}${REPLAY_OUT:+

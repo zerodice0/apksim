@@ -1107,3 +1107,10 @@ it (`--fresh` starts a new device, which needs its own ID and registration).
 Keep a real device, or an emulator with Google Play, for anything whose answer has to come from Google: a purchase,
 Play Integrity, or a map (or run the map with `--engine droidsim`). For a sign-in your production server verifies, you
 can try [`--google-account oauth`](#a-real-google-sign-in).
+
+What real mode keeps (the registered device and the signed-in account) is outside the checkout, in
+`~/Library/Application Support/apksim/cache` (Linux: `~/.local/state/apksim/cache`). Keep it: `--fresh` or deleting it
+registers a new device with Google. Accounts are stored in `real-accounts.json` there, readable by you only; it holds
+the account's tokens, so treat it as a password. Signing in is not yet verified to complete, and Play Store does not
+run yet.
+
