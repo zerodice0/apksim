@@ -1662,6 +1662,9 @@ public final class TestActivities {
           && RuntimeEnvironment.getApplication().getPackageManager().resolveActivity(intent, 0) == null) {
         throw new android.content.ActivityNotFoundException("No Activity found to handle " + intent);
       }
+      // Robolectric's PendingIntent.send passes request code 0 and no activity: a device starts that for no result.
+      // Only startIntentSenderForResult (sendingFor) comes this way for one.
+      if (target == null && sendingFor == null && requestCode == 0) requestCode = -1;
       Instrumentation.ActivityResult r = super.execStartActivity(who, contextThread, token, target, intent, requestCode, options);
       Restarts.started(intent);  // running instances: a start just before an exit is the app restarting (issue 658)
       if (testRun() && GmsGate.on()
