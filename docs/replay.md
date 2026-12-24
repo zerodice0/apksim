@@ -73,7 +73,9 @@ prints):
    recording. No billing key or its path is recorded: give `--billing-key` to `replay` for signed purchases. What the
    stand-in saves in the data slot comes with the checkpoint's data: purchases, products added with
    `gms billing product add`, enrolled programs, the billing country and prices of `gms billing country` and `price`, and
-   the account of `gms signin account`.
+   the account of `gms signin account`. So does what it held in memory at the checkpoint (next answers, the verdict, the
+   activity, availability, geofences, `PendingIntent` updates, sleep requests, mock mode), run before the app's first
+   provider; the replay's own options go over it ([play-services.md](play-services.md)).
 
 **In the app's process** (`Replay`):
 

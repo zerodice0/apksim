@@ -37,7 +37,9 @@ final class InstallState {
     if (GmsGate.on()) {
       dev.apksim.gms.Gms.install(app, SlotDevice.currentDir());
       if (System.getProperty("apksim.billing.0") != null || System.getProperty("apksim.billingKey") != null) billingOption();
-      if (Restarts.restarted()) dev.apksim.gms.RestartState.restore();  // after the options, which it goes over
+      // What Play services kept from the last process, or had at a replay's checkpoint. After the options, which it
+      // goes over.
+      if (Restarts.restarted() || System.getProperty("apksim.replay") != null) dev.apksim.gms.RestartState.restore();
     }
     MediaStoreProvider.install(app);  // a system provider: there before the app's own start
     installProviders(app);

@@ -175,6 +175,8 @@ public final class ReplayPlan {
         } finally {
           Files.deleteIfExists(tmp);
         }
+        ownOptionsWin(slot.resolveSibling(slot.getFileName() + ".device").resolve("gms")
+            .resolve(dev.apksim.gms.RestartState.FILE), pass);
       }
 
       Path out = outArg != null ? Path.of(outArg).toAbsolutePath().normalize()
@@ -368,6 +370,20 @@ public final class ReplayPlan {
       }
     }
     return o;
+  }
+
+  /**
+   * The checkpoint's Play services state (RestartState) is run after the launch options: what it says of an option the
+   * replay was given itself is taken out. (A constant of that class only: it loads nothing of Android here.)
+   */
+  private static void ownOptionsWin(Path state, List<String> pass) throws IOException {
+    List<String> taken = new ArrayList<>();
+    if (pass.contains("--fcm")) taken.add("gms fcm ");
+    if (pass.contains("--google-account")) taken.add("gms signin account ");
+    if (pass.contains("--billing")) taken.add("gms billing product ");
+    if (taken.isEmpty() || !Files.isRegularFile(state)) return;
+    List<String> lines = Files.readAllLines(state);
+    if (lines.removeIf(line -> taken.stream().anyMatch(line::startsWith))) Files.write(state, lines);
   }
 
   /** The viewer scrubs by wall time (w), the Host dispatches by uptime (t). Interpolate between

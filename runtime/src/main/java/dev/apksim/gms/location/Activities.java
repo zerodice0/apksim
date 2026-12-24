@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.Parcel;
 import android.os.SystemClock;
 import dev.apksim.SimClock;
 import dev.apksim.gms.Gms;
@@ -18,8 +19,8 @@ import java.util.Map;
 /**
  * Activity recognition (ActivityRecognitionClient): the activity is what `gms activity` last said, STILL until then. An
  * update request gets an ActivityRecognitionResult at once, at each change and every detection interval; a transition
- * request gets an ActivityTransitionResult at each change it asked for. Registrations are in memory only. Everything
- * runs on the main looper.
+ * request gets an ActivityTransitionResult at each change it asked for. Registrations are in memory only, kept for a
+ * restart and a replay (RestartState). Everything runs on the main looper.
  */
 final class Activities implements RestartState.Holder {
   // DetectedActivity's types.
@@ -37,6 +38,9 @@ final class Activities implements RestartState.Holder {
   private static final int ENTER = 0;
   private static final int EXIT = 1;
   private static final long MIN_PERIOD_MS = 1000;
+  /** A restart line's first int. */
+  private static final int KEPT_UPDATES = 1;
+  private static final int KEPT_TRANSITIONS = 2;
   private static final String RESULT_EXTRA = "com.google.android.location.internal.EXTRA_ACTIVITY_RESULT";
   private static final String TRANSITION_EXTRA =
       "com.google.android.location.internal.EXTRA_ACTIVITY_TRANSITION_RESULT";
@@ -85,6 +89,13 @@ final class Activities implements RestartState.Holder {
 
   /** {@code status} is null for the old requestActivityUpdates, which takes no callback. */
   void request(PendingIntent intent, long intervalMs, IBinder status) {
+    Updates request = add(intent, intervalMs);
+    log("updates requested");
+    succeed(status);
+    main.post(request.tick);
+  }
+
+  private Updates add(PendingIntent intent, long intervalMs) {
     stop(intent);
     Updates request = new Updates(intent, Fixes.delay(Math.max(MIN_PERIOD_MS, intervalMs)));
     request.tick = () -> {
@@ -92,9 +103,7 @@ final class Activities implements RestartState.Holder {
       send(request);
     };
     updates.put(intent, request);
-    log("updates requested");
-    succeed(status);
-    main.post(request.tick);
+    return request;
   }
 
   void remove(PendingIntent intent) {
@@ -120,7 +129,39 @@ final class Activities implements RestartState.Holder {
     // TILTING and UNKNOWN leave the activity transitions start from as it was: set that one first.
     if (tracked != STILL && tracked != current) commands.add("gms activity " + NAMES[tracked]);
     if (current != STILL || confidence != 100) commands.add("gms activity " + NAMES[current] + " " + confidence);
+    // The registrations after the activity: setting it then reports no change to them.
+    for (Updates request : updates.values()) {
+      RestartState.registration(commands, gms, ActivityCommand.class, p -> {
+        p.writeInt(KEPT_UPDATES);
+        p.writeLong(request.periodMs);
+        RestartState.writePendingIntent(p, request.intent);
+      });
+    }
+    transitions.forEach((intent, wanted) -> RestartState.registration(commands, gms, ActivityCommand.class, p -> {
+      p.writeInt(KEPT_TRANSITIONS);
+      p.writeInt(wanted.size());
+      for (Parcels.Transition each : wanted) {
+        p.writeInt(each.activity());
+        p.writeInt(each.type());
+      }
+      RestartState.writePendingIntent(p, intent);
+    }));
     return commands;
+  }
+
+  /** One registration line of {@link #restartCommands}: updates go on at their period, without one at once. */
+  void restore(Parcel in) {
+    if (in.readInt() == KEPT_UPDATES) {
+      long period = in.readLong();
+      Updates request = add(RestartState.readPendingIntent(in, gms.app()), period);
+      main.postDelayed(request.tick, request.periodMs);
+      log("updates restored");
+    } else {
+      List<Parcels.Transition> wanted = new ArrayList<>();
+      for (int n = in.readInt(); n > 0; n--) wanted.add(new Parcels.Transition(in.readInt(), in.readInt()));
+      transitions.put(RestartState.readPendingIntent(in, gms.app()), wanted);
+      log("transitions restored");
+    }
   }
 
   void set(int type, int confidence) {
