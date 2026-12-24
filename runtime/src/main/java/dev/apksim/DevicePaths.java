@@ -73,6 +73,25 @@ public final class DevicePaths {
 
   private static native boolean nativeSystemCerts(String folder);
 
+  private static native boolean nativeProc(String folder);
+
+  /**
+   * /proc/cpuinfo and this process's /proc/self/statm, for every file call of this process, as a device has them: a Mac
+   * has no /proc, and an app's engine reads both (Flutter's). On Linux the kernel's own answer. Nothing without the
+   * library in front of libc, or with {@code -Dapksim.devicePaths=false} or {@code APKSIM_DEVICE_PATHS=0}.
+   */
+  static synchronized void proc() {
+    if (!HostOs.MAC || "false".equals(System.getProperty("apksim.devicePaths")) || "0".equals(System.getenv("APKSIM_DEVICE_PATHS"))) {
+      return;
+    }
+    try {
+      System.load(HostOs.runtimeLib("libdevicepaths").toString());
+      if (nativePreloaded()) nativeProc(Files.createDirectories(Storage.scratch().resolve("proc")).toAbsolutePath().toString());
+    } catch (Throwable e) {
+      // no library: no /proc, as before
+    }
+  }
+
   /**
    * /system/fonts and /system/etc/fonts.xml, for every file call of this process, are [fonts] (the runtime's fonts
    * folder) and the fonts.xml in it, which names its files, as a device's does. An app's native text engine reads

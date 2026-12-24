@@ -577,6 +577,7 @@ static const char *check_inotify(const char *base) {
 // prctl(PR_SET_NAME) names the calling thread and PR_GET_NAME reads it back, cut to 15 bytes (Cronet's jni_zero reads
 // it; apksim answered EINVAL).
 #include <sys/prctl.h>
+#include <sys/auxv.h>
 static const char *check_prctl_name(void) {
   char before[16] = {0}, got[16] = {0};
   if (prctl(PR_GET_NAME, before)) FAIL("prctl(PR_GET_NAME): errno %d", errno);
@@ -590,6 +591,58 @@ static const char *check_prctl_name(void) {
 // /proc/self/exe is a link to the process's binary, which code reads for its own executable (Dart's
 // Platform.resolvedExecutable): lstat says a link, readlink and readlinkat answer an absolute path of that length, and
 // /proc/PID/exe of this process is the same. A Flutter release build's Dart VM crashed where lstat failed.
+// What every arm64 and x86_64 device answers: a page size, and on arm64 the CPU's FP and SIMD bits (libraries pick
+// their NEON and crypto paths by AT_HWCAP), the same from getauxval as from /proc/self/auxv.
+static const char *check_auxv(void) {
+  if (getauxval(AT_PAGESZ) != (unsigned long)sysconf(_SC_PAGESIZE)) FAIL("AT_PAGESZ %lu", getauxval(AT_PAGESZ));
+#ifdef __aarch64__
+  if ((getauxval(AT_HWCAP) & 3) != 3) FAIL("AT_HWCAP %#lx lacks fp and asimd", getauxval(AT_HWCAP));
+#endif
+  int fd = open("/proc/self/auxv", O_RDONLY);
+  if (fd < 0) return "ok";  // a device may refuse an app its auxv
+  unsigned long pair[2];
+  const char *bad = "ok";
+  while (read(fd, pair, sizeof pair) == sizeof pair && pair[0]) {
+    if ((pair[0] == AT_HWCAP || pair[0] == AT_PAGESZ || pair[0] == AT_CLKTCK) && getauxval(pair[0]) != pair[1]) bad = "getauxval and /proc/self/auxv differ";
+  }
+  close(fd);
+  return bad;
+}
+
+// /proc/cpuinfo (a block per CPU) and /proc/self/statm (seven counts of pages), which every device has and engines read.
+static const char *check_proc_files(void) {
+  FILE *f = fopen("/proc/cpuinfo", "r");
+  if (!f) FAIL("fopen /proc/cpuinfo: errno %d", errno);
+  char line[1024];
+  long processors = 0, features = 0;
+  while (fgets(line, sizeof line, f)) {
+    if (!strncmp(line, "processor\t:", 11)) processors++;
+#ifdef __aarch64__
+    if (!strncmp(line, "Features\t:", 10) && strstr(line, " asimd")) features++;
+#else
+    if (!strncmp(line, "flags\t\t:", 8)) features++;
+#endif
+  }
+  fclose(f);
+  if (processors < 1 || processors > sysconf(_SC_NPROCESSORS_CONF) || features != processors)
+    FAIL("/proc/cpuinfo: %ld processors, %ld with features", processors, features);
+  char path[64];
+  snprintf(path, sizeof path, "/proc/%d/statm", getpid());
+  const char *paths[] = {"/proc/self/statm", path};
+  for (int i = 0; i < 2; i++) {
+    long size = 0, resident = 0, shared = -1, text = -1, lib = -1, data = -1, dirty = -1;
+    f = fopen(paths[i], "r");
+    if (!f) FAIL("fopen %s: errno %d", paths[i], errno);
+    int n = fscanf(f, "%ld %ld %ld %ld %ld %ld %ld", &size, &resident, &shared, &text, &lib, &data, &dirty);
+    fclose(f);
+    if (n != 7 || resident <= 0 || size < resident || shared < 0 || shared > resident)
+      FAIL("%s: %d fields, size %ld resident %ld shared %ld", paths[i], n, size, resident, shared);
+    // The counts are of the pages sysconf names: a few MB at the least, not more than the machine has.
+    if (resident < (1 << 20) / sysconf(_SC_PAGESIZE) || resident > sysconf(_SC_PHYS_PAGES)) FAIL("%s: resident %ld pages", paths[i], resident);
+  }
+  return "ok";
+}
+
 static const char *check_proc_exe(void) {
   struct stat st;
   if (lstat("/proc/self/exe", &st)) FAIL("lstat(/proc/self/exe): errno %d", errno);
@@ -852,6 +905,8 @@ JNIEXPORT jstring JNICALL Java_dev_apksim_composeapp_LoaderFixture_checkLibc(JNI
                   : !strcmp(name, "apexCerts")    ? check_certs_in("/apex/com.android.conscrypt/cacerts")
                   : !strcmp(name, "errnoAfterClear") ? check_errno_after_clear()
                   : !strcmp(name, "procExe")      ? check_proc_exe()
+                  : !strcmp(name, "auxv")         ? check_auxv()
+                  : !strcmp(name, "procFiles")    ? check_proc_files()
                   : !strcmp(name, "prctlName")    ? check_prctl_name()
                   : !strcmp(name, "epollDup")     ? check_epoll_dup()
                   : !strcmp(name, "closeInvalid") ? check_close_invalid()

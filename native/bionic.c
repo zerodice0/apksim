@@ -1195,18 +1195,25 @@ static int unmap_open_flags(int d) {
   return a;
 }
 // Variadic in C, but the mode is simply in the next register under Android's ABI.
-// /proc/self/auxv, which Go's runtime reads for the page size and the CPU's features (its cpu package reads the ID
-// registers when there is none, which EL0 cannot here). HWCAP is every Apple Silicon Mac's: FP ASIMD AES PMULL SHA1 SHA2
-// CRC32 ATOMICS FPHP ASIMDHP JSCVT FCMA LRCPC SHA3 ASIMDDP SHA512 ASIMDFHM DIT; not CPUID, for the reason above.
+// The auxiliary vector of an app's process, answered by getauxval and /proc/self/auxv: libraries pick their NEON and
+// crypto paths by AT_HWCAP, and Go's runtime reads the page size and the CPU's features from the file (its cpu package
+// reads the ID registers when there is none, which EL0 cannot here). HWCAP is every Apple Silicon Mac's: FP ASIMD AES
+// PMULL SHA1 SHA2 CRC32 ATOMICS FPHP ASIMDHP JSCVT FCMA LRCPC SHA3 ASIMDDP SHA512 ASIMDFHM DIT; not CPUID, for the
+// reason above (native/devicepaths.c's /proc/cpuinfo names the same).
+#ifdef __aarch64__
+#define APKSIM_HWCAP 0x1b2e7fb
+#else
+#define APKSIM_HWCAP 0
+#endif
+static const uint64_t AUXV[][2] = {{6 /* AT_PAGESZ */, 16384}, {16 /* AT_HWCAP */, APKSIM_HWCAP}, {17 /* AT_CLKTCK */, 100},
+                                   {23 /* AT_SECURE */, 0}, {26 /* AT_HWCAP2 */, 0}, {0, 0}};
 // A pipe with the bytes in it: read once from start to end, as everyone does.
 static int open_auxv(void) {
-  const uint64_t aux[][2] = {{6 /* AT_PAGESZ */, 16384}, {16 /* AT_HWCAP */, 0x1b2e7fb}, {17 /* AT_CLKTCK */, 100},
-                             {23 /* AT_SECURE */, 0}, {26 /* AT_HWCAP2 */, 0}, {0, 0}};
   int fds[2];
   if (pipe(fds)) return -1;
-  ssize_t n = write(fds[1], aux, sizeof aux);
+  ssize_t n = write(fds[1], AUXV, sizeof AUXV);
   close(fds[1]);
-  if (n != sizeof aux) return close(fds[0]), errno = EIO, -1;
+  if (n != sizeof AUXV) return close(fds[0]), errno = EIO, -1;
   fcntl(fds[0], F_SETFD, FD_CLOEXEC);
   return fds[0];
 }
@@ -1437,7 +1444,12 @@ static long s_sysconf(int name) {
       return -1;
   }
 }
-static unsigned long s_getauxval(unsigned long t) { return t == 6 ? 16384 : 0; }
+static unsigned long s_getauxval(unsigned long t) {
+  for (size_t i = 0; AUXV[i][0]; i++) {
+    if (AUXV[i][0] == t) return AUXV[i][1];
+  }
+  return 0;
+}
 // Android's CLOCK_MONOTONIC (also _RAW and _COARSE) does not count time asleep and is the clock System.nanoTime reads
 // there; on this JVM System.nanoTime is the Mac's uptime clock (CLOCK_UPTIME_RAW), so it is that here. (SystemClock's
 // uptime is Host's simulated clock here, from 0 at the start, on no native clock.) So the loaded code's monotonic time
