@@ -240,7 +240,9 @@ final class RemoteServices {
     String refused = null;
     try {
       if (c == null || !app.getPackageName().equals(c.getPackageName())) refused = "not a service of " + app.getPackageName();
-      else if (!app.getPackageManager().getServiceInfo(c, 0).exported) refused = c.getClassName() + " is not exported";
+      else if (!app.getPackageManager().getServiceInfo(c, 0).exported && !RealGms.systemService(c.getClassName())) {
+        refused = c.getClassName() + " is not exported";
+      }
     } catch (Exception e) {
       refused = e.toString();
     }
@@ -252,7 +254,8 @@ final class RemoteServices {
       @Override
       public void onServiceConnected(ComponentName name, IBinder service) {
         try {
-          SystemLink.send("bound " + token + " " + RemoteBinders.endpoint() + " " + RemoteBinders.export(service));
+          IBinder handed = RealGms.systemService(name.getClassName()) ? RealGms.forAccountManager(service) : service;
+          SystemLink.send("bound " + token + " " + RemoteBinders.endpoint() + " " + RemoteBinders.export(handed));
         } catch (Exception e) {
           System.err.println("[apksim] cannot hand " + name.flattenToShortString() + " to another app: " + e);
           SystemLink.send("unbound " + token);

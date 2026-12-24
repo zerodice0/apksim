@@ -124,7 +124,7 @@ final class Axml {
     return v.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;");
   }
 
-  private static void readStrings(ByteBuffer b, int start, List<String> out, long[] budget) {
+  static void readStrings(ByteBuffer b, int start, List<String> out, long[] budget) {
     int count = b.getInt(start + 8);
     int flags = b.getInt(start + 16);
     int stringsStart = b.getInt(start + 20);

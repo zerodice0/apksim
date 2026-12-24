@@ -2,11 +2,14 @@ package dev.apksim;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
- * Integer values from an APK's resources.arsc, for attributes a manifest takes from a resource (an intent-filter
- * priority is often `@integer/launcher_priority`, which Axml prints as `@0x7f...`). Reads only what that needs: the
- * package and type chunks, and the integer entries of each type.
+ * Integer and string values from an APK's resources.arsc, for attributes a manifest takes from a resource (an
+ * intent-filter priority is often `@integer/launcher_priority`, and the Services Framework's providers name their
+ * authorities and `exported` so; Axml prints them as `@0x7f...`). Reads only what that needs: the package and type chunks,
+ * the simple entries of each type, and the table's string pool.
  */
 final class Arsc {
   private static final int TYPE_PACKAGE = 0x0200;
@@ -17,6 +20,7 @@ final class Arsc {
   private static final int TYPE_FLAG_SPARSE = 0x01;   // ResTable_type: (index, offset/4) shorts for the entries that exist
   private static final int TYPE_FLAG_OFFSET16 = 0x02;  // ResTable_type: 16-bit offsets in 4-byte units, 0xffff for none
   private static final int DATA_REFERENCE = 0x01;
+  private static final int DATA_STRING = 0x03;
   private static final int DATA_INT_DEC = 0x10;
   private static final int DATA_INT_HEX = 0x11;
   private static final int DATA_INT_BOOLEAN = 0x12;
@@ -27,13 +31,27 @@ final class Arsc {
   /** The integer resource {@code resId} (as printed, `0x7f0a0001`), or null when it is not an integer. */
   static Long intValue(byte[] arsc, int resId) {
     try {
-      return value(ByteBuffer.wrap(arsc).order(ByteOrder.LITTLE_ENDIAN), resId, 0);
+      return value(ByteBuffer.wrap(arsc).order(ByteOrder.LITTLE_ENDIAN), resId, 0, false);
     } catch (RuntimeException e) {
       return null;  // a malformed table: the value is unknown
     }
   }
 
-  private static Long value(ByteBuffer b, int resId, int depth) {
+  /** The string resource {@code resId}, or null when it is not a string. */
+  static String stringValue(byte[] arsc, int resId) {
+    try {
+      ByteBuffer b = ByteBuffer.wrap(arsc).order(ByteOrder.LITTLE_ENDIAN);
+      Long index = value(b, resId, 0, true);
+      if (index == null) return null;
+      List<String> pool = new ArrayList<>();
+      Axml.readStrings(b, headerSize(b, 0), pool, new long[] {1 << 28});  // the table's first chunk
+      return pool.get(index.intValue());
+    } catch (RuntimeException e) {
+      return null;
+    }
+  }
+
+  private static Long value(ByteBuffer b, int resId, int depth, boolean string) {
     if (depth > MAX_REFERENCE_DEPTH || resId == 0) return null;
     int pkgId = resId >>> 24;
     int typeId = (resId >>> 16) & 0xff;
@@ -66,7 +84,7 @@ final class Arsc {
           offset = b.getInt(offsets + entryIndex * 4);
         }
         if (offset == NO_ENTRY) continue;
-        Long v = entryValue(b, t + entriesStart + offset, depth);
+        Long v = entryValue(b, t + entriesStart + offset, depth, string);
         if (v == null) continue;
         // A type chunk's config says which device it is for: the default one (all zero) wins over the others.
         if (isDefaultConfig(b, t)) return v;
@@ -77,8 +95,8 @@ final class Arsc {
     return null;
   }
 
-  /** An entry's value when it is an integer (or a reference to one), else null (a bag, a string, a file...). */
-  private static Long entryValue(ByteBuffer b, int entry, int depth) {
+  /** An entry's value when it is of the kind asked (or a reference to one): an integer, or a string's pool index. */
+  private static Long entryValue(ByteBuffer b, int entry, int depth, boolean string) {
     int entryFlags = b.getShort(entry + 2) & 0xffff;
     int dataType;
     int data;
@@ -91,10 +109,11 @@ final class Arsc {
       dataType = b.get(valueAt + 3) & 0xff;
       data = b.getInt(valueAt + 4);
     }
-    if (dataType == DATA_INT_DEC || dataType == DATA_INT_HEX || dataType == DATA_INT_BOOLEAN) {
+    if (string ? dataType == DATA_STRING
+        : dataType == DATA_INT_DEC || dataType == DATA_INT_HEX || dataType == DATA_INT_BOOLEAN) {
       return data & 0xffffffffL;
     }
-    if (dataType == DATA_REFERENCE) return value(b, data, depth + 1);
+    if (dataType == DATA_REFERENCE) return value(b, data, depth + 1, string);
     return null;
   }
 

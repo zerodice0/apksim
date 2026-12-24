@@ -233,6 +233,13 @@ final class BoundServices {
       r.since = SystemClock.elapsedRealtime();
       try {
         r.controller = Robolectric.buildService(r.cls, r.bindings.values().iterator().next().intent).create();
+      } catch (RuntimeException e) {
+        // --play-services real: a Google app's service of another process (the Play Store's :background) finds the
+        // main process's objects here. On a device its crash would end that process only: the binds go unanswered.
+        if (!GmsGate.real() || !otherProcess(r.name)) throw e;
+        System.err.println("[apksim] " + r.name.flattenToShortString() + " (another process on a device) did not start: " + e);
+        records.remove(r.name);
+        return;
       } finally {
         r.creating = false;
       }
@@ -293,6 +300,15 @@ final class BoundServices {
     r.bindings.clear();
     controller.destroy();
     SystemLimits.destroyed(controller.get());
+  }
+
+  private boolean otherProcess(ComponentName name) {
+    try {
+      String process = app.getPackageManager().getServiceInfo(name, 0).processName;
+      return process != null && !process.equals(app.getApplicationInfo().processName);
+    } catch (PackageManager.NameNotFoundException e) {
+      return false;
+    }
   }
 
   private void deliver(Conn c, ComponentName name, IBinder binder) {

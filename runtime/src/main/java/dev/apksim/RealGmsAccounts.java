@@ -33,6 +33,8 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -48,7 +50,7 @@ import org.json.JSONObject;
  */
 final class RealGmsAccounts {
   static final String TYPE = "com.google";
-  private static final String AUTHENTICATOR = "com.google.android.gms.auth.account.authenticator.GoogleAccountAuthenticatorService";
+  static final String AUTHENTICATOR = "com.google.android.gms.auth.account.authenticator.GoogleAccountAuthenticatorService";
 
   private RealGmsAccounts() {}
 
@@ -176,8 +178,13 @@ final class RealGmsAccounts {
         ask((IAccountManagerResponse) a[0], (auth, response) ->
             auth.addAccount(response, (String) a[1], (String) a[2], (String[]) a[3], options));
       }
-      case "getAuthToken" -> ask((IAccountManagerResponse) a[0], (auth, response) ->
-          auth.getAuthToken(response, (Account) a[1], (String) a[2], (Bundle) a[5]));
+      case "getAuthToken" -> {
+        Bundle options = a[5] == null ? new Bundle() : (Bundle) a[5];
+        options.putInt(AccountManager.KEY_CALLER_UID, Process.myUid());
+        options.putInt(AccountManager.KEY_CALLER_PID, Process.myPid());
+        ask((IAccountManagerResponse) a[0], (auth, response) ->
+            auth.getAuthToken(response, (Account) a[1], (String) a[2], options));
+      }
       case "updateCredentials" -> ask((IAccountManagerResponse) a[0], (auth, response) ->
           auth.updateCredentials(response, (Account) a[1], (String) a[2], (Bundle) a[4]));
       case "confirmCredentialsAsUser" -> ask((IAccountManagerResponse) a[0], (auth, response) ->
@@ -248,39 +255,42 @@ final class RealGmsAccounts {
   }
 
   private static IAccountAuthenticatorResponse response(IAccountManagerResponse to) {
-    Binder made = new Binder();
-    IAccountAuthenticatorResponse response = (IAccountAuthenticatorResponse) Proxy.newProxyInstance(
-        IAccountAuthenticatorResponse.class.getClassLoader(), new Class<?>[] {IAccountAuthenticatorResponse.class},
-        (proxy, method, args) -> {
-          switch (method.getName()) {
-            case "onResult" -> answer(to, (Bundle) args[0]);
-            case "onError" -> error(to, (Integer) args[0], (String) args[1]);
-            case "asBinder" -> { return made; }
-            case "hashCode" -> { return System.identityHashCode(proxy); }
-            case "equals" -> { return proxy == args[0]; }
-            case "toString" -> { return "apksim authenticator response"; }
-            default -> {}
-          }
+    return response(result -> answer(to, result), (code, message) -> error(to, code, message));
+  }
+
+  /** A Binder, not a plain object: Play services' authenticator answers it from its own process in another app. */
+  private static IAccountAuthenticatorResponse response(Consumer<Bundle> result, BiConsumer<Integer, String> error) {
+    return new IAccountAuthenticatorResponse.Stub() {
+      @Override
+      public void onResult(Bundle value) {
+        result.accept(value);
+      }
+
+      @Override
+      public void onRequestContinued() {}
+
+      /** As RemoteProviders' Remote: Robolectric gives Stub this accessor as a synthetic method javac does not see. */
+      public Object $$robo$getData() {
+        try {
+          return IAccountAuthenticatorResponse.Stub.class.getDeclaredField("__robo_data__").get(this);
+        } catch (ReflectiveOperationException e) {
           return null;
-        });
-    made.attachInterface(response, "android.accounts.IAccountAuthenticatorResponse");
-    return response;
+        }
+      }
+
+      @Override
+      public void onError(int code, String message) {
+        error.accept(code, message);
+      }
+    };
   }
 
   private static boolean has(Account account, String[] features) {
     CompletableFuture<Boolean> answer = new CompletableFuture<>();
     try {
-      Binder made = new Binder();
-      IAccountAuthenticatorResponse response = (IAccountAuthenticatorResponse) Proxy.newProxyInstance(
-          IAccountAuthenticatorResponse.class.getClassLoader(), new Class<?>[] {IAccountAuthenticatorResponse.class},
-          (proxy, method, args) -> {
-            if (method.getName().equals("onResult")) {
-              answer.complete(((Bundle) args[0]).getBoolean(AccountManager.KEY_BOOLEAN_RESULT));
-            } else if (method.getName().equals("onError")) {
-              answer.complete(false);
-            }
-            return method.getName().equals("asBinder") ? made : null;
-          });
+      IAccountAuthenticatorResponse response = response(
+          result -> answer.complete(result.getBoolean(AccountManager.KEY_BOOLEAN_RESULT)),
+          (code, message) -> answer.complete(false));
       authenticator().get(30, TimeUnit.SECONDS).hasFeatures(response, account, features);
       return answer.get(30, TimeUnit.SECONDS);
     } catch (Exception e) {
