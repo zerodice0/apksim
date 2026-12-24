@@ -27,10 +27,13 @@ import java.util.jar.JarFile;
 
 /**
  * Who signed an APK, as Android decides it for an update that keeps the app's data (issue 181): the SHA-256 of each
- * signer's certificate, from the newest scheme the APK has (v3, else v2: the APK Signing Block before the ZIP central
+ * signer's certificate, from the newest scheme the APK has (v3.1 when it has a signer for {@link #SDK}, else v3, else
+ * v2: the APK Signing Block before the ZIP central
  * directory; else v1: the JAR signature), and only once that scheme's signatures verify against the APK's content,
  * as a device's package manager verifies them at install. A certificate alone is public: copied into another APK, it
  * says nothing about who made it.
+ *
+ * v3.1 is where a key rotated for API 33 and later is: its v3 block then has the old key, for older devices only.
  *
  * v2/v3: each signer's signature over its signed data, with its own public key (which must be its first certificate's),
  * and the content digests in that signed data recomputed over the APK (its entries, central directory and end record,
@@ -43,7 +46,7 @@ import java.util.jar.JarFile;
 public final class ApkSigners {
   // Public for `apksim replay` (dev.apksim.ReplayPlan), which applies the same signer rule: internal to apksim, not an
   // API anyone else builds on.
-  private static final int V2 = 0x7109871a, V3 = 0xf05368c0, PROOF_OF_ROTATION = 0x3ba06f8c;
+  private static final int V2 = 0x7109871a, V3 = 0xf05368c0, V31 = 0x1b93ad61, PROOF_OF_ROTATION = 0x3ba06f8c;
   /** The API level a v3 signer must cover (apksim runs every app as API 37). */
   static final int SDK = 37;
   /** Reads at most this much of the signing block (real ones are a few KB; a big one is padding). */
@@ -63,20 +66,21 @@ public final class ApkSigners {
 
   /**
    * The signing certificates of this APK without hashing its content chunks (for PackageManager self-inspection,
-   * issue 800): v3 signers covering {@link #SDK}, else v2, else v1 (META-INF signature block files). Returns null
+   * issue 800): v3.1 or v3 signers covering {@link #SDK}, else v2, else v1 (META-INF signature block files). Returns null
    * when the APK has no readable signing certificates.
    */
   public static Certificates certificatesOf(Path apk) throws IOException {
     try (FileChannel ch = FileChannel.open(apk, StandardOpenOption.READ)) {
       Layout l = layout(ch);
       if (l.block != null) {
-        for (int id : new int[] {V3, V2}) {
+        for (int id : new int[] {V31, V3, V2}) {
           ByteBuffer v = pair(l.block.duplicate().order(ByteOrder.LITTLE_ENDIAN), id);
           if (v != null) {
-            List<byte[]> certs = blockCertificates(v.duplicate().order(ByteOrder.LITTLE_ENDIAN), id == V3);
-            List<byte[]> lineage = id == V3 && certs.size() == 1 ? lineage(v.duplicate().order(ByteOrder.LITTLE_ENDIAN)) : List.of();
+            boolean v3 = id != V2;  // v3.1's block is laid out as v3's
+            List<byte[]> certs = blockCertificates(v.duplicate().order(ByteOrder.LITTLE_ENDIAN), v3);
+            List<byte[]> lineage = v3 && certs.size() == 1 ? lineage(v.duplicate().order(ByteOrder.LITTLE_ENDIAN)) : List.of();
             if (!lineage.isEmpty() && !Arrays.equals(lineage.get(lineage.size() - 1), certs.get(0))) lineage = List.of();
-            if (!certs.isEmpty()) return new Certificates(id == V3 ? "v3" : "v2", certs, lineage);
+            if (!certs.isEmpty()) return new Certificates(v3 ? "v3" : "v2", certs, lineage);
           }
         }
       }
@@ -159,9 +163,11 @@ public final class ApkSigners {
     try (FileChannel ch = FileChannel.open(apk, StandardOpenOption.READ)) {
       Layout l = layout(ch);
       if (l.block != null) {
-        for (int id : new int[] {V3, V2}) {
+        for (int id : new int[] {V31, V3, V2}) {
           ByteBuffer v = pair(l.block.duplicate().order(ByteOrder.LITTLE_ENDIAN), id);
-          if (v != null) return new Signers(id == V3 ? "v3" : "v2", verifyScheme(ch, l, v, id == V3));
+          // A v3.1 block for later platforms only says nothing of this one.
+          if (v == null || id == V31 && blockCertificates(v.duplicate().order(ByteOrder.LITTLE_ENDIAN), true).isEmpty()) continue;
+          return new Signers(id == V2 ? "v2" : "v3", verifyScheme(ch, l, v, id != V2));
         }
       }
     } catch (RuntimeException | java.security.GeneralSecurityException e) {  // a malformed block: lengths that do not fit

@@ -41,6 +41,7 @@ CHECKS = [
     ("Class-cache hints check", ["scripts/check-class-cache-hints.sh"]),
     ("Baseline profile check", ["scripts/check-baseline-profile.sh", MINIFIED_APK]),
     ("Upload digest check", ["scripts/check-upload-digest.sh"]),
+    ("Rotated APK key check", ["scripts/check-apk-rotation.sh"]),
     ("Media probe check", ["scripts/check-media-probe.sh"]),
     ("Download credentials check", ["scripts/check-download-auth.sh"]),
     ("Ranged APK entry reuse check", ["scripts/check-range-reuse.sh"]),
