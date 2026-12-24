@@ -499,9 +499,11 @@ final class FlightRecorder {
   static String[] withoutPassword(String[] a) {
     if (a.length < 5 || !a[0].equals("gms") || !a[1].equals("signin") || !a[2].equals("password")) return a;
     int first = a[3].equals("remove") || a[3].equals("add") && a.length > 5 ? 5 : 4;
-    if (a.length <= first) return a;
+    // The website a password was saved on stays, for a replay.
+    int end = a[3].equals("add") && a.length == 7 && a[6].matches("https://[A-Za-z0-9.-]+") ? 6 : a.length;
+    if (end <= first) return a;
     String[] hidden = a.clone();
-    for (int i = first; i < hidden.length; i++) hidden[i] = "*".repeat(hidden[i].length());
+    for (int i = first; i < end; i++) hidden[i] = "*".repeat(hidden[i].length());
     return hidden;
   }
 
@@ -513,7 +515,7 @@ final class FlightRecorder {
     if (a[0].equals("sensor") && (a.length == 1 || a[1].equals("list"))) return;  // the status query
     if (a[0].equals("ambient") && a.length == 1) return;  // the status query
     // The queries: `gms`, `gms fcm|signin|billing|integrity|activity|adsid|safetynet`, `gms billing purchases`,
-    // `gms signin jwks`, `gms signin password|passkey list`.
+    // `gms signin jwks`, `gms signin password|passkey|securitykey list`.
     if (a[0].equals("gms") && (a.length < 3 || a[2].equals("purchases") || a[2].equals("jwks")
         || a.length == 4 && a[3].equals("list"))) return;
     if ((a[0].equals("jobs") || a[0].equals("notifications")) && a.length == 1) return;  // listings

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <!-- Digital Asset Links: the app gets the passwords saved on this website when the site names it too. -->
+  <string name="asset_statements" translatable="false">[{\"include\": \"https://gmsfixture.example/.well-known/assetlinks.json\"}]</string>
+</resources>

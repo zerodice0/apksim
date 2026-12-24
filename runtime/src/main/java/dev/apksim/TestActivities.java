@@ -963,6 +963,60 @@ public final class TestActivities {
     }
   }
 
+  /** The lifecycle monitor {@link #hideFromMonitor} watches, and its callback, which the monitor holds weakly. */
+  private static Object watchedMonitor;
+  private static Object hidingCallback;
+
+  /**
+   * A device's Play services screens are another process's: androidx.test's lifecycle monitor (a test's "resumed
+   * activity") never has one. The monitoring instrumentation reports every stage of the stand-in's too, so a callback,
+   * registered before any test's, drops it from what the monitor keeps as soon as each is reported.
+   */
+  private static void hideFromMonitor(Instrumentation instrumentation) {
+    try {
+      ClassLoader l = instrumentation.getClass().getClassLoader();
+      Class<?> registry = Class.forName("androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry", true, l);
+      Object monitor = registry.getMethod("getInstance").invoke(null);
+      if (monitor == watchedMonitor) return;
+      Class<?> callback = Class.forName("androidx.test.runner.lifecycle.ActivityLifecycleCallback", true, l);
+      java.lang.reflect.Field statuses = monitor.getClass().getDeclaredField("activityStatuses");
+      statuses.setAccessible(true);
+      hidingCallback = java.lang.reflect.Proxy.newProxyInstance(l, new Class<?>[] {callback}, (proxy, method, args) -> {
+        return switch (method.getName()) {
+          case "hashCode" -> System.identityHashCode(proxy);
+          case "equals" -> proxy == args[0];
+          case "toString" -> "apksim: hides the Play services screens";
+          default -> {
+            forget((List<?>) statuses.get(monitor), args[0]);
+            yield null;
+          }
+        };
+      });
+      Class.forName("androidx.test.runner.lifecycle.ActivityLifecycleMonitor", true, l)
+          .getMethod("addLifecycleCallback", callback).invoke(monitor, hidingCallback);
+      watchedMonitor = monitor;
+    } catch (ClassNotFoundException | IllegalStateException e) {
+      // No androidx.test.runner, or no monitor registered: nothing a test reads it through.
+    } catch (java.lang.reflect.InvocationTargetException e) {
+      if (!(e.getCause() instanceof IllegalStateException)) {
+        System.err.println("[apksim] hiding the Play services screens from the lifecycle monitor: " + e.getCause());
+      }
+    } catch (ReflectiveOperationException e) {
+      System.err.println("[apksim] hiding the Play services screens from the lifecycle monitor: " + e);
+    }
+  }
+
+  /** Removes the monitor's status of activity, when it is one of the stand-in's screens. */
+  private static void forget(List<?> statuses, Object activity) throws ReflectiveOperationException {
+    if (!activity.getClass().getName().equals(dev.apksim.gms.GmsActivities.SCREEN_ACTIVITY)) return;
+    for (java.util.Iterator<?> i = statuses.iterator(); i.hasNext(); ) {
+      Object status = i.next();
+      java.lang.reflect.Field of = status.getClass().getDeclaredField("activityRef");
+      of.setAccessible(true);
+      if (((java.lang.ref.Reference<?>) of.get(status)).get() == activity) i.remove();
+    }
+  }
+
   /** Marks destroyed what the kept monitor still has in another stage: activities of earlier tests. */
   private static void destroyStale(Class<?> type, Class<?> stage) throws ReflectiveOperationException {
     java.lang.reflect.Method in = type.getMethod("getActivitiesInStage", stage);
@@ -1318,6 +1372,20 @@ public final class TestActivities {
     }
 
     /**
+     * --play-services sim: the stand-in's screens are hidden from the app's lifecycle callbacks and a test's lifecycle
+     * monitor, launched or recreated.
+     */
+    @Implementation
+    protected void callActivityOnCreate(Activity activity, Bundle icicle) {
+      if (GmsGate.on() && activity.getClass().getName().equals(dev.apksim.gms.GmsActivities.SCREEN_ACTIVITY)) {
+        dev.apksim.gms.signin.ScreenActivity.hide(activity);
+        hideFromMonitor(self);
+      }
+      org.robolectric.util.reflector.Reflector.reflector(InstrumentationReflector.class, self)
+          .callActivityOnCreate(activity, icicle);
+    }
+
+    /**
      * An activity resumed shows its window, as ActivityThread.handleResumeActivity does (updateVisibility), whoever
      * resumes it: here also ActivityScenario.moveToState, which restarts an activity whose window apksim hid when it
      * stopped (back on a launcher root, a rotation while stopped). The visible top then has the focus.
@@ -1409,6 +1477,9 @@ public final class TestActivities {
 
       @org.robolectric.util.reflector.Direct
       void callActivityOnStart(Activity activity);
+
+      @org.robolectric.util.reflector.Direct
+      void callActivityOnCreate(Activity activity, Bundle icicle);
     }
 
     private static boolean jniConstantsAttempted;
@@ -1738,8 +1809,10 @@ public final class TestActivities {
     boolean forResult = requester != null && requestCode >= 0;
     android.content.ComponentName c = intent.getComponent();
     Context app = RuntimeEnvironment.getApplication();
+    // The stand-in's screen starts the app's own (the consent screen of account linking).
     if (c != null && c.getPackageName().equals(app.getPackageName())
-        && dev.apksim.gms.GmsActivities.libraryActivity(c.getClassName())) {
+        && (dev.apksim.gms.GmsActivities.libraryActivity(c.getClassName())
+            || forResult && requester.getClass().getName().equals(dev.apksim.gms.GmsActivities.SCREEN_ACTIVITY))) {
       post(() -> {
         // Asked for by a test that has ended since: started now, it would be in no list of activities to destroy.
         if (finishingLeftOpen) return;
@@ -1765,8 +1838,9 @@ public final class TestActivities {
     }
     if (forResult) {
       Runnable answer = () -> dev.apksim.gms.GmsActivities.start(requester, intent, (code, data) -> {
-        org.robolectric.shadows.ShadowActivity shadow = Shadow.extract(requester);
-        if (!requester.isDestroyed()) shadow.receiveResult(intent, code, data);
+        Activity now = ActivityResults.current(requester);
+        org.robolectric.shadows.ShadowActivity shadow = Shadow.extract(now);
+        if (!now.isDestroyed()) shadow.receiveResult(intent, code, data);
       });
       if (heldScreens != null) heldScreens.add(answer);
       else post(answer);

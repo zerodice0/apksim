@@ -191,6 +191,13 @@ public final class SafeParcel {
     endWrite(p, start);
   }
 
+  public static void writeStringList(Parcel p, int id, List<String> v) {
+    if (v == null) return;
+    int start = begin(p, id);
+    p.writeStringList(v);
+    endWrite(p, start);
+  }
+
   public static void writeBinder(Parcel p, int id, IBinder v) {
     if (v == null) return;
     int start = begin(p, id);

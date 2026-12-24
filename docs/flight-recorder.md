@@ -179,7 +179,8 @@ A bundle is meant to be sent to someone else, so by default it leaves out:
 
 Still in a bundle: response bodies, the app's data folder (`checkpoint/data.zip`), the screen, anything the app logs,
 with `--play-services sim` the `--google-account` email and name and the whole content of each `--billing` file (in
-`manifest.json`'s `device` and `checkpoint.device`, so that a replay has them: use a made-up address), and typed text a
+`manifest.json`'s `device` and `checkpoint.device`, so that a replay has them: use a made-up address), the account
+emails, granted scopes and phone number the stand-in keeps in the data slot, and typed text a
 request carries in another form (hashed, encrypted, a token made from it), or sent by a request that began before the
 save's window or was typed with keys whose characters the key map does not give. A password that did not come through
 input dispatch is left out of requests when apksim's autofill put it in its field, when it is in a View's password field

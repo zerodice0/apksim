@@ -14,7 +14,8 @@ import java.util.List;
 /**
  * The screen of the old GoogleSignIn API (action GOOGLE_SIGN_IN, started by the library's SignInHubActivity), answered
  * without a chooser, or with --google-account oauth by a sign-in in the browser, which needs the server client ID that
- * requestIdToken gives. The hub reads a SignInAccount Parcelable, one of the app's own classes: it is made from
+ * requestIdToken gives. With a hosted domain and no simulated account in it the screen to add one comes up, as on a
+ * device. The hub reads a SignInAccount Parcelable, one of the app's own classes: it is made from
  * SafeParcel bytes by the class's CREATOR, whose class name and field R8 keeps (SignInAccount implements
  * ReflectedParcelable, and play-services-basement's consumer rules keep those names and every CREATOR). A failure is
  * an int extra, errorCode, from which the hub makes the Status itself.
@@ -31,6 +32,7 @@ public final class SignInActivity implements GmsActivity {
   private static final class Options {
     final List<String> scopes = new ArrayList<>();
     boolean idToken;
+    boolean serverAuthCode;
     String serverClientId;
     /** setAccountName's and setHostedDomain's: an account that is not these does not sign in. */
     Account account;
@@ -50,6 +52,7 @@ public final class SignInActivity implements GmsActivity {
       intent.setExtrasClassLoader(loader);
       Options options = options(intent.getParcelableExtra("config"));
       asked += " serverClientId=" + options.serverClientId + " idToken=" + options.idToken
+          + (options.serverAuthCode ? " serverAuthCode=true" : "")
           + (options.account == null ? "" : " account=" + options.account.name)
           + (options.hostedDomain == null ? "" : " hostedDomain=" + options.hostedDomain);
       if (outcome.kind() == Accounts.Kind.CANCEL || outcome.kind() == Accounts.Kind.ERROR) {
@@ -89,7 +92,7 @@ public final class SignInActivity implements GmsActivity {
     }
   }
 
-  /** account: the simulated one, or null for none. */
+  /** account: the simulated one or the browser's, or null for none. */
   private static void answer(GmsActivityRequest request, Accounts accounts, String asked, ClassLoader loader,
       Accounts.Account account, Options options) throws ReflectiveOperationException {
     // An account the app names that the device has not: a device answers this with no screen.
@@ -99,14 +102,34 @@ public final class SignInActivity implements GmsActivity {
       return;
     }
     String refusal = account == null ? "no account" : Accounts.domainRefusal(account, options.hostedDomain);
-    if (refusal != null) {
-      // A device's screen would offer only matching accounts: with none, backing out of it is what is left.
+    if (refusal == null) {
+      signIn(request, accounts, asked, loader, account, options);
+    } else if (accounts.oauth() || options.hostedDomain == null || options.hostedDomain.isEmpty()) {
+      // Adding an account there would be a simulated one, which ends the sign-in in the browser.
       accounts.answered(asked, "no account (" + refusal + ")");
       fail(request, SIGN_IN_CANCELLED);
-      return;
+    } else {
+      accounts.answered(asked, "account screen (" + refusal + ")");
+      Screens.show(request.gms(), (page, screen, column) ->
+          Screens.choose(page, screen, column, accounts, options.hostedDomain, added -> {
+            page.close();
+            try {
+              signIn(request, accounts, asked, loader, added, options);
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+              accounts.answered(asked, "failed: " + e);
+              fail(request, INTERNAL_ERROR);
+            }
+          }), () -> {
+            accounts.answered(asked, "canceled");
+            fail(request, SIGN_IN_CANCELLED);
+          });
     }
+  }
+
+  private static void signIn(GmsActivityRequest request, Accounts accounts, String asked, ClassLoader loader,
+      Accounts.Account account, Options options) throws ReflectiveOperationException {
     Intent result = new Intent().putExtra("signInAccount", account(loader, account, options));
-    accounts.authorize(account);
+    accounts.grant(account, options.scopes);
     accounts.answered(asked, "ok " + account.email() + (options.idToken ? IdToken.mark(account) : ""));
     request.finish(Activity.RESULT_OK, result);
   }
@@ -135,36 +158,22 @@ public final class SignInActivity implements GmsActivity {
     }
   }
 
-  /** GoogleSignInOptions: 2 scopes, 3 account, 4 idTokenRequested, 7 serverClientId, 8 hostedDomain. */
+  /** GoogleSignInOptions: 2 scopes, 3 account, 4 idTokenRequested, 5 serverAuthCode, 7 serverClientId, 8 hostedDomain. */
   private static Options readOptions(Parcel p, Options options) {
     int end = SafeParcel.beginRead(p);
     while (p.dataPosition() < end) {
       int h = SafeParcel.header(p);
       switch (SafeParcel.id(h)) {
-        case 2 -> {
-          List<String> scopes = SafeParcel.readList(p, h, SignInActivity::readScope);
-          if (scopes != null) options.scopes.addAll(scopes);
-        }
+        case 2 -> options.scopes.addAll(Parcels.readScopes(p, h));
         case 3 -> options.account = SafeParcel.readParcelable(p, h, Account.CREATOR);
         case 4 -> options.idToken = SafeParcel.readBoolean(p, h);
+        case 5 -> options.serverAuthCode = SafeParcel.readBoolean(p, h);
         case 7 -> options.serverClientId = SafeParcel.readString(p, h);
         case 8 -> options.hostedDomain = SafeParcel.readString(p, h);
         default -> SafeParcel.skip(p, h);
       }
     }
     return options;
-  }
-
-  /** Scope: 1 int version, 2 the scope's URI. */
-  private static String readScope(Parcel p) {
-    String uri = null;
-    int end = SafeParcel.beginRead(p);
-    while (p.dataPosition() < end) {
-      int h = SafeParcel.header(p);
-      if (SafeParcel.id(h) == 2) uri = SafeParcel.readString(p, h);
-      else SafeParcel.skip(p, h);
-    }
-    return uri;
   }
 
   private static Parcelable account(ClassLoader loader, Accounts.Account account, Options options)
@@ -176,7 +185,13 @@ public final class SignInActivity implements GmsActivity {
       // SignInAccount: 4 email, 7 GoogleSignInAccount, 8 user ID. Its constructor requires 4 and 8.
       int start = SafeParcel.beginWrite(p);
       SafeParcel.writeString(p, 4, account.email());
-      SafeParcel.writeObject(p, 7, account, (q, a) -> writeGoogleAccount(q, a, options));
+      long issuedAt = IdToken.now();
+      String idToken = options.idToken ? IdToken.make(account, options.serverClientId, null, issuedAt) : null;
+      // A real sign-in (--google-account oauth) gives no server auth code.
+      String code = options.serverAuthCode && account.google() == null
+          ? FakeTokens.serverAuthCode(account, options.serverClientId) : null;
+      SafeParcel.writeObject(p, 7, account,
+          (q, a) -> Parcels.writeGoogleAccount(q, a, options.scopes, idToken, code, issuedAt));
       SafeParcel.writeString(p, 8, account.sub());
       SafeParcel.endWrite(p, start);
       p.setDataPosition(0);
@@ -184,34 +199,5 @@ public final class SignInActivity implements GmsActivity {
     } finally {
       p.recycle();
     }
-  }
-
-  /**
-   * GoogleSignInAccount: 2 id, 3 idToken, 4 email, 5 displayName, 8 expiry, 9 the key the library saves it under,
-   * 10 granted scopes, 11 given name, 12 family name. As on a device, the email and names come only with their scopes.
-   */
-  private static void writeGoogleAccount(Parcel p, Accounts.Account account, Options options) {
-    long issuedAt = IdToken.now();
-    boolean profile = options.scopes.contains("profile");
-    int start = SafeParcel.beginWrite(p);
-    SafeParcel.writeString(p, 2, account.sub());
-    if (options.idToken) {
-      SafeParcel.writeString(p, 3, IdToken.make(account, options.serverClientId, null, issuedAt));
-    }
-    if (options.scopes.contains("email")) SafeParcel.writeString(p, 4, account.email());
-    if (profile) SafeParcel.writeString(p, 5, account.name());
-    SafeParcel.writeLong(p, 8, issuedAt + IdToken.LIFETIME);
-    SafeParcel.writeString(p, 9, account.sub());
-    SafeParcel.writeList(p, 10, options.scopes, (q, scope) -> {
-      int from = SafeParcel.beginWrite(q);
-      SafeParcel.writeInt(q, 1, 1);
-      SafeParcel.writeString(q, 2, scope);
-      SafeParcel.endWrite(q, from);
-    });
-    if (profile) {
-      SafeParcel.writeString(p, 11, account.givenName());
-      SafeParcel.writeString(p, 12, account.familyName());
-    }
-    SafeParcel.endWrite(p, start);
   }
 }

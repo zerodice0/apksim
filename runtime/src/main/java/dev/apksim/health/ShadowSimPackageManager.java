@@ -44,6 +44,7 @@ public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
       throw e;
     }
     if (dev.apksim.GmsGate.on()) dev.apksim.KnownGaps.playServicesLookup(packageName);
+    hideScreen(pi);
     applySignatures(packageName, Integer.toUnsignedLong(flags), pi);
     onlyAskedSignatures(Integer.toUnsignedLong(flags), pi);
     return pi;
@@ -53,7 +54,10 @@ public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
   @Override
   public java.util.List<PackageInfo> getInstalledPackages(int flags) {
     java.util.List<PackageInfo> all = super.getInstalledPackages(flags);
-    for (PackageInfo pi : all) onlyAskedSignatures(Integer.toUnsignedLong(flags), pi);
+    for (PackageInfo pi : all) {
+      hideScreen(pi);
+      onlyAskedSignatures(Integer.toUnsignedLong(flags), pi);
+    }
     return all;
   }
 
@@ -63,7 +67,10 @@ public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
       @org.robolectric.annotation.ClassName("android.content.pm.PackageManager$PackageInfoFlags") Object flags) {
     java.util.List<PackageInfo> all = super.getInstalledPackages(flags);
     long bits = flags instanceof PackageManager.PackageInfoFlags pif ? pif.getValue() : 0L;
-    for (PackageInfo pi : all) onlyAskedSignatures(bits, pi);
+    for (PackageInfo pi : all) {
+      hideScreen(pi);
+      onlyAskedSignatures(bits, pi);
+    }
     return all;
   }
 
@@ -77,6 +84,22 @@ public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
         || !(dev.apksim.GmsGate.GMS.equals(pi.packageName) || dev.apksim.GmsGate.VENDING.equals(pi.packageName))) return;
     if ((flags & PackageManager.GET_SIGNATURES) == 0) pi.signatures = null;
     if ((flags & PackageManager.GET_SIGNING_CERTIFICATES) == 0) pi.signingInfo = null;
+  }
+
+  /**
+   * --play-services sim: the stand-in's screen is not one of the app's activities, as a device's screens are Play
+   * services'. Robolectric has it in the app's package, which its launch needs.
+   */
+  private static void hideScreen(PackageInfo pi) {
+    if (!dev.apksim.GmsGate.on() || pi.activities == null) return;
+    for (int i = 0; i < pi.activities.length; i++) {
+      if (!pi.activities[i].name.equals(dev.apksim.gms.GmsActivities.SCREEN_ACTIVITY)) continue;
+      android.content.pm.ActivityInfo[] others = new android.content.pm.ActivityInfo[pi.activities.length - 1];
+      System.arraycopy(pi.activities, 0, others, 0, i);
+      System.arraycopy(pi.activities, i + 1, others, i, others.length - i);
+      pi.activities = others;
+      return;
+    }
   }
 
   @Implementation
@@ -102,6 +125,7 @@ public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
       throw e;
     }
     if (dev.apksim.GmsGate.on()) dev.apksim.KnownGaps.playServicesLookup(packageName);
+    hideScreen(pi);
     long flagBits = flags instanceof PackageManager.PackageInfoFlags pif ? pif.getValue() : 0L;
     applySignatures(packageName, flagBits, pi);
     onlyAskedSignatures(flagBits, pi);

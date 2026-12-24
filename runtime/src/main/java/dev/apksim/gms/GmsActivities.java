@@ -9,16 +9,21 @@ import java.util.function.BiConsumer;
 public final class GmsActivities {
   private GmsActivities() {}
 
+  /** The stand-in's screen activity: in the app's package, as Robolectric launches every activity, and hidden. */
+  public static final String SCREEN_ACTIVITY = "dev.apksim.gms.signin.ScreenActivity";
+
   /**
-   * Whether {@code className} is a client library's own activity between the app and a screen here: the old
-   * GoogleSignIn's hub, the billing library's purchase proxy, Play Core's dialog wrapper (Play Integrity), or the one
-   * that resolves a ConnectionResult. A test run, which starts no activity, starts these.
+   * Whether {@code className} is an activity a test run has to start, though it starts none of the app's: a client
+   * library's own on the way to a screen here (the old GoogleSignIn's hub, the billing library's purchase proxy, Play
+   * Core's dialog wrapper for Play Integrity, or the one that resolves a ConnectionResult), or a screen of the stand-in
+   * (signin.ScreenActivity).
    */
   public static boolean libraryActivity(String className) {
     return className.equals("com.google.android.gms.auth.api.signin.internal.SignInHubActivity")
         || className.equals("com.android.billingclient.api.ProxyBillingActivity")
         || className.equals("com.google.android.play.core.common.PlayCoreDialogWrapperActivity")
-        || className.equals("com.google.android.gms.common.api.GoogleApiActivity");
+        || className.equals("com.google.android.gms.common.api.GoogleApiActivity")
+        || className.equals(SCREEN_ACTIVITY);
   }
 
   /**

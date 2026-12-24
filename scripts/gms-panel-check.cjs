@@ -145,6 +145,14 @@ const INTEGRITY = integrity("MEETS_DEVICE_INTEGRITY", "ok");
   await t.reply(billing("pending"));
   await t.reply("gms: no purchases");
 
+  // What `gms signin next ok`, `consent`, `phone` and a security key add to the answer is left out.
+  t = tab();
+  t.api.session(true, false);
+  await t.open("account");
+  await t.reply("gms: google account kim@example.com (Kim), next ok without asking, next consent allow, last: none; ID tokens are fake; security key disconnected");
+  assert.equal(t.$("gmsAccountNow").textContent, "Account: kim@example.com (Kim). Next sign-in: ok. Last request: none.");
+  assert.equal(t.$("gmsSigninNext").value, "ok");
+
   // "Go live from here": refused while it replays, without holding the queue; read again when it is over.
   t = tab();
   t.api.session(true, false);

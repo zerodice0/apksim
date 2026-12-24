@@ -970,7 +970,7 @@ $("shellLine").onkeydown = e => { e.stopPropagation(); if (e.key === "Enter") ru
 // scripts/gms-panel-check.cjs runs this part of the page on a fake DOM. The answers it reads, matched against a real
 // instance's by scripts/serve-check.py and gms-check.py (scripts/gms_panel.py), one pattern a line:
 const GMS_REPLY = {
-  signin: /^google account (.*), next (ok|cancel|error \d+), last: (.*?); /,
+  signin: /^google account (.*), next (ok|cancel|error \d+)(?: without asking)?(?:, next consent (?:allow|deny))?, last: (.*?); /,
   billing: /; products: (.*); next purchase: (ok|cancel|pending|error -?\d+); purchases: \d+$/,
   product: /^([A-Za-z0-9_.]+) (?:inapp|subs) \d+(?:\.\d+)? [A-Z]{3}$/,
   purchase: /^([A-Za-z0-9_.-]+) ([A-Za-z0-9_.]+ (?:inapp|subs) (pending|acknowledged|unacknowledged))$/,

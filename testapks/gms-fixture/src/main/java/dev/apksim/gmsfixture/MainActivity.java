@@ -39,7 +39,17 @@ public class MainActivity extends Activity {
     setContentView(root);
     for (String line : Report.LINES) show(line);
     Report.screen = this::show;
+    // A recreated activity has its launch's intent again: the link of the screen it was on is kept, for a result that
+    // is still on its way.
+    Uri link = state == null ? null : state.<Uri>getParcelable("link");
+    if (link != null) setIntent(new Intent(getIntent()).setData(link));
     open(getIntent());
+  }
+
+  @Override
+  protected void onSaveInstanceState(Bundle state) {
+    super.onSaveInstanceState(state);
+    state.putParcelable("link", getIntent().getData());
   }
 
   @Override
@@ -70,7 +80,12 @@ public class MainActivity extends Activity {
         case "availability": screen = new AvailabilityScreen(this); break;
         case "location": screen = new LocationScreen(this); break;
         case "fcm": screen = new FcmScreen(this); break;
-        case "signin": screen = new SignInScreen(this); break;
+        case "signin": {
+          String path = uri == null ? "" : String.valueOf(uri.getPath());
+          screen = path.equals("/auth") ? new AuthScreen(this)
+              : path.equals("/webauthn") ? new PasskeyScreen(this) : new SignInScreen(this);
+          break;
+        }
         case "billing": screen = new BillingScreen(this); break;
         case "integrity": screen = new IntegrityScreen(this); break;
         case "adsid": screen = new AdIdScreen(this); break;

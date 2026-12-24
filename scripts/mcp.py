@@ -44,8 +44,10 @@ DEVICE = {"appearance": r"dark|light|toggle", "locale": r"[A-Za-z]{2,3}([-_][A-Z
           # The Play services simulation (launch option --play-services sim): "" reports it. The one setting whose words
           # are free text in places (a name, a title): it goes to the control command as one line.
           "gms": r"|fcm( mode (off|local)| disconnect| connect| forget-device)?"
-                 r"|signin( account (none|[^ @]+@[^ @]+( [^\r\n]{1,80})?)| next (ok|cancel|error [0-9]{1,5})| jwks"
-                 r"| password (add [^ \r\n]{1,100} [^ \r\n]{1,100}|remove [^ \r\n]{1,100}|clear|list)| passkey (list|clear))?"
+                 r"|signin( account (none|[^ @]+@[^ @]+( [^\r\n]{1,80})?( https?://[^ \r\n]{1,1000})?)"
+                 r"| next (ok|cancel|error [0-9]{1,5})| consent (allow|deny|ask)| jwks| phone (none|\+?[0-9]{3,20})"
+                 r"| securitykey (connect( no-uv)?|disconnect|list|reset)"
+                 r"| password (add [^ \r\n]{1,100} [^ \r\n]{1,100}( https://[A-Za-z0-9.-]{1,253})?|remove [^ \r\n]{1,100}|clear|list)| passkey (list|clear))?"
                  r"|billing( product (add [A-Za-z0-9_.]{1,150} (inapp|subs) [0-9]{1,9}(\.[0-9]{1,6})? [A-Z]{3}( [^\r\n]{1,80})?"
                  r"|remove [A-Za-z0-9_.]{1,150}|clear)| next (ok|cancel|pending|error -?[0-9]{1,3})| purchases"
                  r"| (refund|complete) [A-Za-z0-9_.-]{1,200}| clear)?"
@@ -1116,7 +1118,8 @@ TOOLS = [
               "network online|offline|3g|lossy, permission allow|deny|grant NAME|revoke NAME|reset, timezone, animscale, "
               "bluetooth, device phone|tablet|..., lock, unlock, home, resume, recreate, gms (Play services simulation: "
               "fcm mode local, signin account EMAIL [NAME]|none, signin next ok|cancel|error CODE, signin password add "
-              "ID PASSWORD|remove ID|clear|list, signin passkey list|clear, signin jwks, billing product "
+              "ID PASSWORD [https://SITE]|remove ID|clear|list, signin passkey list|clear, signin consent allow|deny|ask, signin phone "
+              "NUMBER|none, signin securitykey connect [no-uv]|disconnect|list|reset, signin jwks, billing product "
               "add ID inapp|subs PRICE CURRENCY [TITLE]|remove ID|clear, billing next ok|cancel|pending|error CODE, "
               "billing purchases, integrity verdict device=.. app=.. licensing=.. sdk=.. recent=.. access=.. "
               "protect=.. recall=.. location=.. account=.., integrity optin all=on|off, integrity next error CODE|dialog RESULT, "
