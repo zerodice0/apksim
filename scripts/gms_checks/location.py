@@ -557,6 +557,15 @@ def settings_dialog(ctx):
     app.mark()
     tap(ctx, app, "resolve settings")
     said(ctx, app, "location.resolve not needed")
+
+    # An app that restarts its process finds the switches and the next dialog's answer as they were.
+    for command in ("location off", "location accuracy off", "gms location next cancel", "restart"):
+        ctx.expect(app.command(command).startswith("ok"), command)
+    app.open("gmsfixture://location")
+    line(ctx, app, "location.last null")
+    want = "location off, accuracy off; next settings dialog cancel"
+    got = app.command("gms location")
+    ctx.expect(got == want, f"after a restart: {got}")
     app.quit()
 
 
