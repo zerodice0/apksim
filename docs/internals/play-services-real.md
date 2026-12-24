@@ -56,6 +56,7 @@ Real mode only:
 | Another app binds the non-exported account authenticator, as AccountManagerService does | `RealGms.systemService` |
 | The authenticator asks its caller for `ACCOUNT_MANAGER`; a refused oneway call is silent | `RealGms.forAccountManager` |
 | The authenticator's response is called from another app: it has to be a Binder | `RealGmsAccounts.response` |
+| Play services ends its own process when it takes on a new module (the Play Games one, asked for by a game); a bind sent to an app not yet listening was lost | `gms-real-run.py` starts an ended instance again and holds commands until it answers |
 | A Play Store `:background` service cast the main process's objects and ended the instance | `BoundServices.settle` logs and drops it |
 
 serve, beam and mcp refuse `real` (it signs in to Google on the host).
@@ -80,6 +81,10 @@ None in CI: the APKs are Google's and the user's. By hand: the launch in `docs/p
 
 ## Open
 
+- An app may carry an integrity gate of its own: one game (Unity, two splits) started beside the real Play Store and
+  Play services, and its publisher's gate then refused the device for its native library files, before any billing
+  call. Not worked around, as with Play Integrity. So no real app has opened the buy sheet here yet: the PendingIntent
+  path is checked only between the two test apps (`scripts/crossapp-check.py`).
 - DroidGuard (the device attestation VM Play services downloads) fails with `VM.init() failed`; check-in and sign-in
   succeed without it. Whether the Play Store or a purchase is refused for it is not known.
 - On SDK 35 and later Play services itself serves `content://com.google.android.gsf.gservices` (GSF's own provider is
