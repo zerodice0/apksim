@@ -1113,6 +1113,10 @@ only Google's own apps reach a Google account's password and tokens, as on a dev
 you and could open the file itself, so run only apps you trust with your account beside Google's. `--instrument` is not
 allowed in this mode.
 
+Play services, the Play Store and the Services Framework are never recorded here (`--rec`, the `rec` command,
+`--network record`): a recording is a file you hand to others, and theirs would hold the device's registration and your
+session. Your app's own instance can be recorded; check what it kept of your account before you share that.
+
 ## When to use a device
 
 Keep a real device, or an emulator with Google Play, for anything whose answer has to come from Google: a purchase,

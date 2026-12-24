@@ -83,6 +83,10 @@ None in CI: the APKs are Google's and the user's. By hand: the launch in `docs/p
   added itself. `getAuthToken` sends the authenticator the caller's own package name. `--instrument` is refused with
   `real`. The app's code still runs as the Mac's user, so nothing stops it opening the file. Checked by
   `scripts/real-accounts-check.py`.
+- Instances of Google's apps are not recorded (`GmsGate.notRecorded`): their slot holds the check-in and may hold the
+  session, and a recording is a file sent to others. `--rec`, `--network record:` and `--network-unmatched fetch:` stop
+  the launch, and `rec` answers only `status`. A move to another machine takes `serve` or `beam`, which refuse `real`.
+  The app's own instance records as usual; what it got from AccountManager is its own data, as on a device.
 - The authenticator is bound again at the next call after a bind that failed, timed out or ended (Play services
   starting late or restarting). Not checked against a real Play services restart.
 

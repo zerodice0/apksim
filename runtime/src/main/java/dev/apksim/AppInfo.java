@@ -294,6 +294,13 @@ final class AppInfo {
     if (start == null && !testRun && !none) {
       throw new LaunchError("no launcher activity in " + apk + " (choose one with --activity, or start it with none: --no-activity)");
     }
+    // --rec and the recordings --network writes, before any app code (FlightRecorder refuses the `rec` command).
+    String refused = GmsGate.notRecorded(pkg);
+    if (refused != null && (!dev.apksim.rec.Rec.launchChannels().isEmpty()
+        || System.getProperty("apksim.network", "").startsWith("record:")
+        || System.getProperty("apksim.networkUnmatched", "").startsWith("fetch:"))) {
+      throw new LaunchError(refused + ": leave --rec, --network record and --network-unmatched fetch: out");
+    }
     System.setProperty("apksim.cache", cache.toString());
     System.setProperty("apksim.package", pkg);
     // Last: SimRunner's manifest factory, which may run on the runner built ahead, takes it to mean all three are set.

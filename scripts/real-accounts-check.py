@@ -8,7 +8,9 @@ Google APK: testapks/gms-fixture's accounts screen beside accounts this script w
 - com.google's account and another app's type are listed or not, but their passwords, user data and tokens are refused
   (SecurityException), and the store keeps them as they were;
 - a call nothing answers (renameAccount), and a token with no Play services to ask, end with an error, not never;
-- --play-services real with --instrument is refused.
+- --play-services real with --instrument is refused;
+- a Google app's instance (a manifest-only APK named com.google.android.gsf) is not recorded: --rec and --network record
+  stop its launch and the `rec` command is refused. Needs the Android SDK's aapt2; skipped without it.
 
 Exit 0 when it passes, 1 otherwise.
 """
@@ -41,10 +43,66 @@ WANTED = {
 }
 
 
-def send(port, command):
-    with socket.create_connection(("127.0.0.1", port), timeout=120) as s:
-        s.sendall((command + "\n").encode())
-        s.recv(1 << 16)
+def send(port, commands, answers):
+    with socket.create_connection(("127.0.0.1", port), timeout=120) as s, s.makefile("r") as replies:
+        for command in commands:  # it listens before the app starts, and answers once it has
+            s.sendall((command + "\n").encode())
+            answers[command] = replies.readline().rstrip("\n")
+
+
+def google_stand_in(folder):
+    """An APK of a manifest alone, under the Services Framework's name; None without an Android SDK."""
+    sdk = Path(os.environ.get("ANDROID_HOME", Path.home() / "Library/Android/sdk"))
+    tools, platforms = sorted(sdk.glob("build-tools/*/aapt2")), sorted(sdk.glob("platforms/android-*/android.jar"))
+    if not tools or not platforms:
+        return None
+    manifest, out = Path(folder, "AndroidManifest.xml"), Path(folder, "gsf.apk")
+    manifest.write_text('<manifest xmlns:android="http://schemas.android.com/apk/res/android" '
+                        'package="com.google.android.gsf"><uses-sdk android:minSdkVersion="26" '
+                        'android:targetSdkVersion="36"/><application android:label="stand-in"/></manifest>')
+    subprocess.run([tools[-1], "link", "--manifest", manifest, "-I", platforms[-1], "-o", out], check=True)
+    return out
+
+
+def recording(launcher, env, folder, check):
+    gsf = google_stand_in(folder)
+    if gsf is None:
+        print("real-accounts-check: skipped the recording checks: no Android SDK (aapt2)")
+        return
+    for options in (["--rec", "all"], ["--network", "record", str(Path(folder, "net.har"))]):
+        r = subprocess.run([*launcher, "--no-activity", "--timeout", "60", *options, str(gsf)], env=env,
+                           capture_output=True, text=True, timeout=300)
+        check(f"{options[0]} stops a Google app's launch", r.returncode != 0 and "is not recorded" in r.stderr,
+              (r.returncode, r.stderr[-300:]))
+    answers = {}
+    for line in run_app([*launcher, "--no-activity", "--control", "auto", "--timeout", "120", str(gsf)], env,
+                        ["rec on all", "rec checkpoint now", "rec save", "rec status", "quit"], answers):
+        pass
+    for command in ("rec on all", "rec checkpoint now", "rec save"):
+        check(f"`{command}` is refused", "is not recorded" in answers.get(command, ""), answers.get(command))
+    check("nothing was recorded", not list(Path(folder).rglob("*.apkrec")), list(Path(folder).rglob("*.apkrec")))
+
+
+def run_app(command, env, commands, answers):
+    """The lines an instance prints; COMMANDS are sent once its control port listens, their answers into ANSWERS."""
+    proc = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True, errors="replace")
+    killer = threading.Timer(300, proc.kill)
+    killer.start()
+    sender = None
+    try:
+        for line in proc.stdout:
+            yield line
+            port = re.search(r"\[apksim\] control port (\d+)", line)
+            if port and sender is None:
+                sender = threading.Thread(target=send, args=(int(port.group(1)), commands, answers), daemon=True)
+                sender.start()
+    finally:
+        killer.cancel()
+        proc.kill()
+        proc.wait()
+        if sender:
+            sender.join(10)
 
 
 def main():
@@ -71,32 +129,24 @@ def main():
                            timeout=300)
         check("--instrument is refused", r.returncode == 2 and "not --instrument" in r.stderr, (r.returncode, r.stderr[-300:]))
 
-        proc = subprocess.Popen([*launcher, "--control", "auto", "--timeout", "120", str(apk)], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, text=True, errors="replace")
-        killer = threading.Timer(300, proc.kill)
-        killer.start()
         got, log = {}, []
-        try:
-            for line in proc.stdout:
-                log.append(line)
-                port = re.search(r"\[apksim\] control port (\d+)", line)
-                if port:  # it listens before the app starts, and answers once it has
-                    threading.Thread(target=send, args=(int(port.group(1)), "open gmsfixture://accounts"), daemon=True).start()
-                m = LINE.search(line.rstrip("\n"))
-                if m:
-                    got[m.group(1)] = m.group(2)
-                    if m.group(1) == "done":
-                        break
-        finally:
-            killer.cancel()
-            proc.kill()
-            proc.wait()
+        lines = run_app([*launcher, "--control", "auto", "--timeout", "120", str(apk)], env,
+                        ["open gmsfixture://accounts"], {})
+        for line in lines:
+            log.append(line)
+            m = LINE.search(line.rstrip("\n"))
+            if m:
+                got[m.group(1)] = m.group(2)
+                if m.group(1) == "done":
+                    break
+        lines.close()
         for item, wanted in WANTED.items():
             check(item, got.get(item) == wanted, f"{got.get(item)!r}, wanted {wanted!r}")
         if "done" not in got:
             print("".join(log[-40:]))
         kept = json.loads(store.read_text())["accounts"]
         check("the seeded accounts are as they were", kept == SEEDED, kept)
+        recording(launcher, env, state, check)
     sys.exit(1 if failures else 0)
 
 
