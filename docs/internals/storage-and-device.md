@@ -233,12 +233,17 @@ it; both also pass on an API 37 emulator (but for the shadow-only tests, skipped
     `isDeviceLocked` follows `isDeviceSecure`, false on the simulated device unless a test sets it, as on a phone with
     no PIN. `unlock` sends `ACTION_SCREEN_ON`, unlocks, and sends `ACTION_USER_PRESENT`; an app locked from the front is
     restarted and resumed between the two and then gets the focus back, one sent home before stays there until `resume`.
-  - **Screen broadcasts and manifest receivers.** `FLAG_RECEIVER_REGISTERED_ONLY` broadcasts reach no manifest receiver
-    (`ShadowSimBroadcastReceiver`, `RemoteBroadcasts`), as on a device; Robolectric registers those like the app's own.
-    apksim sets it where AOSP's sender does: `SCREEN_ON`, `SCREEN_OFF`, `BATTERY_CHANGED`, `TIME_TICK`, and
-    `USER_PRESENT` for a target of 26 or later (Android 8's limit on implicit broadcasts). The Wi-Fi, ringer and volume
-    broadcasts carry `FLAG_RECEIVER_REGISTERED_ONLY_BEFORE_BOOT` as AOSP's do, so manifest receivers still get them;
-    apksim does not apply the implicit-broadcast limit to them.
+  - **Which broadcasts reach manifest receivers** (`ImplicitBroadcasts`, as AOSP's `BroadcastSkipPolicy` decides;
+    Robolectric registers them like the app's own, and delivered everything to them). None flagged
+    `FLAG_RECEIVER_REGISTERED_ONLY`; and in an app targeting 26 or later, an implicit one (no component, no package)
+    only with `FLAG_RECEIVER_INCLUDE_BACKGROUND`, a signature permission the sender requires, or an action on
+    developer.android.com's "Implicit broadcast exceptions" list
+    (https://developer.android.com/develop/background-work/background-tasks/broadcasts/broadcast-exceptions, read
+    2026-12-24; AOSP's senders of those set the flag). Registered receivers get them all, and another app's broadcast
+    under `apksim os` follows the same rule. The flags are those of AOSP's senders (android14-release): registered only
+    on `SCREEN_ON`, `SCREEN_OFF`, `BATTERY_CHANGED` and `TIME_TICK`; registered only before boot, which says nothing
+    after it, on `USER_PRESENT` and the Wi-Fi, ringer and volume broadcasts, so the implicit limit alone keeps those
+    from a manifest receiver. `scripts/process-state-check.py` and `ImplicitBroadcastTest` check it.
   - `scripts/process-state-check.py` (the test app's `apksim://process`; in ci-smoke's app leg), `ProcessImportanceTest`
     and `manifest-fixture-check.sh` (the early calls) check it. The importance and the callback order behind `home` and
     `lock` are those read on an Android 16 device (SM-A256N; `home` also on an SM-A245N, whose PIN kept its lock from

@@ -1172,11 +1172,11 @@ public final class DeviceControls {
 
   /** SCREEN_OFF, SCREEN_ON or USER_PRESENT, to registered receivers, as the system sends them. */
   private void screenBroadcast(String action) {
-    // SCREEN_ON and SCREEN_OFF go to registered receivers only. USER_PRESENT reaches a manifest receiver too, but, being
-    // implicit, not one of an app targeting 26 or later (Android 8's limit).
+    // As their AOSP senders flag them: SCREEN_ON and SCREEN_OFF for registered receivers only, USER_PRESENT not (being
+    // implicit, it still misses the manifest receivers of an app targeting 26 or later).
     Intent intent = new Intent(action).addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
-    boolean registeredOnly = !Intent.ACTION_USER_PRESENT.equals(action) || app.getApplicationInfo().targetSdkVersion >= 26;
-    intent.addFlags(registeredOnly ? Intent.FLAG_RECEIVER_REGISTERED_ONLY : SystemBroadcasts.REGISTERED_ONLY_BEFORE_BOOT);
+    intent.addFlags(Intent.ACTION_USER_PRESENT.equals(action) ? SystemBroadcasts.REGISTERED_ONLY_BEFORE_BOOT
+        : Intent.FLAG_RECEIVER_REGISTERED_ONLY);
     RemoteBroadcasts.locally(() -> app.sendBroadcast(intent));  // under `apksim os` each app has its own lock
   }
 

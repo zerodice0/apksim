@@ -1083,14 +1083,14 @@ public final class TestActivities {
     @Implementation
     @Override
     protected void sendBroadcast(Intent intent, String receiverPermission) {
-      super.sendBroadcast(intent, receiverPermission);
+      super.sendBroadcast(ImplicitBroadcasts.withPermission(self, intent, receiverPermission), receiverPermission);
       RemoteBroadcasts.sent(self, intent, receiverPermission);
     }
 
     @Implementation(minSdk = 33)  // TIRAMISU (not a constant in the instrumented jar)
     @Override
     protected void sendBroadcast(Intent intent, String receiverPermission, Bundle options) {
-      super.sendBroadcast(intent, receiverPermission, options);
+      super.sendBroadcast(ImplicitBroadcasts.withPermission(self, intent, receiverPermission), receiverPermission, options);
       RemoteBroadcasts.sent(self, intent, receiverPermission);
     }
 
@@ -1104,14 +1104,14 @@ public final class TestActivities {
     @Implementation
     @Override
     protected void sendBroadcastAsUser(Intent intent, android.os.UserHandle user, String receiverPermission) {
-      super.sendBroadcastAsUser(intent, user, receiverPermission);
+      super.sendBroadcastAsUser(ImplicitBroadcasts.withPermission(self, intent, receiverPermission), user, receiverPermission);
       RemoteBroadcasts.sent(self, intent, receiverPermission);
     }
 
     @Implementation
     @Override
     protected void sendOrderedBroadcast(Intent intent, String receiverPermission) {
-      super.sendOrderedBroadcast(intent, receiverPermission);
+      super.sendOrderedBroadcast(ImplicitBroadcasts.withPermission(self, intent, receiverPermission), receiverPermission);
       RemoteBroadcasts.sent(self, intent, receiverPermission);
     }
 
@@ -1119,7 +1119,8 @@ public final class TestActivities {
     @Override
     protected void sendOrderedBroadcast(Intent intent, String receiverPermission, android.content.BroadcastReceiver resultReceiver,
         android.os.Handler scheduler, int initialCode, String initialData, Bundle initialExtras) {
-      super.sendOrderedBroadcast(intent, receiverPermission, resultReceiver, scheduler, initialCode, initialData, initialExtras);
+      super.sendOrderedBroadcast(ImplicitBroadcasts.withPermission(self, intent, receiverPermission), receiverPermission,
+          resultReceiver, scheduler, initialCode, initialData, initialExtras);
       RemoteBroadcasts.sent(self, intent, receiverPermission);
     }
 
