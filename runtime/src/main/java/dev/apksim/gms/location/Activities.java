@@ -49,6 +49,8 @@ final class Activities implements RestartState.Holder {
     final PendingIntent intent;
     final long periodMs;
     Runnable tick;
+    /** The uptime {@link #tick} is to run at next; 0 before its first run. */
+    long nextAt;
 
     Updates(PendingIntent intent, long periodMs) {
       this.intent = intent;
@@ -99,7 +101,7 @@ final class Activities implements RestartState.Holder {
     stop(intent);
     Updates request = new Updates(intent, Fixes.delay(Math.max(MIN_PERIOD_MS, intervalMs)));
     request.tick = () -> {
-      main.postDelayed(request.tick, request.periodMs);
+      schedule(request, request.periodMs);
       send(request);
     };
     updates.put(intent, request);
@@ -123,6 +125,11 @@ final class Activities implements RestartState.Holder {
     succeed(status);
   }
 
+  private void schedule(Updates request, long delay) {
+    request.nextAt = SystemClock.uptimeMillis() + delay;
+    main.postDelayed(request.tick, delay);
+  }
+
   @Override
   public List<String> restartCommands() {
     List<String> commands = new ArrayList<>();
@@ -131,30 +138,30 @@ final class Activities implements RestartState.Holder {
     if (current != STILL || confidence != 100) commands.add("gms activity " + NAMES[current] + " " + confidence);
     // The registrations after the activity: setting it then reports no change to them.
     for (Updates request : updates.values()) {
-      RestartState.registration(commands, gms, ActivityCommand.class, p -> {
+      RestartState.registration(commands, gms, ActivityCommand.class, request.intent, p -> {
         p.writeInt(KEPT_UPDATES);
         p.writeLong(request.periodMs);
-        RestartState.writePendingIntent(p, request.intent);
+        p.writeLong(Math.max(0, request.nextAt - SystemClock.uptimeMillis()));
       });
     }
-    transitions.forEach((intent, wanted) -> RestartState.registration(commands, gms, ActivityCommand.class, p -> {
+    transitions.forEach((intent, wanted) -> RestartState.registration(commands, gms, ActivityCommand.class, intent, p -> {
       p.writeInt(KEPT_TRANSITIONS);
       p.writeInt(wanted.size());
       for (Parcels.Transition each : wanted) {
         p.writeInt(each.activity());
         p.writeInt(each.type());
       }
-      RestartState.writePendingIntent(p, intent);
     }));
     return commands;
   }
 
-  /** One registration line of {@link #restartCommands}: updates go on at their period, without one at once. */
+  /** One registration line of {@link #restartCommands}: updates go on when the next one was due. */
   void restore(Parcel in) {
     if (in.readInt() == KEPT_UPDATES) {
       long period = in.readLong();
+      long left = in.readLong();
       Updates request = add(RestartState.readPendingIntent(in, gms.app()), period);
-      main.postDelayed(request.tick, request.periodMs);
+      schedule(request, left);
       log("updates restored");
     } else {
       List<Parcels.Transition> wanted = new ArrayList<>();

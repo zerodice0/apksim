@@ -156,10 +156,7 @@ final class Fixes implements ShadowSimLocationManager.ExactListener, RestartStat
       Location held = mock;
       RestartState.registration(lines, gms, LocationService.class, p -> {
         p.writeInt(KEPT_MOCK);
-        p.writeInt(held == null ? 0 : 1);
-        if (held == null) return;
-        held.writeToParcel(p, 0);
-        p.writeLong(age(held));
+        writeLocation(p, held);
       });
     }
     return lines;
@@ -171,7 +168,7 @@ final class Fixes implements ShadowSimLocationManager.ExactListener, RestartStat
     for (Subscription s : subscriptions) {
       if (s.receiver.type() != Parcels.Receiver.PENDING_INTENT) continue;  // the others end with the process
       Parcels.Request r = s.request;
-      RestartState.registration(lines, gms, LocationService.class, p -> {
+      RestartState.registration(lines, gms, LocationService.class, s.receiver.intent(), p -> {
         p.writeInt(KEPT_UPDATES);
         p.writeLong(r.intervalMs());
         p.writeFloat(r.minDistance());
@@ -183,7 +180,8 @@ final class Fixes implements ShadowSimLocationManager.ExactListener, RestartStat
         p.writeInt(r.priority());
         p.writeInt(r.legacy() ? 1 : 0);
         p.writeInt(s.updates);
-        RestartState.writePendingIntent(p, s.receiver.intent());
+        // What the interval and the smallest distance are measured from.
+        writeLocation(p, s.sent);
       });
     }
     geofences.save(lines, KEPT_GEOFENCE);
@@ -195,12 +193,7 @@ final class Fixes implements ShadowSimLocationManager.ExactListener, RestartStat
     switch (in.readInt()) {
       case KEPT_MOCK -> {
         mocking = true;
-        if (in.readInt() != 0) {
-          Location held = Location.CREATOR.createFromParcel(in);
-          // As old as it was, on this process's clock.
-          held.setElapsedRealtimeNanos(Math.max(1, SystemClock.elapsedRealtimeNanos() - in.readLong() * 1_000_000));
-          mock = held;
-        }
+        mock = readLocation(in);
         log("mock mode restored");
       }
       case KEPT_UPDATES -> {
@@ -213,11 +206,13 @@ final class Fixes implements ShadowSimLocationManager.ExactListener, RestartStat
         int priority = in.readInt();
         boolean legacy = in.readInt() != 0;
         int updates = in.readInt();
+        Location sent = readLocation(in);
         Parcels.Request request = new Parcels.Request(interval, minDistance, maxUpdates, duration, maxAge, granularity,
             priority, legacy, false);
         Subscription subscription = new Subscription(null, new Parcels.Receiver(Parcels.Receiver.PENDING_INTENT, null,
             null, RestartState.readPendingIntent(in, gms.app())), request);
         subscription.updates = updates;
+        subscription.sent = sent;
         subscriptions.add(subscription);
         expireLater(subscription);
         listen();
@@ -229,6 +224,23 @@ final class Fixes implements ShadowSimLocationManager.ExactListener, RestartStat
       }
       default -> throw new IllegalArgumentException("unknown location registration");
     }
+  }
+
+  /** A fix, or null, with how old it is: {@link #readLocation} gives it that age on another process's clock. */
+  static void writeLocation(Parcel out, Location fix) {
+    out.writeInt(fix == null ? 0 : 1);
+    if (fix == null) return;
+    fix.writeToParcel(out, 0);
+    out.writeLong(SystemClock.elapsedRealtimeNanos() - fix.getElapsedRealtimeNanos());
+  }
+
+  static Location readLocation(Parcel in) {
+    if (in.readInt() == 0) return null;
+    Location fix = Location.CREATOR.createFromParcel(in);
+    // Below zero for a fix older than this process's clock; never 0, which is "no time".
+    long at = SystemClock.elapsedRealtimeNanos() - in.readLong();
+    fix.setElapsedRealtimeNanos(at == 0 ? -1 : at);
+    return fix;
   }
 
   /** The device's location setting or Google Location Accuracy changed. */

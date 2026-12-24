@@ -942,7 +942,9 @@ final class FlightRecorder {
           Path device = data.resolveSibling(data.getFileName() + ".device");
           if (Files.isDirectory(device)) cloneTree(device, dir.resolve("slot.device"), List.of(), notes);
           Storage.deleteTree(dir.resolve("slot.device/gms/private"));  // credentials never enter a recording
-          // What the simulated Play services hold in memory, for a replay from here (reads only).
+          // What the simulated Play services hold in memory, for a replay from here (reads only). Never a file the
+          // slot still had from an earlier exit.
+          Files.deleteIfExists(dir.resolve("slot.device/gms/" + dev.apksim.gms.RestartState.FILE));
           if (GmsGate.on()) dev.apksim.gms.RestartState.checkpoint(dir.resolve("slot.device"));
         } finally {
           release(held.values());
@@ -1172,7 +1174,8 @@ final class FlightRecorder {
     try {
       w.write(p);
       return p.marshall();
-    } catch (RuntimeException e) {
+    } catch (RuntimeException | AssertionError e) {
+      // AssertionError: what Robolectric's marshall throws for a Binder.
       notes.add(what + " not saved: " + e);
       return null;
     } finally {

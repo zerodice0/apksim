@@ -133,6 +133,11 @@ final class LocationScreen extends Screen {
     }
     activity.button("mock sharp", () -> mockNorth(150, 3));
     activity.button("check passive", () -> checkSettings("location.passive", Priority.PRIORITY_PASSIVE));
+    activity.button("slow updates", this::slowUpdates);
+    activity.button("cancelled geofence", this::addCancelledGeofence);
+    activity.button("unsaved geofences", this::addUnsavedGeofences);
+    activity.button("binder intent", () -> activity.getIntent().putExtra("binder", binder()));
+    activity.button("restart app", this::restart);
     if (granted()) run();
     else request();
   }
@@ -525,22 +530,68 @@ final class LocationScreen extends Screen {
     }
   }
 
-  /** To a manifest receiver, and kept when the screen closes: entering it is its one event. */
-  private void addLastingGeofence() {
+  /** To a manifest receiver, so events arrive after the activities were rebuilt too. */
+  private PendingIntent toReceiver(int code, Intent intent) {
+    return PendingIntent.getBroadcast(activity.getApplicationContext(), code,
+        intent.setClass(activity.getApplicationContext(), FenceReceiver.class),
+        PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+  }
+
+  /** A geofence of its own, kept when the screen closes: entering it is its one event. */
+  private void receiverGeofence(String id, PendingIntent to, Runnable added) {
     GeofencingRequest request = new GeofencingRequest.Builder()
-        .addGeofence(fence("lasting")
+        .addGeofence(fence(id)
             .setExpirationDuration(Geofence.NEVER_EXPIRE)
             .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_ENTER)
             .build())
         .build();
-    PendingIntent to = PendingIntent.getBroadcast(activity.getApplicationContext(), 6,
-        new Intent(activity.getApplicationContext(), FenceReceiver.class),
-        PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+    String item = "location." + id;
     try {
-      report("location.lasting added", geofencing.addGeofences(request, to));
+      geofencing.addGeofences(request, to)
+          .addOnSuccessListener(v -> {
+            added.run();
+            Report.line(item, "added");
+          })
+          .addOnFailureListener(e -> Report.failure(item, e));
     } catch (RuntimeException e) {
-      Report.failure("location.lasting", e);
+      Report.failure(item, e);
     }
+  }
+
+  private void addLastingGeofence() {
+    receiverGeofence("lasting", toReceiver(6, new Intent()), () -> {});
+  }
+
+  /** Ended by cancelling its PendingIntent rather than by removing the geofence. */
+  private void addCancelledGeofence() {
+    PendingIntent to = toReceiver(8, new Intent());
+    receiverGeofence("cancelled", to, to::cancel);
+  }
+
+  private android.os.Messenger binder() {
+    return new android.os.Messenger(new android.os.Handler(Looper.getMainLooper()));
+  }
+
+  /** Two whose PendingIntents no other process can be given: a Binder and a PendingIntent in the extras. */
+  private void addUnsavedGeofences() {
+    receiverGeofence("binder", toReceiver(9, new Intent().putExtra("messenger", binder())), () -> {});
+    receiverGeofence("nested", toReceiver(10, new Intent().putExtra("reply", broadcast(PENDING, 11))), () -> {});
+  }
+
+  /** PendingIntent updates ten minutes apart: one at once. */
+  private void slowUpdates() {
+    LocationRequest request = new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 600_000)
+        .setMinUpdateIntervalMillis(600_000)
+        .build();
+    client.requestLocationUpdates(request, toReceiver(7, new Intent()))
+        .addOnSuccessListener(v -> Report.line("location.slow", "requested"))
+        .addOnFailureListener(e -> Report.failure("location.slow", e));
+  }
+
+  /** As restart helpers do: the launcher activity is started, then the process exits. */
+  private void restart() {
+    activity.startActivity(Intent.makeRestartActivityTask(activity.getComponentName()));
+    Runtime.getRuntime().exit(0);
   }
 
   private static String activityName(int type) {

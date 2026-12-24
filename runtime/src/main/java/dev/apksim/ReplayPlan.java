@@ -175,8 +175,7 @@ public final class ReplayPlan {
         } finally {
           Files.deleteIfExists(tmp);
         }
-        ownOptionsWin(slot.resolveSibling(slot.getFileName() + ".device").resolve("gms")
-            .resolve(dev.apksim.gms.RestartState.FILE), pass);
+        ownOptionsWin(slot.resolveSibling(slot.getFileName() + ".device").resolve("gms"), pass);
       }
 
       Path out = outArg != null ? Path.of(outArg).toAbsolutePath().normalize()
@@ -374,9 +373,14 @@ public final class ReplayPlan {
 
   /**
    * The checkpoint's Play services state (RestartState) is run after the launch options: what it says of an option the
-   * replay was given itself is taken out. (A constant of that class only: it loads nothing of Android here.)
+   * replay was given itself is taken out of {@code gms}, the slot's folder. (A constant of that class only: it loads
+   * nothing of Android here.) A launch's `none` only drops the options given before it, so for the replay's own the
+   * slot's saved account and added products go too.
    */
-  private static void ownOptionsWin(Path state, List<String> pass) throws IOException {
+  private static void ownOptionsWin(Path gms, List<String> pass) throws IOException {
+    if ("none".equals(lastValue(pass, "--google-account"))) Files.deleteIfExists(gms.resolve("signin-account.properties"));
+    if ("none".equals(lastValue(pass, "--billing"))) Files.deleteIfExists(gms.resolve("billing-products.json"));
+    Path state = gms.resolve(dev.apksim.gms.RestartState.FILE);
     List<String> taken = new ArrayList<>();
     if (pass.contains("--fcm")) taken.add("gms fcm ");
     if (pass.contains("--google-account")) taken.add("gms signin account ");
@@ -384,6 +388,12 @@ public final class ReplayPlan {
     if (taken.isEmpty() || !Files.isRegularFile(state)) return;
     List<String> lines = Files.readAllLines(state);
     if (lines.removeIf(line -> taken.stream().anyMatch(line::startsWith))) Files.write(state, lines);
+  }
+
+  /** The value of the last {@code option} in {@code args}, or null. */
+  private static String lastValue(List<String> args, String option) {
+    for (int i = args.size() - 2; i >= 0; i--) if (args.get(i).equals(option)) return args.get(i + 1);
+    return null;
   }
 
   /** The viewer scrubs by wall time (w), the Host dispatches by uptime (t). Interpolate between

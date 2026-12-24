@@ -103,7 +103,21 @@ it, not the serve session: only it knows whether a `next` answer was used. The r
 lines (`InstallState`, after `--billing` is read, before the providers, so the app's startup code already sees the
 state) and deletes the file. In a restart, real FCM's connection, which `Gms.install` opens in any other launch, is
 opened after them. Since the lines run after the launch options, `ReplayPlan.ownOptionsWin` takes out of the replay's
-slot those that would go over an option `apksim replay` was given itself (`--fcm`, `--google-account`, `--billing`).
+slot those that would go over an option `apksim replay` was given itself (`--fcm`, `--google-account`, `--billing`), and
+for that option's `none` deletes the slot's saved account or added products too. A file an exit left that nothing ran
+(its relaunch failed) is deleted by the next launch that is neither (`RestartState.discard`), and a checkpoint never
+copies it.
+
+A registration goes through `RestartState.registration` with its PendingIntent, which writes none for a cancelled one
+(the simulation drops it only at the next send, and making it again would revive it). What cannot be written is left out
+and logged, and never fails the checkpoint: a `Binder` in the intent's extras (Robolectric's marshall throws an
+`AssertionError` for it), or another PendingIntent there, which Robolectric writes as its place in a list of this
+process, at any depth. `restartCommands` runs on the thread that exits for a restart, not always the main one: a list
+changing under it is read again, three times at most.
+
+Limit: timers are posted at the restore, before the app's first activity, and a replay's journal starts at its first
+frame, so a dwell, an expiry or an activity update is early by the app time between the two (a few loop turns; more if
+startup sleeps on the main thread).
 
 `checkpointCommands` is for what a device ends with the app's process and a replay still needs: only the recorder writes
 it. Mock mode is the one: `setMockMode` documents that it ends when the client dies, so a restart drops it. The client
@@ -637,7 +651,8 @@ A device's location moves once a second (`LocationSim`), so shorter intervals ge
 request made while the location setting is off is told nothing, as on two devices (35 s).
 Unbinding drops the connection's listeners, callbacks and pending one-time requests, **not a PendingIntent's updates**:
 an idle client unbinds soon after registering one (15 s in the background), and they go on until
-`removeLocationUpdates`, their own limits, or the app ends. The next test or launch drops all of them.
+`removeLocationUpdates`, their own limits, or the app ends. The next test or launch drops all of them, except that an
+app's restart of its own process and a replay get them back (`RestartState`).
 
 **The location setting** (`Settings.Secure.location_mode`, on by default). `location off|on` (`LocationSim`,
 `ShadowLocationManager.setLocationEnabled`), `settings put secure location_mode`, `--setting` and the settings dialog

@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.function.Consumer;
 import org.robolectric.Shadows;
 import org.robolectric.shadows.ShadowPendingIntent;
+import org.robolectric.util.ReflectionHelpers;
 
 /**
  * What the simulation holds in memory only and a device's Play services, another process, would still have: the next
@@ -59,29 +60,52 @@ public final class RestartState {
 
   /**
    * Adds to {@code lines} the line that hands what {@code writer} wrote to {@code by}: {@code @CLASS BASE64}. One that
-   * cannot be written (a Binder in a PendingIntent's extras) is logged and left out.
+   * cannot be written is logged and left out: this never throws into a checkpoint, and the writer may run the app's own
+   * writeToParcel.
    */
   public static void registration(List<String> lines, Gms gms, Class<? extends Restorer> by, Consumer<Parcel> writer) {
     Parcel parcel = Parcel.obtain();
     try {
       writer.accept(parcel);
       lines.add("@" + by.getName() + " " + Base64.getEncoder().encodeToString(parcel.marshall()));
-    } catch (RuntimeException e) {
+    } catch (RuntimeException | AssertionError e) {
+      // AssertionError: what Robolectric's marshall throws for a Binder (a Messenger or ResultReceiver extra).
       gms.log("state", "a registration is not kept: " + e);
     } finally {
       parcel.recycle();
     }
   }
 
+  /**
+   * As the other {@code registration}, for one that sends to {@code to}: written after what {@code writer} wrote, and
+   * read back with {@link #readPendingIntent}. No line for a cancelled PendingIntent: the app ended it, and the next
+   * send would drop the registration.
+   */
+  public static void registration(List<String> lines, Gms gms, Class<? extends Restorer> by, PendingIntent to,
+      Consumer<Parcel> writer) {
+    if (Shadows.shadowOf(to).isCanceled()) return;
+    registration(lines, gms, by, parcel -> {
+      writer.accept(parcel);
+      writePendingIntent(parcel, to);
+    });
+  }
+
   /** What makes the same PendingIntent again: its kind, request code, flags and intents. */
-  public static void writePendingIntent(Parcel out, PendingIntent intent) {
+  private static void writePendingIntent(Parcel out, PendingIntent intent) {
     ShadowPendingIntent shadow = Shadows.shadowOf(intent);
     out.writeInt(shadow.isBroadcast() ? 0 : shadow.isService() ? 1 : shadow.isForegroundService() ? 2 : 3);
     out.writeInt(shadow.getRequestCode());
     out.writeInt(shadow.getFlags());
     Intent[] intents = shadow.getSavedIntents();
     out.writeInt(intents.length);
+    // Robolectric writes a PendingIntent as its place in a list of this process, with no error: one in the extras, at
+    // any depth, would be another or none in the next process.
+    List<?> parceled = ReflectionHelpers.getStaticField(ShadowPendingIntent.class, "parceledPendingIntents");
+    int before = parceled.size();
     for (Intent each : intents) each.writeToParcel(out, 0);
+    if (parceled.size() != before) {
+      throw new IllegalStateException("a PendingIntent in its intent's extras cannot be read by another process");
+    }
   }
 
   /** One equal to what the app gets for the same request code and intent, so its own removal finds it. */
@@ -129,13 +153,7 @@ public final class RestartState {
   private static void write(Gms gms, Path dir, boolean checkpoint) {
     List<String> lines = new ArrayList<>();
     for (Object state : gms.states()) {
-      if (!(state instanceof Holder holder)) continue;
-      try {
-        lines.addAll(holder.restartCommands());
-        if (checkpoint) lines.addAll(holder.checkpointCommands());
-      } catch (RuntimeException e) {
-        gms.log("state", "not kept: " + e);
-      }
+      if (state instanceof Holder holder) lines.addAll(lines(gms, holder, checkpoint));
     }
     Path file = dir.resolve(FILE);
     Path temp = dir.resolve(FILE + ".tmp");
@@ -158,6 +176,38 @@ public final class RestartState {
       } catch (IOException again) {
         gms.log("state", "an earlier state is left: " + again);
       }
+    }
+  }
+
+  /**
+   * One holder's lines. An app's restart reads them on the thread that exits, which need not be the main thread the
+   * holders' lists belong to: what fails on a list changing under it is read again.
+   */
+  private static List<String> lines(Gms gms, Holder holder, boolean checkpoint) {
+    for (int attempt = 1; ; attempt++) {
+      try {
+        List<String> lines = new ArrayList<>(holder.restartCommands());
+        if (checkpoint) lines.addAll(holder.checkpointCommands());
+        return lines;
+      } catch (RuntimeException | AssertionError e) {
+        if (attempt == 3) {
+          gms.log("state", "not kept: " + e);
+          return List.of();
+        }
+      }
+    }
+  }
+
+  /**
+   * In a launch that is neither an app's restart nor a replay: a file an earlier exit left (its relaunch failed) is not
+   * for this launch, nor for a later one's recording. {@code device}: the slot's .device folder, or null.
+   */
+  public static void discard(Path device) {
+    if (device == null) return;
+    try {
+      Files.deleteIfExists(device.resolve("gms").resolve(FILE));
+    } catch (IOException e) {
+      Gms.current().log("state", "an earlier state is left: " + e);
     }
   }
 
@@ -187,8 +237,9 @@ public final class RestartState {
       try {
         if (line.startsWith("@")) register(gms, line);
         else gms.log("state", "restored: " + line + " -> " + GmsCommands.run(line.split(" ")));
-      } catch (RuntimeException e) {
-        gms.log("state", "not restored: " + line + ": " + e);
+      } catch (RuntimeException | AssertionError e) {
+        // A registration's line holds the app's intent and extras: only its class goes to the log.
+        gms.log("state", "not restored: " + (line.startsWith("@") ? line.split(" ", 2)[0] : line) + ": " + e);
       }
     }
   }
