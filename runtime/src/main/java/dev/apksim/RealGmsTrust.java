@@ -9,17 +9,21 @@ import java.security.Security;
 import java.security.InvalidAlgorithmParameterException;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
+import java.net.Socket;
 import javax.net.ssl.ManagerFactoryParameters;
+import javax.net.ssl.SSLEngine;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.TrustManagerFactory;
 import javax.net.ssl.TrustManagerFactorySpi;
-import javax.net.ssl.X509TrustManager;
+import javax.net.ssl.X509ExtendedTrustManager;
 
 /**
  * --play-services real: the default TrustManagerFactory, SunJSSE's PKIX but for authType, which Android's trust manager
  * does not read for a server. SunJSSE's does: it refused Conscrypt's "GENERIC" (TLS 1.3; Play services' check-in failed)
  * and Cronet's "RSA" for a certificate whose key may only sign (the sign-in's token exchange failed with
- * ERR_CERT_AUTHORITY_INVALID). Roots and every other check stay SunJSSE's.
+ * ERR_CERT_AUTHORITY_INVALID). Roots and every other check stay SunJSSE's, the host name among them: its trust manager
+ * checks that in the calls that carry the connection, so this one is an X509ExtendedTrustManager too. Wrapped in a plain
+ * X509TrustManager, Conscrypt took a certificate for any name (scripts/check-real-trust.sh).
  */
 public final class RealGmsTrust extends TrustManagerFactorySpi {
   private static final String ALGORITHM = "ApksimAndroid";
@@ -64,21 +68,54 @@ public final class RealGmsTrust extends TrustManagerFactorySpi {
   protected TrustManager[] engineGetTrustManagers() {
     TrustManager[] managers = pkix.getTrustManagers();
     for (int i = 0; i < managers.length; i++) {
-      if (managers[i] instanceof X509TrustManager x) managers[i] = new Android(x);
+      if (managers[i] instanceof X509ExtendedTrustManager x) managers[i] = new Android(x);
     }
     return managers;
   }
 
-  private record Android(X509TrustManager pkix) implements X509TrustManager {
+  private static final class Android extends X509ExtendedTrustManager {
+    private final X509ExtendedTrustManager pkix;
+
+    Android(X509ExtendedTrustManager pkix) {
+      this.pkix = pkix;
+    }
+
+    // A client's certificate is checked as asked, but for Conscrypt's "GENERIC", which SunJSSE does not know.
+    private static String client(String authType) {
+      return "GENERIC".equals(authType) ? "UNKNOWN" : authType;
+    }
+
+    // A server's: "UNKNOWN" asks only that the key may sign, as every TLS server's now does.
+    private static final String SERVER = "UNKNOWN";
+
     @Override
     public void checkClientTrusted(X509Certificate[] chain, String authType) throws CertificateException {
-      pkix.checkClientTrusted(chain, "GENERIC".equals(authType) ? "UNKNOWN" : authType);
+      pkix.checkClientTrusted(chain, client(authType));
+    }
+
+    @Override
+    public void checkClientTrusted(X509Certificate[] chain, String authType, Socket socket) throws CertificateException {
+      pkix.checkClientTrusted(chain, client(authType), socket);
+    }
+
+    @Override
+    public void checkClientTrusted(X509Certificate[] chain, String authType, SSLEngine engine) throws CertificateException {
+      pkix.checkClientTrusted(chain, client(authType), engine);
     }
 
     @Override
     public void checkServerTrusted(X509Certificate[] chain, String authType) throws CertificateException {
-      // "UNKNOWN" asks only that the key may sign, as every TLS server's now does.
-      pkix.checkServerTrusted(chain, "UNKNOWN");
+      pkix.checkServerTrusted(chain, SERVER);
+    }
+
+    @Override
+    public void checkServerTrusted(X509Certificate[] chain, String authType, Socket socket) throws CertificateException {
+      pkix.checkServerTrusted(chain, SERVER, socket);
+    }
+
+    @Override
+    public void checkServerTrusted(X509Certificate[] chain, String authType, SSLEngine engine) throws CertificateException {
+      pkix.checkServerTrusted(chain, SERVER, engine);
     }
 
     @Override

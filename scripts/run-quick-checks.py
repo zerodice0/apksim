@@ -28,6 +28,7 @@ CHECKS = [
     ("network fetch check", ["scripts/check-net-fetch.sh"]),
     ("real FCM protocol check", [sys.executable, "scripts/gms-fcm-loopback-check.py"]),
     ("Translator check", ["scripts/check-translator.sh"]),
+    ("Real-mode trust check", ["scripts/check-real-trust.sh"]),
     ("Stub census check", ["scripts/stub-census.sh"]),
     ("Mapped resource tables check", ["scripts/check-mapped-resources.sh", DEBUG_APK]),
     ("Affected-test CI planner check", [sys.executable, "scripts/affected-ci-check.py"]),
