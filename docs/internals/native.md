@@ -599,21 +599,29 @@ library read `""` for `ro.build.version.sdk` while Java read `37`, which no devi
 `SystemProperties.set` after the last library loaded does not reach native code; `__system_property_foreach`, `_serial`,
 `_wait` and `_find_nth` are missing imports, as before.
 
-## What a library asks
+## What an app asks
 
-`APKSIM_NATIVE_TRACE=1` prints what the APK's own libraries ask of the device, one line each on stderr
-(`native/nativetrace.c`): `[apksim] native-trace libfoo.so+0x1a2b stat("/system/bin/su") = -1 errno=2`, errno in
-Android's numbers. It is for finding where an answer differs from a device's: run the app with it, then ask the device
-the same with `adb shell`. Reported: files and folders (open, fopen, stat, access, readlink, realpath, opendir, statfs,
-inotify), system properties, environment variables, dlopen/dlsym/dladdr/dl_iterate_phdr, commands and processes (exec,
-popen, system, posix_spawn, fork), ptrace, prctl, getauxval, uname, signals sent, exit and abort, connections and name
-lookups, the library's own system calls (rawsyscalls.c; not closes, reads, writes, futexes, clocks or sleeps), and
-through JNI FindClass, member lookups and strings both ways. Only calls from ELF code, so what the JDK, Robolectric or
-the app's DEX code do is not in it. `bionic_lookup` wraps the shim's function for a traced name, the JNI table is
-wrapped where it is installed (both hosts), and nothing of either happens without the variable. It launches cold (a
-standby's JVM does not take the launch's environment). `scripts/native-trace-check.sh` (in `native-loader-check.sh`)
-checks a line of each main kind on the loader fixtures, and that none is printed without it. Not done: a Linux build's
-own `svc` goes to the kernel, unseen; what a library reads from a file it opened.
+`APKSIM_QUERY_TRACE=1` prints what the app asks of the device, one line each on stderr, for finding where an answer
+differs from a device's: run the app with it, then ask the device the same with `adb shell`. It launches cold (a
+standby's JVM does not take the launch's environment), and nothing of it runs without the variable.
+`scripts/native-trace-check.sh` (in `native-loader-check.sh`) checks a line of each main kind on the test app and that
+none is printed without it.
+
+- The APK's own libraries (`native/nativetrace.c`): `[apksim] query-trace libfoo.so+0x1a2b stat("/system/bin/su") = -1
+  errno=2`, errno in Android's numbers. Files and folders (open, fopen, stat, access, readlink, realpath, opendir,
+  statfs, inotify), system properties, environment variables, dlopen/dlsym/dladdr/dl_iterate_phdr, commands and
+  processes (exec, popen, system, posix_spawn, fork), ptrace, prctl, getauxval, uname, signals sent, exit and abort,
+  connections and name lookups, the library's own system calls (rawsyscalls.c; not closes, reads, writes, futexes,
+  clocks or sleeps), and through JNI FindClass, member lookups and strings both ways. Only calls from ELF code.
+  `bionic_lookup` wraps the shim's function for a traced name, and the JNI table is wrapped where it is installed (both
+  hosts).
+- Java (`QueryTrace`): `[apksim] query-trace java ...` for the package manager's getPackageInfo, getInstalledPackages,
+  getInstallSourceInfo, getInstallerPackageName and hasSigningCertificate with their answers (the framework's and
+  apksim's own calls among them), and each system path (/proc, /sys, /system, /dev, /data/local...) the app's code
+  makes a File, FileInputStream or FileReader of (`SysFiles.map`; not Paths.get or `File(parent, child)`).
+
+Not done: a Linux build's own `svc` goes to the kernel, unseen; what is read from a file once it is open; Build fields
+(static reads) and the other services.
 
 ## Checking an APK before launch
 

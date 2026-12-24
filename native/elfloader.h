@@ -114,7 +114,7 @@ void *missing_stub(const char *name);
 void *common_lookup(const char *name);
 void *common_dlopen(const char *name, int flags, const void *caller);  // the shim's dlopen, for code at caller
 void *common_symbol(void *handle, const char *name, const void *caller);  // and its dlsym
-// nativetrace.c: APKSIM_NATIVE_TRACE, what the APK's libraries ask.
+// nativetrace.c: APKSIM_QUERY_TRACE, what the APK's libraries ask.
 int native_trace_on(void);
 void *native_trace_wrap(const char *name, void *fn);  // the function to bind for name: fn, or one that reports it
 void native_trace_syscall(const void *caller, long n, long a, long b, long c, long result);
