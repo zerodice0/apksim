@@ -26,14 +26,15 @@ public final class BuyActivity implements GmsActivity {
     List<String> products = intent.getStringArrayListExtra("products");
     String names = String.join("+", products);
     if (!sold(gms, intent)) {
-      StoreScreens.show(request, "Error", "The item you requested is not available for purchase.", chosen -> {
-        gms.log("billing", "purchase of " + names + ": not sold (response code " + BillingService.ERROR + ")");
-        answer(request, BillingService.ERROR);
-      }, "OK");
+      notSold(request, names);
     } else if (intent.hasExtra("choice")) {
       StoreScreens.show(request, "Choose how to pay", "Buy " + names + " with:", chosen -> {
         switch (chosen) {
-          case 0 -> buy(request);
+          case 0 -> {
+            // The product or offer may have gone while the screen was up.
+            if (sold(gms, intent)) buy(request);
+            else notSold(request, names);
+          }
           case 1 -> alternative(request);
           default -> answer(request, BillingService.USER_CANCELED);
         }
@@ -41,6 +42,14 @@ public final class BuyActivity implements GmsActivity {
     } else {
       buy(request);
     }
+  }
+
+  /** The store's error screen, then ERROR. */
+  private static void notSold(GmsActivityRequest request, String names) {
+    StoreScreens.show(request, "Error", "The item you requested is not available for purchase.", chosen -> {
+      request.gms().log("billing", "purchase of " + names + ": not sold (response code " + BillingService.ERROR + ")");
+      answer(request, BillingService.ERROR);
+    }, "OK");
   }
 
   /** Whether the store has every product of the purchase, each subscription with the offer its token names. */

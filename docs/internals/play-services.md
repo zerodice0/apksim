@@ -1480,13 +1480,14 @@ own. A client with `enableAlternativeBillingOnly()` and `enableExternalOffer()` 
 | `showBillingProgramInformationDialog(5)`, a made-up token | a "something went wrong" screen; Back: 1 | the same, not enrolled |
 | `acknowledgePurchase`, `consumeAsync` of an unknown token | 5 (DEVELOPER_ERROR) | the same |
 | `showInAppMessages` | no action needed | the same, with no declined payment |
-| a purchase of a product the store does not have | `launchBillingFlow` OK, then the store's error screen; closed, the listener gets 6 (ERROR) | the same |
+| a purchase of a product the store does not have | `launchBillingFlow` OK, then the store's error screen; closed, the listener gets 6 (ERROR). The app is unpublished, so a published app's missing product may differ | the same |
 | 4.1.0 `queryPurchaseHistoryAsync` | 6, "Server error" (the app is unpublished) | OK and the history |
 
 The last row is kept apart on purpose: the same devices answered `queryPurchasesAsync` and `querySkuDetailsAsync` OK, so
 6 is most likely Play not knowing the app, and apksim does not imitate an unpublished one.
 
-**기기 미대조 (not compared):** every answer to an enrolled app (the dialogs, reporting details, the choice screen,
+**Not compared with a device:** `launchExternalLink` and `createBillingProgramReportingDetailsAsync` of an app not
+enrolled (apksim's 3), every answer to an enrolled app (the dialogs, reporting details, the choice screen,
 `UserChoiceDetails`), the program calls' answers to billing choice other than availability and the information screen,
 a consumed or refunded token (answered as an unknown one), declined payments and their message's result, the history
 records, the old calls' answers, everything under [Offers](#offers), [Prepaid and installment plans](#prepaid-and-installment-plans),
@@ -1566,8 +1567,8 @@ A base plan's `type` is `auto-renewing`, `prepaid` or `installments` (developer.
 ### Price changes
 
 Following developer.android.com/google/play/billing/price-changes and the lifecycle page. `gms billing price
-ID[/PLAN] PRICE` sets what new purchases pay (kept in `billing.json`, applied over the catalog until `product add` of the
-ID); `opt-in|opt-out` also ends the plan's legacy cohort: each subscriber's term gets the change (`Term.Change`), which
+ID[/PLAN] PRICE` sets what new purchases pay (kept in `billing.json`, applied over the catalog until `product add`,
+`remove` or `clear` of the ID, or `--fresh`); `opt-in|opt-out` also ends the plan's legacy cohort: each subscriber's term gets the change (`Term.Change`), which
 applies at the first base-plan renewal on or after its date, and within an installment commitment not before its end.
 A decrease's date is the change's, an opt-in increase's 37 days later (unconfirmed until accepted; then the renewal ends
 the subscription instead), an opt-out's 30 days later (Play's notice is 30 or 60 days by country). The latest change
@@ -1661,7 +1662,9 @@ screen, code 8 answers an owned product 7 (ITEM_ALREADY_OWNED; the `next` outcom
 hold aside. Several products in one flow
 (one-time products, or a subscription with add-ons) make one purchase whose JSON has `productId` (the first) and
 `productIds`; one-time products mixed with subscriptions answer 5. A product of the purchase being replaced may be bought
-again (a kept add-on). A subscription change (`oldSkuPurchaseToken`) that is paid at once replaces the old purchase. A pending one
+again (a kept add-on). A subscription change (`oldSkuPurchaseToken`) that is paid at once replaces the old purchase. Its replacement mode is
+not read: every change applies at once and starts its period then (not simulated: keeping the renewal date, proration,
+`DEFERRED`). A pending one
 leaves it owned, with a `pendingPurchaseUpdate` naming the new product and token (`Purchase.getPendingPurchaseUpdate()`);
 the new purchase is listed as PENDING beside it, and `gms billing complete` pays it and removes the old one. Acknowledge
 and consume of an unknown token answer 5 (DEVELOPER_ERROR), as measured on devices
@@ -1697,7 +1700,8 @@ formatted for the device's locale. An ID is letters, digits, `_` and `.` (150 at
 decimals, a period ISO 8601 (`P1M`, `P1Y`), not zero. A `--billing` that does not load ends the launch with exit 2, as a bad `--health` does (in a test run each
 test's setup fails).
 
-Purchases, their history, the enrolled programs, the token count and `gms billing country`'s are saved in
+Purchases, their history, the enrolled programs, the token count, `gms billing country`'s and `gms billing price`'s are
+saved in
 `<slot>.device/gms/billing.json` (a test run keeps them in memory, empty at each test), so a later launch restores them and `--fresh` has none. The same purchases in the same order have the same order IDs
 (`GPA.3300-0000-0000-00001`) and tokens (`apksim.1.…`); `purchaseTime` is the app's clock. A `billing.json` that does
 not read gives no purchases, and the next change keeps it as `billing.json.bad-TIME` instead of writing over it.

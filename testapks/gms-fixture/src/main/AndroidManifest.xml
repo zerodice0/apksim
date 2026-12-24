@@ -33,6 +33,7 @@
     <activity
         android:name=".LinkConsentActivity"
         android:exported="false" />
+    <activity android:name=".StoreLinkActivity" />
     <receiver
         android:name=".FenceReceiver"
         android:exported="false" />

@@ -203,7 +203,8 @@ public final class BillingSpec {
   }
 
   private static String period(String value) {
-    if (value.matches("P([0-9]{1,3}[YMWD])+")) {
+    // (Four parts at most, Y M W D: Java's matcher recurses once for each repetition of a group.)
+    if (value.matches("P([0-9]{1,3}[YMWD]){1,4}")) {
       try {
         if (!Period.parse(value).isZero()) return value;
       } catch (DateTimeException e) {
@@ -240,7 +241,8 @@ public final class BillingSpec {
     throw bad(name + " is not an array");
   }
 
+  /** The reason, with the value it quotes cut short: an answer and a log line show it. */
   private static IllegalArgumentException bad(String why) {
-    return new IllegalArgumentException(why);
+    return new IllegalArgumentException(why.length() > 200 ? why.substring(0, 200) + "..." : why);
   }
 }

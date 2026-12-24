@@ -44,6 +44,8 @@ final class Term {
   /** What the period paid for costs, and what the plan's periods cost this subscriber. */
   long price;
   long recurring;
+  /** The period paid for is one of the offer's phases. */
+  boolean offer;
   /** The periods of the offer's phases still to come. */
   List<Cycle> intro = new ArrayList<>();
   /** The grace period in days. */
@@ -73,6 +75,7 @@ final class Term {
     t.end = end;
     t.price = price;
     t.recurring = recurring;
+    t.offer = offer;
     t.intro = new ArrayList<>(intro);
     t.grace = grace;
     t.pause = pause;
@@ -95,7 +98,8 @@ final class Term {
     Term t = copy();
     String length = t.period;
     t.price = t.recurring;
-    if (!t.intro.isEmpty()) {
+    t.offer = !t.intro.isEmpty();
+    if (t.offer) {
       Cycle cycle = t.intro.remove(0);
       length = cycle.period();
       t.price = cycle.price();
@@ -114,7 +118,8 @@ final class Term {
     String length = t.period;
     long cost = t.recurring;
     boolean changed = false;
-    if (!t.intro.isEmpty()) {
+    t.offer = !t.intro.isEmpty();
+    if (t.offer) {
       Cycle cycle = t.intro.remove(0);
       length = cycle.period();
       cost = cycle.price();
@@ -126,7 +131,9 @@ final class Term {
       t.change = null;
       changed = true;
     }
-    if (cost > t.price && !changed) {
+    // A step up from an offer's price needs the consent, whether or not the plan's price changed meanwhile; a price
+    // change alone has its own (opt-in) or none.
+    if (cost > t.price && (offer || !changed)) {
       if (t.stepUp && !t.consented) return null;
       t.consented = false;
     }
@@ -146,7 +153,10 @@ final class Term {
       at = plus(at, cycle.period());
       last = cycle.price();
     }
-    return recurring > last ? due(recurring, at, now) : null;
+    // The plan's price as the renewal after the offer will charge it.
+    boolean changes = change != null && at >= change.from() && commitment - intro.size() <= 1;
+    long plan = changes ? change.price() : recurring;
+    return plan > last ? due(plan, at, now) : null;
   }
 
   private static Change due(long price, long at, long now) {
@@ -174,7 +184,8 @@ final class Term {
     JSONArray cycles = new JSONArray();
     for (Cycle cycle : intro) cycles.put(new JSONObject().put("period", cycle.period()).put("price", cycle.price()));
     JSONObject json = new JSONObject().put("plan", plan).put("kind", kind).put("period", period)
-        .put("currency", currency).put("end", end).put("price", price).put("recurring", recurring).put("intro", cycles)
+        .put("currency", currency).put("end", end).put("price", price).put("recurring", recurring).put("offer", offer)
+        .put("intro", cycles)
         .put("grace", grace).putOpt("pause", pause).put("resumes", resumes).put("commitment", commitment)
         .put("subsequent", subsequent).put("stepUp", stepUp).put("consented", consented).put("extendable", extendable);
     if (change != null) {
@@ -193,6 +204,7 @@ final class Term {
     t.end = json.getLong("end");
     t.price = json.getLong("price");
     t.recurring = json.getLong("recurring");
+    t.offer = json.optBoolean("offer");
     JSONArray cycles = json.getJSONArray("intro");
     for (int i = 0; i < cycles.length(); i++) {
       JSONObject cycle = cycles.getJSONObject(i);

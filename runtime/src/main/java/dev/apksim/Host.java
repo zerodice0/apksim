@@ -1914,9 +1914,19 @@ public class Host {
       int token = next.getIntExtra(SystemLink.TOKEN_EXTRA, 0);
       if (token != 0) next.removeExtra(SystemLink.TOKEN_EXTRA);
       // --play-services sim: the Play Store's subscription center is the stand-in's (a for-result start gets there
-      // through ActivityResults.outside), not a browser's.
-      if (GmsGate.on() && !forResult && requester != null && dev.apksim.gms.GmsActivities.storeLink(next)
-          && dev.apksim.gms.GmsActivities.start(requester, next, (code, data) -> {})) continue;
+      // through ActivityResults.outside), not a browser's. It comes up over the topmost activity that stays, as the one
+      // that opens the link may finish at once.
+      if (GmsGate.on() && !forResult && dev.apksim.gms.GmsActivities.storeLink(next)) {
+        Activity under = null;
+        for (ActivityController<? extends Activity> each : stack) {
+          if (!each.get().isFinishing()) {
+            under = each.get();
+            break;
+          }
+        }
+        if (under == null) System.err.println("[apksim] no activity to show the subscription center over: " + next);
+        else if (dev.apksim.gms.GmsActivities.start(under, next, (code, data) -> {})) continue;
+      }
       if (c == null) {
         android.content.pm.ResolveInfo r = app.getPackageManager().resolveActivity(next, 0);
         if (r != null && r.activityInfo != null) c = new ComponentName(r.activityInfo.packageName, r.activityInfo.name);
