@@ -8,9 +8,13 @@ and everything below is behind it unless it is listed as a general fix (one ever
 
 Play services starts with the Services Framework as its `--peer`, loads its Chimera modules (dynamite modules from its
 splits), checks in with `android.googleapis.com/checkin` (GSF ID in shared preferences `Checkin`, key `android_id`)
-and opens MinuteMaid's sign-in WebView (`gms signin`). Not done: AccountManagerService (accounts, tokens, the
-authenticator for other apps), GSF's providers for a second process, the Play Store (vending), cross-instance binds,
-billing.
+and opens MinuteMaid's sign-in WebView (`gms signin`), which stays up. **Sign-in is blocked by Google**: submitting an
+identifier answers "Couldn't sign you in. This browser or app may not be secure." (seen once, headless, with a
+made-up address typed by `type`; whether a hand-typed real one is answered the same is not checked). The likely cause is
+that the page runs in the Mac's WebKit under a device WebView's Chrome user agent (webview.md), which Google's check of
+embedded browsers can tell apart; it is not traced further, and apksim does not disguise the engine to pass it. Without
+a signed-in account the Play Store and billing cannot be tried, so the work stopped there. Not done: GSF's providers for
+a second process, the Play Store (vending), cross-instance binds, billing.
 
 ## What it took
 
@@ -25,6 +29,8 @@ General fixes:
 | `AssetManager.list` listed a file in two splits twice | apksim's `CppAssetManager2.OpenDir` |
 | android-all's `org.brotli` shadowed an app's own | `FrameworkFlattener` leaves it out |
 | A library's `JNI_OnLoad` looked up `FileDescriptor.descriptor` | `jnibridge.c` maps it to `fd` |
+| A bind while its service was being destroyed got the old, closed binder ("IBinder used after unbindService" ended Play services about a minute into sign-in) | `BoundServices.settle` drops the record before `onDestroy` |
+| A straight run of 35,000 code units did not fit a JVM method even split (`NoClassDefFoundError`) | `MethodTranslator.buildBlocks` cuts long blocks |
 
 Real mode only:
 
@@ -35,6 +41,7 @@ Real mode only:
 | Mainline service managers, `statsmanager`, the `android` package | `RealGms` |
 | Slice grants to absent packages, `ParcelFileDescriptor.detachFd`, a PendingIntent's creator uid | `ShadowRealGms*` |
 | Its Conscrypt: `Socket.impl.fd` (NIO sockets, no SOCKS) and authType `GENERIC` | `RealGms.plainSockets`, `RealGmsTrust` |
+| `isTetheringSupported` on the main thread waited for good on Robolectric's silent `tethering` | `RealGms.tethering` answers unsupported |
 | Every permission it requests, and `ACCOUNT_MANAGER` | `RealGms.grantPrivileged` |
 | `org.apache.http.legacy` | `scripts/gms-real-setup.py`, added by the launcher |
 
@@ -60,9 +67,9 @@ None in CI: the APKs are Google's and the user's. By hand: the launch in `docs/p
 
 ## Open
 
-- After `gms signin`, Play services can kill itself about a minute later: an `AsyncTask` of the sign-in screens gets
-  `IllegalStateException: IBinder used after unbindService` from one of its own services (`gms signin` installs a
-  handler that prints such exceptions). Not yet traced to the unbind that apksim delivers.
+- Google's sign-in refuses the browser (above). Everything after the identifier step (account storage through
+  `RealGmsAccounts` included) has never run.
 - GSF runs only as `--peer`: its gservices provider answers nothing. Play Store and the bind, provider and broadcast
   brokering between the app, Play services and Play Store are not done.
+- `gms signin` installs a handler that prints uncaught exceptions before Play services' own kills the process.
 
