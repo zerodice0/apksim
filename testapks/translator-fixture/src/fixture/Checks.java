@@ -135,6 +135,11 @@ public final class Checks {
     } catch (RuntimeException | LinkageError e) {
       out.append("FlutterJNI threw ").append(e).append('\n');
     }
+    try {
+      expect(out, "enum annotation values of renamed fields", "SMALL,LARGE", EnumAnnotations.sizes());
+    } catch (RuntimeException | Error e) {
+      out.append("EnumAnnotations threw ").append(e).append('\n');
+    }
     return out.toString();
   }
 

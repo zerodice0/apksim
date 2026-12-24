@@ -45,3 +45,24 @@ serve, beam and mcp refuse `real` (it signs in to Google on the host).
 None in CI: the APKs are Google's and the user's. By hand: the launch in `docs/play-services.md`, `logcat on`, and
 `Checkin Succeeded` in the log; `gms id`; `gms signin` and `shot` show the sign-in page. Run with a data slot you keep
 (`--fresh` registers a new device with Google at its check-in).
+
+## Data and accounts
+
+- From a checkout, real mode keeps its slots outside `work/`, where an installed release keeps data
+  (`apksim.dataRoot`: `~/Library/Application Support/apksim/cache`, on Linux `$XDG_STATE_HOME/apksim/cache`); with
+  `APKSIM_HOME` they stay under it. No standby: its sandbox is fixed without that folder. Deleting the slot, or
+  `--fresh`, makes the next check-in register a new device with Google.
+- `RealGmsAccounts` serves `IAccountManager` over Robolectric's null registration of the `account` service (by
+  `ShadowServiceManager.addBinderService`, before the app is attached), and `ShadowRealGmsAccountManager` keeps
+  Robolectric's `AccountManager` shadow out, so the framework's `AccountManager` runs. Accounts, passwords, user data
+  and set tokens are in `DATA_ROOT/real-accounts.json` (mode 0600), read at each call. `getAuthToken` asks the
+  authenticator each time (Play services declares custom tokens). One user: every account is visible to every package.
+
+## Open
+
+- After `gms signin`, Play services can kill itself about a minute later: an `AsyncTask` of the sign-in screens gets
+  `IllegalStateException: IBinder used after unbindService` from one of its own services (`gms signin` installs a
+  handler that prints such exceptions). Not yet traced to the unbind that apksim delivers.
+- GSF runs only as `--peer`: its gservices provider answers nothing. Play Store and the bind, provider and broadcast
+  brokering between the app, Play services and Play Store are not done.
+
