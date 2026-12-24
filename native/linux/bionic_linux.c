@@ -702,7 +702,13 @@ static const Entry table[] = {
     E("dl_iterate_phdr", s_dl_iterate_phdr),
 };
 
+static void *shim_lookup(const char *name);
 void *bionic_lookup(const char *name) {
+  void *fn = shim_lookup(name);
+  return native_trace_on() ? native_trace_wrap(name, fn) : fn;
+}
+
+static void *shim_lookup(const char *name) {
   if (!a_ctype['a' + 1]) init_ctype();
   void *window = nativewindow_lookup(name);
   if (window) return window;

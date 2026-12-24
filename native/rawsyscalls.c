@@ -167,7 +167,10 @@ __attribute__((visibility("hidden"), used)) void raw_syscall(uint64_t *tp) {
   // A system call reports in x0 alone. Android's errno first: asking for it brings the host's up to date with it.
   int android_saved = *bionic_errno_location(), saved = errno;
   tp[432 / 8] = 1;
-  x[0] = (uint64_t)linux_syscall((long)x[8], (long)x[0], (long)x[1], (long)x[2], (long)x[3], (long)x[4], (long)x[5]);
+  long n = (long)x[8], a = (long)x[0], b = (long)x[1], c = (long)x[2];
+  x[0] = (uint64_t)linux_syscall(n, a, b, c, (long)x[3], (long)x[4], (long)x[5]);
+  // The thunk's end (Block.back), which is in the library's image.
+  if (native_trace_on()) native_trace_syscall((const void *)tp[424 / 8], n, a, b, c, (long)x[0]);
   tp[432 / 8] = 0;
   bionic_errno_restore(saved, android_saved);
 }

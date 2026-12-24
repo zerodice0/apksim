@@ -450,6 +450,7 @@ static void install_table(JNIEnv *env, jclass cls) {
   file_descriptor = (*env)->NewGlobalRef(env, (*env)->FindClass(env, "java/io/FileDescriptor"));
   get_field_id = orig->GetFieldID;
   copy->GetFieldID = s_get_field_id;
+  if (native_trace_on()) native_trace_jni(jvmti, copy);
   (*jvmti)->SetJNIFunctionTable(jvmti, copy);
 }
 

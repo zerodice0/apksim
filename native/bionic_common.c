@@ -283,13 +283,14 @@ static char all_libraries, system_library;
 #define A_RTLD_NOLOAD 4
 #define A_RTLD_NEXT ((void *)-1L)  // LP64 bionic: RTLD_DEFAULT is 0 and RTLD_NEXT -1, whatever the host's are
 
-static void *s_dlopen(const char *name, int flags) {
+// Also the trace's (nativetrace.c), with the address of the library that asked.
+void *common_dlopen(const char *name, int flags, const void *from) {
   if (!name) return &all_libraries;
   const char *base = strrchr(name, '/');
   base = base ? base + 1 : name;
   Module *m;
   // From a library of a class loader the app made (a plugin's): the file it names, or its neighbour, before the app's.
-  Module *caller = elf_module_for(__builtin_return_address(0));
+  Module *caller = elf_module_for(from);
   if (caller && caller->space && elf_system_lib(base) != ELF_SYSTEM) {
     char own[1200], why[400] = "";
     if (base != name) strlcpy(own, name, sizeof own);
@@ -324,7 +325,9 @@ static void *s_dlopen(const char *name, int flags) {
   return DL_FAIL("dlopen failed: %s", err);
 }
 
-static void *symbol(void *handle, const char *name, const void *caller) {
+static void *s_dlopen(const char *name, int flags) { return common_dlopen(name, flags, __builtin_return_address(0)); }
+
+void *common_symbol(void *handle, const char *name, const void *caller) {
   void *p = NULL;
   if (handle == A_RTLD_NEXT) {
     // Only what comes after the caller's library (elf_find_next), never its own definition (issue 875).
@@ -341,9 +344,9 @@ static void *symbol(void *handle, const char *name, const void *caller) {
   return p ? p : DL_FAIL("undefined symbol: %s", name);
 }
 
-static void *s_dlsym(void *handle, const char *name) { return symbol(handle, name, __builtin_return_address(0)); }
+static void *s_dlsym(void *handle, const char *name) { return common_symbol(handle, name, __builtin_return_address(0)); }
 // The libraries' version definitions are not read. The host's own would take apksim's handles for its.
-static void *s_dlvsym(void *handle, const char *name, const char *version) { return symbol(handle, name, __builtin_return_address(0)); }
+static void *s_dlvsym(void *handle, const char *name, const char *version) { return common_symbol(handle, name, __builtin_return_address(0)); }
 
 static int s_dlclose(void *handle) { return 0; }
 

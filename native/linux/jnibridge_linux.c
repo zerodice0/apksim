@@ -73,6 +73,9 @@ static void install_class_lookup(JNIEnv *env, jclass cls) {
     find_class = table->FindClass;
     table->FindClass = s_find_class;
     table->CallObjectMethodV = s_call_object_method_v;
+    // The tracer keeps jvmti for class names, so it gets one of its own: this one is disposed below.
+    jvmtiEnv *traced;
+    if (native_trace_on() && (*vm)->GetEnv(vm, (void **)&traced, JVMTI_VERSION_1_2) == JNI_OK) native_trace_jni(traced, table);
     (*jvmti)->SetJNIFunctionTable(jvmti, table);
     (*jvmti)->Deallocate(jvmti, (unsigned char *)table);
   }

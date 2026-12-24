@@ -112,6 +112,14 @@ void *bionic_lookup(const char *name);
 // bionic_common.c: what both hosts' shims share.
 void *missing_stub(const char *name);
 void *common_lookup(const char *name);
+void *common_dlopen(const char *name, int flags, const void *caller);  // the shim's dlopen, for code at caller
+void *common_symbol(void *handle, const char *name, const void *caller);  // and its dlsym
+// nativetrace.c: APKSIM_NATIVE_TRACE, what the APK's libraries ask.
+int native_trace_on(void);
+void *native_trace_wrap(const char *name, void *fn);  // the function to bind for name: fn, or one that reports it
+void native_trace_syscall(const void *caller, long n, long a, long b, long c, long result);
+struct JNINativeInterface_;
+void native_trace_jni(void *jvmti, struct JNINativeInterface_ *table);
 void bionic_set_errno(int host);       // errno, and the copy Android code reads (macOS)
 int bionic_keeps_output(int oldfd, int newfd);  // dup2 over 1 or 2, which are apksim's here
 void *wchar_lookup(const char *name);  // bionic_wchar.c
