@@ -62,6 +62,8 @@ DEVICE = {"appearance": r"dark|light|toggle", "locale": r"[A-Za-z]{2,3}([-_][A-Z
                  r"| optin( (all|labels|attributes|recent|recall|access|protect|location|account|testing)=(on|off))+"
                  r"| next (ok|error -[0-9]{1,3}|dialog (successful|cancelled|failed|unavailable))| expire)?"
                  r"|activity( (STILL|WALKING|RUNNING|ON_BICYCLE|IN_VEHICLE|ON_FOOT|TILTING|UNKNOWN)( (100|[0-9]{1,2}))?)?"
+                 r"|sleep( classify (100|[0-9]{1,2})( [0-9]{1,2}){0,2}| segment [0-9]{1,4}( (SUCCESSFUL|MISSING_DATA|NOT_DETECTED))?)?"
+                 r"|location( next (ok|cancel))?"
                  r"|adsid( reset| limit (on|off))?"
                  r"|safetynet( verifyapps (on|off)| harmful (add [A-Za-z0-9_.]{1,150} ([1-9]|1[0-9]|2[01])|clear))?"}
 KEYS = re.compile(r"^[A-Za-z0-9_]{1,24}$")
@@ -1133,7 +1135,8 @@ TOOLS = [
               "billing-choice-developer-screen on|off, integrity verdict device=.. app=.. licensing=.. "
               "sdk=.. recent=.. access=.. protect=.. recall=.. location=.. account=.., integrity optin all=on|off, "
               "integrity next error CODE|dialog RESULT, integrity expire, "
-              "activity STILL|WALKING|RUNNING|ON_BICYCLE|IN_VEHICLE|ON_FOOT|TILTING|UNKNOWN [CONFIDENCE], adsid "
+              "activity STILL|WALKING|RUNNING|ON_BICYCLE|IN_VEHICLE|ON_FOOT|TILTING|UNKNOWN [CONFIDENCE], sleep "
+              "[classify CONFIDENCE [MOTION [LIGHT]]|segment MINUTES [STATUS]], location [next ok|cancel], adsid "
               "[reset|limit on|off], safetynet verifyapps on|off|harmful add PACKAGE CATEGORY|clear, availability ok|1|2|3|9|next cancel).", S(
         {"setting": {"type": "string", "enum": sorted(DEVICE)}, "value": STR}, ["setting"])),
     ("nodes", "The screen as compact lines: ref \"label\" click|field. text filters by substring; selector lists its "
