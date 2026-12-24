@@ -590,8 +590,10 @@ a subscription's other plans are listed, or with none it is unfetched (status 4,
 buys without an offer token gets the first base plan, without offers.
 
 `--billing` takes such a file (or the JSON itself), and `gms billing product add ID inapp|subs PRICE CURRENCY [TITLE]`
-adds one while the app runs. With no products, every query answers "not found". Purchases and added products are kept in
-the data slot until `--fresh`, so a later launch has them without the command.
+adds one while the app runs. With no products, every query answers "not found". Purchases, added products, enrolled
+programs, the billing country and the prices of `gms billing price` are kept in the data slot until `--fresh`, so a later
+launch has them without the command. A price set that way applies over `--billing`'s until `gms billing product add`,
+`remove` or `clear` of its product, or `--fresh`.
 
 Where `--billing` and an added product have the same ID, a launch sells `--billing`'s; an `add` made while the app runs
 replaces it until the app quits (a restart the app makes itself keeps it). `gms billing product remove` and `clear` take products of both kinds off sale and forget
@@ -684,14 +686,14 @@ subscription ends there. apksim's purchase screen does not ask for it at signup.
 
 A link to `https://play.google.com/store/account/subscriptions`, opened with `ACTION_VIEW` (with the Play Store's
 package or none), shows apksim's subscription screen instead of a browser: the app's subscriptions, or with
-`?sku=…&package=…` that one. You can cancel one, resubscribe, resume a paused one, or accept a new price. The app is paused while the screen
-is up and resumed after, so one that queries its purchases in `onResume` sees the change.
+`?sku=…&package=…` that one. You can cancel one, resubscribe, resume a paused one, or accept a new price. The app is paused while the
+screen is up and resumed after, so one that queries its purchases in `onResume` sees the change.
 
 ### Declined subscription payments
 
 While a payment is declined, or a price increase waits to be accepted, `showInAppMessages` brings up a dialog. "Update
-payment method" or "Accept new price" answers `SUBSCRIPTION_STATUS_UPDATED` with the purchase token; "Not now" or Back answers `NO_ACTION_NEEDED`. apksim shows
-it at every call, where the Play Store limits how often it does.
+payment method" or "Accept new price" answers `SUBSCRIPTION_STATUS_UPDATED` with the purchase token; "Not now" or Back answers `NO_ACTION_NEEDED`.
+apksim shows it at every call, where the Play Store limits how often it does.
 
 ### Alternative billing and external offers
 
@@ -759,16 +761,21 @@ purchase, with or without `--billing-key`, and the Google Play Developer API doe
 purchase or refund cannot be tested here.
 
 **Values compared with devices** (two devices with an unpublished test app enrolled in nothing): the billing API version
-29 and `isBillingSupported`'s answers, every `FeatureType` (the unpublished ones too), the calls of the programs of an app
-not enrolled, `acknowledgePurchase` and `consumeAsync` of an unknown token (`DEVELOPER_ERROR`), no in-app message without
-a declined payment, and a product the store does not have (`ERROR`). The devices answered Play Billing 4.1.0's
-`queryPurchaseHistoryAsync` with `ERROR` (6) for the unpublished app; apksim answers OK and the history.
+29 and `isBillingSupported`'s answers, every `FeatureType` (the unpublished ones too), the alternative billing and
+external offer calls and `isBillingProgramAvailableAsync` of an app not enrolled, billing choice's information dialog,
+`acknowledgePurchase` and `consumeAsync` of an unknown token (`DEVELOPER_ERROR`), no in-app message without a declined
+payment, and a product the store does not have (`ERROR`; the app being unpublished, a published app's missing product may
+be answered differently). The devices answered Play Billing 4.1.0's `queryPurchaseHistoryAsync` with `ERROR` (6) for the
+unpublished app; apksim answers OK and the history.
 
-**Not compared with a device:** everything of an enrolled app, offers and their eligibility, declined payments and their
+**Not compared with a device:** `launchExternalLink`, `createBillingProgramReportingDetailsAsync` and billing choice's
+other calls of an app not enrolled, everything of an enrolled app, offers and their eligibility, declined payments and their
 message, the lifecycle of a subscription and its management actions, price changes, prepaid and installment plans, the
 subscription center, purchases of several products, and the other calls of the old libraries.
 
-**Not simulated:** the refund of a purchase not acknowledged within three days, gift codes and multi-quantity
+**Not simulated:** the replacement mode of a subscription change (every change applies at once and its period starts
+then, so keeping the renewal date or `DEFERRED` behaves differently), the refund of a purchase not acknowledged within
+three days, gift codes and multi-quantity
 subscriptions (the library has no published call for either), developer-side calls of the Google Play Developer API
 (revocation, deferral), and real-time developer notifications.
 
@@ -977,13 +984,13 @@ To move off SafetyNet, see [Play Integrity](#play-integrity).
   a line saying so; with `--live-network` it is not restored, so add `--fcm real` if you mean to register with Google
   again (the recording does not carry the registration). `--billing-key` is not recorded: give it to `replay` again if
   the app checks signatures. Purchases, products added with `gms billing product add`, programs enrolled with
-  `gms billing enroll` and the account chosen with `gms signin account` are in the data slot, which the recording carries
-  (a recorded `--google-account` wins over that account). So is what the [advertising ID](#advertising-id) is made from, a
-  random seed and the number of resets: the replay's app gets the recorded ID, and whoever has the recording can work out
-  the IDs the app had. Use `--fresh` or another data slot afterwards to part the two. Not restored from before the point a
-  replay starts: what `gms signin next`, `gms signin consent`, `gms billing next`, `gms integrity`, `gms activity` or
-  `gms safetynet` set, geofences and mock mode, and a removal or replacement of one of `--billing`'s
-  products.
+  `gms billing enroll`, the billing country and prices of `gms billing country` and `price`, and the account chosen with
+  `gms signin account` are in the data slot, which the recording carries (a recorded `--google-account` wins over that
+  account). So is what the [advertising ID](#advertising-id) is made from, a random seed and the number of resets: the
+  replay's app gets the recorded ID, and whoever has the recording can work out the IDs the app had. Use `--fresh` or
+  another data slot afterwards to part the two. Not restored from before the point a replay starts: what `gms signin next`,
+  `gms signin consent`, `gms billing next`, `gms integrity`, `gms activity` or `gms safetynet` set, geofences and mock
+  mode, and a removal or replacement of one of `--billing`'s products.
 - **Saved passwords and passkeys** are not in a recording. A replay that reads one saved before the recording's start
   finds no credential. A `gms signin password add` in a recording keeps the ID, not the password.
 

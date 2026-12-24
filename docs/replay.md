@@ -72,7 +72,8 @@ prints):
    `--config`) for `--fcm`, `--google-account`, `--billing` or `--billing-key` does not reach a replay of such a
    recording. No billing key or its path is recorded: give `--billing-key` to `replay` for signed purchases. What the
    stand-in saves in the data slot comes with the checkpoint's data: purchases, products added with
-   `gms billing product add`, and the account of `gms signin account`.
+   `gms billing product add`, enrolled programs, the billing country and prices of `gms billing country` and `price`, and
+   the account of `gms signin account`.
 
 **In the app's process** (`Replay`):
 

@@ -245,8 +245,11 @@ public final class BillingService implements GmsService {
     String action = extras == null ? null : extras.getString("subscription_management_action");
     String token = extras == null ? null : extras.getString("purchase_token");
     if (action == null || !Purchases.ACTIONS.contains(action)) return result(FEATURE_NOT_SUPPORTED);
-    Purchases.Purchase purchase = null;
-    for (Purchases.Purchase each : Purchases.of(gms).history()) if (each.token().equals(token)) purchase = each;
+    // An owned one, or one that has gone (expired, refunded), which the screen says is not available.
+    Purchases.Purchase purchase = Purchases.of(gms).byToken(token);
+    if (purchase == null) {
+      for (Purchases.Purchase each : Purchases.of(gms).history()) if (each.token().equals(token)) purchase = each;
+    }
     if (purchase == null || !purchase.type().equals("subs")
         || productId != null && !purchase.products().contains(productId)) {
       return result(DEVELOPER_ERROR);
@@ -655,12 +658,8 @@ public final class BillingService implements GmsService {
   }
 
   private static int acknowledge(Gms gms, String token) {
-    Purchases owned = Purchases.of(gms);
-    Purchases.Purchase purchase = owned.byToken(token);
     // (Devices answer a token they do not know DEVELOPER_ERROR too.)
-    if (purchase == null || purchase.pending()) return DEVELOPER_ERROR;
-    owned.update(purchase.withState(false, true));
-    return OK;
+    return Purchases.of(gms).acknowledge(token) ? OK : DEVELOPER_ERROR;
   }
 
   /** A one-time product's purchase goes away, so the product can be bought again. */

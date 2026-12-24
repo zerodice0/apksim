@@ -269,6 +269,20 @@ def payment_problems(ctx):
     expect_line(ctx, line, "billing.subscriptions code=0 ", f"purchases=[{BASIC}:state=1]", "and it is served again")
     answer = app.command("gms billing payment no-such-token grace")
     ctx.expect(answer == "error: no paid subscription no-such-token", f"`gms billing payment`: {answer}")
+
+    payment(ctx, app, subscription, "hold")
+    payment(ctx, app, subscription, "grace")
+    answer = app.command("gms billing purchases")
+    ctx.expect(" payment-grace " in answer, f"a grace period after account hold: {answer}")
+    payment(ctx, app, subscription, "hold")
+    app.command("gms billing next pending")
+    updated = press(app, "subscribeBasic", "billing.updated ")
+    expect_line(ctx, updated, "billing.updated code=0 ", f"purchases=[{BASIC}:state=2]", "bought again while on hold")
+    pending = [each.split()[0] for each in app.command("gms billing purchases").split("; ") if " pending" in each]
+    answer = app.command("gms billing complete " + (pending[0] if pending else "none"))
+    ctx.expect(answer.startswith("ok: completed"), f"`gms billing complete`: {answer}")
+    answer = app.command("gms billing purchases")
+    ctx.expect(";" not in answer and subscription not in answer, f"paid, it replaces the held one: {answer}")
     answer = app.command("gms")
     ctx.expect(answer.endswith("unknown codes: none"), f"no transaction went unanswered: {answer}")
 
@@ -407,6 +421,19 @@ def user_choice(ctx):
     line = app.wait_line("programs.updated ")
     ctx.expect(line == "programs.updated code=1", f"backed out of the choice: {line}")
 
+    app.command("gms billing clear")
+    app.mark()
+    app.command("tap-text buyWithChoice")
+    for _ in range(100):
+        if "Choose how to pay" in app.command("nodes"):
+            break
+        app.command("wait 100")
+    app.command("gms billing product remove " + PRODUCT)
+    app.command("tap-text Google Play")
+    on_screen(ctx, app, "not available for purchase", "OK")
+    line = app.wait_line("programs.updated ")
+    ctx.expect(line == "programs.updated code=6", f"the product gone while the choice was up: {line}")
+
 
 def choose(ctx, app, button):
     """Buys on the programs screen, presses `button` on the choice screen."""
@@ -506,6 +533,16 @@ def several_products(ctx):
     expect_line(ctx, line, "billing.subscriptions code=0 ", f"purchases=[{BASIC}:state=1]", "in place of the old one")
     line = press(app, "buyMixed", "billing.flow ")
     ctx.expect(line is not None and line.startswith("billing.flow code=5 "), f"one-time and subscription: {line}")
+    app.quit()
+
+    # The subscription that replaced the one with the add-on, after a restart: managed, and remembered once it is gone.
+    app = ctx.launch([*OPTIONS, "--billing", CATALOG, "--billing", SUBSCRIPTIONS], fresh=False)
+    app.open("gmsfixture://subscriptions")
+    app.wait_line("billing.connect ")
+    flow(ctx, app, "CANCEL", "Cancel this subscription?", "Cancel subscription", 0, f"[{BASIC}:state=1 cancelled]")
+    clock(ctx, app, "2036-01-01T00:00:00Z")
+    listed(ctx, app, "[]", "[]", "the cancelled one has ended")
+    flow(ctx, app, "CANCEL", "not available", "OK", 1, "[]")
 
 
 def subscription_center(ctx):
@@ -702,6 +739,9 @@ def price_changes(ctx):
     """A price change moves subscribers at a renewal: an opt-in increase only once accepted, else it cancels."""
     app = subscriptions(ctx, PRICED, "2030-01-01T00:00:00Z")
     subscribe(ctx, app, ACTIVE, "subscribed at 5")
+    app.command("tap-text openFromRedirect")  # the activity that opens the link finishes at once
+    on_screen(ctx, app, "It renews automatically.", "Close")
+    app.command("wait 500")
     price(ctx, app, f"{BASIC} 4")
     says(ctx, app, "queryOffers", "billing.offers base{4000000 P1M 1 0}", "a new price for new purchases")
     state(ctx, app, "period-end=2030-02-01T00:0", "the subscriber's month")
@@ -767,6 +807,14 @@ def price_step_up(ctx):
     subscribe(ctx, app, ACTIVE, "a free week not accepted")
     clock(ctx, app, "2031-01-09T00:00:00Z")
     listed(ctx, app, "[]", "[]", "without consent it ends with the free week")
+    app.quit()
+
+    app = subscriptions(ctx, STEP_UP, "2031-01-01T00:00:00Z")
+    subscribe(ctx, app, ACTIVE, "a free week, the plan's price then lowered")
+    price(ctx, app, f"{BASIC} 4000 opt-in", 1)
+    says(ctx, app, "listActions", f"billing.actions {BASIC}:CANCEL,CONFIRM_PRICE_STEP_UP,PAUSE", "still a step up")
+    clock(ctx, app, "2031-01-09T00:00:00Z")
+    listed(ctx, app, "[]", "[]", "the lower price needs consent all the same")
     app.quit()
 
 
@@ -933,6 +981,11 @@ def saved_products(ctx):
     for line in (f"{PRODUCT} inapp 1.50 EUR Saved product", f"{BASIC} subs 1.99 USD"):
         answer = app.command("gms billing product add " + line)
         ctx.expect(answer.startswith("ok: added "), f"`gms billing product add {line}`: {answer}")
+    for command in (f"price {PRODUCT} 9", f"price {BASIC} 8", f"product remove {PRODUCT}", "product clear",
+                    f"product add {PRODUCT} inapp 1.50 EUR Saved product", f"product add {BASIC} subs 1.99 USD"):
+        answer = app.command("gms billing " + command)
+        ctx.expect(answer.startswith("ok: "), f"`gms billing {command}`: {answer}")
+    products(ctx, app, [saved, f"{BASIC} subs 1.99 USD"], [], "added again, at the new price")
     app.quit()
 
     app = ctx.launch(OPTIONS, fresh=False)
@@ -1101,6 +1154,8 @@ def bad_option(ctx):
     plans = json.dumps([{"id": "s", "type": "subs", "currency": "USD", "basePlans": [
         {"id": "m", "type": "prepaid", "price": "1", "period": "P1M", "offers": []}]}])
     refused(ctx, ["--billing", plans], "a prepaid plan has no offers", "a prepaid plan with offers")
+    long = json.dumps([{"id": "s", "type": "subs", "price": "1", "currency": "USD", "period": "P" + "1D" * 4000}])
+    refused(ctx, ["--billing", long], "period is an ISO 8601 period", "a period too long to match")
     with tempfile.NamedTemporaryFile(mode="w", suffix=".pem") as key:
         key.write("not a key\n")
         key.flush()

@@ -149,13 +149,8 @@ public final class Catalog implements RestartState.Holder {
 
   /** `gms billing product add`: sold from now on, in place of one with the same ID, and saved. */
   synchronized void add(Product product) {
-    Purchases owned = Purchases.of(gms);
-    // Its price is the new one, whatever `gms billing price` set for the one before.
-    Product before = products.get(product.id());
-    if (before != null) {
-      owned.price(product.id(), null);
-      for (Plan plan : before.plans()) owned.price(product.id() + "/" + plan.id(), null);
-    }
+    // Its price is the new one, whatever `gms billing price` set for the ID before.
+    Purchases.of(gms).forgetPrices(product.id());
     products.put(product.id(), product);
     added.put(product.id(), product);
     commanded.add(product.id());
@@ -164,6 +159,7 @@ public final class Catalog implements RestartState.Holder {
 
   /** False if no product has the ID. One of --billing's is back at the next launch. */
   synchronized boolean remove(String id) {
+    Purchases.of(gms).forgetPrices(id);
     if (products.remove(id) == null) return false;
     commanded.add(id);
     if (added.remove(id) != null) save();
@@ -173,6 +169,7 @@ public final class Catalog implements RestartState.Holder {
   /** Removes every product, as {@link #remove} does one, and says how many there were. */
   synchronized int clear() {
     int n = products.size();
+    for (String id : products.keySet()) Purchases.of(gms).forgetPrices(id);
     commanded.addAll(products.keySet());
     products.clear();
     added.clear();

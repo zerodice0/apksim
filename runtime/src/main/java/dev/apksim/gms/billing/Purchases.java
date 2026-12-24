@@ -13,6 +13,7 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -218,7 +219,9 @@ final class Purchases implements RestartState.Holder {
       }
       count = savedCount;
       owned.addAll(read);
-      for (Purchase purchase : bought) if (!purchase.pending()) remember(purchase);
+      // Oldest first: a product's last purchase is the one with the highest number, whatever order the file has.
+      bought.stream().filter(p -> !p.pending()).sorted(Comparator.comparingInt(Purchase::number))
+          .forEach(this::remember);
     } catch (IOException | JSONException e) {
       unread = true;
       gms.log("billing", file + " not read, so no purchases: " + e.getMessage());
@@ -422,9 +425,10 @@ final class Purchases implements RestartState.Holder {
       // No renewal is charged.
       return token + (purchase.paused() ? " is paused" : " is canceled");
     } else {
-      // The renewal that was declined was due now (or, set again, when the first decline was).
+      // The renewal that was declined was due now (or, set again, when the first decline was). Account hold moved that
+      // date back: a grace period after it starts anew.
       Term due = term.copy();
-      due.end = Math.min(term.end, now);
+      due.end = HOLD.equals(purchase.payment()) && payment.equals(GRACE) ? now : Math.min(term.end, now);
       // Account hold set directly is as if the grace period had just passed.
       if (payment.equals(HOLD)) due.end = Math.min(due.end, now - Duration.ofDays(term.grace).toMillis());
       purchase = purchase.withTerm(due);
@@ -503,11 +507,15 @@ final class Purchases implements RestartState.Holder {
     return prices.get(key);
   }
 
-  /** New purchases of "PRODUCT" or "PRODUCT/PLAN" cost {@code price}; null forgets it. */
+  /** New purchases of "PRODUCT" or "PRODUCT/PLAN" cost {@code price}. */
   synchronized void price(String key, String price) {
-    if (price == null) prices.remove(key);
-    else prices.put(key, price);
+    prices.put(key, price);
     save();
+  }
+
+  /** Forgets the prices `gms billing price` set for the product and its base plans. */
+  synchronized void forgetPrices(String productId) {
+    if (prices.keySet().removeIf(key -> key.equals(productId) || key.startsWith(productId + "/"))) save();
   }
 
   /**
@@ -629,16 +637,20 @@ final class Purchases implements RestartState.Holder {
     Purchase purchase = new Purchase(number, List.copyOf(products), type,
         "apksim." + number + "." + hash(products.get(0), number), now, pending, false, accountId, profileId,
         pending ? replaced : null, null, false, term == null || pending ? term : started(term, old, products, now));
-    if (!pending) {
-      // A subscription on account hold bought again gives way to the new purchase.
-      String gone = replaced;
-      owned.removeIf(p -> p.token().equals(gone)
-          || HOLD.equals(p.payment()) && p.products().stream().anyMatch(products::contains));
-    }
+    if (!pending) replace(replaced, products);
     owned.add(purchase);
     if (!pending) remember(purchase);
     save();
     return purchase;
+  }
+
+  /**
+   * Makes way for a paid purchase of {@code products}: the one with the token {@code replaced} goes, and a subscription
+   * of one of them on account hold, bought again. (The new one, which is on no hold, stays.)
+   */
+  private void replace(String replaced, List<String> products) {
+    owned.removeIf(p -> p.token().equals(replaced)
+        || HOLD.equals(p.payment()) && p.products().stream().anyMatch(products::contains));
   }
 
   /** The first period of a paid subscription; a prepaid top-up of {@code old} adds to the time it has left. */
@@ -669,7 +681,7 @@ final class Purchases implements RestartState.Holder {
     }
     Purchase result = paid;
     owned.replaceAll(p -> p == pending ? result : p);
-    owned.removeIf(p -> p.token().equals(pending.replaces()));
+    replace(pending.replaces(), result.products());
     remember(result);
     save();
     return result;
@@ -680,6 +692,14 @@ final class Purchases implements RestartState.Holder {
     owned.replaceAll(p -> p.token().equals(purchase.token()) ? purchase : p);
     history.replaceAll((id, p) -> p.token().equals(purchase.token()) ? purchase : p);
     save();
+  }
+
+  /** Acknowledges a paid purchase, as it is now. False if no paid purchase has the token. */
+  synchronized boolean acknowledge(String token) {
+    Purchase purchase = byToken(token);
+    if (purchase == null || purchase.pending()) return false;
+    update(purchase.withState(false, true));
+    return true;
   }
 
   /** Consumed, refunded or ended. False if no purchase has the token. */

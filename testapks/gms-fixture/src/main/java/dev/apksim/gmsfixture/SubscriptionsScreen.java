@@ -51,9 +51,12 @@ final class SubscriptionsScreen extends Screen {
       activity.button("flow" + action.name(), () -> manage(action));
     }
     activity.button("showMessages", this::showMessages);
-    activity.button("openSubscription", () -> activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(
-        "https://play.google.com/store/account/subscriptions?sku=" + SUB_BASIC + "&package="
-            + activity.getPackageName()))));
+    String page = "https://play.google.com/store/account/subscriptions?sku=" + SUB_BASIC + "&package="
+        + activity.getPackageName();
+    activity.button("openSubscription",
+        () -> activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(page))));
+    activity.button("openFromRedirect",
+        () -> activity.startActivity(new Intent(activity, StoreLinkActivity.class).putExtra("link", page)));
     try {
       client = BillingClient.newBuilder(activity)
           .setListener((result, purchases) -> Report.line("billing.updated",

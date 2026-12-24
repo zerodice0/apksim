@@ -1839,11 +1839,14 @@ public final class TestActivities {
     // The Play Store's subscription center, opened for its own sake, maybe from the Application's context.
     if (requestCode < 0 && dev.apksim.gms.GmsActivities.storeLink(intent)) {
       post(() -> {
+        // Over the activity that opened it, unless that one is finishing: then the topmost one that stays.
+        Activity under = requester != null && !requester.isFinishing() ? requester : null;
         List<Activity> running = withWindows();
-        Activity under = requester != null ? requester : running.isEmpty() ? null : running.get(running.size() - 1);
-        if (under != null && !under.isDestroyed()) {
-          dev.apksim.gms.GmsActivities.start(under, intent, (code, data) -> {});
+        for (int i = running.size() - 1; under == null && i >= 0; i--) {
+          if (!running.get(i).isFinishing()) under = running.get(i);
         }
+        if (under == null) System.err.println("[apksim] no activity to show the subscription center over: " + intent);
+        else dev.apksim.gms.GmsActivities.start(under, intent, (code, data) -> {});
       });
       return true;
     }
