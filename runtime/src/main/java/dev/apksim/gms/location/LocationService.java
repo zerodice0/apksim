@@ -17,6 +17,7 @@ import dev.apksim.gms.Gms;
 import dev.apksim.gms.GmsBinder;
 import dev.apksim.gms.GmsCall;
 import dev.apksim.gms.GmsService;
+import dev.apksim.gms.RestartState;
 import dev.apksim.gms.Wire;
 import java.util.List;
 import java.util.function.IntConsumer;
@@ -28,7 +29,7 @@ import java.util.function.IntConsumer;
  * mode on. With the device's location setting or Google Location Accuracy off the settings check offers the dialog that
  * turns it on. Clients before 21.1 send their own codes for some or all of these: which, depends on the version.
  */
-public final class LocationService implements GmsService {
+public final class LocationService implements GmsService, RestartState.Restorer {
   private static final String DESCRIPTOR = "com.google.android.gms.location.internal.IGoogleLocationManagerService";
   private static final String CANCEL_TOKEN = "com.google.android.gms.common.internal.ICancelToken";
   /** Offering these makes a client of 21.1 or later use the codes with callbacks alone. */
@@ -85,15 +86,15 @@ public final class LocationService implements GmsService {
   /** GeofenceStatusCodes. */
   private static final int GEOFENCE_INSUFFICIENT_LOCATION_PERMISSION = 1004;
 
-  private Fixes fixes;
-
   @Override
-  public synchronized IBinder connect(GmsCall call) {
-    if (fixes == null) {
-      fixes = new Fixes(call.gms());
-      call.gms().onClose(fixes::close);
-    }
-    return new Connection(call, fixes);
+  public IBinder connect(GmsCall call) {
+    return new Connection(call, Fixes.of(call.gms()));
+  }
+
+  /** A registration or mock mode Fixes held, from a restart or a checkpoint. */
+  @Override
+  public void restore(Gms gms, Parcel in) {
+    Fixes.of(gms).restore(in);
   }
 
   @Override
@@ -102,8 +103,8 @@ public final class LocationService implements GmsService {
   }
 
   @Override
-  public synchronized void disconnected(GmsCall call) {
-    Fixes held = fixes;
+  public void disconnected(GmsCall call) {
+    Fixes held = Fixes.of(call.gms());
     call.gms().onMain(() -> {
       held.drop(call);
       Orientation.of(call.gms()).drop(call);

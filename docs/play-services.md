@@ -31,7 +31,8 @@ send it over the [control channel](https://apksim.dev/latest/automation/) (`--co
 
 What `gms` set stays when the app restarts its own process ([App restarts](restart.md)), as Play services on a device is
 another process and is not restarted with the app: the account, the products added or removed, a next answer not used
-yet, the verdict, the activity and `gms fcm mode`.
+yet, the verdict, the activity and `gms fcm mode`, and what the app registered with a `PendingIntent` (geofences,
+location updates, activity recognition). Mock mode ends with the app's process, as on a device.
 
 ## What works
 
@@ -1058,9 +1059,16 @@ To move off SafetyNet, see [Play Integrity](#play-integrity).
   `gms signin account` are in the data slot, which the recording carries (a recorded `--google-account` wins over that
   account). So is what the [advertising ID](#advertising-id) is made from, a random seed and the number of resets: the
   replay's app gets the recorded ID, and whoever has the recording can work out the IDs the app had. Use `--fresh` or
-  another data slot afterwards to part the two. Not restored from before the point a replay starts: what `gms signin next`,
-  `gms signin consent`, `gms billing next`, `gms integrity`, `gms activity`, `gms location` or `gms safetynet` set,
-  geofences, sleep requests and mock mode, and a removal or replacement of one of `--billing`'s products.
+  another data slot afterwards to part the two. So is what Play services held in memory at the point the replay starts,
+  as an app's restart keeps it: a `gms signin next`, `gms signin consent`, `gms billing next` or `gms location next` not
+  used yet, the security key connected, the `gms integrity` verdict, opt-ins, next error and next dialog, what
+  `gms safetynet` set, the `gms activity`, `gms availability`, a removal or replacement of one of `--billing`'s products,
+  and the geofences (with the side of each the app was last told), `PendingIntent` location updates, activity
+  recognition and sleep requests and mock mode the app had set up. What an option you give `replay` says goes over these.
+  Not restored: listeners and callbacks, which the app registers again as after a restart, and the simulated location
+  itself (give `replay` a `--location`; later `location` commands are replayed). Google's location library tells Play
+  services to leave mock mode only if it turned it on in the same process, so in a replay `setMockMode(false)` does
+  nothing to a restored mock mode until the app has called `setMockMode(true)` again.
 - **Saved passwords and passkeys** are not in a recording. A replay that reads one saved before the recording's start
   finds no credential. A `gms signin password add` in a recording keeps the ID, not the password.
 

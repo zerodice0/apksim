@@ -20,6 +20,7 @@ import dev.apksim.ShadowSimLocationManager;
 import dev.apksim.SimClock;
 import dev.apksim.gms.Gms;
 import dev.apksim.gms.GmsCall;
+import dev.apksim.gms.RestartState;
 import dev.apksim.gms.Wire;
 import java.util.ArrayList;
 import java.util.List;
@@ -37,8 +38,14 @@ import java.util.function.IntConsumer;
  * minutes apart at least.
  * Everything runs on the main looper, but for mock mode and the reads a client may block for ({@link #last},
  * {@link #lastSeen}, {@link #available}); durations are the app's clock. Client callbacks go through {@link Gms#reply}.
+ * The PendingIntent updates and the geofences outlive a client's process on a device: a restart and a replay get them
+ * back, and a replay mock mode too (RestartState).
  */
-final class Fixes implements ShadowSimLocationManager.ExactListener {
+final class Fixes implements ShadowSimLocationManager.ExactListener, RestartState.Holder {
+  /** A restart line's first int. */
+  private static final int KEPT_MOCK = 1;
+  private static final int KEPT_UPDATES = 2;
+  private static final int KEPT_GEOFENCE = 3;
   private static final String PROVIDER = LocationManager.FUSED_PROVIDER;
   private static final String STATUS_CALLBACK = "com.google.android.gms.location.internal.ILocationStatusCallback";
   private static final String AVAILABILITY_CALLBACK =
@@ -79,6 +86,8 @@ final class Fixes implements ShadowSimLocationManager.ExactListener {
     final Parcels.Receiver receiver;
     final Parcels.Request request;
     Runnable expiry;
+    /** The uptime {@link #expiry} runs at. */
+    long expiresAt;
     Location sent;
     int updates;
     boolean available;
@@ -109,7 +118,7 @@ final class Fixes implements ShadowSimLocationManager.ExactListener {
   private volatile Location mock;
   private volatile Fudger fudger;
 
-  Fixes(Gms gms) {
+  private Fixes(Gms gms) {
     this.gms = gms;
     manager = gms.app().getSystemService(LocationManager.class);
     geofences = new Geofences(gms, main, this::stopIfIdle);
@@ -132,6 +141,94 @@ final class Fixes implements ShadowSimLocationManager.ExactListener {
         Settings.Secure.getUriFor(Settings.Secure.LOCATION_MODE), false, locationSwitch);
     gms.app().getContentResolver().registerContentObserver(
         Settings.Secure.getUriFor(LocationSim.ACCURACY_SETTING), false, locationSwitch);
+    gms.onClose(this::close);
+  }
+
+  static Fixes of(Gms gms) {
+    return gms.state(Fixes.class, () -> new Fixes(gms));
+  }
+
+  /** Mock mode ends when its client's process dies, as setMockMode documents: not kept through a restart. */
+  @Override
+  public List<String> checkpointCommands() {
+    List<String> lines = new ArrayList<>();
+    if (mocking) {
+      Location held = mock;
+      RestartState.registration(lines, gms, LocationService.class, p -> {
+        p.writeInt(KEPT_MOCK);
+        p.writeInt(held == null ? 0 : 1);
+        if (held == null) return;
+        held.writeToParcel(p, 0);
+        p.writeLong(age(held));
+      });
+    }
+    return lines;
+  }
+
+  @Override
+  public List<String> restartCommands() {
+    List<String> lines = new ArrayList<>();
+    for (Subscription s : subscriptions) {
+      if (s.receiver.type() != Parcels.Receiver.PENDING_INTENT) continue;  // the others end with the process
+      Parcels.Request r = s.request;
+      RestartState.registration(lines, gms, LocationService.class, p -> {
+        p.writeInt(KEPT_UPDATES);
+        p.writeLong(r.intervalMs());
+        p.writeFloat(r.minDistance());
+        p.writeInt(r.maxUpdates());
+        p.writeLong(r.durationMs() == Long.MAX_VALUE ? Long.MAX_VALUE
+            : Math.max(0, s.expiresAt - SystemClock.uptimeMillis()));
+        p.writeLong(r.maxAgeMs());
+        p.writeInt(r.granularity());
+        p.writeInt(r.priority());
+        p.writeInt(r.legacy() ? 1 : 0);
+        p.writeInt(s.updates);
+        RestartState.writePendingIntent(p, s.receiver.intent());
+      });
+    }
+    geofences.save(lines, KEPT_GEOFENCE);
+    return lines;
+  }
+
+  /** One line of {@link #restartCommands} or {@link #checkpointCommands}. Nothing is sent: the app has had it. */
+  void restore(Parcel in) {
+    switch (in.readInt()) {
+      case KEPT_MOCK -> {
+        mocking = true;
+        if (in.readInt() != 0) {
+          Location held = Location.CREATOR.createFromParcel(in);
+          // As old as it was, on this process's clock.
+          held.setElapsedRealtimeNanos(Math.max(1, SystemClock.elapsedRealtimeNanos() - in.readLong() * 1_000_000));
+          mock = held;
+        }
+        log("mock mode restored");
+      }
+      case KEPT_UPDATES -> {
+        long interval = in.readLong();
+        float minDistance = in.readFloat();
+        int maxUpdates = in.readInt();
+        long duration = in.readLong();
+        long maxAge = in.readLong();
+        int granularity = in.readInt();
+        int priority = in.readInt();
+        boolean legacy = in.readInt() != 0;
+        int updates = in.readInt();
+        Parcels.Request request = new Parcels.Request(interval, minDistance, maxUpdates, duration, maxAge, granularity,
+            priority, legacy, false);
+        Subscription subscription = new Subscription(null, new Parcels.Receiver(Parcels.Receiver.PENDING_INTENT, null,
+            null, RestartState.readPendingIntent(in, gms.app())), request);
+        subscription.updates = updates;
+        subscriptions.add(subscription);
+        expireLater(subscription);
+        listen();
+        log("updates restored");
+      }
+      case KEPT_GEOFENCE -> {
+        geofences.restore(in);
+        listen();
+      }
+      default -> throw new IllegalArgumentException("unknown location registration");
+    }
   }
 
   /** The device's location setting or Google Location Accuracy changed. */
@@ -233,16 +330,7 @@ final class Fixes implements ShadowSimLocationManager.ExactListener {
     log("updates requested");
     listen();
     registered.run();
-    if (request.durationMs() != Long.MAX_VALUE) {
-      subscription.expiry = () -> {
-        // That client's getCurrentLocation() answers null from an empty result.
-        if (request.emptyAtExpiry() && subscription.updates == 0 && receiver.type() == Parcels.Receiver.CALLBACK) {
-          send(subscription, null);
-        }
-        remove(subscription, "updates expired");
-      };
-      main.postDelayed(subscription.expiry, delay(request.durationMs()));
-    }
+    expireLater(subscription);
     Location cached = served(request.priority(), gpsInUse()) ? cached(Long.MAX_VALUE) : null;
     subscription.available = cached != null;
     boolean now = cached != null && age(cached) <= request.maxAgeMs();
@@ -252,6 +340,22 @@ final class Fixes implements ShadowSimLocationManager.ExactListener {
       sendAvailability(subscription);
     }
     if (now) offer(subscription, cached, gpsInUse());
+  }
+
+  private void expireLater(Subscription subscription) {
+    Parcels.Request request = subscription.request;
+    if (request.durationMs() == Long.MAX_VALUE) return;
+    subscription.expiry = () -> {
+      // That client's getCurrentLocation() answers null from an empty result.
+      if (request.emptyAtExpiry() && subscription.updates == 0
+          && subscription.receiver.type() == Parcels.Receiver.CALLBACK) {
+        send(subscription, null);
+      }
+      remove(subscription, "updates expired");
+    };
+    long left = delay(request.durationMs());
+    subscription.expiresAt = SystemClock.uptimeMillis() + left;
+    main.postDelayed(subscription.expiry, left);
   }
 
   void unregister(Parcels.Receiver receiver, Runnable removed) {

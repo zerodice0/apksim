@@ -1,6 +1,8 @@
 """`apksim replay` of a flight recording restores the Play services options it was made with (docs/replay.md): the same
 `gms` state, the replay's own options over the recorded ones, saved options under neither, --fcm real replayed as local,
-and nothing for a recording made without the simulation (or one older than this)."""
+and nothing for a recording made without the simulation (or one older than this). And what the simulation held in memory
+at the checkpoint a replay starts from (RestartState): next answers, the verdict, the activity, changed products, mock
+mode and the app's registrations."""
 import json
 import os
 from pathlib import Path
@@ -16,6 +18,18 @@ ACCOUNT = "tester@example.com,Test User"
 OTHER = "other@example.com"
 CATALOG = {"products": [{"id": "gms_fixture_fake_product", "type": "inapp", "price": "0.99", "currency": "USD",
                          "title": "Fake product"}]}
+SHOP = {"products": [*CATALOG["products"], {"id": "gms_fixture_second_product", "type": "inapp", "price": "2.99",
+                                            "currency": "USD", "title": "Second product"}]}
+# The fixture's geofences are at PLACE; MOCKED is where its mock location is.
+PLACE, AWAY = "37.5665 126.9780", "35.1796 129.0756"
+MOCKED = "location.last ok lat=48.858400 lng=2.294500"
+ENTERED = "location.lasting ENTER lasting"
+# What sets each thing a checkpoint has only from memory, after the app has made its registrations.
+SET = ["gms signin account second@example.com Second Person", "gms signin next error 7", "gms billing next pending",
+       "gms billing product remove gms_fixture_fake_product",
+       "gms billing product add gms_fixture_second_product inapp 5.00 USD Replaced",
+       "gms integrity verdict device=MEETS_BASIC_INTEGRITY app=UNEVALUATED licensing=UNLICENSED",
+       "gms integrity next error -12", "gms activity WALKING 80"]
 OPTIONS = ["--no-network", "--permissions", "grant", "--data-slots", "gmsreplay", "--rec", "all"]
 NOT_ON = "error: Play services simulation is off (--play-services sim)"
 # Saved options of this check's own (APKSIM_CONFIG_DIR), so that the user's are neither read nor written.
@@ -117,6 +131,124 @@ def saved_options(ctx, bundle, recorded):
             defaults.unlink()
 
 
+def memory(app):
+    """What `gms` commands and the app's requests left in the simulation, as its modules report it."""
+    return {line: app.command(line) for line in ("gms signin", "gms billing", "gms integrity", "gms activity")}
+
+
+def save_here(ctx, app, bundle):
+    """A checkpoint now, and a bundle whose replay starts from it: the window saved begins after it."""
+    for _ in range(20):
+        answer = app.command("rec checkpoint now")
+        if answer.startswith("checkpoint #"):
+            break
+        time.sleep(0.5)
+    ctx.expect(answer.startswith("checkpoint #"), "checkpoint: " + answer)
+    time.sleep(1.5)
+    bundle.unlink(missing_ok=True)
+    saved = app.command(f"rec save 1 {bundle}")
+    ctx.expect(saved.startswith("saving "), "saved: " + saved)
+    for _ in range(150):
+        if "KB in" in app.command("rec"):
+            break
+        time.sleep(0.2)
+    ctx.expect(answer.startswith(f"checkpoint #{manifest(bundle)['checkpoint']['id']} "),
+               f"the bundle starts from it: {manifest(bundle)['checkpoint']['id']}, {answer}")
+
+
+def tapped(ctx, app, button, *lines):
+    app.mark()
+    answer = app.command("tap-text " + button)
+    ctx.expect(not answer.startswith("not found"), "tapped " + button)
+    for line in lines:
+        ctx.expect(app.wait_line(line) is not None, f"{line!r} (got {app.lines()[-5:]})")
+
+
+def move(app, place, wait=1500):
+    app.mark()
+    app.command("location " + place)
+    app.command(f"wait {wait}")
+
+
+def logged(app, text, since=0, timeout=10):
+    end = time.time() + timeout
+    while not any(text in line for line in app.output[since:]):
+        if time.time() > end:
+            return False
+        time.sleep(0.1)
+    return True
+
+
+def held_in_memory(ctx, name):
+    """Everything RestartState carries is set before a checkpoint, and each is looked for in a replay from there."""
+    shop = OUT / (name + "-shop.json")
+    shop.write_text(json.dumps(SHOP))
+    plain, mocked = OUT / (name + "-memory.apkrec"), OUT / (name + "-mocked.apkrec")
+    app = ctx.launch([*OPTIONS, "--location", AWAY.replace(" ", ","), "--google-account", ACCOUNT,
+                      "--billing", str(shop)])
+    app.open("gmsfixture://location")
+    ctx.expect(app.wait_line("location.update 2 ") is not None, "the screen's own updates are done")
+    tapped(ctx, app, "lasting geofence", "location.lasting added")
+    tapped(ctx, app, "activity updates", "activity.updates requested")
+    tapped(ctx, app, "activity transitions", "activity.transitions requested")
+    tapped(ctx, app, "pending intent", "location.pending requested")
+    for command in SET:
+        answer = app.command(command)
+        ctx.expect(answer.startswith("ok"), f"{command}: {answer}")
+    move(app, PLACE)
+    ctx.expect(app.wait_line(ENTERED) is not None, "inside the geofence before the checkpoint")
+    recorded = memory(app)
+    ctx.expect("second@example.com" in recorded["gms signin"] and "next error 7" in recorded["gms signin"]
+               and "next purchase: pending" in recorded["gms billing"]
+               and "gms_fixture_fake_product" not in recorded["gms billing"]
+               and "gms_fixture_second_product inapp 5.00" in recorded["gms billing"]
+               and "licensing=UNLICENSED; next: error -12" in recorded["gms integrity"]
+               and recorded["gms activity"] == "activity WALKING 80; 1 update requests, 1 transition requests",
+               f"set before the checkpoint: {recorded}")
+    save_here(ctx, app, plain)
+    tapped(ctx, app, "mock", "location.mock on", "location.mocked ok lat=48.858400")
+    app.command("wait 500")
+    save_here(ctx, app, mocked)
+    app.quit()
+
+    app = replay(ctx, plain, ["--permissions", "grant"])
+    restored = memory(app)
+    ctx.expect(restored == recorded, f"the same after a replay from the checkpoint: {restored}")
+    for what in ("geofence restored", "updates restored"):
+        ctx.expect(logged(app, "gms: location: " + what), what)
+    move(app, PLACE, 2500)
+    ctx.expect(ENTERED not in app.lines(), f"still inside the geofence, so no second ENTER: {app.lines()}")
+    move(app, AWAY)
+    move(app, PLACE)
+    ctx.expect(app.wait_line(ENTERED) is not None, "out and in again: the restored geofence fires")
+    # The app's own removals find the restored registrations: their PendingIntents are equal to the app's.
+    tapped(ctx, app, "remove activity", "activity.removed updates", "activity.removed transitions")
+    answer = app.command("gms activity")
+    ctx.expect(answer.endswith("0 update requests, 0 transition requests"), "the app removed them: " + answer)
+    since = len(app.output)
+    tapped(ctx, app, "remove pending", "location.pending removed")
+    ctx.expect(logged(app, "gms: location: updates removed", since), "and the PendingIntent's location updates")
+    app.quit()
+
+    app = replay(ctx, mocked, ["--permissions", "grant"])
+    last = app.wait_line("location.last ")
+    ctx.expect(last is not None and last.startswith(MOCKED), f"mock mode and its location: {last!r}")
+    move(app, PLACE, 2500)
+    ctx.expect(ENTERED not in app.lines(), f"in mock mode a real fix reaches no geofence: {app.lines()}")
+    # The client library tells the service to leave mock mode only when it turned it on in this process.
+    tapped(ctx, app, "mock", "location.mock on", "location.mocked ok lat=48.858400")
+    tapped(ctx, app, "mock off", "location.mock off", ENTERED)
+    app.quit()
+
+    app = replay(ctx, plain, ["--permissions", "grant", "--google-account", OTHER, "--billing", str(shop)])
+    answer = memory(app)
+    ctx.expect(answer["gms signin"].startswith(f"google account {OTHER} ") and "next error 7" in answer["gms signin"]
+               and "gms_fixture_fake_product" in answer["gms billing"]
+               and "gms_fixture_second_product inapp 2.99" in answer["gms billing"],
+               f"the replay's own options go over the restored state: {answer}")
+    app.quit()
+
+
 def run(ctx):
     CONFIG.mkdir(parents=True, exist_ok=True)
     (CONFIG / "defaults.conf").unlink(missing_ok=True)
@@ -134,6 +266,8 @@ def run(ctx):
 def checks(ctx):
     name = f"replay-{ctx.mode}-{'cold' if ctx.cold else 'warm'}"
     bundle = OUT / (name + ".apkrec")
+    if ctx.mode == "sim":
+        held_in_memory(ctx, name)
     if ctx.mode == "off":
         record(ctx, [], bundle)
         ctx.expect("playServices" not in manifest(bundle)["checkpoint"]["device"], "nothing recorded with the switch off")

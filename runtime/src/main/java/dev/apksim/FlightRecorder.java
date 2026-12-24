@@ -942,6 +942,8 @@ final class FlightRecorder {
           Path device = data.resolveSibling(data.getFileName() + ".device");
           if (Files.isDirectory(device)) cloneTree(device, dir.resolve("slot.device"), List.of(), notes);
           Storage.deleteTree(dir.resolve("slot.device/gms/private"));  // credentials never enter a recording
+          // What the simulated Play services hold in memory, for a replay from here (reads only).
+          if (GmsGate.on()) dev.apksim.gms.RestartState.checkpoint(dir.resolve("slot.device"));
         } finally {
           release(held.values());
         }

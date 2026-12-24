@@ -4,8 +4,10 @@ import android.app.PendingIntent;
 import android.content.Intent;
 import android.location.Location;
 import android.os.Handler;
+import android.os.Parcel;
 import android.os.SystemClock;
 import dev.apksim.gms.Gms;
+import dev.apksim.gms.RestartState;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -19,7 +21,8 @@ import java.util.Set;
  * sent to the PendingIntent as GeofencingEvent.fromIntent reads it. A fix says inside when all of its accuracy circle is
  * within the radius, outside when none of it is, and nothing in between, as two devices did. A crossing is reported the
  * geofence's notification responsiveness after the fix that made it, unless a fix crossed back first; what the first
- * fix finds is reported at once. Registrations are in memory only. Everything runs on the main looper.
+ * fix finds is reported at once. Registrations are in memory only, kept for a restart and a replay (RestartState).
+ * Everything runs on the main looper.
  */
 final class Geofences {
   // Geofence transitions, and GeofencingRequest's initial trigger bits, which have the same values.
@@ -53,6 +56,8 @@ final class Geofences {
     /** A fix left the geofence while its DWELL was waiting. */
     boolean cut;
     Runnable dwell;
+    /** The uptime {@link #dwell} is to run at; 0 when it has run or is not posted. */
+    long dwellAt;
     Runnable expiry;
 
     Fence(Parcels.Fence spec, PendingIntent intent, int initialTrigger) {
@@ -101,16 +106,78 @@ final class Geofences {
       if (left <= 0) continue;
       Fence fence = new Fence(spec, intent, request.initialTrigger());
       fences.put(spec.id(), fence);
-      if (spec.expiresAt() == -1) continue;
-      fence.expiry = () -> {
-        drop(fences.remove(spec.id()));
-        log("geofence expired");
-        ended.run();
-      };
-      main.postDelayed(fence.expiry, Fixes.delay(left));
+      expireLater(fence, left);
     }
     log("geofences added");
     return 0;
+  }
+
+  private void expireLater(Fence fence, long left) {
+    if (fence.spec.expiresAt() == -1) return;
+    fence.expiry = () -> {
+      drop(fences.remove(fence.spec.id()));
+      log("geofence expired");
+      ended.run();
+    };
+    main.postDelayed(fence.expiry, Fixes.delay(left));
+  }
+
+  /**
+   * A line a geofence, {@code kind} first (RestartState): with which side of it the app was last told, and the report
+   * that is waiting, so that the next fix is compared with that rather than triggering again. Times left, not times of
+   * this process.
+   */
+  void save(List<String> lines, int kind) {
+    for (Fence f : fences.values()) {
+      Parcels.Fence s = f.spec;
+      RestartState.registration(lines, gms, LocationService.class, p -> {
+        p.writeInt(kind);
+        p.writeString(s.id());
+        p.writeLong(s.expiresAt() == -1 ? -1 : Math.max(0, s.expiresAt() - SystemClock.elapsedRealtime()));
+        p.writeInt(s.type());
+        p.writeDouble(s.latitude());
+        p.writeDouble(s.longitude());
+        p.writeFloat(s.radius());
+        p.writeInt(s.transitions());
+        p.writeInt(s.responsivenessMs());
+        p.writeInt(s.loiteringMs());
+        p.writeInt(f.initialTrigger);
+        p.writeInt(f.inside == null ? -1 : f.inside ? 1 : 0);
+        p.writeInt(f.next == null ? -1 : f.next ? 1 : 0);
+        p.writeLong(f.next == null ? 0 : Math.max(0, f.due - SystemClock.uptimeMillis()));
+        p.writeInt(f.cut ? 1 : 0);
+        p.writeLong(f.dwellAt == 0 ? -1 : Math.max(0, f.dwellAt - SystemClock.uptimeMillis()));
+        p.writeInt(last == null ? 0 : 1);
+        if (last != null) last.writeToParcel(p, 0);
+        RestartState.writePendingIntent(p, f.intent);
+      });
+    }
+  }
+
+  /** One line of {@link #save}, after its kind. */
+  void restore(Parcel in) {
+    String id = in.readString();
+    long left = in.readLong();
+    Parcels.Fence spec = new Parcels.Fence(id, left == -1 ? -1 : SystemClock.elapsedRealtime() + left, in.readInt(),
+        in.readDouble(), in.readDouble(), in.readFloat(), in.readInt(), in.readInt(), in.readInt());
+    int initialTrigger = in.readInt();
+    int inside = in.readInt();
+    int next = in.readInt();
+    long dueLeft = in.readLong();
+    boolean cut = in.readInt() != 0;
+    long dwellLeft = in.readLong();
+    if (in.readInt() != 0) last = Location.CREATOR.createFromParcel(in);
+    Fence fence = new Fence(spec, RestartState.readPendingIntent(in, gms.app()), initialTrigger);
+    fence.inside = inside == -1 ? null : inside == 1;
+    fence.next = next == -1 ? null : next == 1;
+    fence.due = SystemClock.uptimeMillis() + dueLeft;
+    fence.cut = cut;
+    drop(fences.put(id, fence));
+    expireLater(fence, left == -1 ? Long.MAX_VALUE : left);
+    if (dwellLeft >= 0) dwell(fence, dwellLeft);
+    // Posted, not sent from here: this runs before the app's providers.
+    if (fence.next != null) main.postDelayed(report, Fixes.delay(dueLeft));
+    log("geofence restored");
   }
 
   void remove(Parcels.Removal removal) {
@@ -153,6 +220,7 @@ final class Geofences {
         if (!inside && f.dwell != null) {
           main.removeCallbacks(f.dwell);
           f.dwell = null;
+          f.dwellAt = 0;
           f.cut = true;
         }
       }
@@ -194,9 +262,12 @@ final class Geofences {
   private void dwell(Fence fence, long delayMs) {
     fence.dwell = () -> {
       fence.dwell = null;
+      fence.dwellAt = 0;
       send(fence.intent, DWELL, List.of(fence.spec));
     };
-    main.postDelayed(fence.dwell, Fixes.delay(delayMs));
+    long delay = Fixes.delay(delayMs);
+    fence.dwellAt = SystemClock.uptimeMillis() + delay;
+    main.postDelayed(fence.dwell, delay);
   }
 
   private void send(PendingIntent intent, int transition, List<Parcels.Fence> specs) {

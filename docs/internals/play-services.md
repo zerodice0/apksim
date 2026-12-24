@@ -74,25 +74,55 @@ a value; the instance checks the products and a launch with a bad one fails with
 everything else as `if (GmsGate.on()) dev.apksim.gms.X.y(...)`, so that with the switch off no `dev.apksim.gms` class
 loads and no thread starts.
 
-## What an app's restart keeps (`RestartState`)
+## What outlives the process (`RestartState`): an app's restart and a replay
 
-An app that restarts its own process gets a new instance (host.md "An app's restart"), from its launch options again. A
-device's Play services is another process and keeps what it held, so the exiting instance (`Restarts.exiting`, the
-`self` and `session` modes) writes the `gms` commands that set the memory-only state again to
-`<slot>.device/gms/restart-state` (renamed into place), and the restarted launch runs them (`InstallState`, after
-`--billing` is read, before the providers) and deletes the file. Real FCM's connection, which `Gms.install` opens in any
-other launch, is opened after them. The instance does it, not the serve session: only it knows whether a `next` answer
-was used, and the app's startup code already sees the state. A module's state says what it holds by implementing
-`RestartState.Holder`: **a new `gms` setting that is only in memory must be added to its state's `restartCommands`**.
+An app that restarts its own process gets a new instance (host.md "An app's restart"), from its launch options again,
+and `apksim replay` starts a new one at a checkpoint without the commands and calls made before it. A device's Play
+services is another process and keeps what it held. So there is **one list** of what the simulation holds in memory
+only: the `RestartState.Holder` states. Each says its own as lines of `<slot>.device/gms/restart-state` (renamed into
+place):
+
+- a `gms` command that sets it again, or
+- `@CLASS BASE64` (`RestartState.registration`) for what no command says: a Parcel that `CLASS`, a
+  `RestartState.Restorer` of `dev.apksim.gms`, reads back. A PendingIntent is written as its kind, request code, flags
+  and intents (`writePendingIntent`) and made again with the same, so that the app's own removal finds it. Times are
+  written as time left, not as this process's clock.
+
+**Rule for new state: whatever a new feature keeps in memory only, and a device's Play services would still have after
+the app's process died, is added to its state's `restartCommands` (implement `Holder` if it does not yet), with a
+check in `gms_checks/replay.py`. Nothing else needs to change.** The state must be a `Gms.state` (only those are asked).
+`restartCommands` only reads: a flight recording's checkpoint calls it, and recording must change nothing the app sees
+or make anything in the simulation. Never a secret (password, passkey key, FCM credential): the file is part of
+recordings. What the data slot already has (purchases, passwords, passkeys, added products, the local token) needs no
+line, and what ends with the process anyway (listeners, callbacks, bound connections, pending one-time requests) is not
+written.
+
+Two writers: the exiting instance (`Restarts.exiting`, the `self` and `session` modes), into its slot, and the recorder
+(`FlightRecorder.checkpoint` → `RestartState.checkpoint`), into the checkpoint's copy of the slot. The instance does
+it, not the serve session: only it knows whether a `next` answer was used. The restarted or replayed launch runs the
+lines (`InstallState`, after `--billing` is read, before the providers, so the app's startup code already sees the
+state) and deletes the file. In a restart, real FCM's connection, which `Gms.install` opens in any other launch, is
+opened after them. Since the lines run after the launch options, `ReplayPlan.ownOptionsWin` takes out of the replay's
+slot those that would go over an option `apksim replay` was given itself (`--fcm`, `--google-account`, `--billing`).
+
+`checkpointCommands` is for what a device ends with the app's process and a replay still needs: only the recorder writes
+it. Mock mode is the one: `setMockMode` documents that it ends when the client dies, so a restart drops it. The client
+library (21.2) keeps `setMockMode(true)` as a listener registration of its own process, and `setMockMode(false)` without
+one succeeds without calling the service: in a replay a restored mock mode ends only after the app turns it on and off
+again, which the service cannot do for it.
+
 Today: `signin account` (it holds over `--google-account`) and `next`, `billing next` and the products added or removed
 at this launch (they hold over `--billing`; after a product added again, its `billing price`s, which the replayed `add`
-would forget), `integrity verdict`, `optin`, `next error` and `next dialog`, `safetynet verifyapps` and `harmful`,
-`activity` (and, under TILTING or UNKNOWN, the one transitions start from), `fcm mode`, real FCM's `fcm disconnect`
-(checked by no test: it needs real FCM), and `availability` and its `next cancel`. Purchases with their payment, pause
-and price-change state, enrolled programs, the billing country and prices, passwords, passkeys, added products, the
-advertising ID and its limit, the notification delegate and the local token are in the data slot already. Registrations
-the app made (geofences, activity updates, mock mode, Safe Browsing) are not kept: the new process registers its own.
-Nor are `integrity expire`'s providers, which end with the process.
+would forget), `signin consent` and the security key connected (`signin securitykey`), `integrity verdict`, `optin`,
+`next error` and `next dialog`, `safetynet verifyapps` and `harmful`, `activity` (and, under TILTING or UNKNOWN, the one
+transitions start from), `location next cancel`, `fcm mode`, real FCM's `fcm disconnect` (checked by no test: it needs
+real FCM), and `availability` and its `next cancel`. Purchases with their payment, pause and price-change state,
+enrolled programs, the billing country and prices, passwords, passkeys, added products, the advertising ID and its
+limit, the notification delegate and the local token are in the data slot already. Registrations: activity update and
+transition requests (`Activities`), and from `Fixes` the location updates to a PendingIntent, the geofences with the
+side of each the app was last told (and a report waiting for its responsiveness), so a fix after the restore is compared
+with that instead of triggering the initial trigger again, and, for a replay alone, mock mode with its last location.
+Safe Browsing's session and `integrity expire`'s providers end with the process: the app starts its own again.
 
 ## Where it hooks
 
@@ -110,7 +140,7 @@ Nor are `integrity expire`'s providers, which end with the process.
 | `gms` control command | `DeviceControls` → `GmsCommands.run` |
 | Settings flush (periodic and at exit) | `SlotDevice.flush` → `Gms.flush` |
 | A recording's checkpoint | `FlightRecorder` leaves `<slot>.device/gms/private/` out; `gms` commands that change state are recorded; with the switch on, the checkpoint's `device.playServices` holds the options |
-| `apksim replay` | `ReplayPlan.playServicesOptions` turns `device.playServices` back into launch options |
+| `apksim replay` | `ReplayPlan.playServicesOptions` turns `device.playServices` back into launch options; the slot's `gms/restart-state`, from the checkpoint, is run at launch ("What outlives the process") |
 
 `startIntentSenderForResult` needs no hook for the simulation: Robolectric's `ShadowActivity` sends the PendingIntent
 through `Instrumentation.execStartActivity`, so it reaches `Host.updateActivityStack` like `startActivityForResult`
@@ -392,19 +422,19 @@ which `ICredentialManager.Stub.asInterface` returns as is, with no Parcel.
 
 ## Not done
 
-- Replay restores the launch's options and what the slot holds, not what commands left in memory. What `gms signin
-  next`, `gms billing next`, `gms integrity`, `gms activity` or `gms safetynet` set, geofences, mock mode, and a `gms billing product`
-  change to one of `--billing`'s products, before the checkpoint a replay starts from are not there, since that command
-  or call is not run again. Purchases (`gms/billing.json`), products added under other IDs
-  (`gms/billing-products.json`) and the account of `gms signin account` (`gms/signin-account.properties`) are in the
-  slot, which the checkpoint copies; a recorded `--google-account` wins over that account, as at the recorded launch.
-  Saved passwords and passkeys are in `gms/private`, which no recording has. The FCM mode is recorded as it is at the
-  checkpoint, `gms fcm mode` included. Recording reads the launch's properties and the `--billing` files only, so that
-  it creates nothing in the simulation.
-- The trace viewer's replay in `apksim serve` (`ReplayPlan.hosted`) does not read the checkpoint's values: the session
-  gets the catalog app's own launch options instead, as every session of that app does.
+- A replay does not get the framework's location as the checkpoint had it (`LocationSim` is not part of a checkpoint;
+  `--location` at `replay`, and the journal's later `location` commands, set it). Saved passwords and passkeys are in
+  `gms/private`, which no recording has.
+- The trace viewer's replay in `apksim serve` (`ReplayPlan.hosted`) does not read the checkpoint's launch options: the
+  session gets the catalog app's own instead, as every session of that app does. The checkpoint's `restart-state` comes
+  with its data and is run when that session has the simulation on.
 
 ## Recording and replay
+
+Purchases (`gms/billing.json`), added products (`gms/billing-products.json`) and the account of `gms signin account`
+(`gms/signin-account.properties`) are in the slot, which the checkpoint copies; what is in memory only is its
+`gms/restart-state` ("What outlives the process"). Recording reads the launch's properties, the `--billing` files and
+the states there are, so that it creates nothing in the simulation.
 
 A replay of a simulated run has to answer like the run did, so the checkpoint's device records, only with the switch on
 (a recording made without it is as before): `fcm` (the mode), `googleAccount` and `billing`, the content of each
@@ -423,7 +453,8 @@ recorded values and then the replay's own follow. No key or key path is recorded
 ## Checks
 
 `gms_checks/replay.py` records a run and replays it: the same `gms` state, the replay's own options over the recorded
-ones, `--fcm real` (set in a copy of the bundle, so nothing reaches Google) and a recording without the key.
+ones, `--fcm real` (set in a copy of the bundle, so nothing reaches Google) and a recording without the key. A second
+recording sets everything `RestartState` carries before its checkpoint and checks each in a replay from there.
 
 `scripts/gms-check.py [off|sim|all] [--only NAME] [--apk PATH] [--cold|--warm]` drives `testapks/gms-fixture` (build it
 with its `build.sh`), each module cold and then warm. Add `scripts/gms_checks/NAME.py` with `def run(ctx)` (the name is
@@ -677,8 +708,9 @@ Google's geofencing guide ("Re-register geofences only when required") says an a
 that alert, so nothing comes back when the switch does. `location none` is not such a condition.
 
 Registrations are in memory only. A device keeps them until it reboots or the app's data goes; here `restart` and
-`process-death` keep them (they keep the Application), and `quit`, the next launch and the next test drop them. No
-persistence: there is no reboot to model, and a test should start empty.
+`process-death` keep them (they keep the Application), an app's restart of its own process and a replay get the
+geofences and a PendingIntent's updates back (`RestartState`), and `quit`, the next launch and the next test drop them.
+No persistence: there is no reboot to model, and a test should start empty.
 
 **Activity recognition** (`Activities`). The activity is `gms activity TYPE [CONFIDENCE]`'s, STILL 100 at first. Route
 kinds (`location run|bike|drive`) do not set it: a GPX track has no kind, and a test that sets the activity itself does
