@@ -91,6 +91,10 @@ throttles such an app, its updates come 10 minutes apart at least, from either A
 location changes as seldom; the first fix of a request comes at once. A fused request's interval follows a permission
 granted while it runs, a `LocationManager` one keeps what it was made with. `location` still prints the exact position.
 
+With neither location permission, `LocationManager` throws a `SecurityException` when an app reads a location or asks
+for one, as Android does, with or without `--play-services sim`. apksim gave such an app the exact position before: an
+app or a test that relied on that needs the permission (`--permissions grant`, `permission grant`).
+
 **Location off.** `location off` turns the device's location setting off and `location on` back on;
 `adb shell settings put secure location_mode 0` and `--setting secure:location_mode=0` do the same, and like a device's
 setting it is kept in the data slot. `location none` is different: the setting is on and the device has no position.

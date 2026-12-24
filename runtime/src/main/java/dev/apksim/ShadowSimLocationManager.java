@@ -9,11 +9,14 @@ import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
 import android.location.LocationRequest;
+import android.os.CancellationSignal;
 import android.os.Looper;
+import android.os.Process;
 import android.provider.Settings;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
+import java.util.function.Consumer;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
@@ -22,8 +25,8 @@ import org.robolectric.shadows.ShadowLocationManager;
 
 /**
  * LocationManager as AOSP answers it where Robolectric's does not: no last location with location off, no network
- * provider with Google Location Accuracy off, and for an app without ACCESS_FINE_LOCATION coarse fixes ({@link Fudger}),
- * updates 10 minutes apart at least and a last location that changes as seldom (LocationProviderManager's
+ * provider with Google Location Accuracy off, a SecurityException for reading or asking without either location
+ * permission, and for an app without ACCESS_FINE_LOCATION coarse fixes ({@link Fudger}), updates 10 minutes apart at least and a last location that changes as seldom (LocationProviderManager's
  * MIN_COARSE_INTERVAL_MS). Listeners and PendingIntents get the fix as the permission is when it is made; the interval is
  * the permission's when updates are requested.
  */
@@ -43,6 +46,15 @@ public class ShadowSimLocationManager extends ShadowLocationManager {
   public static boolean fine() {
     return RuntimeEnvironment.getApplication().checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)
         == PackageManager.PERMISSION_GRANTED;
+  }
+
+  /** As AOSP's LocationPermissions does for every read and request of a location, with its message. */
+  private static void requirePermission() {
+    if (!fine() && RuntimeEnvironment.getApplication().checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)
+        != PackageManager.PERMISSION_GRANTED) {
+      throw new SecurityException("uid " + Process.myUid() + " does not have "
+          + Manifest.permission.ACCESS_COARSE_LOCATION + " or " + Manifest.permission.ACCESS_FINE_LOCATION + ".");
+    }
   }
 
   /** The provider's last fix whatever the app's permission and the location setting, or null. */
@@ -101,6 +113,7 @@ public class ShadowSimLocationManager extends ShadowLocationManager {
   @Implementation
   @Override
   protected Location getLastKnownLocation(String provider) {
+    requirePermission();
     if (!isLocationEnabled() || !network(provider)) return null;
     Location last = stored(provider);
     if (last == null || fine()) return last;
@@ -120,14 +133,18 @@ public class ShadowSimLocationManager extends ShadowLocationManager {
         || LocationSim.accuracy(RuntimeEnvironment.getApplication().getContentResolver());
   }
 
-  // The interval of an app without the fine location, at every way to ask for updates.
+  // Every way to ask for updates: the permission, and the interval of an app without the fine location.
 
   private static long interval(long millis, LocationListener listener) {
-    return listener instanceof ExactListener || fine() ? millis : Math.max(millis, MIN_COARSE_INTERVAL_MS);
+    if (listener instanceof ExactListener) return millis;
+    requirePermission();
+    return fine() ? millis : Math.max(millis, MIN_COARSE_INTERVAL_MS);
   }
 
   private static LocationRequest request(LocationRequest request, LocationListener listener) {
-    if (listener instanceof ExactListener || fine()) return request;
+    if (listener instanceof ExactListener) return request;
+    requirePermission();
+    if (fine()) return request;
     return new LocationRequest.Builder(request)
         .setIntervalMillis(Math.max(request.getIntervalMillis(), MIN_COARSE_INTERVAL_MS))
         .setMinUpdateIntervalMillis(Math.max(request.getMinUpdateIntervalMillis(), MIN_COARSE_INTERVAL_MS))
@@ -209,5 +226,51 @@ public class ShadowSimLocationManager extends ShadowLocationManager {
   @Override
   protected void requestLocationUpdates(String provider, LocationRequest request, PendingIntent intent) {
     super.requestLocationUpdates(provider, request(request, null), intent);
+  }
+
+  // One fix needs the permission too, and no interval.
+
+  @Implementation
+  @Override
+  protected void getCurrentLocation(
+      String provider, CancellationSignal cancel, Executor executor, Consumer<Location> consumer) {
+    requirePermission();
+    super.getCurrentLocation(provider, cancel, executor, consumer);
+  }
+
+  @Implementation
+  @Override
+  protected void getCurrentLocation(String provider, LocationRequest request, CancellationSignal cancel,
+      Executor executor, Consumer<Location> consumer) {
+    requirePermission();
+    super.getCurrentLocation(provider, request, cancel, executor, consumer);
+  }
+
+  @Implementation
+  @Override
+  protected void requestSingleUpdate(String provider, LocationListener listener, Looper looper) {
+    requirePermission();
+    super.requestSingleUpdate(provider, listener, looper);
+  }
+
+  @Implementation
+  @Override
+  protected void requestSingleUpdate(Criteria criteria, LocationListener listener, Looper looper) {
+    requirePermission();
+    super.requestSingleUpdate(criteria, listener, looper);
+  }
+
+  @Implementation
+  @Override
+  protected void requestSingleUpdate(String provider, PendingIntent intent) {
+    requirePermission();
+    super.requestSingleUpdate(provider, intent);
+  }
+
+  @Implementation
+  @Override
+  protected void requestSingleUpdate(Criteria criteria, PendingIntent intent) {
+    requirePermission();
+    super.requestSingleUpdate(criteria, intent);
   }
 }

@@ -476,14 +476,30 @@ final class LocationScreen extends Screen {
     report("location.mockSet ok", client.setMockLocation(there));
   }
 
-  /** The framework's own last location and updates of the GPS provider. */
+  /** The framework's own last location, one current location, and updates of the GPS provider. */
   private void framework() {
     LocationManager manager = activity.getSystemService(LocationManager.class);
-    Report.line("framework.last", describe(manager.getLastKnownLocation(LocationManager.GPS_PROVIDER)));
+    attempt("framework.last", () ->
+        Report.line("framework.last", describe(manager.getLastKnownLocation(LocationManager.GPS_PROVIDER))));
+    attempt("framework.current", () -> manager.getCurrentLocation(LocationManager.GPS_PROVIDER, null,
+        activity.getMainExecutor(), location -> Report.line("framework.current", describe(location))));
     if (framework != null) return;
     int[] count = {0};
-    framework = location -> Report.line("framework.update", ++count[0] + " " + at(location));
-    manager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 0, 0, framework, Looper.getMainLooper());
+    android.location.LocationListener updates =
+        location -> Report.line("framework.update", ++count[0] + " " + at(location));
+    attempt("framework.update", () -> {
+      manager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 0, 0, updates, Looper.getMainLooper());
+      framework = updates;
+    });
+  }
+
+  /** What a call without the permission throws, as a line. */
+  private static void attempt(String item, Runnable call) {
+    try {
+      call.run();
+    } catch (SecurityException e) {
+      Report.failure(item, e);
+    }
   }
 
   /** "home" for good, and "brief" for 1.5 s, at the same place. */
