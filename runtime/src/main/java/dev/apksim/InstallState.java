@@ -76,14 +76,20 @@ final class InstallState {
     if (TestActivities.testRun()) return;
     for (int i = 0; ; i++) {
       String apk = System.getProperty("apksim.peer." + i);
-      if (apk == null) return;
+      if (apk == null) break;
       try {
-        SystemLink.addPeer(app, apk);
+        SystemLink.Peer read = READ.get(apk);
+        if (read != null) SystemLink.attachPeer(app, read);
+        else SystemLink.addPeer(app, apk);
       } catch (Exception | Error e) {
         System.err.println("[apksim] --peer " + apk + ": " + e);
       }
     }
+    READ.clear();
   }
+
+  /** What installPeerPackages read, so launchPeers does not read each APK's manifest and resources again. */
+  private static final java.util.Map<String, SystemLink.Peer> READ = new java.util.HashMap<>();
 
   /**
    * The {@code --peer} apps' packages in the PackageManager before attachBaseContext, where Google Play services already
@@ -95,7 +101,8 @@ final class InstallState {
       String apk = System.getProperty("apksim.peer." + i);
       if (apk == null) return;
       try {
-        SystemLink.installPackage(context, apk);
+        SystemLink.Peer p = SystemLink.installPackage(context, apk);
+        if (p != null) READ.put(apk, p);
       } catch (Exception | Error e) {
         // launchPeers reads it again and says why.
       }

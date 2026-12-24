@@ -76,6 +76,11 @@ final class SystemLink {
   static String addPeer(Application app, String apk) throws Exception {
     Peer p = installPackage(app, apk);
     if (p == null) return "ok " + app.getPackageName() + " self";
+    return attachPeer(app, p);
+  }
+
+  /** The rest of {@link #addPeer} for a package {@link #installPackage} has registered: its components' stand-ins. */
+  static String attachPeer(Application app, Peer p) throws Exception {
     boolean visible = VISIBLE.contains(p.pkg());
     RemoteProviders.peer(app, p, visible);
     return "ok " + p.pkg() + (visible ? " visible" : " hidden");
