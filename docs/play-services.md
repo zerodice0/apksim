@@ -88,8 +88,9 @@ snapped to a grid of about 2 km, with an accuracy of 2000 m. The offset follows 
 so `--clock` gives the same coordinates in every run. This holds for the fused location, for a fused request that asks
 for `GRANULARITY_COARSE`, and for the framework's `LocationManager`, with or without `--play-services sim`. As Android
 throttles such an app, its updates come 10 minutes apart at least, from either API, and `LocationManager`'s last known
-location changes as seldom; the first fix of a request comes at once. A fused request's interval follows a permission
-granted while it runs, a `LocationManager` one keeps what it was made with. `location` still prints the exact position.
+location changes as seldom; the first fix of a request comes at once. A fused request follows a permission granted while
+it runs. A `LocationManager` request keeps what it was made with, coarse and 10 minutes apart, as on a device, except
+that one for a `PendingIntent` gets exact fixes after the grant. `location` still prints the exact position.
 
 With neither location permission, `LocationManager` throws a `SecurityException` when an app reads a location or asks
 for one, as Android does, with or without `--play-services sim`. apksim gave such an app the exact position before: an
@@ -97,8 +98,9 @@ app or a test that relied on that needs the permission (`--permissions grant`, `
 
 **Location off.** `location off` turns the device's location setting off and `location on` back on;
 `adb shell settings put secure location_mode 0` and `--setting secure:location_mode=0` do the same, and like a device's
-setting it is kept in the data slot. `location none` is different: the setting is on and the device has no position.
-With the setting off:
+setting it is kept in the data slot: a position or route given to such a slot goes nowhere until `location on`, and
+apksim says so on stderr. `location none` is different: the setting is on and the device has no position. Either way
+`LocationManager` forgets its last locations, as Android does. With the setting off:
 
 - `LocationManager.isLocationEnabled` and `isProviderEnabled` are false and there is no last known location.
 - The fused client's last and current location are null at once, updates stop, and availability is false, to a
@@ -149,7 +151,8 @@ quits, as a device drops them when it reboots.
   in between nothing changes. apksim's own fixes are accurate to 5 m.
 - A crossing is reported the geofence's notification responsiveness after the fix that made it, and not at all if the
   location crosses back first. What holds when the geofence is added is reported at once.
-- A geofence that is added with the location already inside sends its DWELL 4.6 s later than its loitering delay.
+- DWELL comes the loitering delay after the ENTER is reported (so after the responsiveness). A geofence that is added
+  with the location already inside sends it 4.6 s later than that.
 
 Two devices showed this with mock locations of 3 m and 100 m accuracy and a responsiveness of 0. They also evaluated
 about every 5 s, so their ENTER and EXIT came up to 5 s after the location moved; apksim sends them with the fix.
@@ -161,9 +164,9 @@ and ENTER at each change. The app needs the `ACTIVITY_RECOGNITION` permission. T
 routes do **not** change the activity: a test says both, and gets the same result each time.
 
 **Mock mode** (`setMockMode`, `setMockLocation`) gives the fused location and the geofences your app's own locations,
-with the provider you set and `isMock()` true; `setMockLocation` outside mock mode fails with `DEVELOPER_ERROR` (10).
-`LocationManager` keeps the simulated location. A device also asks for the app to be chosen as the "mock location app"
-in its developer options; apksim does not.
+with the provider you set and `isMock()` true. With the location setting off there are none, mock ones neither.
+`setMockLocation` outside mock mode fails with `DEVELOPER_ERROR` (10). `LocationManager` keeps the simulated location. A
+device also asks for the app to be chosen as the "mock location app" in its developer options; apksim does not.
 
 Location libraries from 17 on work, the `GoogleApiClient` form of the API included.
 

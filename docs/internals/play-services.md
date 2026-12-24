@@ -653,14 +653,15 @@ the listeners.
 
 **Geofences** (`Geofences`). Kept by request ID (the same ID replaces), at most 100 and 5 PendingIntents
 (GeofenceStatusCodes 1001, 1002). While any is registered the framework listener runs, and each fix the fused clients
-would get is compared with them. A fix says inside when `distance + accuracy <= radius`, outside when
-`distance - accuracy > radius`, and nothing in between (the last side stays; a geofence whose first fixes are in the
-band has none yet, so the initial trigger waits). At a geofence's first side (the current fix's at registration, if any)
-the initial trigger picks which of its transitions are sent, at once; after it, crossings, each the geofence's
-notification responsiveness after the fix that made it, unless a fix crossed back first. The geofences one moment moves
-the same way share one event per PendingIntent. DWELL is sent after the loitering delay (app uptime) if no fix left the
-geofence; for one found inside at its first side, 4600 ms later than that. Expired ones (elapsed realtime) are dropped.
-`location none` changes nothing. A removal by PendingIntent carries an empty list of IDs beside it.
+would get is compared with them. A fix says inside when `distance + accuracy <= radius`, outside when `distance -
+accuracy > radius`, and nothing in between (the last side stays; a geofence whose first fixes are in the band has none
+yet, so the initial trigger waits). At a geofence's first side (the current fix's at registration, if any) the initial
+trigger picks which of its transitions are sent, at once; after it, crossings, each the geofence's notification
+responsiveness after the fix that made it, unless a fix crossed back first. The geofences one moment moves the same way
+share one event per PendingIntent. DWELL is sent after the loitering delay (app uptime) if no fix left the geofence,
+counted from when the entry is reported (after the responsiveness), as `setLoiteringDelay` documents the delay between
+ENTER and DWELL; for one found inside at its first side, 4600 ms later than that. Expired ones (elapsed realtime) are
+dropped. `location none` changes nothing. A removal by PendingIntent carries an empty list of IDs beside it.
 
 Two devices (mock fixes once a second, radius 200 m, responsiveness 0) showed the rule of the band (3 m: 190 m in,
 205 m out; 100 m: in at 90 m and not at 150, out at 320 m and not at 290), DWELL 10.0 s after a crossing's ENTER with a
@@ -687,9 +688,9 @@ at once, then not for a minute or more). A transition request gets nothing for t
 devices; one sent a STILL ENTER a minute later), then EXIT and ENTER in one result at each change it asked for; TILTING
 and UNKNOWN change no transition state. Registrations live as the geofences' do.
 
-**Mock mode** (`Fixes`). While on, the fused clients and the geofences get only `setMockLocation`'s fixes (provider
-`fused`, `isMock()` true; a missing time or elapsed time is filled in), and no last location before the first. It takes
-effect on the caller's thread, where last location is read too, so a read right after sees it. It
+**Mock mode** (`Fixes`). While on, the fused clients and the geofences get only `setMockLocation`'s fixes (`isMock()`
+true; a missing time or elapsed time is filled in), and no last location before the first, nor any with the location
+setting off. It takes effect on the caller's thread, where last location is read too, so a read right after sees it. It
 belongs to the Application, not the connection, so an unbind does not end it. The mocked fix keeps the app's provider,
 as on two devices (`fused` when it has none). The framework's `LocationManager` and `LocationSim` are not touched. No
 mock-location app op is required; a device answers `setMockMode(true)` and `setMockLocation` without it with a
@@ -714,12 +715,22 @@ fused one, so they agree), keeping the exact ones for `Fixes`, the geofences and
 the last known location is coarsened from a fix that is replaced only by one more than 10 minutes newer
 (`LastLocation.calculateNextCoarse`). `Fixes`' own listener is an `ExactListener`, not throttled; the fused clients are
 throttled there instead, to 10 minutes while the fine location is missing (Play services' own throttle is not public:
-AOSP's is taken). Without either location permission `getLastKnownLocation`, `getCurrentLocation`, every
-`requestLocationUpdates` and `requestSingleUpdate` throw SecurityException with LocationPermissions' message ("uid N
-does not have android.permission.ACCESS_COARSE_LOCATION or android.permission.ACCESS_FINE_LOCATION."), as AOSP's
-LocationManagerService does; apksim answered them with the exact position before. Removals, flushes and
-`isProviderEnabled` need none, and `addProximityAlert` and the GNSS callbacks are not checked. A test provider's
-locations (`setTestProviderLocation`) are not coarsened.
+AOSP's is taken). As AOSP fixes a request's permission level when it is made, a listener or getCurrentLocation consumer
+asked for without the fine location is wrapped and stays coarse after a grant; a PendingIntent cannot be, and gets what
+the permission allows when the fix is made (a difference). Without either location permission `getLastKnownLocation`,
+`getCurrentLocation`, every `requestLocationUpdates` and `requestSingleUpdate` throw SecurityException with
+LocationPermissions' message ("uid N does not have android.permission.ACCESS_COARSE_LOCATION or
+android.permission.ACCESS_FINE_LOCATION."), as AOSP's LocationManagerService does; apksim answered them with the exact
+position before. Removals, flushes and `isProviderEnabled` need none, and `addProximityAlert` and the GNSS callbacks are
+not checked. Test providers (`addTestProvider`, `setTestProviderLocation`) are not simulated.
+
+**Disabled providers**, with or without the permission: as AOSP's `onEnabledChanged`, a provider that is disabled
+(`location none`, the location setting, Google Location Accuracy for the network one) forgets its last location, exact
+and held, and `getLastKnownLocation` answers null while it is; `getCurrentLocation` then answers null at once. `settings
+put secure location_mode` in apksim's adb shell goes the way `location off|on` does (providers, their listeners,
+MODE_CHANGED). A position given while the setting is off is kept for `location on` in a running instance, and stderr
+says it goes nowhere. A test run has no LocationSim: `apksim location LAT LNG|off|on` there (`LocationSim.testRun`)
+sends one fix or turns the switch.
 
 **Old clients (before 21.1).** They do not ask for the features above, or not all of them, and send their own codes.
 What each version's proxy sends, from the bytecode of 17.1.0, 19.0.1, 20.0.0, 21.0.1 and 21.1.0:
@@ -757,12 +768,13 @@ compared with a device). A PendingIntent's updates carry the app's own `Location
 `com.google.android.gms.location.EXTRA_LOCATION_RESULT`, made by its `CREATOR` from the bytes above (R8 keeps a
 ReflectedParcelable's name and CREATOR).
 
-**Permission.** Every call but the removals, unregister, turning mock mode off and the settings check needs a
-permission, checked at the call: without it the client's Task fails with `SecurityException`, with two devices' messages
-(flush and the mock calls name coarse before fine). Fused location, flush and mock mode: fine or coarse
-location. Geofences: ACCESS_FINE_LOCATION, and from targetSdk 29 ACCESS_BACKGROUND_LOCATION, without which the Task
-fails with status 1004 (GEOFENCE_INSUFFICIENT_LOCATION_PERMISSION). Activity recognition:
-`android.permission.ACTIVITY_RECOGNITION` (targetSdk 28 and older: the `com.google.android.gms.permission` one).
+**Permission.** Every call but the removals, unregister, turning mock mode off, the settings check, the device
+orientation calls and `isGoogleLocationAccuracyEnabled` needs a permission, checked at the call: without it the client's
+Task fails with `SecurityException`, with two devices' messages (flush and the mock calls name coarse before fine).
+Fused location, flush and mock mode: fine or coarse location. Geofences: ACCESS_FINE_LOCATION, and from targetSdk 29
+ACCESS_BACKGROUND_LOCATION, without which the Task fails with status 1004 (GEOFENCE_INSUFFICIENT_LOCATION_PERMISSION).
+Activity recognition: `android.permission.ACTIVITY_RECOGNITION` (targetSdk 28 and older: the
+`com.google.android.gms.permission` one).
 
 **Not simulated:** `needBle` and `alwaysShow` in a settings request, and a coarser or slower fix with accuracy off.
 Each unknown code is logged once and counted in `gms`. With location off two devices gave what apksim gives: the
@@ -781,9 +793,12 @@ PendingIntent's availability, the dialog cancelled and accepted), accuracy off (
 check and dialog), geofences ended by either switch (the fixture's buttons), the `legacy` module's 19.0.1, 20.0.0 and
 21.0.1 clients (both forms of the API, a PendingIntent, a geofence, mock mode; with R8 too when `build.sh --release`
 built them), and two `--instrument` tests on the same client connection (the fixture's `androidTest`, which its
-`build.sh` also builds). ## FCM Also: DWELL for a geofence added inside, the responsiveness, fixes 100 m accurate around
-a geofence's edge, a removal by PendingIntent ending the events, and the framework's LocationManager without the fine
-location (coarse, not repeated within the 10 minutes, held last location).
+`build.sh` also builds). Also: DWELL for a geofence added inside, the responsiveness, fixes 100 m accurate around a
+geofence's edge, a removal by PendingIntent ending the events, and the framework's LocationManager without the fine
+location (coarse, not repeated within the 10 minutes, held last location, gone with `location none` and `location off`),
+mock mode with the location setting off.
+
+## FCM
 
 `dev.apksim.gms.fcm`. The client library (cloud-messaging 17.4.0 under firebase-messaging 25.1.3) binds
 `com.google.android.c2dm.intent.REGISTER` and talks to a `Messenger`: the same process, so each `Message` and its Bundle

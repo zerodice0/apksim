@@ -11,7 +11,7 @@ import android.location.Location;
  * same coordinates.
  */
 public final class Fudger {
-  private static final float ACCURACY_M = 2000;
+  static final float ACCURACY_M = 2000;
   private static final long HOUR_MS = 3_600_000;
   /** AOSP's weights of an hour's new draw and of the offset before it. */
   private static final double NEW_WEIGHT = 0.03;

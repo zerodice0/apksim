@@ -405,9 +405,10 @@ singleTask/singleTop activity is delivered to its onNewIntent. More of a device'
   and returns what it printed: `getprop`, `settings put global animator_duration_scale 0` (as `animscale`: Views and
   Compose both follow it), `touch`/`ls`/`rm` in /sdcard, `logcat -c`/`-d` (the log is kept from the first `logcat` a
   test asks for), `am`, `pm`. On the main thread a command runs at once, not through the Host loop, and in a test run
-  the control commands it reaches are animscale, fontscale, network, bars, timezone, bluetooth, thermal, compat, camera and gaps
-  (`ShellCommandTest`, `ThermalTest`), and `pm grant|revoke PKG PERMISSION` (Robolectric's granted set, reset at the next
-  test's setup; `CameraTest`).
+  the control commands it reaches are animscale, fontscale, network, bars, timezone, bluetooth, thermal, compat, camera,
+  gaps and `location LAT LNG|off|on` (one fix from every provider, or the switch, which `settings put secure
+  location_mode` turns too: `LocationAccessTest`) (`ShellCommandTest`, `ThermalTest`), and `pm grant|revoke PKG
+  PERMISSION` (Robolectric's granted set, reset at the next test's setup; `CameraTest`).
 - The framework's wall clock is the real one (`SimRunner.WallClock`): Robolectric pointed System.currentTimeMillis
   in framework code at its uptime clock, so the framework thought it was 1970 while the app's own code and the JDK
   knew the date (DateUtils.isToday(now) was false). The uptime clock stays simulated, and the wall clock does not jump
@@ -499,8 +500,8 @@ singleTask/singleTop activity is delivered to its onNewIntent. More of a device'
   requests, so under `--permissions grant` an app that asks anyway waited for ever. One a device would show a dialog for
   still waits. The app's own `PackageInfo.requestedPermissionsFlags` and `PackageManager.checkPermission` answer from the
   set `checkSelfPermission` reads (`ShadowSimPackageManager`; Robolectric said granted for anything in the manifest).
-  Not matched: without the permission, LocationManager still answers (docs/conformance.md), where a device throws. `InstallPermissionsTest`, also with `--grant-permissions
-  -e permissions grant`.
+  Without either location permission LocationManager throws, as on a device (play-services.md "Location";
+  `LocationAccessTest`). `InstallPermissionsTest`, also with `--grant-permissions -e permissions grant`.
 - **Notifications and exact alarms by permission**, in running instances too: `ShadowSimNotificationManager`
   answers `areNotificationsEnabled` and `getImportance` by the rule notifications are shown by (`Notifications.allowed`: POST_NOTIFICATIONS
   from target 33), `canUseFullScreenIntent` by its permission and app op, and a device's default policy instead of null.

@@ -285,9 +285,12 @@ first call on the manager then crashed. The answers below were compared with an 
 - `SimBlobStore` is a working blob store: sessions, the digest check on commit, leases and their quota. Blobs are temporary
   files that live as long as the process and are not shared between instances.
 - `ServiceAnswers` holds the shadows for managers whose answer is not a binder's: performance hints (sessions are accepted
-  and their reports dropped), PackageInstaller's staged sessions, GnssCapabilities, the managed subscriptions policy, contact
+  and their reports dropped), PackageInstaller's staged sessions, the managed subscriptions policy, contact
   keys (the permission check, then nothing stored) and AutofillManager's user data and field classification (no service:
   empty). Values a test sets win. `VolumeKeys` answers `getSession2Tokens`.
+- `ShadowSimLocationManager` replaces Robolectric's location shadow: GnssCapabilities, the location permissions, coarse
+  and throttled locations without the fine one, and disabled providers that forget their last location
+  (play-services.md "Location").
 - `SystemFeatures` lists `android.software.midi` and `android.software.device_lock` for handhelds, as the emulator does.
 - Left null: `app_search` (the platform's document index is not simulated; a service that failed every session would be no
   better) and `app_function`, which is indexed by it.
