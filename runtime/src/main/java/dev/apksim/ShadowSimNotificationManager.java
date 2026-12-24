@@ -54,6 +54,22 @@ public class ShadowSimNotificationManager extends ShadowNotificationManager {
     return areNotificationsEnabled() ? NotificationManager.IMPORTANCE_DEFAULT : NotificationManager.IMPORTANCE_NONE;
   }
 
+  /**
+   * A null id names no channel or group, as on a device (Play services asks for the group of a channel that has none);
+   * Robolectric's maps threw a NullPointerException.
+   */
+  @Implementation(minSdk = 26)
+  @Override
+  protected android.app.NotificationChannel getNotificationChannel(String channelId) {
+    return channelId == null ? null : (android.app.NotificationChannel) super.getNotificationChannel(channelId);
+  }
+
+  @Implementation(minSdk = 28)
+  @Override
+  public android.app.NotificationChannelGroup getNotificationChannelGroup(String groupId) {
+    return groupId == null ? null : super.getNotificationChannelGroup(groupId);
+  }
+
   /** As NotificationManagerService: any app targeting below 29, else one holding the (install-time) permission, unless its app op is off. */
   @Implementation(minSdk = 34)
   protected boolean canUseFullScreenIntent() {

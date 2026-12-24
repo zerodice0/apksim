@@ -241,6 +241,12 @@ class DeviceDefaultsTest {
   }
 
   @Test
+  fun aNullChannelOrGroupIdNamesNone() {
+    assertEquals(null, notifications.getNotificationChannel(null as String?))
+    assertEquals(null, notifications.getNotificationChannelGroup(null as String?))
+  }
+
+  @Test
   fun whatATestSetsOnNotificationManagerWins() {
     val shadow = shadowOf(notifications)
     fun set(name: String, type: Class<*>, value: Any) = shadow.javaClass.getMethod(name, type).invoke(shadow, value)
