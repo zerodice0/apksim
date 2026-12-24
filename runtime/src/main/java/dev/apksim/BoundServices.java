@@ -236,6 +236,9 @@ final class BoundServices {
       } finally {
         r.creating = false;
       }
+      // What ran meanwhile may have unbound the connections that asked for it.
+      autoCreate = false;
+      for (Binding b : r.bindings.values()) for (Conn c : b.conns) autoCreate |= c.autoCreate;
     }
     Service s = r.controller.get();
     List<Client> clients = new ArrayList<>();
@@ -275,8 +278,10 @@ final class BoundServices {
     for (Binding b : r.bindings.values()) {
       if (b.bound) s.onUnbind(b.intent);
     }
-    r.controller.destroy();
-    SystemLimits.destroyed(r.controller.get());
+    // The record goes before onDestroy: destroy() runs the main looper after it, and a bind waiting there must make
+    // a new service, not get the binder of this one.
+    records.remove(r.name);
+    ServiceController<? extends Service> controller = r.controller;
     r.controller = null;
     for (Binding b : r.bindings.values()) {
       for (Conn c : b.conns) {
@@ -286,7 +291,8 @@ final class BoundServices {
       }
     }
     r.bindings.clear();
-    records.remove(r.name);
+    controller.destroy();
+    SystemLimits.destroyed(controller.get());
   }
 
   private void deliver(Conn c, ComponentName name, IBinder binder) {
