@@ -43,9 +43,9 @@ import android.widget.TextView
  * the intent. "intent" counts the intents, "manifest" the screen broadcasts ProcessStateScreenReceiver got, "stopped"
  * the reason the job's last onStopJob was given. "trimmed" names the components that got onTrimMemory since the intent,
  * "saves" counts onSaveInstanceState since the process started, "shared" says whether queryEvents has any event, "sent"
- * whether the flags given to the Application's startIntentSender reached the intent.
+ * whether the flags given to the Application's startIntentSender reached the intent, "results" counts onActivityResult.
  *
- * `?service=start|foreground|stop|stopService|remote|remoteStop|bind|unbind`, `?job=schedule|cancel`, `?send=flags`,
+ * `?service=start|foreground|stop|stopService|remote|remoteStop|bind|unbind`, `?job=schedule|cancel`, `?send=flags|top|other`,
  * `?settle=MILLIS|reset` (the system's background_settle_time, which only apksim lets an app write).
  */
 class ProcessStateActivity : Activity() {
@@ -60,6 +60,7 @@ class ProcessStateActivity : Activity() {
   private var usage = ""
   private var gone = false
   private var bound = false
+  private var results = 0
   private val connection = object : ServiceConnection {
     override fun onServiceConnected(name: ComponentName, service: IBinder) {}
 
@@ -167,6 +168,13 @@ class ProcessStateActivity : Activity() {
     leaving("onSaveInstanceState")
   }
 
+  @Deprecated("Deprecated in Java")
+  override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+    super.onActivityResult(requestCode, resultCode, data)
+    results++
+    show()
+  }
+
   override fun onDestroy() {
     application.unregisterComponentCallbacks(trim)
     unregisterReceiver(screen)
@@ -197,6 +205,17 @@ class ProcessStateActivity : Activity() {
       } catch (e: SecurityException) {
         Log.i("processstate", "settle: $e")  // a device: only the shell may
       }
+    }
+    // A PendingIntent the app sends itself starts no activity for a result: this one (singleTop) takes it again, and
+    // the other one's finishing tells nobody.
+    val start = when (data.getQueryParameter("send")) {
+      "top" -> Intent(this, ProcessStateActivity::class.java)
+      "other" -> Intent(this, SecondActivity::class.java)
+      else -> null
+    }
+    if (start != null) {
+      val pending = PendingIntent.getActivity(this, start.component!!.hashCode(), start, PendingIntent.FLAG_IMMUTABLE)
+      handler.post { pending.send() }  // resumed again
     }
     if (data.getQueryParameter("send") == "flags") {
       val pending = PendingIntent.getActivity(this, 1, Intent(this, SecondActivity::class.java), PendingIntent.FLAG_MUTABLE)
@@ -299,7 +318,7 @@ class ProcessStateActivity : Activity() {
       "back: ${back.joinToString(" ")}\naway: $away\nservices: ${services()}\nprocesses: ${processes()}\n" +
       "trim: $trimLevel\nusage: $usage\nmanifest: ${ProcessStateScreenReceiver.got.joinToString(" ")}\n" +
       "stopped: ${ProcessStateJob.stopReason}\ntrimmed: ${trimmed.sorted().joinToString(" ")}\n" +
-      "saves: $saves\nshared: ${shared()}\nsent: ${SecondActivity.createdFlags and Intent.FLAG_ACTIVITY_NO_ANIMATION != 0}"
+      "saves: $saves\nshared: ${shared()}\nsent: ${SecondActivity.createdFlags and Intent.FLAG_ACTIVITY_NO_ANIMATION != 0}\nresults: $results"
     if (text.text.toString() != now) text.text = now
   }
 

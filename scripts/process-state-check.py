@@ -199,5 +199,16 @@ assert send("back") == "ok"
 until({"sent": "true"})
 print("startIntentSender flags")
 
+# A PendingIntent the app sends starts nothing for a result: a singleTop one on top takes it again, and another's
+# finishing tells nobody.
+intents = int(screen()["intent"]) + 2  # the link's intent and the one it sends
+assert send("open apksim://process?send=top").startswith("opening")
+until({"intent": str(intents), "results": "0"})
+assert send("open apksim://process?send=other").startswith("opening")
+time.sleep(1)  # the activity it sends for comes up over the screen
+assert send("back") == "ok"
+until({"intent": str(intents + 1), "results": "0"})
+print("PendingIntent.send")
+
 assert send("back") == "ok"
 print("process state check passed")
