@@ -77,12 +77,7 @@ public final class TranslatorCheck {
       dexes.add(d);
     }
     ClassLoader parent = TranslatorCheck.class.getClassLoader();
-    Hierarchy all = (cls, name, desc) -> {
-      int[] at = index.get(cls);
-      if (at == null) return null;
-      DexFile d = dexes.get(at[0]);
-      return new Hierarchy.Shape(d.superclassOf(at[1]), d.interfacesOf(at[1]), d.declaresMethod(at[1], name, desc));
-    };
+    Hierarchy all = Hierarchy.of(dexes, index);
     ClassLoader loader = new ClassLoader(parent) {
       @Override
       protected Class<?> findClass(String name) throws ClassNotFoundException {

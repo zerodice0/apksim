@@ -46,12 +46,7 @@ public class ClassHashCheck {
         where.putIfAbsent(t.substring(1, t.length() - 1), new int[] {k, i});
       }
     }
-    Hierarchy all = (cls, name, desc) -> {
-      int[] at = where.get(cls);
-      if (at == null) return null;
-      DexFile d = dexes.get(at[0]);
-      return new Hierarchy.Shape(d.superclassOf(at[1]), d.interfacesOf(at[1]), d.declaresMethod(at[1], name, desc));
-    };
+    Hierarchy all = Hierarchy.of(dexes, where);
     Map<String, Result> out = new HashMap<>();
     MessageDigest md = MessageDigest.getInstance("SHA-1");
     for (DexFile d : dexes) {
