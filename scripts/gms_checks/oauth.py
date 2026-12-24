@@ -232,6 +232,7 @@ def run(ctx):
             default_client(ctx, google)
             os.environ["APKSIM_GOOGLE_OAUTH_TIMEOUT"] = "3"
             forgotten(ctx)
+            silent_unanswered(ctx)
         finally:
             google.server.shutdown()
             google.server.server_close()
@@ -529,6 +530,36 @@ def default_client(ctx, google):
     asked, _ = allow(ctx, app, "Authorize", "auth.drive", "ok ", DRIVE)
     ctx.expect(asked.get("client_id") == CLIENT_ID and asked.get("response_type") == "token id_token",
                f"asked as the app's web client: {asked}")
+    app.quit()
+
+
+def silent_unanswered(ctx):
+    """With a 3 s limit: a silent request nobody answers ends in the consent screen, and does not cancel a sign-in that
+    is waiting for the person."""
+    app = screen(ctx, link="gmsfixture://signin/auth")
+    allow(ctx, app, "Authorize offline", "auth.offline", "ok ")
+    tap(ctx, app, "Authorize offline")
+    silent = next_url(ctx, app, "asked again")
+    if silent:
+        consent = next_url(ctx, app, "nobody answers the silent request: the consent screen", after=silent)
+        if consent:
+            ctx.expect(params(silent).get("prompt") == "none" and "prompt" not in params(consent),
+                       f"silently, then Google's screen: {params(consent)}")
+            browse(consent)
+            result(ctx, app, "allowed", "auth.offline", "ok ", DRIVE)
+    app.open("gmsfixture://signin")
+    app.command("wait 1000")
+    tap(ctx, app, "Credential Manager")
+    waiting = next_url(ctx, app, "a sign-in waits")
+    app.open("gmsfixture://signin/auth")
+    app.command("wait 1000")
+    tap(ctx, app, "Authorize offline")
+    silent = next_url(ctx, app, "a silent request beside it", after=waiting)
+    if waiting and silent:
+        browse(silent)
+        result(ctx, app, "the silent request", "auth.offline", "ok ")
+        code, said = browse(waiting)
+        ctx.expect(code == 200 and said.startswith("Signed in"), f"the sign-in was still waiting: {code} {said}")
     app.quit()
 
 
