@@ -9,6 +9,8 @@ import dev.apksim.LocationSim;
 import dev.apksim.gms.Gms;
 import dev.apksim.gms.GmsActivity;
 import dev.apksim.gms.GmsActivityRequest;
+import dev.apksim.gms.RestartState;
+import java.util.List;
 
 /**
  * The dialog that asks to turn location, and for more than passive requests Google Location Accuracy, on, which a
@@ -21,8 +23,8 @@ public final class SettingsDialog implements GmsActivity {
   private static final String STATES_EXTRA = "com.google.android.gms.location.LOCATION_SETTINGS_STATES";
 
   /** The next dialog's answer (`gms location next`). */
-  static final class Next {
-    private boolean cancel;
+  static final class Next implements RestartState.Holder {
+    private volatile boolean cancel;
 
     static Next of(Gms gms) {
       return gms.state(Next.class, Next::new);
@@ -34,6 +36,11 @@ public final class SettingsDialog implements GmsActivity {
 
     boolean cancel() {
       return cancel;
+    }
+
+    @Override
+    public List<String> restartCommands() {
+      return cancel ? List.of("gms location next cancel") : List.of();
     }
   }
 
