@@ -816,7 +816,7 @@ static NSString *httpDate(NSDate *d) {
   return [f stringFromDate:d];
 }
 
-static void reportCookies(WKHTTPCookieStore *store) {
+static void reportCookies(WKHTTPCookieStore *store, dispatch_block_t then) {
   [store getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
     NSMutableArray *flat = [NSMutableArray new];
     for (NSHTTPCookie *c in cookies) {
@@ -833,12 +833,13 @@ static void reportCookies(WKHTTPCookieStore *store) {
       [flat addObject:hdr];
     }
     hostCookies(flat);
+    if (then) then();
   }];
 }
 
 @implementation WCookieObserver
 - (void)cookiesDidChangeInCookieStore:(WKHTTPCookieStore *)store {
-  reportCookies(store);
+  reportCookies(store, nil);
 }
 @end
 
@@ -1026,6 +1027,16 @@ static void reportTitle(WPage *p) {
   reportHistory(p);
 }
 
+// onPageFinished, once Java has the cookies the load set: a device's CookieManager answers them there, and the store's
+// observer may tell of them later (Google's sign-in reads its token cookie in onPageFinished).
+static void finished(WPage *p, NSString *url) {
+  reportCookies(p->wv.configuration.websiteDataStore.httpCookieStore, ^{
+    if (p->dead) return;
+    event(p, 3, url, nil, 0, 0);
+    reportHistory(p);
+  });
+}
+
 static BOOL consumeAppNav(WPage *p) {
   if (p->appNavCount > 0 && nowMs() - p->appNavAt >= 5000) p->appNavCount = 0;  // stale: that load never came
   if (p->appNavCount <= 0) return NO;
@@ -1127,8 +1138,7 @@ static BOOL consumeAppNav(WPage *p) {
   NSString *url = view.URL.absoluteString ?: @"";
   if (view.title.length) {
     reportTitle(self);
-    event(self, 3, url, nil, 0, 0);
-    reportHistory(self);
+    finished(self, url);
     return;
   }
   // The view's `title` often lags the end of the load: ask the document, so that onReceivedTitle comes before
@@ -1140,9 +1150,15 @@ static BOOL consumeAppNav(WPage *p) {
       page->lastTitle = r;
       event(page, 5, nil, r, 0, 0);
     }
-    event(page, 3, url, nil, 0, 0);
-    reportHistory(page);
+    finished(page, url);
   }];
+}
+
+// WebKit's private delegate call for a move within the document. Chromium's WebView calls onPageFinished for a fragment
+// one (type 0, anchor navigation), not for history.pushState and the like (AwWebContentsObserver); Google's sign-in ends
+// by moving to "#close".
+- (void)_webView:(WKWebView *)view navigation:(WKNavigation *)n didSameDocumentNavigation:(NSInteger)type {
+  if (type == 0 && !dead) finished(self, view.URL.absoluteString ?: @"");
 }
 
 - (void)failed:(NSError *)e {

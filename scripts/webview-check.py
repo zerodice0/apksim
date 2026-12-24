@@ -331,6 +331,7 @@ def check_data_page(ctl, log, shots):
     before = len(messages(log))
     screen.tap(40, 255)
     wait_message(log, before, lambda m: m == "visited " + PAGE_URL + "#moved", "the link to the page's #moved")
+    wait_message(log, before, lambda m: m == "finished " + PAGE_URL + "#moved", "onPageFinished for the fragment")
     wait_message(log, before, lambda m: m.startswith(f"error {gone} "), "the navigation that fails")
     leave(ctl, "the page that moved to its fragment")
     wait_pages(ctl, 0, "the page was not freed with its activity")
