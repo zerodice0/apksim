@@ -403,6 +403,9 @@ def beam(apksim, apk, out):
             g.wait(30)
         except subprocess.TimeoutExpired:
             g.kill()
+        # The agent leaves its standby for its next start (launchd's); this agent has none. The standby is named for this
+        # state folder, so only this environment's --stop-standbys finds it.
+        subprocess.run([apksim, "--stop-standbys"], env=env, capture_output=True)
         shutil.rmtree(state, ignore_errors=True)
         shutil.rmtree(bc.STATE, ignore_errors=True)
 
