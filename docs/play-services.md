@@ -412,9 +412,11 @@ With `--google-account oauth`, a sign-in opens your Mac's browser at Google. You
 and the app gets **the ID token Google issued for the server client ID it asked for** (`aud`), with the app's nonce. The
 email and name come from the token. apksim never sees your password.
 
-**Not yet tried against Google itself:** apksim's checks use a stand-in for Google's servers. Whether your server, or
-Firebase Auth, accepts the token is for you to see, and a token's nonce can differ from a device's
-([below](#differences-of-a-real-sign-in)).
+**Tried against Google** (2026-12-24, the web client of a new Cloud project): Google's `tokeninfo` confirms the ID token
+the app got, with `iss` `https://accounts.google.com`, `aud` the web client's ID, the app's `nonce` and an RS256
+signature. The browser's last page says "Signed in. You can close this tab and go back to your app."; close the tab
+yourself. apksim's own checks use a stand-in for Google's servers. Whether your server, or Firebase Auth, accepts the
+token is for you to see, and a token's nonce can differ from a device's ([below](#differences-of-a-real-sign-in)).
 
 **Set up once**, in the [Google Cloud Console](https://console.cloud.google.com/auth/clients), for the **web** client
 whose ID the app passes as `serverClientId` (`setServerClientId`, `requestIdToken`):
@@ -1082,8 +1084,10 @@ Android device, and a sign-in signs your account in on it. So far Google Play se
 ID, and shows Google's sign-in screen, where the address and password are accepted. A sign-in completes and stays across restarts.
 With `scripts/gms-real-run.py GAPPS APP.apk`, which runs the Services Framework, Play services, the Play Store and your
 app each in an instance of its own, headless, `BillingClient` connects to the real Play Store, and `queryPurchases` and
-`queryProductDetails` are answered by Google. Starting a purchase (`launchBillingFlow`) does not work yet: the Play
-Store's sheet comes as a PendingIntent, which apksim does not carry to another app.
+`queryProductDetails` are answered by Google. A PendingIntent now reaches another app, which the Play Store's purchase
+sheet needs, but **the real purchase sheet has not been tried**: that takes an app with a product in a Play Console and
+a license tester, and a developer account can make a product only with a Payments merchant account. Some apps refuse to
+run on apksim because of their own integrity checks.
 
 Take the APKs off your device (`adb shell pm path PACKAGE` lists each package's files; `adb pull` them into a folder
 named for the package): `com.google.android.gms`, `com.google.android.gsf` and `com.android.vending`. Never commit or
