@@ -61,7 +61,8 @@ function tab() {
 const ACCOUNT = "gms: google account kim@example.com (Kim, next door), next error 7, last: GoogleSignIn -> ok; ID tokens are fake";
 const billing = next => `gms: simulated Play Store (no money moves; purchase signatures are empty, so a server's check fails); products: coins inapp 0.99 USD, pro.m subs 4.50 EUR; next purchase: ${next}; purchases: 2`;
 const PURCHASES = "gms: apksim.1.ab coins inapp pending; apksim.2.cd pro.m subs acknowledged";
-const INTEGRITY = "gms: simulated Play Integrity (test tokens; Google rejects them); verdict device=MEETS_DEVICE_INTEGRITY app=PLAY_RECOGNIZED licensing=LICENSED; next: ok; last request: none";
+const integrity = (device, next) => `gms: simulated Play Integrity (test tokens; Google rejects them); verdict device=${device} app=PLAY_RECOGNIZED licensing=LICENSED sdk=current recent=LEVEL_1 access=KNOWN_INSTALLED protect=NO_ISSUES recall=000 location=LOW_RISK_DEVICE,LOW_RISK_NETWORK account=TYPICAL_BASIC; optin: none; next: ${next}; last request: none`;
+const INTEGRITY = integrity("MEETS_DEVICE_INTEGRITY", "ok");
 
 (async () => {
   // One command at a time, each answered before the next; the answers into the lists and menus.
@@ -117,6 +118,14 @@ const INTEGRITY = "gms: simulated Play Integrity (test tokens; Google rejects th
   await t.click(t.$("gmsIntegrityRefresh"));
   await t.reply(INTEGRITY);
   assert.equal(t.$("gmsLicensing").value, "LICENSED", "Refresh reads all again");
+  // Several labels and a preset dialog, as a `gms` command may have left them.
+  await t.click(t.$("gmsIntegrityRefresh"));
+  await t.reply(integrity("MEETS_BASIC_INTEGRITY,MEETS_DEVICE_INTEGRITY", "error -3, dialog failed"));
+  assert.equal(t.$("gmsDevice").value, "MEETS_BASIC_INTEGRITY,MEETS_DEVICE_INTEGRITY");
+  // The fake menu starts empty, so it has an entry for each verdict read, once.
+  assert.deepEqual(t.$("gmsDevice").children.map(o => o.value),
+    ["MEETS_DEVICE_INTEGRITY", "MEETS_BASIC_INTEGRITY,MEETS_DEVICE_INTEGRITY"]);
+  assert.equal(t.$("gmsIntegrityNow").textContent, "Next request: error -3, dialog failed. Last: none.");
   await t.change("gmsBillingNext", "error");
   assert.deepEqual([t.$("gmsBillingCode").hidden, t.$("gmsBillingCode").disabled, t.$("gmsBillingCode").required], [false, false, true]);
   await t.change("gmsBillingCode", "0");

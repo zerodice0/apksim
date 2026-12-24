@@ -16,6 +16,7 @@ import dev.apksim.gms.RestartState;
 import dev.apksim.gms.Wire;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -296,8 +297,14 @@ public final class IntegrityService implements GmsService {
 
     @Override
     public synchronized List<String> restartCommands() {
-      String verdicts = "gms integrity verdict " + verdict.describe();
-      return next == 0 ? List.of(verdicts) : List.of(verdicts, "gms integrity next error " + next);
+      // `expire` needs nothing: the providers it ends are the process's own and end with it.
+      List<String> commands = new ArrayList<>();
+      commands.add("gms integrity verdict " + verdict.describe());
+      String optedIn = verdict.optedIn();
+      if (!optedIn.equals("none")) commands.add("gms integrity optin " + optedIn.replace(",", "=on ") + "=on");
+      if (next != 0) commands.add("gms integrity next error " + next);
+      if (nextDialog != null) commands.add("gms integrity next dialog " + nextDialog);
+      return commands;
     }
 
     private synchronized int takeError() {

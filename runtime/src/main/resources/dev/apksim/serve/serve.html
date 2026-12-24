@@ -974,7 +974,7 @@ const GMS_REPLY = {
   billing: /; products: (.*); next purchase: (ok|cancel|pending|error -?\d+); purchases: \d+$/,
   product: /^([A-Za-z0-9_.]+) (?:inapp|subs) \d+(?:\.\d+)? [A-Z]{3}$/,
   purchase: /^([A-Za-z0-9_.-]+) ([A-Za-z0-9_.]+ (?:inapp|subs) (pending|acknowledged|unacknowledged))$/,
-  integrity: /verdict device=(\S+) app=(\S+) licensing=(\S+); next: (ok|error -\d+); last request: (.*)$/,
+  integrity: /verdict device=(\S+) app=(\S+) licensing=(\S+) .*?; next: ((?:ok|error -\d+)(?:, dialog [a-z]+)?); last request: (.*)$/,
   activity: /^activity ([A-Z_]+) (\d+); (.*)$/,
 };
 let gmsQueue = [], gmsBusy = null;
@@ -1074,7 +1074,15 @@ const gmsShow = {
   async push() { const r = await gmsSend("gms fcm"); $("gmsFcmNow").textContent = r || ""; },
   async integrity() {
     const r = await gmsSend("gms integrity"), m = r && r.match(GMS_REPLY.integrity);
-    if (m) { gmsPut("gmsDevice", m[1]); gmsPut("gmsApp", m[2]); gmsPut("gmsLicensing", m[3]); }
+    if (m) {
+      // `gms integrity verdict` takes several device labels, which the menu has no entry for until the instance has them.
+      if (![...$("gmsDevice").children].some(o => o.value === m[1])) {
+        const o = document.createElement("option");
+        o.value = o.textContent = m[1];
+        $("gmsDevice").append(o);
+      }
+      gmsPut("gmsDevice", m[1]); gmsPut("gmsApp", m[2]); gmsPut("gmsLicensing", m[3]);
+    }
     $("gmsIntegrityNow").textContent = m ? "Next request: " + m[4] + ". Last: " + m[5] + "." : r || "";
   },
   async activity() {
