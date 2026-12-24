@@ -53,21 +53,21 @@ final class SimKeyStore {
 
   /**
    * Before the app runs; the keys are read on first use, from the app's data folder. Both providers are there from the
-   * start, as on a device, where they are before any app code; placeWorkaround puts the second one in its place.
-   * Android's own provider name (AndroidOpenSsl) comes with them.
+   * start, as on a device, where they are before any app code; placeWorkaround puts the second one in its place, and
+   * Android's own provider name (AndroidOpenSsl) after it.
    */
   static void install() {
     if (installed) return;
     synchronized (SimKeyStore.class) {
       if (installed) return;
       if (Security.getProvider("AndroidKeyStore") == null) Security.addProvider(new KeyProvider());
-      if (Security.getProvider(AndroidOpenSsl.NAME) == null) Security.addProvider(new AndroidOpenSsl());
       placeWorkaround();
       installed = true;
     }
   }
 
   private static Provider workaround;
+  private static Provider androidOpenSsl;
 
   /**
    * SimKeyStoreWorkaround after "BC", so a name both offer goes to Bouncy Castle when the app names no provider
@@ -83,17 +83,24 @@ final class SimKeyStore {
   static synchronized void placeWorkaround() {
     int bc = -1;
     int own = -1;
+    int named = -1;
     Provider[] all = Security.getProviders();
     for (int i = 0; i < all.length; i++) {
       if (all[i].getName().equals("BC")) bc = i;
       if (all[i] instanceof SimKeyStoreWorkaround) own = i;
+      if (all[i] instanceof AndroidOpenSsl) named = i;
     }
-    if (own > bc) return;
+    if (own > bc && named > own) return;
     // At the end, which is after "BC" wherever it is: right after it when Robolectric added it last, and still after
     // the JDK's providers when an app put its own first.
     if (own >= 0) Security.removeProvider(SimKeyStoreWorkaround.NAME);
     if (workaround == null) workaround = new SimKeyStoreWorkaround();
     Security.addProvider(workaround);
+    // Last: it answers only for a caller that names it (Android has it first, where it takes the names it shares
+    // with "BC"; here those stay Bouncy Castle's).
+    if (named >= 0) Security.removeProvider(AndroidOpenSsl.NAME);
+    if (androidOpenSsl == null) androidOpenSsl = new AndroidOpenSsl();
+    Security.addProvider(androidOpenSsl);
   }
 
   private static synchronized void ensureLoaded() {

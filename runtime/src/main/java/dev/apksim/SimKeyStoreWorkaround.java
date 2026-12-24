@@ -19,6 +19,7 @@ import java.security.SignatureSpi;
 import java.security.spec.AlgorithmParameterSpec;
 import java.security.spec.MGF1ParameterSpec;
 import java.security.spec.PSSParameterSpec;
+import java.util.Locale;
 import javax.crypto.BadPaddingException;
 import javax.crypto.Cipher;
 import javax.crypto.CipherSpi;
@@ -162,7 +163,9 @@ final class SimKeyStoreWorkaround extends Provider {
 
     CipherOver(String androidName) {
       transformation = androidName.replace("PKCS7Padding", "PKCS5Padding");
-      String digest = androidName.startsWith("RSA/ECB/OAEPWith") ? androidName.substring(16, androidName.indexOf("AndMGF1")) : null;
+      // Names are case-insensitive ("OAEPwithSHA-256andMGF1Padding" is common in apps).
+      String upper = androidName.toUpperCase(Locale.ROOT);
+      String digest = upper.startsWith("RSA/ECB/OAEPWITH") ? androidName.substring(16, upper.indexOf("ANDMGF1")) : null;
       oaepDefault = digest == null ? null
           : new OAEPParameterSpec(digest, "MGF1", MGF1ParameterSpec.SHA1, PSource.PSpecified.DEFAULT);
     }

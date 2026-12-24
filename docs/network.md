@@ -298,6 +298,8 @@ unless it ran `apksim network unmatched clear` (a test that checks the unmatched
     destination and whether to answer or relay (`APKSIM host port timeout address answer|relay|own`); the engine answers
     `OK` or the error the real connect gave (`ERR ConnectException ...`), so a refused or unreachable server fails the
     app's connect as it would have.
+  - Android's `SSLCertificateSocketFactory` declares these `createSocket` forms again, so calls on that type are hooked
+    too.
   - `SSLSocketFactory.createSocket(socket, host, port, autoClose)`: on a direct or relayed socket, the app's factory
     makes its TLS socket as always, and the tap notes it with the name it is for. On a socket the engine answers, a
     TLS socket that does no TLS (`FakeTlsSocket`): its handshake asks the engine for the certificates (`APKSIM-TLS
@@ -320,7 +322,7 @@ unless it ran `apksim network unmatched clear` (a test that checks the unmatched
   - `URL.openConnection()`, `openConnection(Proxy)`, `openStream()`: the JDK's `HttpURLConnection` is not app code
     (its sockets are made and read inside the JDK), so this is its hook. Its socket factory is wrapped
     (`Net.TrackingFactory`): the TLS socket the JDK gets passes every call on to the real one and copies what its
-    streams carry (`TapSslSocket`; only the JDK ever holds one). Plain `http://` has no such seam, so while exchanges
+    streams carry (`ForwardingSslSocket`; only the JDK ever holds one). Plain `http://` has no such seam, so while exchanges
     are kept it goes through the engine as an HTTP proxy, which reads HTTP/1.1 as it stands (what the JDK's client
     speaks anyway). Where the engine answers (replay, a rule, a mapped host being recorded, a host apksim stands in for)
     the connection gets the engine as its proxy and `FakeTlsSocket` as its factory.

@@ -3,6 +3,7 @@ package dev.apksim.net;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.IDN;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
@@ -18,18 +19,21 @@ import javax.net.ssl.SSLSession;
 import javax.net.ssl.SSLSocket;
 
 /**
- * The TLS socket under the JDK's own HTTPS client: the real one with every call passed on, plus what `HttpsURLConnection`
- * cannot be given from outside. Only the JDK ever holds one; app code that makes its own TLS sockets keeps the socket its
- * factory made.
+ * A TLS socket that passes every call on to the real one, for what a socket cannot be given from outside:
  *
- * <p>Tapped ({@link Net.TrackingFactory}): app code's sockets are tapped where the app asks for their streams
- * ({@link Net#inputStream}), but the JDK reads its socket's streams itself, where no hook reaches, so here they copy what
- * passes.
+ * <ul>
+ * <li>tapped ({@link Net.TrackingFactory}): the JDK's HTTPS client reads its socket's streams itself, where no hook
+ *     reaches (app code's sockets are tapped where it asks for their streams, {@link Net#inputStream}), so here they copy
+ *     what passes. Changes nothing else.
+ * <li>verified ({@link Net.VerifyingFactory}): the app's HostnameVerifier decides each handshake of that client, as
+ *     Android's has it. The JDK asks it only after its own name check failed.
+ * <li>SSLCertificateSocketFactory's ({@link Net#handshakingOnce}), which may come handshaken.
+ * </ul>
  *
- * <p>Verified ({@link Net.VerifyingFactory}): the app's HostnameVerifier decides each handshake, as Android's client has
- * it. The JDK asks it only after its own name check failed.
+ * <p>The last two ignore startHandshake on a connection that has had one, as Android's sockets do; the JDK's starts a
+ * renegotiation, which TLS 1.2 servers refuse.
  */
-final class TapSslSocket extends SSLSocket {
+final class ForwardingSslSocket extends SSLSocket {
   private final SSLSocket s;
   private final boolean tap;
   private final HostnameVerifier verifier;
@@ -38,7 +42,7 @@ final class TapSslSocket extends SSLSocket {
   private volatile String host;
 
   /** Tapped. `host` null: not connected yet (the JDK connects it itself, and the address says where). */
-  TapSslSocket(SSLSocket s, String host, int port) {
+  ForwardingSslSocket(SSLSocket s, String host, int port) {
     this.s = s;
     this.tap = true;
     this.verifier = null;
@@ -46,8 +50,8 @@ final class TapSslSocket extends SSLSocket {
     if (host != null) conn = Tap.open(s, host, port, -1);
   }
 
-  /** Verified; `host` null as above. */
-  TapSslSocket(SSLSocket s, String host, HostnameVerifier verifier) {
+  /** Handshaking once, and verified unless `verifier` is null; `host` null as above. */
+  ForwardingSslSocket(SSLSocket s, String host, HostnameVerifier verifier) {
     this.s = s;
     this.tap = false;
     this.verifier = verifier;
@@ -111,14 +115,22 @@ final class TapSslSocket extends SSLSocket {
   @Override public void removeHandshakeCompletedListener(HandshakeCompletedListener l) { s.removeHandshakeCompletedListener(l); }
   @Override
   public void startHandshake() throws IOException {
-    s.startHandshake();
+    // The protocol is null until a handshake has settled it, the one a first read or write made included.
+    if (tap || s.getApplicationProtocol() == null) s.startHandshake();
     if (verifier == null) return;
+    // As Android's client names it: no brackets around an address, an international name in ASCII.
     String name = host.startsWith("[") ? host.substring(1, host.length() - 1) : host;
+    try {
+      name = IDN.toASCII(name);
+    } catch (IllegalArgumentException e) {
+      // not a name IDNA maps: as it is
+    }
     if (!verifier.verify(name, s.getSession())) {
       close();
       throw new SSLPeerUnverifiedException("Hostname " + name + " not verified");
     }
   }
+
   @Override public void setUseClientMode(boolean mode) { s.setUseClientMode(mode); }
   @Override public boolean getUseClientMode() { return s.getUseClientMode(); }
   @Override public void setNeedClientAuth(boolean need) { s.setNeedClientAuth(need); }
@@ -175,6 +187,6 @@ final class TapSslSocket extends SSLSocket {
 
   @Override
   public String toString() {
-    return "TapSslSocket[" + s + "]";
+    return "ForwardingSslSocket[" + s + "]";
   }
 }

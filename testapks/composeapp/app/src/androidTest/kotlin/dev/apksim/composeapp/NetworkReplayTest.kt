@@ -2,12 +2,16 @@ package dev.apksim.composeapp
 
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.SSLCertificateSocketFactory
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.IOException
+import java.net.ConnectException
+import java.net.InetAddress
+import java.net.Socket
 import java.net.URL
 import java.net.UnknownHostException
 import javax.net.ssl.HostnameVerifier
@@ -73,6 +77,30 @@ class NetworkReplayTest {
     accepted.hostnameVerifier = HttpsURLConnection.getDefaultHostnameVerifier()
     assertEquals(599, accepted.responseCode)  // the handshake passed; the recording lacks the request
     shell("apksim network unmatched clear")
+  }
+
+  /** createSocket on the factory's own type goes where every other socket does: the recording, or nowhere. */
+  @Suppress("DEPRECATION")
+  @Test
+  fun aCertificateSocketFactorysSocketsAreReplayedAndGoOfflineToo() {
+    val factory = SSLCertificateSocketFactory.getDefault(10_000, null) as SSLCertificateSocketFactory
+    fun status(socket: Socket) = socket.use {
+      it.getOutputStream().write("GET /v1/sockets HTTP/1.1\r\nHost: api.apksim.test\r\nConnection: close\r\n\r\n".toByteArray())
+      it.getInputStream().bufferedReader().readLine().split(" ")[1]
+    }
+    assertEquals("599", status(factory.createSocket("api.apksim.test", 443)))
+    assertEquals("599", status(factory.createSocket(InetAddress.getByName("api.apksim.test"), 443)))
+    shell("apksim network unmatched clear")
+    try {
+      shell("apksim network offline")
+      // 192.0.2.1 is for documentation (RFC 5737): a direct connect would wait, not be told the network is unreachable.
+      val failed = assertThrows(ConnectException::class.java) {
+        factory.createSocket(InetAddress.getByAddress(byteArrayOf(192.toByte(), 0, 2, 1)), 443)
+      }
+      assertTrue("$failed", failed.message!!.contains("ENETUNREACH"))
+    } finally {
+      shell("apksim network online")
+    }
   }
 
   @Test

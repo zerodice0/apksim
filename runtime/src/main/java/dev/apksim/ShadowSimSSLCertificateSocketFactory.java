@@ -12,6 +12,7 @@ import java.net.SocketException;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyManagementException;
 import java.security.NoSuchAlgorithmException;
+import java.security.NoSuchProviderException;
 import java.util.ArrayList;
 import java.util.List;
 import javax.net.ssl.KeyManager;
@@ -63,10 +64,11 @@ public class ShadowSimSSLCertificateSocketFactory {
   @Implementation
   protected SSLSocketFactory makeSocketFactory(KeyManager[] keyManagers, TrustManager[] trustManagers) {
     try {
-      SSLContext context = SSLContext.getInstance("TLS");
+      // By name, as the framework: not a provider the app put first.
+      SSLContext context = SSLContext.getInstance("TLS", AndroidOpenSsl.NAME);
       context.init(keyManagers, trustManagers, null);
       return context.getSocketFactory();
-    } catch (NoSuchAlgorithmException | KeyManagementException e) {
+    } catch (NoSuchAlgorithmException | NoSuchProviderException | KeyManagementException e) {
       Log.wtf("SSLCertificateSocketFactory", e); // as the framework: the default factory
       return (SSLSocketFactory) SSLSocketFactory.getDefault();
     }
@@ -75,7 +77,8 @@ public class ShadowSimSSLCertificateSocketFactory {
   @Implementation
   protected static void verifyHostname(Socket socket, String hostname) throws IOException {
     if (!(socket instanceof SSLSocket ssl)) throw new IllegalArgumentException("Attempt to verify non-SSL socket");
-    ssl.startHandshake();
+    // A handshaken socket is not to be renegotiated (the protocol is null until then).
+    if (ssl.getApplicationProtocol() == null) ssl.startHandshake();
     if (!Net.defaultHostnameVerifier().verify(hostname, ssl.getSession())) {
       throw new SSLPeerUnverifiedException("Cannot verify hostname: " + hostname);
     }
@@ -83,7 +86,7 @@ public class ShadowSimSSLCertificateSocketFactory {
 
   @Implementation
   protected Socket createSocket(Socket k, String host, int port, boolean close) throws IOException {
-    return verified(configured(delegate().createSocket(k, host, port, close)), host);
+    return verified(configured(delegate().createSocket(k, host, port, close)), host, false);
   }
 
   @Implementation
@@ -103,12 +106,12 @@ public class ShadowSimSSLCertificateSocketFactory {
 
   @Implementation
   protected Socket createSocket(String host, int port, InetAddress localAddr, int localPort) throws IOException {
-    return verified(configured(delegate().createSocket(host, port, localAddr, localPort)), host);
+    return verified(configured(delegate().createSocket(host, port, localAddr, localPort)), host, true);
   }
 
   @Implementation
   protected Socket createSocket(String host, int port) throws IOException {
-    return verified(configured(delegate().createSocket(host, port)), host);
+    return verified(configured(delegate().createSocket(host, port)), host, true);
   }
 
   private SSLSocketFactory delegate() {
@@ -117,7 +120,7 @@ public class ShadowSimSSLCertificateSocketFactory {
 
   /** The factory's ALPN protocols, set with setAlpnProtocols as a length-prefixed list. */
   private SSLSocket configured(Socket socket) {
-    SSLSocket ssl = (SSLSocket) socket;
+    SSLSocket ssl = Net.handshakingOnce((SSLSocket) socket);
     byte[] list = reflector(Factory.class, real).getAlpnProtocols();
     if (list != null) {
       List<String> protocols = new ArrayList<>();
@@ -131,16 +134,25 @@ public class ShadowSimSSLCertificateSocketFactory {
     return ssl;
   }
 
-  /** For a factory that checks: the handshake, under the factory's timeout, and the certificate's host name. */
-  private SSLSocket verified(SSLSocket ssl, String host) throws IOException {
+  /**
+   * For a factory that checks: the handshake, under the factory's timeout, and the certificate's host name. A failed
+   * socket the factory connected itself ([owned]) is closed, as its caller never gets it.
+   */
+  private SSLSocket verified(SSLSocket ssl, String host, boolean owned) throws IOException {
     Factory factory = reflector(Factory.class, real);
-    if (!factory.getSecure()) return ssl;
+    if (!factory.getSecure() || Net.byAddress()) return ssl;
     int timeout = factory.getHandshakeTimeoutMillis();
     int before = ssl.getSoTimeout();
     if (timeout > 0) ssl.setSoTimeout(timeout);
-    verifyHostname(ssl, host);
-    if (timeout > 0) ssl.setSoTimeout(before);
-    return ssl;
+    boolean passed = false;
+    try {
+      verifyHostname(ssl, host);
+      passed = true;
+      return ssl;
+    } finally {
+      if (timeout > 0 && !ssl.isClosed()) ssl.setSoTimeout(before);
+      if (!passed && owned) ssl.close();
+    }
   }
 
   private static SSLSocket own(Socket socket) {
@@ -157,10 +169,11 @@ public class ShadowSimSSLCertificateSocketFactory {
   protected void setHostname(Socket socket, String hostName) {
     SSLSocket ssl = own(socket);
     List<SNIServerName> names = new ArrayList<>();
-    try {
-      if (hostName != null) names.add(new SNIHostName(hostName));
-    } catch (IllegalArgumentException e) {
-      // not a DNS name (an address): no SNI, as a device sends none
+    // SNI names a host, as Android's AddressUtils.isValidSniHostname has it: no address, a dot unless it is
+    // "localhost", none at the end.
+    if (hostName != null && (hostName.equalsIgnoreCase("localhost") || hostName.indexOf('.') > 0)
+        && !hostName.endsWith(".") && hostName.indexOf(':') < 0 && !hostName.matches("[0-9.]+")) {
+      names.add(new SNIHostName(hostName));
     }
     SSLParameters params = ssl.getSSLParameters();
     params.setServerNames(names);

@@ -108,7 +108,7 @@ Apps targeting any `targetSdk` run on Android 17, with `targetSdk`-gated compati
 <div class="sim-card-label">TLS</div>
 **The JDK's, under Android's names**
 
-An app's TLS is the Mac's Java runtime's, not Android's Conscrypt. The `AndroidOpenSSL` provider, `SSLCertificateSocketFactory`, `SSLSockets` and Android's default host name verifier work over it. No network security config is applied (no certificate pins or custom trust anchors from the manifest), there is no `ChaCha20/Poly1305/NoPadding` cipher name, and keying material cannot be exported.
+An app's TLS is the Mac's Java runtime's, not Android's Conscrypt. The `AndroidOpenSSL` provider, `SSLCertificateSocketFactory`, `SSLSockets` and Android's default host name verifier work over it. No network security config is applied (no certificate pins or custom trust anchors from the manifest), there is no `ChaCha20/Poly1305/NoPadding` cipher name or Encrypted Client Hello, and keying material cannot be exported.
 </div>
 <div class="sim-card" markdown>
 <div class="sim-card-label">Native code</div>

@@ -12,23 +12,32 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.URL
 import java.security.KeyFactory
+import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.Security
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
+import java.security.spec.MGF1ParameterSpec
 import java.security.spec.PKCS8EncodedKeySpec
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.OAEPParameterSpec
+import javax.crypto.spec.PSource
 import javax.crypto.spec.SecretKeySpec
 import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.KeyManagerFactory
+import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLException
 import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLPeerUnverifiedException
+import javax.net.ssl.SSLServerSocket
 import javax.net.ssl.SSLSession
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
@@ -43,6 +52,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -55,39 +65,57 @@ import org.junit.runner.RunWith
 @Suppress("DEPRECATION")
 @RunWith(AndroidJUnit4::class)
 class PlatformTlsTest {
+  private val servers = mutableListOf<ServerSocket>()
+
   private lateinit var server: ServerSocket
 
   private val port get() = server.localPort
 
+  /** Counted down when a client of a server closes without having said anything. */
+  private val hungUp = CountDownLatch(1)
+
+  /** Counted down when a connection to a server handshakes a second time (a renegotiation). */
+  private val renegotiated = CountDownLatch(1)
+
   @Before
   fun startServer() {
-    val key = KeyFactory.getInstance("EC").generatePrivate(PKCS8EncodedKeySpec(der(LEAF_KEY)))
+    server = serverWith(LEAF_KEY, listOf(LEAF, CA))
+  }
+
+  private fun serverWith(keyPem: String, chain: List<String>, protocols: Array<String>? = null): ServerSocket {
+    val key = KeyFactory.getInstance("EC").generatePrivate(PKCS8EncodedKeySpec(der(keyPem)))
     val store = KeyStore.getInstance("PKCS12")
     store.load(null, null)
-    store.setKeyEntry("leaf", key, CharArray(0), arrayOf(cert(LEAF), cert(CA)))
+    store.setKeyEntry("leaf", key, CharArray(0), chain.map { cert(it) }.toTypedArray())
     val keys = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
     keys.init(store, CharArray(0))
     val context = SSLContext.getInstance("TLS")
     context.init(keys.keyManagers, null, null)
-    server = context.serverSocketFactory.createServerSocket(0, 8, InetAddress.getByName("localhost"))
+    val socket = context.serverSocketFactory.createServerSocket(0, 8, InetAddress.getByName("localhost")) as SSLServerSocket
+    if (protocols != null) socket.enabledProtocols = protocols
+    servers += socket
     thread(isDaemon = true) {
       while (true) {
-        val client = runCatching { server.accept() as SSLSocket }.getOrNull() ?: break
+        val client = runCatching { socket.accept() as SSLSocket }.getOrNull() ?: break
         thread(isDaemon = true) { runCatching { client.use(::serve) } }
       }
     }
+    return socket
   }
 
-  /** Echoes a line, or answers HTTP requests with "ok", keeping the connection for a path under /keep. */
+  /** Echoes lines, or answers HTTP requests with "ok", keeping the connection for a path under /keep. */
   private fun serve(client: SSLSocket) {
+    val handshakes = AtomicInteger()
+    client.addHandshakeCompletedListener { if (handshakes.incrementAndGet() > 1) renegotiated.countDown() }
     if (Build.VERSION.SDK_INT >= 29) {
       client.sslParameters = client.sslParameters.apply { applicationProtocols = arrayOf("http/1.1") }
     }
     val input = client.inputStream.bufferedReader()
     while (true) {
-      val line = input.readLine() ?: return
+      val line = input.readLine() ?: return hungUp.countDown()
       val http = line.startsWith("GET ")
-      val keep = http && line.startsWith("GET /keep")
+      // An echoing server reads on, so that it finishes a handshake the client starts again.
+      val keep = !http || line.startsWith("GET /keep")
       val reply = if (http) {
         while (!input.readLine().isNullOrEmpty()) Unit
         val close = if (keep) "" else "Connection: close\r\n"
@@ -102,17 +130,17 @@ class PlatformTlsTest {
   }
 
   @After
-  fun stopServer() = server.close()
+  fun stopServers() = servers.forEach { it.close() }
 
   private fun echo(socket: Socket) {
     socket.getOutputStream().write("ping\n".toByteArray())
     assertEquals("ping", socket.getInputStream().bufferedReader().readLine())
   }
 
-  private fun trustingTheTestCa(): Array<TrustManager> {
+  private fun trustingTheTestCa(anchor: String = CA): Array<TrustManager> {
     val store = KeyStore.getInstance(KeyStore.getDefaultType())
     store.load(null, null)
-    store.setCertificateEntry("ca", cert(CA))
+    store.setCertificateEntry("ca", cert(anchor))
     val factory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
     factory.init(store)
     return factory.trustManagers
@@ -211,6 +239,103 @@ class PlatformTlsTest {
     connection.sslSocketFactory = secureFactory()
     assertEquals("ok", connection.inputStream.bufferedReader().readText())
     connection.disconnect()
+  }
+
+  /**
+   * Android's sockets ignore a second startHandshake; the JDK's starts a renegotiation, which most TLS 1.2 servers
+   * refuse (this one, the JDK's, takes it and says so).
+   * The factory's are handshaken as they come, or by the caller before it verifies the name.
+   */
+  @Test
+  fun theFactorysSocketsTakeASecondStartHandshake() {
+    val old = serverWith(LEAF_KEY, listOf(LEAF, CA), arrayOf("TLSv1.2")).localPort
+    val factory = secureFactory()
+    for (socket in listOf(factory.createSocket("localhost", old), factory.createSocket(Socket("localhost", old), "localhost", old, true))) {
+      (socket as SSLSocket).use {
+        it.startHandshake()
+        it.startHandshake()
+        assertEquals("TLSv1.2", it.session.protocol)
+        echo(it)
+      }
+    }
+    (factory.createSocket() as SSLSocket).use {
+      it.connect(InetSocketAddress("localhost", old), 10_000)
+      it.startHandshake()
+      it.startHandshake()
+      assertTrue(HttpsURLConnection.getDefaultHostnameVerifier().verify("localhost", it.session))
+      echo(it)
+    }
+    // And the JDK's client, which handshakes what the factory already did.
+    val connection = URL("https://localhost:$old/").openConnection() as HttpsURLConnection
+    connection.sslSocketFactory = factory
+    assertSame(factory, connection.sslSocketFactory)
+    assertEquals("ok", connection.body())
+    assertFalse("a socket renegotiated", renegotiated.await(500, TimeUnit.MILLISECONDS))
+  }
+
+  @Test
+  fun aSocketThatFailedTheChecksIsClosed() {
+    assertThrows(SSLException::class.java) { SSLCertificateSocketFactory.getDefault(10_000, null).createSocket("localhost", port) }
+    secureFactory().let { factory ->
+      val other = serverWith(CN_ONLY_KEY, listOf(CN_ONLY))
+      factory.setTrustManagers(trustingTheTestCa(CN_ONLY))
+      assertThrows(SSLPeerUnverifiedException::class.java) { factory.createSocket("localhost", other.localPort) }
+    }
+    assertTrue("the server still waits for a socket nobody holds", hungUp.await(5, TimeUnit.SECONDS))
+  }
+
+  /** A device names no host by the certificate's CN: only its subject alternative names count. */
+  @Test
+  fun aCertificateThatNamesTheHostInItsCnAloneIsRefused() {
+    val cn = serverWith(CN_ONLY_KEY, listOf(CN_ONLY)).localPort
+    val factory = SSLContext.getInstance("TLS").apply { init(null, trustingTheTestCa(CN_ONLY), null) }.socketFactory
+    fun connection() = (URL("https://localhost:$cn/").openConnection() as HttpsURLConnection).apply { sslSocketFactory = factory }
+    assertThrows(SSLPeerUnverifiedException::class.java) { connection().body() }
+    // Still the app's to say: its own verifier may take it.
+    val accepting = Asked(true)
+    assertEquals("ok", connection().apply { hostnameVerifier = accepting }.body())
+    assertEquals("localhost", accepting.names.first())
+    factory.createSocket("localhost", cn).use {
+      assertFalse(HttpsURLConnection.getDefaultHostnameVerifier().verify("localhost", (it as SSLSocket).session))
+    }
+  }
+
+  /** As Android's AddressUtils has it: SNI names a host, not an address. */
+  @Test
+  fun setHostnameSendsNoAddressAsTheServerName() {
+    assumeTrue("SSLParameters.getServerNames is API 24", Build.VERSION.SDK_INT >= 24)
+    val factory = secureFactory()
+    fun names(host: String) = (factory.createSocket() as SSLSocket).use {
+      factory.setHostname(it, host)
+      it.sslParameters.serverNames.orEmpty().map { name -> (name as SNIHostName).asciiName }
+    }
+    assertEquals(listOf("test.example"), names("test.example"))
+    assertEquals(listOf("localhost"), names("localhost"))
+    for (none in listOf("127.0.0.1", "::1", "intranet", "test.example.")) assertEquals(none, listOf<String>(), names(none))
+  }
+
+  /** Callers that name no provider keep Bouncy Castle's and the JDK's: apksim's "AndroidOpenSSL" is after them. */
+  @Test
+  fun theAndroidOpenSslNameAnswersOnlyThoseWhoAskForIt() {
+    assumeTrue("apksim's provider order; on a device AndroidOpenSSL is first", Build.FINGERPRINT == "robolectric")
+    val names = Security.getProviders().map { it.name }
+    assertTrue("$names", names.indexOf("AndroidOpenSSL") > names.indexOf("BC"))
+    assertEquals("BC", Cipher.getInstance("AES/CBC/PKCS7Padding").provider.name)
+  }
+
+  /** Android's "RSA/None/OAEP..." is its "RSA/ECB/...": MGF1 is SHA-1 whatever the main digest, however it is spelled. */
+  @Test
+  fun androidOpenSslsOaepUsesSha1ForMgf1() {
+    val pair = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
+    val device = OAEPParameterSpec("SHA-256", "MGF1", MGF1ParameterSpec.SHA1, PSource.PSpecified.DEFAULT)
+    for (name in listOf("RSA/None/OAEPWithSHA-256AndMGF1Padding", "RSA/ECB/OAEPwithSHA-256andMGF1Padding")) {
+      val sealing = Cipher.getInstance(name, "AndroidOpenSSL")
+      sealing.init(Cipher.ENCRYPT_MODE, pair.public)
+      val sealed = sealing.doFinal("secret".toByteArray())
+      val opening = Cipher.getInstance("RSA/ECB/OAEPPadding")
+      opening.init(Cipher.DECRYPT_MODE, pair.private, device)
+      assertEquals(name, "secret", String(opening.doFinal(sealed)))
+    }
   }
 
   private fun https(path: String = "/"): HttpsURLConnection =
@@ -327,6 +452,29 @@ gBQXe57ZNQf8iBfkoMqUgZKnzesnYjAKBggqhkjOPQQDAgNHADBEAiBkj4eoGonh
 SGG+yriNS5HASSdhS16hmeriq7Y2C2Q5AAIgavkDJIp3Po6KA2QWJ+B2Wwi3LH2A
 Yhd5mv9yOYGQEjY=
 -----END CERTIFICATE-----
+"""
+
+    /** CN=localhost, self-signed, with no subject alternative name. */
+    const val CN_ONLY = """
+-----BEGIN CERTIFICATE-----
+MIIBgTCCASagAwIBAgIUB7JREj7hdCDbLYBMSCnUYhY8jAIwCgYIKoZIzj0EAwIw
+FDESMBAGA1UEAwwJbG9jYWxob3N0MCAXDTIwMDEwMTAwMDAwMFoYDzIxMjAwMTAx
+MDAwMDAwWjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwWTATBgcqhkjOPQIBBggqhkjO
+PQMBBwNCAAQe0j7j1zcL3nSNnAucCzBG0PjE4onFnEpLhvyhwvL4X9jPD8ZYovUG
+zhMF4JxAMn6/r2zyUb0rBNftaGzHnjQ4o1QwUjAdBgNVHQ4EFgQUrS4heIabhvtW
+xXCkWjdWNNZ9f80wDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4AwEwYDVR0l
+BAwwCgYIKwYBBQUHAwEwCgYIKoZIzj0EAwIDSQAwRgIhAPk80BJd3Xu9w3NfXy0m
+ZF435S6fE0HJhUCsWbGH2dxvAiEA61F/Jeo41QYbGjlCPyLRW8imflkFGVzQdKf0
+PAjkmcM=
+-----END CERTIFICATE-----
+"""
+
+    const val CN_ONLY_KEY = """
+-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg6UKC3Nw6gb2l3n60
+HeJDnuXqO40LzwfxKzOBZKlniJahRANCAAQe0j7j1zcL3nSNnAucCzBG0PjE4onF
+nEpLhvyhwvL4X9jPD8ZYovUGzhMF4JxAMn6/r2zyUb0rBNftaGzHnjQ4
+-----END PRIVATE KEY-----
 """
 
     /** The leaf's key, made for this test alone. */

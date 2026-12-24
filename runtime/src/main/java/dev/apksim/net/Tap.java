@@ -207,7 +207,7 @@ final class Tap {
     }
   }
 
-  /** A connection for a socket whose streams the caller wraps itself ({@link TapSslSocket}). */
+  /** A connection for a socket whose streams the caller wraps itself ({@link ForwardingSslSocket}). */
   static Conn open(Socket s, String host, int port, long connectMs) {
     return new Conn(s, host, port, true, connectMs);
   }

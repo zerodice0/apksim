@@ -3073,7 +3073,9 @@ final class MethodTranslator implements Opcodes {
       Map.entry("javax/net/ssl/HttpsURLConnection.setHostnameVerifier(Ljavax/net/ssl/HostnameVerifier;)V",
           new String[] {"setHostnameVerifier", "(Ljavax/net/ssl/HttpsURLConnection;Ljavax/net/ssl/HostnameVerifier;)V"}),
       Map.entry("javax/net/ssl/HttpsURLConnection.getHostnameVerifier()Ljavax/net/ssl/HostnameVerifier;",
-          new String[] {"getHostnameVerifier", "(Ljavax/net/ssl/HttpsURLConnection;)Ljavax/net/ssl/HostnameVerifier;"}));
+          new String[] {"getHostnameVerifier", "(Ljavax/net/ssl/HttpsURLConnection;)Ljavax/net/ssl/HostnameVerifier;"}),
+      Map.entry("javax/net/ssl/HttpsURLConnection.getSSLSocketFactory()Ljavax/net/ssl/SSLSocketFactory;",
+          new String[] {"getSSLSocketFactory", "(Ljavax/net/ssl/HttpsURLConnection;)Ljavax/net/ssl/SSLSocketFactory;"}));
 
   /** The class app code should instantiate, or extend, in place of [type]. */
   static String instantiated(String type) {
@@ -3101,8 +3103,10 @@ final class MethodTranslator implements Opcodes {
       mv.visitMethodInsn(INVOKESTATIC, "dev/apksim/net/Net", "defaultHostnameVerifier", m.descriptor(), false);
       return;
     }
-    if (opcode == INVOKEVIRTUAL && (ownerName.startsWith("java/net/") || ownerName.startsWith("javax/net/"))) {
-      String[] hook = NET_HOOKS.get(ownerName + "." + m.name() + m.descriptor());
+    // SSLCertificateSocketFactory declares createSocket anew, so calls on that type name it, not SSLSocketFactory.
+    boolean certificateSockets = "android/net/SSLCertificateSocketFactory".equals(ownerName) && "createSocket".equals(m.name());
+    if (opcode == INVOKEVIRTUAL && (certificateSockets || ownerName.startsWith("java/net/") || ownerName.startsWith("javax/net/"))) {
+      String[] hook = NET_HOOKS.get((certificateSockets ? "javax/net/ssl/SSLSocketFactory" : ownerName) + "." + m.name() + m.descriptor());
       if (hook == null && "javax/net/ssl/SSLSocket".equals(ownerName)
           && ("connect".equals(m.name()) || "getInputStream".equals(m.name()) || "getOutputStream".equals(m.name()))) {
         hook = NET_HOOKS.get("java/net/Socket." + m.name() + m.descriptor());

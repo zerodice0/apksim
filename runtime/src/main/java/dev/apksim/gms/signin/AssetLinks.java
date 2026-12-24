@@ -283,12 +283,8 @@ final class AssetLinks {
       if (c instanceof HttpsURLConnection https) {
         if (tls == null) tls = Net.platformTls();
         Net.setSSLSocketFactory(https, tls);
-        // Not the app's default verifier, which may take any name: the JDK checks the certificate's name itself and asks
-        // only when it fails. apksim's own, where it stands in for the server, stays.
-        Net.dropAppVerifier(https);
-        if (https.getHostnameVerifier() == HttpsURLConnection.getDefaultHostnameVerifier()) {
-          https.setHostnameVerifier((name, session) -> false);
-        }
+        // Not the app's verifier, which may take any name. apksim's own, where it stands in for the server, stays.
+        Net.ownVerification(https);
       }
       c.setConnectTimeout(TIMEOUT_MILLIS);
       c.setReadTimeout(TIMEOUT_MILLIS);
