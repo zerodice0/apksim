@@ -77,6 +77,11 @@ final class LocalTokens {
     }
   }
 
+  /** A registration by installation ID (CloudMessagingService): that ID is the token the app has. */
+  synchronized void registered(String installation) {
+    last = installation;
+  }
+
   /** `gms fcm`: one line. */
   synchronized String status() {
     return "fcm local; "

@@ -85,7 +85,7 @@ public final class GmsBinds {
       if (component != null ? s.component().equals(component.getClassName()) : s.action().equals(intent.getAction())) row = s;
     }
     String asked = component != null ? component.flattenToShortString() : intent.getAction();
-    if (row == null || !row.served()) {
+    if (row == null || !row.served() || !GmsTable.enabled(gms, row)) {
       if (gms.refused(asked) && row != null && !GmsTable.present(row.impl())) {
         gms.log(row.key(), "no implementation in this build: bind refused");
       }

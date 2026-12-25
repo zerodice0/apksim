@@ -40,11 +40,24 @@ public final class InstallState {
       if (System.getProperty("apksim.billing.0") != null || System.getProperty("apksim.billingKey") != null) billingOption();
       // What Play services kept from the last process, or had at a replay's checkpoint. After the options, which it
       // goes over.
-      if (Restarts.restarted() || System.getProperty("apksim.replay") != null) dev.apksim.gms.RestartState.restore();
+      boolean goesOn = Restarts.restarted() || System.getProperty("apksim.replay") != null;
+      if (goesOn) dev.apksim.gms.RestartState.restore();
       else dev.apksim.gms.RestartState.discard(SlotDevice.currentDir());
+      // And what it keeps for the app from one launch to the next, as long as the same APK is installed.
+      registrations(!goesOn);
     }
     MediaStoreProvider.install(app);  // a system provider: there before the app's own start
     installProviders(app);
+  }
+
+  private static void registrations(boolean restore) {
+    String apk = System.getProperty("apksim.apk");
+    if (apk == null || SlotDevice.currentDir() == null) return;
+    try {
+      dev.apksim.gms.Registrations.install(ApkCache.key(java.nio.file.Path.of(apk)), restore);
+    } catch (java.io.IOException e) {
+      System.err.println("[apksim] Play services registrations not kept: " + e);
+    }
   }
 
   /**

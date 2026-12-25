@@ -7,6 +7,7 @@ import android.os.Handler;
 import android.os.Parcel;
 import android.os.SystemClock;
 import dev.apksim.gms.Gms;
+import dev.apksim.gms.Registrations;
 import dev.apksim.gms.RestartState;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -21,7 +22,7 @@ import java.util.Set;
  * sent to the PendingIntent as GeofencingEvent.fromIntent reads it. A fix says inside when all of its accuracy circle is
  * within the radius, outside when none of it is, and nothing in between, as two devices did. A crossing is reported the
  * geofence's notification responsiveness after the fix that made it, unless a fix crossed back first; what the first
- * fix finds is reported at once. Registrations are in memory only, kept for a restart and a replay (RestartState).
+ * fix finds is reported at once. Registrations outlive the app's process (RestartState, Registrations).
  * Everything runs on the main looper.
  */
 final class Geofences {
@@ -167,6 +168,19 @@ final class Geofences {
     Location seen = Fixes.readLocation(in);
     if (seen != null) last = seen;
     Fence fence = new Fence(spec, RestartState.readPendingIntent(in, gms.app()), initialTrigger);
+    long away = RestartState.away();
+    if (left != -1) {
+      left -= away;
+      if (left <= 0) {
+        log("geofence expired");
+        return;
+      }
+      spec = new Parcels.Fence(id, SystemClock.elapsedRealtime() + left, spec.type(), spec.latitude(), spec.longitude(),
+          spec.radius(), spec.transitions(), spec.responsivenessMs(), spec.loiteringMs());
+      fence = new Fence(spec, fence.intent, initialTrigger);
+    }
+    dueLeft = Math.max(0, dueLeft - away);
+    if (dwellLeft >= 0) dwellLeft = Math.max(0, dwellLeft - away);
     fence.inside = inside == -1 ? null : inside == 1;
     fence.next = next == -1 ? null : next == 1;
     fence.due = SystemClock.uptimeMillis() + dueLeft;
@@ -229,6 +243,7 @@ final class Geofences {
 
   /** Sends what is due, the geofences one moment moves the same way in one event, and waits for the next. */
   private void report() {
+    Registrations.changed(gms);  // the side of each geofence the app was last told
     main.removeCallbacks(report);
     long now = SystemClock.uptimeMillis();
     long soonest = Long.MAX_VALUE;
@@ -323,6 +338,7 @@ final class Geofences {
   }
 
   private void log(String what) {
+    Registrations.changed(gms);
     gms.log("location", what + " (" + fences.size() + " geofences)");
   }
 }

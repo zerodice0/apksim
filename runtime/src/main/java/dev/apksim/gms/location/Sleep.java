@@ -6,6 +6,7 @@ import android.os.IBinder;
 import android.os.Parcel;
 import dev.apksim.SimClock;
 import dev.apksim.gms.Gms;
+import dev.apksim.gms.Registrations;
 import dev.apksim.gms.RestartState;
 import dev.apksim.gms.Wire;
 import java.util.ArrayList;
@@ -15,8 +16,8 @@ import java.util.Map;
 
 /**
  * The Sleep API (ActivityRecognitionClient.requestSleepSegmentUpdates): nothing is detected, `gms sleep` makes the
- * events, on the app's clock, and each request gets those of the kind it asked for. Registrations are in memory only,
- * kept for a restart and a replay (RestartState). Everything runs on the main looper.
+ * events, on the app's clock, and each request gets those of the kind it asked for. Registrations outlive the app's
+ * process (RestartState, Registrations). Everything runs on the main looper.
  */
 final class Sleep implements RestartState.Holder {
   /** SleepSegmentRequest's requested data types; 0 is both. */
@@ -43,13 +44,18 @@ final class Sleep implements RestartState.Holder {
 
   @Override
   public List<String> restartCommands() {
+    return List.of();
+  }
+
+  @Override
+  public List<String> registrationLines() {
     List<String> lines = new ArrayList<>();
     requests.forEach((intent, data) ->
         RestartState.registration(lines, gms, SleepCommand.class, intent, p -> p.writeInt(data)));
     return lines;
   }
 
-  /** One registration line of {@link #restartCommands}. */
+  /** One registration line of {@link #registrationLines}. */
   void restore(Parcel in) {
     int data = in.readInt();
     requests.put(RestartState.readPendingIntent(in, gms.app()), data);
@@ -96,6 +102,7 @@ final class Sleep implements RestartState.Holder {
   }
 
   private void log(String what) {
+    Registrations.changed(gms);
     gms.log("sleep", what);
   }
 }

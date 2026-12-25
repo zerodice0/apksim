@@ -188,6 +188,8 @@ final class Purchases implements RestartState.Holder {
   private int external;
   /** The billing country of `gms billing country`, or null. */
   private String country;
+  /** False after `gms billing published off`: Play does not know the app, as before its first release. */
+  private boolean published = true;
   /** The prices of `gms billing price`, by "PRODUCT" or "PRODUCT/PLAN": what new purchases cost. */
   private final Map<String, String> prices = new LinkedHashMap<>();
   private String next = "ok";
@@ -212,6 +214,7 @@ final class Purchases implements RestartState.Holder {
       for (int i = 0; accepted != null && i < accepted.length(); i++) informed.add(accepted.getString(i));
       external = saved.optInt("external");
       country = string(saved, "country");
+      published = saved.optBoolean("published", true);
       JSONObject priced = saved.optJSONObject("prices");
       for (Iterator<String> keys = priced == null ? null : priced.keys(); keys != null && keys.hasNext();) {
         String key = keys.next();
@@ -588,6 +591,15 @@ final class Purchases implements RestartState.Holder {
     save();
   }
 
+  synchronized boolean published() {
+    return published;
+  }
+
+  synchronized void published(boolean on) {
+    published = on;
+    save();
+  }
+
   /** A new external transaction token: what an app reports a sale outside Play with. Google knows none of them. */
   synchronized String externalToken() {
     int number = ++external;
@@ -750,7 +762,8 @@ final class Purchases implements RestartState.Holder {
       JSONObject saved = new JSONObject().put("count", count).put("purchases", write(owned))
           .put("history", write(new ArrayList<>(new LinkedHashSet<>(history.values()))))
           .put("enrolled", new JSONArray(enrolled)).put("informed", new JSONArray(informed))
-          .put("external", external).putOpt("country", country).put("prices", new JSONObject(prices));
+          .put("external", external).putOpt("country", country).put("prices", new JSONObject(prices))
+          .put("published", published);
       if (unread) {
         Path kept = file.resolveSibling(file.getFileName() + ".bad-" + System.currentTimeMillis());
         Files.move(file, kept);

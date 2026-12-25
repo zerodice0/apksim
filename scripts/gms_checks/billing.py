@@ -912,6 +912,12 @@ def old_library(ctx, apk, version):
 
     step("buy", "legacy.flow code=0", f"legacy.updated code=0 purchases={BOUGHT}")
     step("history", f"legacy.history code=0 records=[{PRODUCT}]")
+    # As both phones answered this app, which is not on Google Play; the purchases are answered as before.
+    ctx.expect(app.command("gms billing published off").startswith("ok:"), "gms billing published off")
+    ctx.expect("; the app is not published; products: " in app.command("gms billing"), "`gms billing` says so")
+    step("history", "legacy.history code=6 records=[]")
+    step("aidlQuery", "legacy.aidl.skus 0 1", "legacy.aidl.history 6 null")
+    app.command("gms billing published on")
     step("consume", "legacy.consume code=0")
     step("purchases", "legacy.purchases code=0 purchases=[]")
     step("history", f"legacy.history code=0 records=[{PRODUCT}]")  # consumed, and still in the history

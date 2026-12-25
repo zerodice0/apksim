@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Well formed and fake, as Config.java's: what the google-services plugin would write. -->
+<resources>
+  <string name="google_app_id" translatable="false">1:000000000000:android:0000000000000000</string>
+  <string name="google_api_key" translatable="false">AFAKE-gms-fixture-key-not-a-real-000000</string>
+  <string name="gcm_defaultSenderId" translatable="false">000000000000</string>
+  <string name="project_id" translatable="false">gms-fixture-fake</string>
+</resources>

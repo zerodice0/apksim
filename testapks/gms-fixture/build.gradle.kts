@@ -26,6 +26,10 @@ android {
     create("noAdId") {
       initWith(getByName("debug"))
     }
+    // The debug build whose manifest has firebase-messaging register by installation ID (src/fidRegistration).
+    create("fidRegistration") {
+      initWith(getByName("debug"))
+    }
   }
   compileOptions {
     sourceCompatibility = JavaVersion.VERSION_17
@@ -53,4 +57,5 @@ dependencies {
   implementation("com.google.android.gms:play-services-wearable:20.0.1")
   androidTestImplementation("androidx.test:runner:1.7.0")
   androidTestImplementation("androidx.test:core:1.7.0")
+  androidTestImplementation("androidx.test.espresso:espresso-intents:3.7.0")
 }

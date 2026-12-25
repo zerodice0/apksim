@@ -36,6 +36,8 @@ public final class AdvertisingId {
   private String seed;
   private int resets;
   private boolean limit;
+  /** Whether the device has an AndroidX Advertising ID provider (`gms adsid provider on`). */
+  private boolean provider;
 
   static AdvertisingId of(Gms gms) {
     return gms.state(AdvertisingId.class, () -> new AdvertisingId(gms));
@@ -70,6 +72,7 @@ public final class AdvertisingId {
       kept.load(in);
       resets = Integer.parseInt(kept.getProperty("resets", "0"));
       limit = Boolean.parseBoolean(kept.getProperty("limit"));
+      provider = Boolean.parseBoolean(kept.getProperty("provider"));
       seed = kept.getProperty("seed");
     } catch (NoSuchFileException e) {
       // the slot's first launch
@@ -89,6 +92,7 @@ public final class AdvertisingId {
     kept.setProperty("seed", seed);
     kept.setProperty("resets", Integer.toString(resets));
     kept.setProperty("limit", Boolean.toString(limit));
+    kept.setProperty("provider", Boolean.toString(provider));
     try {
       Path temp = file.resolveSibling(file.getFileName() + ".tmp");
       try (Writer out = Files.newBufferedWriter(temp, StandardCharsets.UTF_8)) {
@@ -133,6 +137,25 @@ public final class AdvertisingId {
     return "ok";
   }
 
+  /** Whether this device answers androidx.ads.identifier; not by default, as the phones compared do not. */
+  public static boolean provider(Gms gms) {
+    AdvertisingId id = of(gms);
+    synchronized (id) {
+      id.load();
+      return id.provider;
+    }
+  }
+
+  String provider(boolean on) {
+    synchronized (this) {
+      load();
+      provider = on;
+      save();
+    }
+    gms.listServices();  // the package gets or loses the provider's service
+    return "ok";
+  }
+
   synchronized String reset() {
     load();
     resets++;
@@ -144,7 +167,8 @@ public final class AdvertisingId {
   synchronized String status() {
     String id = id();
     return "advertising ID " + id + "; limit ad tracking " + (limit ? "on" : "off") + "; the app gets "
-        + (limit ? "zeros (tracking is limited)" : permitted() ? "it" : "zeros (no " + PERMISSION + " permission)");
+        + (limit ? "zeros (tracking is limited)" : permitted() ? "it" : "zeros (no " + PERMISSION + " permission)")
+        + (provider ? "; AndroidX provider on" : "");
   }
 
   /** An app that targets Android 13 or later must declare the permission (a normal one: declaring it grants it). */

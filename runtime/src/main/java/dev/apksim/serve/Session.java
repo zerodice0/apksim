@@ -2942,8 +2942,8 @@ final class Session {
     // The tab's pace and its visibility, and a read (the failure count, the Play services stand-in's state), are not
     // someone using it.
     if (!cmd.startsWith("vsync ") && !cmd.startsWith("maxfps ") && !cmd.equals("network failures")
-        && !cmd.matches("gms( (fcm|signin|billing|integrity|activity|sleep|location|adsid|safetynet|availability))?"
-            + "|gms billing purchases|gms signin (jwks|(password|passkey|securitykey) list)"
+        && !cmd.matches("gms( (fcm|signin|billing|integrity|activity|sleep|location|adsid|safetynet|availability|analytics))?"
+            + "|gms billing purchases|gms analytics events( [0-9]+)?|gms signin (jwks|(password|passkey|securitykey) list)"
             + "|gms wear( (data( [^ ]+)?|messages|channel list))?")) lastInput = System.currentTimeMillis();
     if (cmd.startsWith("touch ")) lastTouch = cmd.startsWith("touch down ") || cmd.startsWith("touch move ") ? cmd : null;
     trackSetting(cmd);
@@ -3479,14 +3479,14 @@ final class Session {
     if (t.equals("gms") || t.startsWith("gms ")) {
       String s = t.replaceAll("[\\p{Cntrl}\\s]+", " ");  // one line, split on spaces (a name or a title has them)
       return s.matches("gms( fcm( mode (off|local)| forget-device)?"
-          + "| signin( account (none|[^ @,]+@[^ @,]+( .{1,80})?( https?://[^ ]{1,1000})?)| next (ok|cancel|error [0-9]{1,5})"
+          + "| signin( account (none|[^ @,]+@[^ @,]+( .{1,80})?( https?://[^ ]{1,1000})?)| next (ok|cancel|wait|error [0-9]{1,5})"
           + "| consent (allow|deny|ask)| jwks| phone (none|\\+?[0-9]{3,20})"
           + "| securitykey (connect( no-uv)?|disconnect|list|reset)"
           + "| password (add [^ ]{1,100} [^ ]{1,100}( https://[A-Za-z0-9.-]{1,253})?|remove [^ ]{1,100}|clear|list)| passkey (list|clear))?"
           + "| billing( product (add [A-Za-z0-9_.]{1,150} (inapp|subs) [0-9]{1,9}(\\.[0-9]{1,6})? [A-Z]{3}( .{1,80})?"
           + "|remove [A-Za-z0-9_.]{1,150}|clear)| next (ok|cancel|pending|error -?[0-9]{1,3})| purchases"
           + "| (complete|refund|resume) [A-Za-z0-9_.-]{1,200}| payment [A-Za-z0-9_.-]{1,200} (ok|grace|hold)"
-          + "| pause [A-Za-z0-9_.-]{1,200} (P[1-4]W|P[1-3]M)| country ([A-Z]{2}|default)"
+          + "| pause [A-Za-z0-9_.-]{1,200} (P[1-4]W|P[1-3]M)| country ([A-Z]{2}|default)| published (on|off)"
           + "| price [A-Za-z0-9_.]{1,150}(/[a-z0-9-]{1,63})? [0-9]{1,9}(\\.[0-9]{1,6})?( (opt-in|opt-out))?"
           + "| enroll (alternative-billing-only|user-choice-billing|external-offer|external-content-link"
           + "|external-payments|billing-choice|billing-choice-developer-screen) (on|off)"
@@ -3496,11 +3496,13 @@ final class Session {
           + "=[A-Za-z0-9_,]{1,250})+"
           + "| optin( (all|labels|attributes|recent|recall|access|protect|location|account|testing)=(on|off))+"
           + "| next (ok|error -[0-9]{1,3}|dialog (successful|cancelled|failed|unavailable))| expire)?"
-          + "| activity( (STILL|WALKING|RUNNING|ON_BICYCLE|IN_VEHICLE|ON_FOOT|TILTING|UNKNOWN)( (100|[0-9]{1,2}))?)?"
+          + "| activity( (STILL|WALKING|RUNNING|ON_BICYCLE|IN_VEHICLE|ON_FOOT|TILTING|UNKNOWN)( (100|[0-9]{1,2}))?"
+          + "| routes (on|off))?"
           + "| sleep( classify (100|[0-9]{1,2})( [0-9]{1,2}){0,2}"
           + "| segment [0-9]{1,4}( (SUCCESSFUL|MISSING_DATA|NOT_DETECTED))?)?"
-          + "| location( next (ok|cancel))?"
-          + "| adsid( reset| limit (on|off))?"
+          + "| location( next (ok|cancel)| mock-app (any|selected|none))?"
+          + "| adsid( reset| limit (on|off)| provider (on|off))?"
+          + "| analytics( events( [1-9][0-9]{0,3})?| clear)?"
           + "| safetynet( verifyapps (on|off)| harmful (add [A-Za-z0-9_.]{1,150} ([1-9]|1[0-9]|2[01])|clear))?"
           // Not `wear asset`, which writes a file of the host's; a put may not read one either (below).
           + "| wear( connect( .{1,60})?| disconnect| capability (add|remove) [^ ]{1,100}| (message|request) /[^ ]{0,500}( .{1,4000})?"

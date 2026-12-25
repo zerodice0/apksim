@@ -330,8 +330,9 @@ def old_library(ctx, apk, version):
     options = ["--no-network", "--data-slots", "gmscheck"]
     app = ctx.launch(options, apk=apk)
     line = app.wait_line("oldfcm.token ") or ""
-    ctx.expect(line == "oldfcm.token failure java.io.IOException: MISSING_INSTANCEID_SERVICE",
-               f"{version}: without --fcm: {line}")
+    # 21 asks Firebase Installations first, which --no-network fails: Play services then refuses it, as a phone did.
+    error = "FIS_AUTH_ERROR" if ctx.mode == "sim" and version == "21" else "MISSING_INSTANCEID_SERVICE"
+    ctx.expect(line == f"oldfcm.token failure java.io.IOException: {error}", f"{version}: without --fcm: {line}")
     app.quit()
     if ctx.mode == "off":
         return
@@ -364,6 +365,35 @@ def old_library(ctx, apk, version):
     app.quit()
 
 
+def by_installation_id(ctx):
+    """The fixture's fidRegistration build, whose manifest has firebase-messaging register by installation ID: through
+    ICloudMessagingService with the Play services version apksim reports, through the Messenger with the older one."""
+    apk = ctx.apk.parent.parent / "fidRegistration" / "gms-fixture-fidRegistration.apk"
+    if not ctx.expect(apk.is_file(), f"the fidRegistration APK is built (testapks/gms-fixture/build.sh): {apk}"):
+        return
+    for versions, service in ((None, "cloudmessaging"), ("old", "iid")):
+        setting = ["--setting", "global:apksim_play_versions=old"] if versions else []
+        app = ctx.launch([*OPTIONS, "--fcm", "local", *setting], apk=apk)
+        app.open("gmsfixture://fcm")
+        app.wait_line("fcm.token ")  # the screen's own getToken, which this build's library refuses
+        app.mark()
+        app.command("tap-text register")
+        done = app.wait_line("fcm.register ") or ""
+        ctx.expect(done == "fcm.register ok", f"register(), {versions or 'current'} versions: {done}")
+        fid = pressed(app, "installation id", "fcm.fid").removeprefix("fcm.fid ok ")
+        binds = app.command("gms")
+        ctx.expect(f"{service} x" in binds and "unknown codes: none" in binds, f"through {service}: {binds}")
+        if not versions:
+            registered = app.command("gms fcm")
+            ctx.expect(registered == f"fcm local; token {fid[:12]}…", f"the installation ID is the token: {registered}")
+            app.mark()
+            app.command("tap-text unregister")
+            done = app.wait_line("fcm.onUnregistered ") or ""
+            ctx.expect(done == f"fcm.onUnregistered ok {fid}", f"unregister(): {done}")
+        pushed(ctx, app, "n=1", "app registered by installation ID")
+        app.quit()
+
+
 def run(ctx):
     # A recording launches cold, and the server's certificate needs openssl.
     served = ctx.cold and shutil.which("openssl") is not None
@@ -385,6 +415,7 @@ def run(ctx):
     local(ctx)
     delegation(ctx)
     old_libraries(ctx)
+    by_installation_id(ctx)
     rules(ctx)
     if ctx.cold:
         in_memory(ctx)  # a --jvm option launches cold
@@ -395,12 +426,16 @@ def run(ctx):
 
 
 def session(ctx):
-    """Without --fcm: as a device without it, until `gms fcm mode local` turns it on."""
+    """Without --fcm: no token, until `gms fcm mode local` turns it on."""
     app = ctx.launch(OPTIONS)
     line = token_line(app)
-    ctx.expect(line == NO_TOKEN, "--fcm off fails as without the simulation: " + line)
+    # The fixture's project is made up and its Installations request fails: a phone's Play services answered that.
+    ctx.expect(line == NO_TOKEN.replace("MISSING_INSTANCEID_SERVICE", "FIS_AUTH_ERROR"),
+               "--fcm off: FIS_AUTH_ERROR for a request without an Installations auth token: " + line)
     ctx.expect(app.command("gms fcm") == "fcm off", "`gms fcm` says off")
-    ctx.expect("apksim-gms-" not in app.threads(), "--fcm off starts no thread")
+    # (apksim-gms-binder answers the registration client's connection, which the library makes on its own.)
+    threads = app.threads()
+    ctx.expect("apksim-gms-iid" not in threads and "apksim-gms-mcs" not in threads, "--fcm off starts no FCM thread")
     ctx.expect(not [p for p in STATE.glob("fcm*") if p.name != "fcm-proxy.properties"]
                and not (STATE / "private").exists(),
                "--fcm off writes nothing of FCM to the slot but the notification delegate")

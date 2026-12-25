@@ -20,8 +20,8 @@ import dev.apksim.gms.GmsService;
  * {@code apksim-gms-iid}, which real FCM's requests to Google block.
  *
  * <p>It is bound with {@code --fcm off} too: the client of a Play services this new binds without asking anything first,
- * and only the service's answer can say what a device without Play services says, {@code MISSING_INSTANCEID_SERVICE}.
- * Then nothing is started: no thread, file or connection.
+ * and only the service's answer can say there is no push ({@link #off}). Then nothing is started: no thread, file or
+ * connection.
  */
 public final class IidService implements GmsService {
   // Message.what of the client's requests.
@@ -106,8 +106,18 @@ public final class IidService implements GmsService {
     return switch (GmsGate.fcm()) {
       case "local" -> LocalTokens.of(gms).answer(request);
       case "real" -> RealFcm.of(gms).answer(request);
-      default -> result("error", "MISSING_INSTANCEID_SERVICE");  // --fcm off
+      default -> result("error", off(request));
     };
+  }
+
+  /**
+   * --fcm off's answer. A library that registers with Firebase Installations first (it names its Firebase app) and got
+   * no auth token there, as with a made-up project, is refused as a phone's Play services refused it
+   * ({@code FIS_AUTH_ERROR}); any other request is told there is no push service.
+   */
+  private static String off(Bundle request) {
+    return request.containsKey("firebase-app-name-hash") && !request.containsKey("Goog-Firebase-Installations-Auth")
+        ? "FIS_AUTH_ERROR" : "MISSING_INSTANCEID_SERVICE";
   }
 
   /** A result Bundle as the client reads it: {@code registration_id}, {@code unregistered} or {@code error}. */

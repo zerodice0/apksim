@@ -39,6 +39,11 @@ final class FcmScreen extends Screen {
     activity.button("get token", this::getToken);
     activity.button("request notification permission",
         () -> activity.requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, 3));
+    // Registration by installation ID (the fidRegistration build, whose manifest opts in): onRegistered gets the ID.
+    activity.button("register", () -> report("fcm.register",
+        () -> FirebaseMessaging.getInstance().register(), done -> Report.line("fcm.register", "ok")));
+    activity.button("unregister", () -> report("fcm.unregister",
+        () -> FirebaseMessaging.getInstance().unregister(), done -> Report.line("fcm.unregister", "ok")));
     // Firebase Installations, which a token request registers with first.
     activity.button("installation id", () -> report("fcm.fid",
         () -> FirebaseInstallations.getInstance().getId(), id -> Report.line("fcm.fid", "ok " + id)));

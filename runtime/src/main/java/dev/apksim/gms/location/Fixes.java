@@ -20,6 +20,7 @@ import dev.apksim.ShadowSimLocationManager;
 import dev.apksim.SimClock;
 import dev.apksim.gms.Gms;
 import dev.apksim.gms.GmsCall;
+import dev.apksim.gms.Registrations;
 import dev.apksim.gms.RestartState;
 import dev.apksim.gms.Wire;
 import java.util.ArrayList;
@@ -38,8 +39,8 @@ import java.util.function.IntConsumer;
  * minutes apart at least.
  * Everything runs on the main looper, but for mock mode and the reads a client may block for ({@link #last},
  * {@link #lastSeen}, {@link #available}); durations are the app's clock. Client callbacks go through {@link Gms#reply}.
- * The PendingIntent updates and the geofences outlive a client's process on a device: a restart and a replay get them
- * back, and a replay mock mode too (RestartState).
+ * The PendingIntent updates and the geofences outlive a client's process on a device: a restart, a replay and the next
+ * launch get them back (RestartState, Registrations), and a replay mock mode too.
  */
 final class Fixes implements ShadowSimLocationManager.ExactListener, RestartState.Holder {
   /** A restart line's first int. */
@@ -164,6 +165,11 @@ final class Fixes implements ShadowSimLocationManager.ExactListener, RestartStat
 
   @Override
   public List<String> restartCommands() {
+    return List.of();
+  }
+
+  @Override
+  public List<String> registrationLines() {
     List<String> lines = new ArrayList<>();
     for (Subscription s : subscriptions) {
       if (s.receiver.type() != Parcels.Receiver.PENDING_INTENT) continue;  // the others end with the process
@@ -188,7 +194,7 @@ final class Fixes implements ShadowSimLocationManager.ExactListener, RestartStat
     return lines;
   }
 
-  /** One line of {@link #restartCommands} or {@link #checkpointCommands}. Nothing is sent: the app has had it. */
+  /** One line of {@link #registrationLines} or {@link #checkpointCommands}. Nothing is sent: the app has had it. */
   void restore(Parcel in) {
     switch (in.readInt()) {
       case KEPT_MOCK -> {
@@ -207,10 +213,18 @@ final class Fixes implements ShadowSimLocationManager.ExactListener, RestartStat
         boolean legacy = in.readInt() != 0;
         int updates = in.readInt();
         Location sent = readLocation(in);
+        PendingIntent to = RestartState.readPendingIntent(in, gms.app());
+        if (duration != Long.MAX_VALUE) {
+          duration -= RestartState.away();
+          if (duration <= 0) {
+            log("updates expired");
+            return;
+          }
+        }
         Parcels.Request request = new Parcels.Request(interval, minDistance, maxUpdates, duration, maxAge, granularity,
             priority, legacy, false);
-        Subscription subscription = new Subscription(null, new Parcels.Receiver(Parcels.Receiver.PENDING_INTENT, null,
-            null, RestartState.readPendingIntent(in, gms.app())), request);
+        Subscription subscription =
+            new Subscription(null, new Parcels.Receiver(Parcels.Receiver.PENDING_INTENT, null, null, to), request);
         subscription.updates = updates;
         subscription.sent = sent;
         subscriptions.add(subscription);
@@ -238,7 +252,7 @@ final class Fixes implements ShadowSimLocationManager.ExactListener, RestartStat
     if (in.readInt() == 0) return null;
     Location fix = Location.CREATOR.createFromParcel(in);
     // Below zero for a fix older than this process's clock; never 0, which is "no time".
-    long at = SystemClock.elapsedRealtimeNanos() - in.readLong();
+    long at = SystemClock.elapsedRealtimeNanos() - in.readLong() - RestartState.away() * 1_000_000;
     fix.setElapsedRealtimeNanos(at == 0 ? -1 : at);
     return fix;
   }
@@ -519,6 +533,7 @@ final class Fixes implements ShadowSimLocationManager.ExactListener, RestartStat
     }
     if (held) return;
     s.sent = fix;
+    if (s.receiver.type() == Parcels.Receiver.PENDING_INTENT) Registrations.changed(gms);
     send(s, fix);
     if (++s.updates >= s.request.maxUpdates()) remove(s, "updates complete");
   }
@@ -705,6 +720,7 @@ final class Fixes implements ShadowSimLocationManager.ExactListener, RestartStat
   }
 
   private void log(String what) {
+    Registrations.changed(gms);
     gms.log("location", what + " (" + subscriptions.size() + " subscribed)");
   }
 }

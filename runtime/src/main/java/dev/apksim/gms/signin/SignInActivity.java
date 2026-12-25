@@ -42,6 +42,11 @@ public final class SignInActivity implements GmsActivity {
   @Override
   public void start(GmsActivityRequest request) {
     Accounts accounts = Accounts.of(request.gms());
+    if (accounts.takeWait()) {
+      // As a device's screen that nobody touches: no result, so a test can hand the app one of its own.
+      accounts.answered("google-sign-in", "the screen waits (gms signin next wait)");
+      return;
+    }
     Accounts.Outcome outcome = accounts.take();
     String asked = "google-sign-in";
     // The config and the account are the app's own classes: a library version this does not read fails the sign-in,

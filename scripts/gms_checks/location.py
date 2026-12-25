@@ -886,6 +886,113 @@ def two_tests(ctx):
                "nor its geofence")
 
 
+def registrations_outlive_the_process(ctx):
+    """Geofences, PendingIntent updates, activity and sleep requests are Play services' on a device: they are there at
+    the app's next launch, wake its process with no activity, and are gone once another APK is installed."""
+    place, away = "37.5665,126.9780", "35.1796,129.0756"
+    slot = [*OPTIONS, "--data-slots", "gmsregistrations"]
+    app = ctx.launch([*slot, "--location", away])
+    app.open("gmsfixture://location")
+    line(ctx, app, "location.update 2 ")
+    for button, want in (("lasting geofence", "location.lasting added"), ("slow updates", "location.slow update"),
+                         ("activity updates", "activity.updates requested"),
+                         ("activity transitions", "activity.transitions requested"), ("sleep on", "sleep.updates requested"),
+                         ("pending intent", "location.pending requested")):
+        app.mark()
+        tap(ctx, app, button)
+        ctx.expect(app.wait_line(want) is not None, f"{button}: {app.lines()[-4:]}")
+    app.command("wait 1000")
+    app.quit()
+
+    def held(app, what):
+        activity, sleep = app.command("gms activity"), app.command("gms sleep")
+        ctx.expect(activity.endswith("1 update requests, 1 transition requests"), f"{what}: {activity}")
+        ctx.expect(sleep == "sleep 1 requests", f"{what}: {sleep}")
+
+    app = ctx.launch([*slot, "--location", away, "--no-activity"], fresh=False)
+    held(app, "at the next launch")
+    ctx.expect(logged(app, "gms: location: geofence restored (1 geofences)"), "the geofence is restored")
+    ctx.expect(logged(app, "gms: location: updates restored (2 subscribed)"), "and both PendingIntents' updates")
+    app.mark()
+    app.command("location " + place.replace(",", " "))
+    ctx.expect(app.wait_line("location.lasting ENTER lasting") is not None,
+               f"entering it starts the app's receiver with no activity: {app.lines()}")
+    app.command("wait 1000")
+    app.quit()
+
+    app = ctx.launch([*slot, "--location", place, "--no-activity"], fresh=False)
+    held(app, "and at the one after")
+    app.command("wait 2000")
+    ctx.expect("location.lasting ENTER lasting" not in app.lines(), f"still inside: no second ENTER: {app.lines()}")
+    app.quit()
+
+    other = ctx.apk.parent.parent / "noAdId" / "gms-fixture-noAdId.apk"
+    for apk, what in ((other, "another APK of the app (an update)"), (ctx.apk, "and back again")):
+        app = ctx.launch([*slot, "--location", away, "--no-activity"], fresh=False, apk=apk)
+        activity = app.command("gms activity")
+        ctx.expect(activity.endswith("0 update requests, 0 transition requests"), f"{what}: {activity}")
+        app.mark()
+        app.command("location " + place.replace(",", " "))
+        app.command("wait 1500")
+        ctx.expect(not app.lines(), f"{what}: no geofence: {app.lines()}")
+        app.quit()
+
+
+def mock_location_app(ctx):
+    """`gms location mock-app none`: mock mode asks for the app to be the developer options' mock location app, as a
+    device does; kept in the data slot."""
+    slot = [*OPTIONS, "--data-slots", "gmsmockapp", "--location", "51.5007,-0.1246"]
+    app = ctx.launch(slot)
+    app.open("gmsfixture://location")
+    line(ctx, app, "location.update 2 ")
+    ctx.expect(app.command("gms location mock-app none") == "ok", "gms location mock-app none")
+    app.mark()
+    tap(ctx, app, "mock")
+    got = app.wait_line("location.mock ") or ""
+    ctx.expect(got.startswith("location.mock failure java.lang.SecurityException") and got.endswith(
+        "Caller must be selected as the mock location app in developer settings."), f"a device's refusal: {got!r}")
+    ctx.expect(app.command("gms location").endswith("; mock location app none"), app.command("gms location"))
+    ctx.expect(app.command("gms location mock-app nobody").startswith("error:"), "an unknown value is refused")
+    app.quit()
+
+    app = ctx.launch(slot, fresh=False)
+    ctx.expect(app.command("gms location").endswith("; mock location app none"), "kept in the data slot")
+    app.open("gmsfixture://location")
+    line(ctx, app, "location.update 2 ")
+    app.command("gms location mock-app selected")
+    app.mark()
+    tap(ctx, app, "mock")
+    said(ctx, app, "location.mocked ok lat=48.858400 lng=2.294500 provider=mock mock=true")
+    app.quit()
+
+
+def routes_set_the_activity(ctx):
+    """`gms activity routes on`: the built-in location routes are recognised as running, cycling and driving."""
+    app = ctx.launch(OPTIONS)
+    app.open("gmsfixture://location")
+    line(ctx, app, "location.updates requested")
+    app.mark()
+    tap(ctx, app, "activity updates")
+    said(ctx, app, "activity.updates requested")
+    app.command("location run")
+    app.command("wait 1500")
+    ctx.expect("activity.update RUNNING 100" not in app.lines(), "off: a route leaves the activity alone")
+    app.mark()
+    ctx.expect(app.command("gms activity routes on") == "ok", "gms activity routes on")
+    said(ctx, app, "activity.update RUNNING 100")  # the route it is on already
+    for route, activity_ in (("bike", "ON_BICYCLE"), ("drive", "IN_VEHICLE"), ("51.5007 -0.1246", "STILL"),
+                             ("run", "RUNNING"), ("none", "STILL")):
+        app.mark()
+        app.command("location " + route)
+        said(ctx, app, f"activity.update {activity_} 100")
+    answer = app.command("gms activity")
+    ctx.expect(answer.startswith("activity STILL 100; ") and answer.endswith("; routes set the activity"), answer)
+    app.command("gms activity WALKING")
+    app.command("location 51.5007 -0.1246")  # no route was on: what was said stays
+    ctx.expect(app.command("gms activity").startswith("activity WALKING 100;"), app.command("gms activity"))
+    app.quit()
+
+
 def run(ctx):
     if ctx.mode != "sim":
         return
@@ -898,8 +1005,11 @@ def run(ctx):
     geofences(ctx)
     activity(ctx)
     mock_mode(ctx)
+    mock_location_app(ctx)
+    routes_set_the_activity(ctx)
     coarse(ctx)
     lasting_geofence(ctx)
+    registrations_outlive_the_process(ctx)
     sleep_events(ctx)
     orientation(ctx)
     switched_off(ctx)

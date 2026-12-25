@@ -140,6 +140,8 @@ final class Accounts implements RestartState.Holder {
   /** `gms signin next`: OK, CANCEL or ERROR for one request, else null. */
   private Kind next;
   private int nextCode;
+  /** `gms signin next wait`: the next GoogleSignIn screen answers nothing. */
+  private boolean waits;
   /** `gms signin consent`: what the next consent screen answers without showing; null: it is shown. */
   private Boolean consent;
   private String last = "none";
@@ -201,6 +203,7 @@ final class Accounts implements RestartState.Holder {
   synchronized void next(Kind kind, int code) {
     next = kind;
     nextCode = code;
+    waits = false;
   }
 
   @Override
@@ -213,8 +216,21 @@ final class Accounts implements RestartState.Holder {
     if (next != null) {
       commands.add("gms signin next " + (next == Kind.ERROR ? "error " + nextCode : next == Kind.OK ? "ok" : "cancel"));
     }
+    if (waits) commands.add("gms signin next wait");
     if (consent != null) commands.add("gms signin consent " + (consent ? "allow" : "deny"));
     return commands;
+  }
+
+  synchronized void nextScreenWaits() {
+    next = null;
+    waits = true;
+  }
+
+  /** Whether the GoogleSignIn screen starting now is the one to wait; once. */
+  synchronized boolean takeWait() {
+    boolean taken = waits;
+    waits = false;
+    return taken;
   }
 
   /** The answer to one sign-in request, which uses up `gms signin next`. A Google account then comes from google(). */
@@ -319,6 +335,7 @@ final class Accounts implements RestartState.Holder {
     String then = next == null ? "ok" : next == Kind.OK ? "ok without asking"
         : next == Kind.ERROR ? "error " + nextCode : "cancel";
     if (consent != null) then += ", next consent " + (consent ? "allow" : "deny");
+    if (waits) then += ", next GoogleSignIn screen waits";
     String tokens = oauthPort == 0 ? IdToken.WARNING
         : GoogleOAuth.testServer() == null ? "ID tokens are Google's" : "test keys, not Google's";
     return "google account " + who + ", next " + then + ", last: " + last + "; " + tokens;

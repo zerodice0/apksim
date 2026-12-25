@@ -9,6 +9,7 @@ import android.os.Parcel;
 import android.os.SystemClock;
 import dev.apksim.SimClock;
 import dev.apksim.gms.Gms;
+import dev.apksim.gms.Registrations;
 import dev.apksim.gms.RestartState;
 import dev.apksim.gms.Wire;
 import java.util.ArrayList;
@@ -19,8 +20,8 @@ import java.util.Map;
 /**
  * Activity recognition (ActivityRecognitionClient): the activity is what `gms activity` last said, STILL until then. An
  * update request gets an ActivityRecognitionResult at once, at each change and every detection interval; a transition
- * request gets an ActivityTransitionResult at each change it asked for. Registrations are in memory only, kept for a
- * restart and a replay (RestartState). Everything runs on the main looper.
+ * request gets an ActivityTransitionResult at each change it asked for. Registrations outlive the app's process
+ * (RestartState, Registrations). Everything runs on the main looper.
  */
 final class Activities implements RestartState.Holder {
   // DetectedActivity's types.
@@ -62,6 +63,10 @@ final class Activities implements RestartState.Holder {
   private final Handler main = new Handler(Looper.getMainLooper());
   private final Map<PendingIntent, Updates> updates = new LinkedHashMap<>();
   private final Map<PendingIntent, List<Parcels.Transition>> transitions = new LinkedHashMap<>();
+  /** `gms activity routes on`: the built-in routes set the activity. */
+  private boolean followRoutes;
+  /** The built-in route the location is on, or null. */
+  private String route;
   private int current = STILL;
   private int confidence = 100;
   /** The activity transitions start from: UNKNOWN and TILTING are not activities to enter or leave. */
@@ -86,7 +91,25 @@ final class Activities implements RestartState.Holder {
 
   String status() {
     return "activity " + NAMES[current] + " " + confidence + "; " + updates.size() + " update requests, "
-        + transitions.size() + " transition requests";
+        + transitions.size() + " transition requests" + (followRoutes ? "; routes set the activity" : "");
+  }
+
+  void followRoutes(boolean on) {
+    followRoutes = on;
+    if (on && route != null) set(routeType(route), 100);
+  }
+
+  /** The location's built-in route, or null once it is a position again. */
+  void route(String started) {
+    String last = route;
+    route = started;
+    if (!followRoutes) return;
+    if (started != null) set(routeType(started), 100);
+    else if (last != null) set(STILL, 100);  // the route ended: the device came to rest
+  }
+
+  private static int routeType(String route) {
+    return route.equals("run") ? RUNNING : route.equals("bike") ? ON_BICYCLE : IN_VEHICLE;
   }
 
   /** {@code status} is null for the old requestActivityUpdates, which takes no callback. */
@@ -136,7 +159,14 @@ final class Activities implements RestartState.Holder {
     // TILTING and UNKNOWN leave the activity transitions start from as it was: set that one first.
     if (tracked != STILL && tracked != current) commands.add("gms activity " + NAMES[tracked]);
     if (current != STILL || confidence != 100) commands.add("gms activity " + NAMES[current] + " " + confidence);
-    // The registrations after the activity: setting it then reports no change to them.
+    if (followRoutes) commands.add("gms activity routes on");
+    return commands;
+  }
+
+  /** After {@link #restartCommands}'s activity: setting it then reports no change to them. */
+  @Override
+  public List<String> registrationLines() {
+    List<String> commands = new ArrayList<>();
     for (Updates request : updates.values()) {
       RestartState.registration(commands, gms, ActivityCommand.class, request.intent, p -> {
         p.writeInt(KEPT_UPDATES);
@@ -155,11 +185,11 @@ final class Activities implements RestartState.Holder {
     return commands;
   }
 
-  /** One registration line of {@link #restartCommands}: updates go on when the next one was due. */
+  /** One registration line of {@link #registrationLines}: updates go on when the next one was due. */
   void restore(Parcel in) {
     if (in.readInt() == KEPT_UPDATES) {
       long period = in.readLong();
-      long left = in.readLong();
+      long left = Math.max(0, in.readLong() - RestartState.away());
       Updates request = add(RestartState.readPendingIntent(in, gms.app()), period);
       schedule(request, left);
       log("updates restored");
@@ -243,6 +273,7 @@ final class Activities implements RestartState.Holder {
   }
 
   private void log(String what) {
+    Registrations.changed(gms);
     gms.log("activity", what);
   }
 }

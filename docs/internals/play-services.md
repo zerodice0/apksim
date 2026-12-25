@@ -90,8 +90,9 @@ place):
   written as time left, not as this process's clock.
 
 **Rule for new state: whatever a new feature keeps in memory only, and a device's Play services would still have after
-the app's process died, is added to its state's `restartCommands` (implement `Holder` if it does not yet), with a
-check in `gms_checks/replay.py`. Nothing else needs to change.** The state must be a `Gms.state` (only those are asked).
+the app's process died, is added to its state's `restartCommands`, or for a registration (a PendingIntent Play services
+holds for the app) to its `registrationLines` (implement `Holder` if it does not yet), with a check in
+`gms_checks/replay.py`. Nothing else needs to change.** The state must be a `Gms.state` (only those are asked).
 `restartCommands` only reads: a flight recording's checkpoint calls it, and recording must change nothing the app sees
 or make anything in the simulation. Never a secret (password, passkey key, FCM credential): the file is part of
 recordings. What the data slot already has (purchases, passwords, passkeys, added products, the local token) needs no
@@ -130,7 +131,7 @@ Today: `signin account` (it holds over `--google-account`) and `next`, `billing 
 at this launch (they hold over `--billing`; after a product added again, its `billing price`s, which the replayed `add`
 would forget), `signin consent` and the security key connected (`signin securitykey`), `integrity verdict`, `optin`,
 `next error` and `next dialog`, `safetynet verifyapps` and `harmful`, `activity` (and, under TILTING or UNKNOWN, the one
-transitions start from), `location next cancel`, `fcm mode`, real FCM's `fcm disconnect` (checked by no test: it needs
+transitions start from, and `activity routes`), `signin next wait`, `location next cancel`, `fcm mode`, real FCM's `fcm disconnect` (checked by no test: it needs
 real FCM), and `availability` and its `next cancel`. Purchases with their payment, pause and price-change state,
 enrolled programs, the billing country and prices, passwords, passkeys, added products, the advertising ID and its
 limit, the notification delegate and the local token are in the data slot already. Registrations: activity update and
@@ -139,6 +140,21 @@ received (`wear.WearState`), and from `Fixes` the location updates to a PendingI
 side of each the app was last told (and a report waiting for its responsiveness), so a fix after the restore is compared
 with that instead of triggering the initial trigger again, and, for a replay alone, mock mode with its last location.
 Safe Browsing's session and `integrity expire`'s providers end with the process: the app starts its own again.
+
+### Registrations: from one launch to the next (`Registrations`)
+
+A device's Play services keeps an app's PendingIntent registrations while the app has no process, until a reboot, the
+app's data is cleared or the app is updated. So each holder's `registrationLines` (the same `@CLASS BASE64` lines) are
+also written to `<slot>.device/gms/registrations`, after a first line `apk KEY` (`ApkCache.key` of the running APK) and
+the app's clock at the write. The classes that change a registration call `Registrations.changed` (their `log`, and where
+a geofence's side or a subscription's last fix moves); the next `Gms.flush` (Host's loop, every 250 ms at most, and at
+exit) rewrites the file, or deletes it with nothing held. A launch that is neither a restart nor a replay (those have
+the same lines in their restart state) makes them again before the providers, unless the key differs (an update) and
+with `RestartState.away()` at the time since the write, which a `Restorer` takes off durations, expiry, dwell and report
+timers and fix ages. `--fresh` empties the folder, as clearing the data does. apksim has no reboot, so nothing models one.
+A PendingIntent that cannot be written (above) is said once and is gone at the next launch. A broadcast to a manifest
+receiver reaches the app with no activity (`--no-activity`), which is how a device's wakes it. Mock mode, listeners and
+callbacks are not kept. A test run keeps nothing.
 
 ## Where it hooks
 
@@ -189,7 +205,8 @@ its own activity buys, as on a device.
 Every other start stays recorded only, as suites written for Robolectric expect. Espresso Intents' stubs come first
 for `startActivityForResult`, so both of `GoogleSignIn`'s starts can be stubbed (the start never reaches apksim). Not
 the purchase screen: an IntentSender's start does not go through the stubs, so to replace a purchase a test stubs the
-start of `ProxyBillingActivity`. A test that fakes the `GoogleSignIn` result itself now gets the stand-in's as well:
+start of `ProxyBillingActivity` ([Sign-in screens](#sign-in-screens): the same on a device). A test that fakes the
+`GoogleSignIn` result itself says `gms signin next wait` first, or gets the stand-in's as well:
 accepted, since with `sim` a test asks for the stand-in. The stand-in's dialogs ([Screens](#screens)) are windows of the
 app, so a test presses their buttons. `gms` works as a test's shell command
 (`UiAutomation.executeShellCommand("apksim gms …")`, `AdbShell.testRunControl`), run on the main thread; each test
@@ -199,7 +216,7 @@ starts with an empty simulation, and `TestActivities.beforeReset` drops the resu
 
 | | `com.google.android.gms` | `com.android.vending` |
 |---|---|---|
-| versionCode | 254730035 | 84731030 |
+| versionCode | 264934035 (older: 254730035) | 85511540 (older: 84731030) |
 | `signatures` (`GET_SIGNATURES`) | Google's first release certificate (SHA-1 `38918a453d07199354f8b19af05ec6562ced5788`) | the same |
 | `signingInfo`: signer now / history | `2169eddb…` / `38918a45…`, `bd324242…`, `2169eddb…` | `bd324242…` / `38918a45…`, `bd324242…` |
 | permissions | `com.google.android.c2dm.permission.SEND`, granted | |
@@ -215,9 +232,12 @@ Integrity pass 64, `0x08000040` or `0x08002040`). `hasSigningCertificate` needs 
 The certificates (`GmsCertificates`, public values) and the lineages are what two devices reported (Android 16, Play
 services 26.45 and 26.48): both packages rotated their signer, and only `signatures` still gives the first one. The
 client libraries compare certificate bytes and accept a match anywhere in the history; `hasSigningCertificate` does
-too. Nothing verifies an APK against them. FCM's newer client path
-(`com.google.android.gms.internal.cloudmessaging`) asks for version 261200000 and falls back to the Messenger protocol
-at ours: keep it below that unless that path is simulated too (it logs "Google Play services out of date").
+too. Nothing verifies an APK against them. The versions are what a phone had (2026-12-24: Play services 26.49.34, Play Store 55.1.15). From 26.12.00
+(261200000) firebase-messaging's registration by installation ID goes to `ICloudMessagingService`, which is served
+([FCM](#registration-by-installation-id-cloudmessagingservice)). Older ones (25.47.30, 47.3.10) come with
+`--setting global:apksim_play_versions=old` and with `--fcm real`, which answers the Messenger protocol only. The
+client libraries of the fixtures gate nothing else between the two pairs (their dex's version constants, read
+2026-12-25: cloud-messaging's `getMinApkVersion` and firebase-messaging's `haveV1RegistrationSupport`).
 
 ## `GmsTable`: what is answered
 
@@ -241,12 +261,15 @@ action, serviceId or new row edits `GmsTable`.
 | service | adsid | gms | `com.google.android.gms.ads.identifier.service.START` | direct | `adid.AdIdService` |
 | service | safetynet | gms | `com.google.android.gms.safetynet.service.START` | 45 | `safetynet.SafetyNetService` |
 | service | wearable | gms | `com.google.android.gms.wearable.BIND` | 14 | `wear.WearableService` |
+| service | measurement | gms | `com.google.android.gms.measurement.START` | 93 | `analytics.MeasurementService` |
+| service | cloudmessaging | gms | `com.google.android.gms.cloudmessaging.service.START` | 457 | `fcm.CloudMessagingService` |
+| service | adsid-androidx | gms | `androidx.ads.identifier.provider.GET_AD_ID`, only with `gms adsid provider on` | direct | `adid.AndroidXAdIdService` |
 | screen | signin | gms | `com.google.android.gms.auth.GOOGLE_SIGN_IN` | | `signin.SignInActivity` |
 | screen | billing | vending | `dev.apksim.gms.billing.BUY` (the action of apksim's buy PendingIntent) | | `billing.BuyActivity` |
 | screen | billing-dialog | vending | `dev.apksim.gms.billing.SCREEN` (in-app messages and information dialogs), and the subscription center link | | `billing.StoreScreens` |
 | screen | location | gms | `dev.apksim.gms.location.SETTINGS` (the action of the settings check's resolution) | | `location.SettingsDialog` |
 | system service | | | `credential` | | `signin.CredentialService` |
-| command | | | `gms fcm` / `signin` / `billing` / `integrity` / `activity` / `sleep` / `location` / `adsid` / `safetynet` / `wear` | | `fcm.FcmCommand`, `signin.SignInCommand`, `billing.BillingCommand`, `integrity.IntegrityCommand`, `location.ActivityCommand`, `location.SleepCommand`, `location.LocationCommand`, `adid.AdIdCommand`, `safetynet.SafetyNetCommand`, `wear.WearCommand` |
+| command | | | `gms fcm` / `signin` / `billing` / `integrity` / `activity` / `sleep` / `location` / `adsid` / `safetynet` / `wear` / `analytics` | | `fcm.FcmCommand`, `signin.SignInCommand`, `billing.BillingCommand`, `integrity.IntegrityCommand`, `location.ActivityCommand`, `location.SleepCommand`, `location.LocationCommand`, `adid.AdIdCommand`, `safetynet.SafetyNetCommand`, `wear.WearCommand`, `analytics.AnalyticsCommand` |
 
 Every class needs a public no-argument constructor. One instance per `Gms` is kept.
 
@@ -725,14 +748,15 @@ one while either is off fails with status 1000. GeofenceStatusCodes' reference l
 Google's geofencing guide ("Re-register geofences only when required") says an app must add its geofences again after
 that alert, so nothing comes back when the switch does. `location none` is not such a condition.
 
-Registrations are in memory only. A device keeps them until it reboots or the app's data goes; here `restart` and
-`process-death` keep them (they keep the Application), an app's restart of its own process and a replay get the
-geofences and a PendingIntent's updates back (`RestartState`), and `quit`, the next launch and the next test drop them.
-No persistence: there is no reboot to model, and a test should start empty.
+Registrations outlive the app's process as a device's do ([Registrations](#registrations-from-one-launch-to-the-next-registrations)):
+`restart` and `process-death` keep them (they keep the Application), a restart of the app's own process and a replay get
+the geofences and a PendingIntent's updates back (`RestartState`), and so does the next launch.
 
 **Activity recognition** (`Activities`). The activity is `gms activity TYPE [CONFIDENCE]`'s, STILL 100 at first. Route
-kinds (`location run|bike|drive`) do not set it: a GPX track has no kind, and a test that sets the activity itself does
-not depend on where the route is. An update request gets a result at once, at each command and every interval (at least
+kinds (`location run|bike|drive`) do not set it by default: a GPX track has no kind, and a test that sets the activity
+itself does not depend on where the route is. With `gms activity routes on`, `LocationSim` tells `Activities` of each
+route and fixed position: RUNNING, ON_BICYCLE or IN_VEHICLE with a route, STILL when a position or `location none` takes
+its place; a GPX track changes nothing. An update request gets a result at once, at each command and every interval (at least
 1 s); walking and running also list ON_FOOT. Two devices lying still did not repeat updates at the interval (they came
 at once, then not for a minute or more). A transition request gets nothing for the activity it was registered in (as two
 devices; one sent a STILL ENTER a minute later), then EXIT and ENTER in one result at each change it asked for; TILTING
@@ -742,10 +766,14 @@ and UNKNOWN change no transition state. Registrations live as the geofences' do.
 true; a missing time or elapsed time is filled in), and no last location before the first, nor any with the location
 setting off. It takes effect on the caller's thread, where last location is read too, so a read right after sees it. It
 belongs to the Application, not the connection, so an unbind does not end it. The mocked fix keeps the app's provider,
-as on two devices (`fused` when it has none). The framework's `LocationManager` and `LocationSim` are not touched. No
-mock-location app op is required; a device answers `setMockMode(true)` and `setMockLocation` without it with a
-SecurityException ("Caller must be selected as the mock location app in developer settings."). `setMockMode(false)`
-needs no permission, as measured.
+as on two devices (`fused` when it has none). The framework's `LocationManager` and `LocationSim` are not touched
+(whether a device's `fused` provider of the framework follows Play services' mock mode was not measured). A device
+answers `setMockMode(true)` and `setMockLocation` of an app not selected as the mock location app with a
+SecurityException ("Caller must be selected as the mock location app in developer settings."). apksim does so only with
+`gms location mock-app none` (the secure setting `apksim_mock_location_app`, kept in the slot; `any`, the default, asks
+for nothing and `selected` stands for this app), since asking by default would break apps and tests that mock here today.
+It does not read the `android:mock_location` app op: apksim's shell has no `appops`. `setMockMode(false)` needs no
+permission, as measured.
 
 **Coarse fixes** (`Fudger`, outside `gms`: the framework needs it with the simulation off). A client without
 ACCESS_FINE_LOCATION, or a request with `GRANULARITY_COARSE` (LocationRequest field 12, LastLocationRequest and
@@ -865,9 +893,15 @@ arrive as objects. `IidService` answers with the request's `what` and `arg1`:
 
 | `--fcm` | a token request | messages | what apksim itself connects to |
 |---|---|---|---|
-| `off` | `MISSING_INSTANCEID_SERVICE`, as without the simulation | `push` | nothing |
+| `off` | `FIS_AUTH_ERROR` or `MISSING_INSTANCEID_SERVICE` | `push` | nothing |
 | `local` | a token made here | `push` | nothing |
 | `real` | Google's | Google's push server, and `push` | `android.clients.google.com`, `mtalk.google.com` |
+
+`off`'s answer is what a phone gave the fixture's made-up project (2026-12-24, `FIS_AUTH_ERROR`): a library that
+registers with Firebase Installations first names its app (`firebase-app-name-hash`), and when that registration failed it
+sends no `Goog-Firebase-Installations-Auth` token. Any other request (an old library, or one that did get a token from
+Installations) keeps `MISSING_INSTANCEID_SERVICE`: no phone was compared for those. Without the simulation nothing
+changes: the client finds no Play services at all.
 
 With `off` the bind is still taken: a client that sees this new a Play services binds without asking anything first, and
 refusing would say `SERVICE_NOT_AVAILABLE` (which the library retries). `off` starts no thread and writes nothing but
@@ -896,6 +930,18 @@ itself. With `local` apksim answers those that fail so (below).
 `gms fcm` (mode, connection, the token's first 12 characters, the last 4 digits of the device ID), `gms fcm mode
 off|local` (a session without `--fcm`; a test run's is put back after the test), `gms fcm disconnect|connect` (`real`),
 `gms fcm forget-device` (any mode; not in a test run, which keeps none).
+
+### Registration by installation ID (`CloudMessagingService`)
+
+firebase-messaging 25.1's `GmsRegistrationClient` registers over Play services' `ICloudMessagingService` (serviceId 457,
+`com.google.android.gms.cloudmessaging.service.START`, features `register` and `unregister` 1) instead of the Messenger
+when both hold: the app's manifest has `firebase_messaging_installation_id_enabled`, and Play services is 261200000 or
+later. `register(IRegisterCallback, RegisterRequest, ApiMetadata)` (code 1; `RegisterRequest` 1 sender ID, 2 app ID,
+3 API key, 4 installation ID, 5 auth token) is answered `onResult(Status, name, ApiMetadata)` with a name that ends in
+the installation ID, which the library checks and keeps as the token; `unregister(IStatusCallback, …)` (code 2) with
+success. `--fcm off` answers both with status 13 (`MISSING_INSTANCEID_SERVICE`). Read with `javap` from 17.4.0 and
+25.1.3; checked by the fixture's `fidRegistration` build. Not compared with a device: a real Play services also registers
+with Google, and what it names the registration is a guess from the one rule the library applies.
 
 ### Priority
 
@@ -1172,7 +1218,8 @@ kept in `<slot>.device/gms/signin-account.properties`. The option wins at each l
 says who signs in; the command wins from then to the app's end. Its ID is 21 digits from the email's SHA-256, the same
 in every run; without a name it has the email's local part. `gms signin next ok|cancel|error CODE` sets what one
 sign-in request answers, after which the account applies again (`ok` answers it without a sheet or screen, also "Sign in
-with Google", `getSignInIntent` and the phone number hint; consent screens are `gms signin consent`'s). `gms signin` shows the
+with Google", `getSignInIntent` and the phone number hint; consent screens are `gms signin consent`'s; `next wait` leaves
+the next `GoogleSignIn` screen unanswered). `gms signin` shows the
 account, that choice and the last
 request.
 
@@ -1490,6 +1537,14 @@ services' package, and `getActivityInfo` by that name still answers. Its windows
 them, and Espresso Intents records `Screens.show`'s start (Credential Manager's screens), which a device's system server
 starts.
 
+**Espresso Intents and Play services' screens** behave as on a device (`IntentStubsTest`): a stub replaces what the app
+starts through `Instrumentation`, so both of `GoogleSignIn`'s starts and Billing's `ProxyBillingActivity`, but never the
+Play Store's purchase screen, which is started from an `IntentSender`: `Activity.startIntentSenderForResultInner` calls
+`IActivityTaskManager.startActivityIntentSender` itself (read in the android-all jar), past `Instrumentation`, where the
+stubs are. A test that hands the app a `GoogleSignIn` result itself would get the screen's too, since the stand-in's
+screen answers with no one to touch it; `gms signin next wait` makes the next one wait (`Accounts.takeWait`), as a
+device's does.
+
 One Tap's screens that ask nothing finish as soon as they are up. The consent, account, saved sign-in, linking, phone
 number and password screens ask; their results go to the activity that asked (`ActivityResults` delivers to its successor after a recreation).
 Credential Manager's account screen has no requester: it starts over the app, and a cancel of the request's
@@ -1644,10 +1699,11 @@ own. A client with `enableAlternativeBillingOnly()` and `enableExternalOffer()` 
 | `acknowledgePurchase`, `consumeAsync` of an unknown token | 5 (DEVELOPER_ERROR) | the same |
 | `showInAppMessages` | no action needed | the same, with no declined payment |
 | a purchase of a product the store does not have | `launchBillingFlow` OK, then the store's error screen; closed, the listener gets 6 (ERROR). The app is unpublished, so a published app's missing product may differ | the same |
-| 4.1.0 `queryPurchaseHistoryAsync` | 6, "Server error" (the app is unpublished) | OK and the history |
+| 4.1.0 `queryPurchaseHistoryAsync` | 6, "Server error" (the app is unpublished) | OK and the history; 6 after `gms billing published off` |
 
 The last row is kept apart on purpose: the same devices answered `queryPurchasesAsync` and `querySkuDetailsAsync` OK, so
-6 is most likely Play not knowing the app, and apksim does not imitate an unpublished one.
+6 is most likely Play not knowing the app, and apksim imitates an unpublished one only when asked: `gms billing
+published off` (kept in `billing.json`) makes code 9 alone answer 6.
 
 **Not compared with a device:** `launchExternalLink` and `createBillingProgramReportingDetailsAsync` of an app not
 enrolled (apksim's 3), every answer to an enrolled app (the dialogs, reporting details, the choice screen,
@@ -2113,13 +2169,44 @@ The ID is per data slot, so two apps see different IDs where a device gives ever
 replay gives the recorded ID even to an app that first asked after it. A damaged file is replaced by a new seed. The
 binder answers across tests ("Between tests").
 
-**androidx.ads.identifier is not served.** `ads-identifier` 1.0.0-alpha05 does not use Play services' action: it looks
-for a service answering `androidx.ads.identifier.provider.GET_AD_ID`, binds it and calls
+**androidx.ads.identifier is served only on request.** `ads-identifier` 1.0.0-alpha05 does not use Play services'
+action: it looks for a service answering `androidx.ads.identifier.provider.GET_AD_ID`, binds it and calls
 `androidx.ads.identifier.provider.IAdvertisingIdService` (1 `getId`, 2 `isLimitAdTrackingEnabled`). Neither of two
 phones offers one (`cmd package query-services --brief -a androidx.ads.identifier.provider.GET_AD_ID`: "No services
 found"; Android 16, Play services 26.45.31 and 26.48.32, 2026-12-24; both list
-`com.google.android.gms/.ads.identifier.service.AdvertisingIdService` for the Play services action), so there as here
-`getAdvertisingIdInfo` fails with `AdvertisingIdNotAvailableException`. The library is deprecated.
+`com.google.android.gms/.ads.identifier.service.AdvertisingIdService` for the Play services action), so by default none
+is listed or bindable, and `getAdvertisingIdInfo` fails with `AdvertisingIdNotAvailableException`, as there.
+`gms adsid provider on` (`provider` in `adsid.properties`) lists and serves one in Play services' package
+(`AndroidXAdIdService`, the same ID and limit; `Gms.listServices`). The component name is made up: no device with a
+provider was looked at. The library is deprecated.
+
+## Analytics
+
+`analytics.MeasurementService` is `com.google.android.gms.measurement.internal.IMeasurementService`, a broker service
+(serviceId 93, `com.google.android.gms.measurement.START`, read with `javap` from play-services-measurement-impl
+23.0.0). Without it the library drops everything ("Discarding data. Failed to send event to service"); with it the app's
+own measurement code hands each event and property over, every call two-way.
+
+| Code | Call: arguments | Kept |
+|---|---|---|
+| 1 | logEvent: `EventParcel` (2 name, 3 params: an object whose 2 is the Bundle, 4 origin, 5 time), `AppMetadata` | the event, with the default parameters |
+| 2 | setUserProperty: `UserAttributeParcel` (2 name, 4 long, 6 string, 7 origin, 8 double; no value removes), `AppMetadata` | the property |
+| 4, 6, 20, 25, 26, 27 | app launched, measurement enabled, consent and background: `AppMetadata` | its consent and enabled flag |
+| 5, 9 | logEventAndBundle: `EventParcel`, strings | the event (9 answers no bundle) |
+| 7, 14 | getAllUserProperties, getUserProperties | answered with what is kept |
+| 11 | getAppInstanceId | a random ID, 32 hex digits |
+| 18, 19 | resetAnalyticsData; setDefaultEventParameters: Bundle, `AppMetadata` | reset; merged |
+| 10, 12, 13, 15–17, 21, 24, 29–31 | current screen, conditional properties, another app's properties, consent, trigger URIs, server-side tagging | nothing, or an empty answer |
+
+`AppMetadata` (`zzr`): 9 measurement enabled, 25 the storage consent string (`G1` then `ad_storage` and
+`analytics_storage`, `0` denied, `1` granted, `+` unset), 31 the DMA one (`SOURCE:` then `ad_user_data`);
+`ad_personalization` is the `_npa` user property. Reserved names are shown as DebugView names them (`Analytics`' tables;
+`_err` and `_ev` are the library's note that it dropped a parameter). State is `<slot>.device/gms/analytics.json` (the
+newest 1,000 events). Below `FirebaseAnalytics`' own API nothing is simulated: no upload, sampling, server
+configuration, DebugView, conditional properties or key events. **Not compared with a device**, any of it.
+
+Checks: `scripts/gms_checks/analytics.py` on the fixture's `analytics` module (its own APK: the library reads the
+project from string resources, which would also initialize the main fixture's FirebaseApp).
 
 ## SafetyNet
 

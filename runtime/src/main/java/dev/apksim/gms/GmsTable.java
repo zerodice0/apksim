@@ -31,6 +31,9 @@ final class GmsTable {
         "com.google.android.location.internal.GoogleLocationManagerService", 23, "dev.apksim.gms.location.LocationService"),
     new Service("iid", GmsGate.GMS, "com.google.android.c2dm.intent.REGISTER",
         "com.google.android.gms.iid.RegisterService", DIRECT, "dev.apksim.gms.fcm.IidService"),
+    new Service("cloudmessaging", GmsGate.GMS, "com.google.android.gms.cloudmessaging.service.START",
+        "com.google.android.gms.cloudmessaging.service.CloudMessagingService", 457,
+        "dev.apksim.gms.fcm.CloudMessagingService"),
     new Service("signin", GmsGate.GMS, "com.google.android.gms.auth.api.signin.service.START",
         "com.google.android.gms.auth.api.signin.RevocationBoundService", 91, "dev.apksim.gms.signin.SignInService"),
     new Service("identity-signin", GmsGate.GMS, "com.google.android.gms.auth.api.identity.service.signin.START",
@@ -56,11 +59,23 @@ final class GmsTable {
         "dev.apksim.gms.integrity.IntegrityService$Standard"),
     new Service("adsid", GmsGate.GMS, "com.google.android.gms.ads.identifier.service.START",
         "com.google.android.gms.ads.identifier.service.AdvertisingIdService", DIRECT, "dev.apksim.gms.adid.AdIdService"),
+    new Service("measurement", GmsGate.GMS, "com.google.android.gms.measurement.START",
+        "com.google.android.gms.measurement.service.MeasurementBrokerService", 93,
+        "dev.apksim.gms.analytics.MeasurementService"),
+    // Only with `gms adsid provider on` (enabled).
+    new Service("adsid-androidx", GmsGate.GMS, "androidx.ads.identifier.provider.GET_AD_ID",
+        "com.google.android.gms.ads.identifier.service.AdvertisingIdProviderService", DIRECT,
+        "dev.apksim.gms.adid.AndroidXAdIdService"),
     new Service("safetynet", GmsGate.GMS, "com.google.android.gms.safetynet.service.START",
         "com.google.android.gms.chimera.GmsApiService", 45, "dev.apksim.gms.safetynet.SafetyNetService"),
     new Service("wearable", GmsGate.GMS, "com.google.android.gms.wearable.BIND",
         "com.google.android.gms.wearable.service.WearableService", 14, "dev.apksim.gms.wear.WearableService"),
   };
+
+  /** Whether the device has the service now: all but the AndroidX advertising ID provider, which is opted into. */
+  static boolean enabled(Gms gms, Service row) {
+    return !row.key().equals("adsid-androidx") || dev.apksim.gms.adid.AdvertisingId.provider(gms);
+  }
 
   static final Screen[] SCREENS = {
     new Screen("signin", GmsGate.GMS, "com.google.android.gms.auth.GOOGLE_SIGN_IN", "dev.apksim.gms.signin.SignInActivity"),
@@ -95,6 +110,7 @@ final class GmsTable {
       case "sleep" -> "dev.apksim.gms.location.SleepCommand";
       case "location" -> "dev.apksim.gms.location.LocationCommand";
       case "wear" -> "dev.apksim.gms.wear.WearCommand";
+      case "analytics" -> "dev.apksim.gms.analytics.AnalyticsCommand";
       default -> null;
     };
   }
