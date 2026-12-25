@@ -98,6 +98,7 @@ public class MainActivity extends Activity {
         case "integrity": screen = new IntegrityScreen(this); break;
         case "adsid": screen = new AdIdScreen(this); break;
         case "safetynet": screen = new SafetyNetScreen(this); break;
+        case "wear": screen = new WearScreen(this); break;
         case "accounts": screen = new AccountsScreen(this); break;  // --play-services real's: not on the menu
         default: Report.line("screen", "unknown " + name);
       }
@@ -107,7 +108,7 @@ public class MainActivity extends Activity {
       return;
     }
     for (String each : new String[] {"availability", "location", "fcm", "signin", "billing", "subscriptions", "programs",
-        "integrity", "adsid", "safetynet"}) {
+        "integrity", "adsid", "safetynet", "wear"}) {
       button(each, () -> open(new Intent(Intent.ACTION_VIEW, Uri.parse("gmsfixture://" + each))));
     }
   }

@@ -54,9 +54,15 @@ public final class Proto {
       return this;
     }
 
-    Writer fixed64(int field, long value) {
+    public Writer fixed64(int field, long value) {
       tag(field, FIXED64);
       for (int i = 0; i < 64; i += 8) out.write((int) (value >>> i));
+      return this;
+    }
+
+    public Writer fixed32(int field, int value) {
+      tag(field, FIXED32);
+      for (int i = 0; i < 32; i += 8) out.write(value >>> i);
       return this;
     }
 
@@ -140,11 +146,19 @@ public final class Proto {
       return rawVarint();
     }
 
-    long fixed64() throws IOException {
+    public long fixed64() throws IOException {
       expect(FIXED64);
       if (end - pos < 8) throw new EOFException("truncated protobuf fixed64");
       long value = 0;
       for (int i = 0; i < 64; i += 8) value |= (data[pos++] & 0xFFL) << i;
+      return value;
+    }
+
+    public int fixed32() throws IOException {
+      expect(FIXED32);
+      if (end - pos < 4) throw new EOFException("truncated protobuf fixed32");
+      int value = 0;
+      for (int i = 0; i < 32; i += 8) value |= (data[pos++] & 0xFF) << i;
       return value;
     }
 

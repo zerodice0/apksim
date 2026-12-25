@@ -133,7 +133,8 @@ transitions start from), `location next cancel`, `fcm mode`, real FCM's `fcm dis
 real FCM), and `availability` and its `next cancel`. Purchases with their payment, pause and price-change state,
 enrolled programs, the billing country and prices, passwords, passkeys, added products, the advertising ID and its
 limit, the notification delegate and the local token are in the data slot already. Registrations: activity update and
-transition requests (`Activities`), sleep requests (`Sleep`), and from `Fixes` the location updates to a PendingIntent, the geofences with the
+transition requests (`Activities`), sleep requests (`Sleep`), the virtual watch's connection, its capabilities and what it
+received (`wear.WearState`), and from `Fixes` the location updates to a PendingIntent, the geofences with the
 side of each the app was last told (and a report waiting for its responsiveness), so a fix after the restore is compared
 with that instead of triggering the initial trigger again, and, for a replay alone, mock mode with its last location.
 Safe Browsing's session and `integrity expire`'s providers end with the process: the app starts its own again.
@@ -238,12 +239,13 @@ action, serviceId or new row edits `GmsTable`.
 | service | credential-saving | gms | `com.google.android.gms.auth.api.identity.service.credentialsaving.START` | 223 | `signin.CredentialSavingService` |
 | service | adsid | gms | `com.google.android.gms.ads.identifier.service.START` | direct | `adid.AdIdService` |
 | service | safetynet | gms | `com.google.android.gms.safetynet.service.START` | 45 | `safetynet.SafetyNetService` |
+| service | wearable | gms | `com.google.android.gms.wearable.BIND` | 14 | `wear.WearableService` |
 | screen | signin | gms | `com.google.android.gms.auth.GOOGLE_SIGN_IN` | | `signin.SignInActivity` |
 | screen | billing | vending | `dev.apksim.gms.billing.BUY` (the action of apksim's buy PendingIntent) | | `billing.BuyActivity` |
 | screen | billing-dialog | vending | `dev.apksim.gms.billing.SCREEN` (in-app messages and information dialogs), and the subscription center link | | `billing.StoreScreens` |
 | screen | location | gms | `dev.apksim.gms.location.SETTINGS` (the action of the settings check's resolution) | | `location.SettingsDialog` |
 | system service | | | `credential` | | `signin.CredentialService` |
-| command | | | `gms fcm` / `signin` / `billing` / `integrity` / `activity` / `sleep` / `location` / `adsid` / `safetynet` | | `fcm.FcmCommand`, `signin.SignInCommand`, `billing.BillingCommand`, `integrity.IntegrityCommand`, `location.ActivityCommand`, `location.SleepCommand`, `location.LocationCommand`, `adid.AdIdCommand`, `safetynet.SafetyNetCommand` |
+| command | | | `gms fcm` / `signin` / `billing` / `integrity` / `activity` / `sleep` / `location` / `adsid` / `safetynet` / `wear` | | `fcm.FcmCommand`, `signin.SignInCommand`, `billing.BillingCommand`, `integrity.IntegrityCommand`, `location.ActivityCommand`, `location.SleepCommand`, `location.LocationCommand`, `adid.AdIdCommand`, `safetynet.SafetyNetCommand`, `wear.WearCommand` |
 
 Every class needs a public no-argument constructor. One instance per `Gms` is kept.
 
@@ -2032,6 +2034,51 @@ pads it has not been compared, so a server under test should compare decoded byt
 **Not done:** `-5` (app not installed) and the other environment errors on their own (only by `next error`).
 
 **Checked** by `scripts/gms_checks/integrity.py`.
+
+## Wearable Data Layer
+
+`wear.WearableService` is `IWearableService` for play-services-wearable's `DataClient`, `MessageClient`, `NodeClient`,
+`CapabilityClient` and `ChannelClient` (and the old `DataApi` family, which calls the same transactions; not checked). A
+broker service, serviceId 14, action `com.google.android.gms.wearable.BIND`. Everything was read from 20.0.1's bytecode
+(`javap`): the transaction codes of the proxy, `IWearableCallbacks`' and `IWearableListener`'s codes, the field numbers
+of each SafeParcelable's `writeToParcel`, the `DataHolder` columns (`path`, `data`, `asset_key`, `asset_id`,
+`event_type`; one row per asset, grouped by path) and `DataMap`'s protobuf (`DataMaps`). Behaviour follows the library
+and Google's Wear documentation (100 KB per item, `getCapability` leaving out the local node, unchanged puts telling
+nobody). **None of it was compared with a device: there was no watch.** A phone without one was not compared either; it
+is what the client library gives when the service answers with no nodes.
+
+- **State** (`WearState`): the nodes' ids, data items, assets and the app's added capabilities in `gms/wear.json` and
+  `gms/wear-assets`; the watch's connection and inbox in memory, in `RestartState`; listeners and channels end with the
+  process. Test runs keep everything in memory.
+- **Delivery** (`Delivery`): added listeners by their `IntentFilter`s on the `apksim-gms-binder` thread, and manifest
+  services bound with the event's action and `wear://node/path` (kept bound 10 s past the last event). Events carry Play
+  services' uid (`WearableListenerService` refuses others). Node events (`onPeerConnected`, `onConnectedNodes`) go to
+  `BIND_LISTENER` services only, which also get every other event.
+- **A client crossing a Parcel.** `DataHolder` carries a `CursorWindow`, which the framework's native code cannot write
+  to Robolectric's Parcel: `wear.ShadowSimCursorWindow` (sim only) writes the rows out and reads them into a new window.
+  `DataItemAssetParcelable` is the one client class made by name: the library reads it out of a Bundle and keeps it from
+  R8 (`@KeepName`). The app's `Asset` is read through its own `writeToParcel`.
+- **Descriptors** (`Pipes`). Channel streams are pipe(2) pipes put into a `ParcelFileDescriptor` with dup2, so that a
+  read waits for the watch. An asset made from bytes comes as the read end of the client's `createPipe`, which in
+  Robolectric is one file opened twice that the client fills on another thread: with the switch on, `createPipe` keeps
+  the write end by the read end, and the simulation reads once the client closed it. A descriptor passed with a call
+  (`sendFile`, `receiveFile`) is usable once the client closed its own; asking earlier loses it (`Pipes.passed`).
+- **Channel ends.** A stream the watch or a disconnection cuts short gets `IChannelStreamCallbacks.onChannelClosed` with
+  the reason before the pipe ends, on which the client throws `ChannelIOException`; the app's own close says nothing.
+- **A translator fix it needed**: `zzec` (a DataItem row) calls `DataBufferRef.getString`, protected, on a `zzdy` (an
+  asset row), which ART allows and HotSpot does not (translator-and-caches.md "Protected methods of a sibling").
+
+**Not done.** `sendRequest` to the watch (it answers none), `getCompanionPackageForNode` and `getNodeId` (no answer), the
+`TermsApi`/consent and other first-party calls, capability changes on a node becoming nearby, `setUrgent` (nothing is
+delayed), and asset files of deleted items stay in the slot.
+
+**Two instances on one Mac** (a phone app and its Wear OS app) are not connected. A `--device watch` instance does get the
+same simulation, where the virtual node plays the phone (checked with the fixture on `--device watch`; no Wear OS app was
+tried, and apksim draws no tiles or complications). Connecting them means a link between the two runtimes, a task of its
+own: a loopback channel and its option (`launch-options.tsv`, who may connect to it), node and capability exchange, data
+items with assets and deletions synchronised both ways with the reconnect case, requests whose answers come back
+asynchronously, channel streams in both directions with their close events, and what a recording and serve do with it.
+Relaying through `gms wear messages` and `gms wear message` (a scene can) covers messages only.
 
 ## Advertising ID
 

@@ -34,7 +34,8 @@ SET = ["gms signin account second@example.com Second Person " + PHOTO, "gms sign
        "gms billing price gms_fixture_third_product 7.00", "gms location next cancel",
        "gms integrity verdict device=MEETS_BASIC_INTEGRITY app=UNEVALUATED licensing=UNLICENSED",
        "gms integrity optin labels=on recall=on", "gms integrity next error -12", "gms integrity next dialog failed",
-       "gms safetynet verifyapps off", "gms safetynet harmful add com.example.bad 4", "gms activity WALKING 80"]
+       "gms safetynet verifyapps off", "gms safetynet harmful add com.example.bad 4", "gms activity WALKING 80",
+       "gms wear connect Held Watch", "gms wear capability add held_capability", 'gms wear put /held {"n":1}']
 OPTIONS = ["--no-network", "--permissions", "grant", "--data-slots", "gmsreplay", "--rec", "all"]
 NOT_ON = "error: Play services simulation is off (--play-services sim)"
 # Saved options of this check's own (APKSIM_CONFIG_DIR), so that the user's are neither read nor written.
@@ -135,7 +136,7 @@ def memory(app):
     """What `gms` commands and the app's requests left in the simulation, as its modules report it."""
     return {line: app.command(line)
             for line in ("gms signin", "gms billing", "gms integrity", "gms safetynet", "gms activity", "gms location",
-                         "gms sleep")}
+                         "gms sleep", "gms wear", "gms wear data")}
 
 
 def checkpoint(ctx, app):
@@ -224,6 +225,8 @@ def held_in_memory(ctx, name):
                and "licensing=UNLICENSED" in recorded["gms integrity"]
                and "optin: labels,recall; next: error -12, dialog failed" in recorded["gms integrity"]
                and "verify apps off; harmful apps: com.example.bad (4)" in recorded["gms safetynet"]
+               and '"Held Watch", capabilities [held_capability]' in recorded["gms wear"]
+               and '"map":{"n":1}' in recorded["gms wear data"]
                and recorded["gms activity"] == "activity WALKING 80; 1 update requests, 1 transition requests",
                f"set before the checkpoint: {recorded}")
     since = len(app.output)
@@ -241,6 +244,7 @@ def held_in_memory(ctx, name):
     save_here(ctx, app, outdated)
     # The same of the activity's own intent.
     tapped(ctx, app, "binder intent")
+    app.command("wait 500")  # the click is posted: a checkpoint right behind the tap can be taken before it
     answer = checkpoint(ctx, app)
     ctx.expect("intent not saved" in answer, "of an intent with a Binder: " + answer)
     ctx.expect(app.command("activity").endswith(".MainActivity"), "and the app goes on")

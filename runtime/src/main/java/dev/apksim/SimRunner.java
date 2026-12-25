@@ -562,6 +562,14 @@ public class SimRunner extends RobolectricTestRunner {
           "dev.apksim.ShadowRealGmsAccountManager", false);
     }
     boolean testRun = System.getProperty("apksim.instrument") != null;
+    if (GmsGate.on()) {  // the Wearable client's DataHolder crosses in a CursorWindow (dev.apksim.gms.wear)
+      org.robolectric.internal.bytecode.LazyShadows.add(builder, "android.database.CursorWindow",
+          "dev.apksim.gms.wear.ShadowSimCursorWindow", true);
+      if (testRun) {
+        org.robolectric.internal.bytecode.LazyShadows.add(builder, "android.os.ParcelFileDescriptor",
+            "dev.apksim.gms.wear.Pipes$ShadowTestPipes", false);
+      }
+    }
     boolean realTimeClock = Boolean.getBoolean("apksim.realtimeClock");
     if (realTimeClock) {  // --realtime-clock
       org.robolectric.internal.bytecode.LazyShadows.add(builder, "android.os.SystemClock",
@@ -589,7 +597,8 @@ public class SimRunner extends RobolectricTestRunner {
           "dev.apksim.RemotePendingIntents$ShadowSharedPendingIntent", false);
       // running instances: ParcelFileDescriptors can go to another app
       org.robolectric.internal.bytecode.LazyShadows.add(builder, "android.os.ParcelFileDescriptor",
-          "dev.apksim.RemoteFds$ShadowSharedParcelFileDescriptor", false);
+          GmsGate.on() ? "dev.apksim.gms.wear.Pipes$ShadowRunningPipes"  // the same, and knows createPipe's ends
+              : "dev.apksim.RemoteFds$ShadowSharedParcelFileDescriptor", false);
       // running instances: native bytes towards collection
       if (!"false".equals(System.getProperty("apksim.nativeMemory"))) {
         org.robolectric.internal.bytecode.LazyShadows.add(builder, "dalvik.system.VMRuntime",

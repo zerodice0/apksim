@@ -65,7 +65,14 @@ DEVICE = {"appearance": r"dark|light|toggle", "locale": r"[A-Za-z]{2,3}([-_][A-Z
                  r"|sleep( classify (100|[0-9]{1,2})( [0-9]{1,2}){0,2}| segment [0-9]{1,4}( (SUCCESSFUL|MISSING_DATA|NOT_DETECTED))?)?"
                  r"|location( next (ok|cancel))?"
                  r"|adsid( reset| limit (on|off))?"
-                 r"|safetynet( verifyapps (on|off)| harmful (add [A-Za-z0-9_.]{1,150} ([1-9]|1[0-9]|2[01])|clear))?"}
+                 r"|safetynet( verifyapps (on|off)| harmful (add [A-Za-z0-9_.]{1,150} ([1-9]|1[0-9]|2[01])|clear))?"
+                 # Not `wear asset`, which writes a file of the host's, nor a put that reads one ("$assetFile", which a
+                 # backslash could spell as an escape).
+                 r"|wear( connect( [^\r\n]{1,60})?| disconnect| capability (add|remove) [^ \r\n]{1,100}"
+                 r"| (message|request) /[^ \r\n]{0,500}( [^\r\n]{1,4000})?| put /[^ \r\n]{0,500} (?:(?!assetFile)[^\r\n\\]){1,16000}"
+                 r"| delete /[^ \r\n]{0,500}| data( /[^ \r\n]{0,500})?| messages( clear)?"
+                 r"| channel (open /[^ \r\n]{0,500}|send ch[0-9]{1,9} [^\r\n]{1,4000}|end ch[0-9]{1,9}"
+                 r"|close ch[0-9]{1,9}( [0-9]{1,9})?|list))?"}
 KEYS = re.compile(r"^[A-Za-z0-9_]{1,24}$")
 ANSWER_LINES = 30  # most changed nodes an action's answer lists before pointing at `nodes`
 
@@ -1139,7 +1146,8 @@ TOOLS = [
               "integrity next error CODE|dialog RESULT, integrity expire, "
               "activity STILL|WALKING|RUNNING|ON_BICYCLE|IN_VEHICLE|ON_FOOT|TILTING|UNKNOWN [CONFIDENCE], sleep "
               "[classify CONFIDENCE [MOTION [LIGHT]]|segment MINUTES [STATUS]], location [next ok|cancel], adsid "
-              "[reset|limit on|off], safetynet verifyapps on|off|harmful add PACKAGE CATEGORY|clear, availability ok|1|2|3|9|next cancel).", S(
+              "[reset|limit on|off], safetynet verifyapps on|off|harmful add PACKAGE CATEGORY|clear, availability ok|1|2|3|9|next cancel, wear [connect|disconnect|capability add|remove NAME|message|request PATH TEXT|"
+              "put PATH JSON|delete PATH|data [PATH]|messages|channel open|send|end|close|list]).", S(
         {"setting": {"type": "string", "enum": sorted(DEVICE)}, "value": STR}, ["setting"])),
     ("nodes", "The screen as compact lines: ref \"label\" click|field. text filters by substring; selector lists its "
               "matches with #tag, role and actions.", S({"text": STR, "selector": SEL, "bounds": {"type": "boolean"}})),

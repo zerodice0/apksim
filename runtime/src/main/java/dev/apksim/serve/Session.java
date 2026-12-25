@@ -2943,7 +2943,8 @@ final class Session {
     // someone using it.
     if (!cmd.startsWith("vsync ") && !cmd.startsWith("maxfps ") && !cmd.equals("network failures")
         && !cmd.matches("gms( (fcm|signin|billing|integrity|activity|sleep|location|adsid|safetynet|availability))?"
-            + "|gms billing purchases|gms signin (jwks|(password|passkey|securitykey) list)")) lastInput = System.currentTimeMillis();
+            + "|gms billing purchases|gms signin (jwks|(password|passkey|securitykey) list)"
+            + "|gms wear( (data( [^ ]+)?|messages|channel list))?")) lastInput = System.currentTimeMillis();
     if (cmd.startsWith("touch ")) lastTouch = cmd.startsWith("touch down ") || cmd.startsWith("touch move ") ? cmd : null;
     trackSetting(cmd);
     if (viewers != null && cmd.startsWith("maxfps ")) {
@@ -3500,7 +3501,13 @@ final class Session {
           + "| segment [0-9]{1,4}( (SUCCESSFUL|MISSING_DATA|NOT_DETECTED))?)?"
           + "| location( next (ok|cancel))?"
           + "| adsid( reset| limit (on|off))?"
-          + "| safetynet( verifyapps (on|off)| harmful (add [A-Za-z0-9_.]{1,150} ([1-9]|1[0-9]|2[01])|clear))?)?")
+          + "| safetynet( verifyapps (on|off)| harmful (add [A-Za-z0-9_.]{1,150} ([1-9]|1[0-9]|2[01])|clear))?"
+          // Not `wear asset`, which writes a file of the host's; a put may not read one either (below).
+          + "| wear( connect( .{1,60})?| disconnect| capability (add|remove) [^ ]{1,100}| (message|request) /[^ ]{0,500}( .{1,4000})?"
+          + "| put /[^ ]{0,500} .{1,16000}| delete /[^ ]{0,500}| data( /[^ ]{0,500})?| messages( clear)?"
+          + "| channel (open /[^ ]{0,500}|send ch[0-9]{1,9} .{1,4000}|end ch[0-9]{1,9}|close ch[0-9]{1,9}( [0-9]{1,9})?|list))?)?")
+          // "$assetFile" names one; with a backslash it could be spelled as an escape.
+          && !(s.startsWith("gms wear put ") && (s.contains("assetFile") || s.indexOf('\\') >= 0))
           ? s : null;
     }
     // An FCM message for the session's own app (DeviceControls.push parses it): data and notification extras, inside

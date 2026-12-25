@@ -42,7 +42,7 @@ import org.robolectric.shadows.ShadowParcelFileDescriptor;
  * A ParcelFileDescriptor made from a bare FileDescriptor (fromFd, adoptFd) has no file Robolectric can read in the
  * other app either, and crosses as its number, as before. A bare Parcel.writeFileDescriptor is not carried.
  */
-final class RemoteFds {
+public final class RemoteFds {
   /** Where a marked item's file is, and whether the writer closed its own descriptor (PARCELABLE_WRITE_RETURN_VALUE). */
   record Ref(String path, String mode, long position, boolean returned) {}
 

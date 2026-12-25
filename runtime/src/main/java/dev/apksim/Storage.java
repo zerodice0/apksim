@@ -130,7 +130,7 @@ public final class Storage {
    * A path from a command, against the launch's working directory. Not Path.toAbsolutePath: the JDK fixes that at
    * JVM start, and an instance from a standby (Standby) started elsewhere and moved to the launch's directory.
    */
-  static Path absolute(String path) {
+  public static Path absolute(String path) {
     return Path.of(System.getProperty("user.dir")).resolve(path);
   }
 

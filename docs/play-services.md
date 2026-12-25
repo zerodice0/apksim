@@ -52,8 +52,9 @@ extras, which no other process can be given (stderr says so). Mock mode ends wit
 | Play Integrity (classic and standard requests, remediation dialogs) | A test token with the verdicts you choose, or an error, and a stand-in dialog. Google rejects the token | `gms integrity` |
 | Advertising ID (`AdvertisingIdClient`) | An ID of the data slot's own, or zeros ([Advertising ID](#advertising-id)) | `gms adsid` |
 | SafetyNet | Attestation and reCAPTCHA fail as on a device now, Verify Apps works, Safe Browsing lookups fail ([SafetyNet](#safetynet)) | `gms safetynet` |
+| Wear OS Data Layer (messages, data items, capabilities, channels, `WearableListenerService`) | A phone with no watch paired, until you connect a virtual one ([Wear OS watch](#wear-os-watch)) | `gms wear` |
 | Google Maps | No map: run the app with [`--engine droidsim`](droidsim-engine.md) | |
-| Wearable, analytics and other modules | Refused, as on a device whose Play services lacks them | |
+| Analytics and other modules | Refused, as on a device whose Play services lacks them | |
 
 ## When Play services are unavailable
 
@@ -1010,6 +1011,51 @@ SafetyNet once did.
 
 To move off SafetyNet, see [Play Integrity](#play-integrity).
 
+## Wear OS watch
+
+With the switch on, the Wearable API is there, as on a phone that has no watch: `getConnectedNodes` is empty,
+`getLocalNode` is the phone, data items the app puts are stored, and a message has nobody to go to
+(`TARGET_NODE_NOT_CONNECTED`). `gms wear` connects a virtual watch and plays its side:
+
+```bash
+python3 scripts/drive.py 7400 'gms wear connect Pixel Watch' 'gms wear capability add watch_app' \
+  'gms wear message /ping hello' 'gms wear put /steps {"steps":1200}' 'gms wear messages'
+```
+
+| Command | What the watch does |
+|---|---|
+| `gms wear` | Shows the watch, both nodes' capabilities, the number of data items, listeners and open channels |
+| `gms wear connect [NAME]`, `disconnect` | Comes into range, or leaves (its capabilities and channels with it) |
+| `gms wear capability add\|remove NAME` | Advertises a capability |
+| `gms wear message PATH [TEXT]` | Sends a message (`MessageClient`); `hex:…` in place of the text sends those bytes |
+| `gms wear request PATH [TEXT]` | Sends a request (`sendRequest`); the app's answer appears in `gms wear messages` |
+| `gms wear put PATH JSON\|TEXT` | Puts a data item of its own: a JSON object becomes a `DataMap`, anything else is the item's bytes |
+| `gms wear delete PATH`, `data [PATH]` | Deletes the items of a path, whoever put them, or prints them as JSON |
+| `gms wear asset PATH KEY FILE` | Writes an item's asset to a file |
+| `gms wear messages [clear]` | What the app sent the watch, oldest first (the last 100) |
+| `gms wear channel open PATH` | Opens a channel (`ChannelClient`); it prints the channel's id, such as `ch1` |
+| `gms wear channel send ID TEXT`, `end ID`, `close ID [CODE]` | Sends bytes, ends its stream, or closes the channel with the app's error code |
+| `gms wear channel list` | Every channel, what the app wrote to it and how it closed |
+
+In `put`'s JSON a number is an `int`, or a `double` with a decimal point; `true`, strings, nested objects (`DataMap`) and
+arrays of strings, ints, objects or `null` (`ArrayList`) map as they read. The other types are written as
+`{"$long": 5}`, `{"$float": 1.5}`, `{"$byte": -1}`, `{"$bytes": "0102"}`, `{"$strings": [..]}`, `{"$longs": [..]}`,
+`{"$floats": [..]}`, and an asset as `{"$asset": "text"}`, `{"$assetHex": "…"}` or `{"$assetFile": "/path"}`. The
+command line's words are joined with one space: write `\u0020` for another inside a JSON string.
+
+The app sees what a device's apps do: the listeners it added with `addListener`, `addRpcService` and
+`registerChannelCallback`, and the services of its manifest whose intent filters match
+(`com.google.android.gms.wearable.MESSAGE_RECEIVED` and the others, with `wear://` paths), which are started for the
+event. The capabilities the watch sees are the app's `android_wear_capabilities` (`res/values/wear.xml`) and those it
+added. A request takes one answer: an added `RpcService` for the path, else a service's `onRequest`. The watch
+answers none of the app's requests (`UNSUPPORTED_BY_TARGET`). Data items, the added capabilities and the phone's node id
+are kept in the data slot; the watch is disconnected again at the next launch, and listeners and channels end with the
+process. Each instrumented test starts with no watch and no items.
+
+On a watch (`--device watch`), the same commands play the phone: the virtual node is the other end, whichever it is.
+Two instances are not connected to each other. None of this was compared with a device (there was no watch), so it
+follows the library's contract and Google's documentation.
+
 ## Tests, browser sessions and recordings
 
 - **Determinism.** Apart from `--fcm real` and `--google-account oauth`, the account's ID follows from its email, access
@@ -1038,8 +1084,9 @@ To move off SafetyNet, see [Play Integrity](#play-integrity).
 
   A session's own tab may send `gms` commands over its socket and is answered `r gms: …`: `gms`, `gms fcm`,
   `gms fcm mode off|local`, `gms fcm forget-device`, and the `gms signin …`, `gms billing …`, `gms integrity …`,
-  `gms activity …`, `gms sleep …`, `gms location …`, `gms adsid …`, `gms safetynet …` and `gms availability …` commands
-  above. `gms fcm mode real`, `connect` and `disconnect` are refused, a view-only link sends nothing, and a session on a
+  `gms activity …`, `gms sleep …`, `gms location …`, `gms adsid …`, `gms safetynet …`, `gms wear …` and
+  `gms availability …` commands above. `gms fcm mode real`, `connect` and `disconnect` are refused, as are `gms wear
+  asset` and a `gms wear put` that reads a file (`$assetFile`, or a backslash in its JSON), a view-only link sends nothing, and a session on a
   real device has no stand-in. A tab cannot send `location`, so it cannot turn location off.
 
   A tab can also send `push …` (answered `r push: …`), with or without the stand-in, so `--fcm local` can be tried there
@@ -1051,7 +1098,8 @@ To move off SafetyNet, see [Play Integrity](#play-integrity).
   (docs/serve.md "Play services panel").
 - **MCP** sessions accept `--play-services`, `--google-account`, `--fcm` and `--billing`, the last two narrowed as for
   serve (`off` or `local`; the products as JSON, never a file), not `--billing-key`, and run `gms` commands with the
-  `device` tool (`gms fcm mode local`, `gms billing product add …`).
+  `device` tool (`gms fcm mode local`, `gms billing product add …`, `gms wear message …`; not `gms wear asset`, nor a put
+  that reads a file).
 - **Replays** restore the options: a recording made with `--play-services sim` keeps it, the `--fcm` mode,
   `--google-account` and the products of `--billing` (their content, not the file's path), and `apksim replay` launches
   with them. `--google-account oauth` is not restored: a replay asks Google for nothing. An option you give to `replay`
@@ -1068,6 +1116,7 @@ To move off SafetyNet, see [Play Integrity](#play-integrity).
   as an app's restart keeps it: a `gms signin next`, `gms signin consent`, `gms billing next` or `gms location next` not
   used yet, the security key connected, the `gms integrity` verdict, opt-ins, next error and next dialog, what
   `gms safetynet` set, the `gms activity`, `gms availability`, a removal or replacement of one of `--billing`'s products,
+  the connected virtual watch with its capabilities and what it received,
   and the geofences (with the side of each the app was last told), `PendingIntent` location updates, activity
   recognition and sleep requests and mock mode the app had set up. What an option you give `replay` says goes over these.
   Not restored: listeners and callbacks, which the app registers again as after a restart, the simulated location itself
