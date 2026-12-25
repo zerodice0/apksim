@@ -2,6 +2,7 @@
 `gms wear`'s virtual watch, with what the app's added listeners and its manifest's WearableListenerService get, what the
 watch gets from the app, data items with every DataMap type and assets both ways, capabilities and channels, and what
 a new launch of the same data slot keeps. With the simulation off, the calls fail and no dev.apksim.gms class loads."""
+import gms_panel
 import json
 from pathlib import Path
 import re
@@ -295,6 +296,16 @@ def sim(ctx):
     big_data(ctx, app)
     leaving(ctx, app)
     unavailable(ctx, app)
+    reads = gms_panel.patterns()["wear"]  # the serve panel's
+    run_command(ctx, app, "gms wear disconnect")
+    answer = status(app)
+    ctx.expect(reads.search(answer) is not None, "the panel reads `gms wear` without a watch: " + answer)
+    run_command(ctx, app, "gms wear connect Panel Watch")
+    run_command(ctx, app, "gms wear capability add panel_capability")
+    found = reads.search(status(app))
+    ctx.expect(found is not None and found.group(1, 2) == ("Panel Watch", "panel_capability"),
+               f"and with one: {status(app)}")
+    run_command(ctx, app, "gms wear disconnect")
     answer = app.command("gms")
     ctx.expect("wearable x" in answer and "unknown codes: none" in answer, "`gms` lists the service: " + answer)
     before = status(app)

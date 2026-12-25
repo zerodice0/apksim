@@ -259,7 +259,7 @@ apksim beam install</pre>
     <!-- `apksim serve` with an app that runs with the Play services stand-in (docs/serve.md "Play services"). -->
     <div class="card" id="gmsCard" hidden>
       <h2>Play services (simulated)</h2>
-      <div class="hint">Test answers only: no real account, purchase or verdict.</div>
+      <div class="hint">Test answers only: no real account, purchase, verdict or watch.</div>
       <details class="gms" data-gms="account">
         <summary>Google account</summary>
         <div class="gmsNow" id="gmsAccountNow"></div>
@@ -326,6 +326,32 @@ apksim beam install</pre>
           <label>Confidence <input id="gmsConfidence" type="number" min="0" max="100" value="100" required></label>
           <button>Set</button>
         </form>
+      </details>
+      <details class="gms" data-gms="wear">
+        <summary>Wear OS watch</summary>
+        <div class="gmsNow" id="gmsWearNow"></div>
+        <form id="gmsWatchForm">
+          <div class="row"><input id="gmsWatchName" type="text" maxlength="60" placeholder="Watch name (optional)" aria-label="Watch name" autocomplete="off"></div>
+          <div class="row"><button>Connect</button><button type="button" id="gmsWatchDisconnect">Disconnect</button></div>
+        </form>
+        <ul id="gmsWatchCaps" aria-label="Watch capabilities"></ul>
+        <form id="gmsCapForm" class="row">
+          <input id="gmsCap" type="text" required pattern="[^ ]{1,100}" placeholder="Capability" aria-label="Capability the watch advertises" autocapitalize="off" autocomplete="off" spellcheck="false">
+          <button>Advertise</button>
+        </form>
+        <form id="gmsMessageForm">
+          <div class="row"><input id="gmsMessagePath" type="text" required pattern="/[^ ]{0,500}" placeholder="/path" aria-label="Message path" autocapitalize="off" autocomplete="off" spellcheck="false"></div>
+          <div class="row"><input id="gmsMessageText" type="text" maxlength="4000" placeholder="Message (optional)" aria-label="Message text" autocomplete="off"></div>
+          <div class="row"><button>Send message to the app</button></div>
+        </form>
+        <form id="gmsDataForm">
+          <div class="row"><input id="gmsDataPath" type="text" required pattern="/[^ ]{0,500}" placeholder="/path" aria-label="Data item path" autocapitalize="off" autocomplete="off" spellcheck="false"></div>
+          <div class="row"><textarea id="gmsDataValue" rows="2" required maxlength="16000" placeholder='{"steps": 1200} or text, no backslashes' aria-label="Data item: a JSON object (a DataMap) or text" autocapitalize="off" spellcheck="false"></textarea></div>
+          <div class="row"><button>Put data item</button></div>
+        </form>
+        <ul id="gmsItems" aria-label="Data items"></ul>
+        <ul id="gmsInbox" aria-label="Messages from the app"></ul>
+        <div class="row"><button type="button" id="gmsInboxClear" hidden>Clear messages</button></div>
       </details>
       <div id="gmsSaid" class="hint" role="status" aria-live="polite"></div>
     </div>
@@ -976,6 +1002,7 @@ const GMS_REPLY = {
   purchase: /^([A-Za-z0-9_.-]+) ([A-Za-z0-9_.+]+ (?:inapp|subs) (pending|acknowledged|unacknowledged)(?: .*)?)$/,
   integrity: /verdict device=(\S+) app=(\S+) licensing=(\S+) .*?; next: ((?:ok|error -\d+)(?:, dialog [a-z]+)?); last request: (.*)$/,
   activity: /^activity ([A-Z_]+) (\d+); (.*)$/,
+  wear: /^wear: (?:no watch connected|watch [0-9a-f]{8} "(.*)", capabilities \[([^\]]*)\]); phone ([0-9a-f]{8}) /,
 };
 let gmsQueue = [], gmsBusy = null;
 function gmsSend(cmd) { return new Promise(done => { gmsQueue.push({ cmd, done }); gmsNext(); }); }
@@ -1002,7 +1029,7 @@ function gmsAnswer(body) {
   gmsNext();
   return true;
 }
-function gmsRows(list, rows) {
+function gmsRows(group, list, rows) {
   const buttons = () => [...list.querySelectorAll("button")];
   const at = buttons().indexOf(document.activeElement);
   list.replaceChildren(...rows.map(([text, ...actions]) => {  // actions: [label, command]
@@ -1012,14 +1039,20 @@ function gmsRows(list, rows) {
     for (const [label, cmd] of actions) {
       const b = document.createElement("button");
       b.type = "button"; b.textContent = label; b.setAttribute("aria-label", label + " " + text);
-      b.onclick = () => gmsDo(cmd, "billing");
+      b.onclick = () => gmsDo(cmd, group);
       li.append(b);
     }
     return li;
   }));
   // A keyboard user's place: the button now where the focused one was, else the group's Refresh.
-  if (at >= 0) (buttons()[Math.min(at, buttons().length - 1)] || $("gmsBillingRefresh")).focus();
+  if (at >= 0) (buttons()[Math.min(at, buttons().length - 1)] || $(gmsRefreshId(group))).focus();
 }
+const gmsRefreshId = group => "gms" + group[0].toUpperCase() + group.slice(1) + "Refresh";
+// A JSON array answer, or [] for another; bytes as `gms wear data` and `messages` say them; a row's text, not all of a
+// large item.
+function gmsList(r) { try { const a = JSON.parse(r); return Array.isArray(a) ? a : []; } catch { return []; } }
+const gmsBytes = x => x.text !== undefined ? x.text : x.hex !== undefined ? "hex " + x.hex : "empty";
+const gmsShort = text => text.length > 120 ? text.slice(0, 119) + "…" : text;
 // A value the user changed and has not sent stays through the reads that follow other commands.
 const gmsEdited = new Set(), gmsFields = {};  // control ids; the ids of each group's forms
 $("gmsCard").addEventListener("input", e => { if (e.target.id) gmsEdited.add(e.target.id); });
@@ -1059,12 +1092,12 @@ const gmsShow = {
     const r = await gmsSend("gms billing"), m = r && r.match(GMS_REPLY.billing);
     if (m) gmsNextShown("gmsBillingNext", "gmsBillingCode", m[2]);
     $("gmsBillingNow").textContent = m ? "Next purchase: " + m[2] + "." : r || "";
-    gmsRows($("gmsProducts"), !m ? [] : m[1] === "none" ? [["No products"]] : m[1].split(", ").map(line => {
+    gmsRows("billing", $("gmsProducts"), !m ? [] : m[1] === "none" ? [["No products"]] : m[1].split(", ").map(line => {
       const p = line.match(GMS_REPLY.product);
       return p ? [line, ["Remove", "gms billing product remove " + p[1]]] : [line];
     }));
     const all = await gmsSend("gms billing purchases");
-    gmsRows($("gmsPurchases"), !all || all.startsWith("error") ? [] : all === "no purchases" ? [["No purchases"]] : all.split("; ").map(line => {
+    gmsRows("billing", $("gmsPurchases"), !all || all.startsWith("error") ? [] : all === "no purchases" ? [["No purchases"]] : all.split("; ").map(line => {
       const p = line.match(GMS_REPLY.purchase);
       if (!p) return [line];
       const complete = p[3] === "pending" ? [["Complete", "gms billing complete " + p[1]]] : [];
@@ -1090,6 +1123,21 @@ const gmsShow = {
     if (m) { gmsPut("gmsActivity", m[1]); gmsPut("gmsConfidence", m[2]); }
     $("gmsActivityNow").textContent = m ? m[1] + " " + m[2] + ". " + m[3] + "." : r || "";
   },
+  async wear() {
+    const r = await gmsSend("gms wear"), m = r && r.match(GMS_REPLY.wear);
+    $("gmsWearNow").textContent = !m ? r || "" : m[1] === undefined ? "No watch connected." : "Connected: " + m[1] + ".";
+    gmsRows("wear", $("gmsWatchCaps"), !m || !m[2] ? [] : m[2].split(", ").map(name =>
+      ["Capability " + name, ["Remove", "gms wear capability remove " + name]]));
+    gmsRows("wear", $("gmsItems"), gmsList(await gmsSend("gms wear data")).map(item => {
+      const [, node, path] = item.uri.match(/^wear:\/\/([^/]*)(.*)$/);
+      const text = gmsShort((m && node === m[3] ? "App " : "Watch ") + path + ": " + (item.map ? JSON.stringify(item.map) : gmsBytes(item)));
+      // `gms wear delete` takes one word.
+      return /\s/.test(path) ? [text] : [text, ["Delete", "gms wear delete " + path]];
+    }));
+    const inbox = gmsList(await gmsSend("gms wear messages"));
+    gmsRows("wear", $("gmsInbox"), inbox.map(x => [gmsShort(x.kind + " " + x.path + ": " + gmsBytes(x))]));
+    $("gmsInboxClear").hidden = !inbox.length;
+  },
 };
 const gmsGroups = [...document.querySelectorAll("#gmsCard details")];
 // Read when a group opens and by its Refresh button, not on a timer: what the app did since shows only then.
@@ -1097,7 +1145,7 @@ for (const d of gmsGroups) {
   const group = d.dataset.gms, b = document.createElement("button"), summary = d.querySelector("summary");
   d.addEventListener("toggle", () => { if (d.open) gmsShow[group](); });
   b.type = "button"; b.className = "gmsRefresh"; b.textContent = "Refresh";
-  b.id = "gms" + group[0].toUpperCase() + group.slice(1) + "Refresh";
+  b.id = gmsRefreshId(group);
   b.setAttribute("aria-label", "Refresh " + summary.textContent);
   // Refresh reads everything again, the user's unsent choices in this group included.
   b.onclick = () => { for (const id of gmsFields[group] || []) gmsEdited.delete(id); gmsShow[group](); };
@@ -1139,6 +1187,14 @@ gmsForm("gmsVerdictForm", "integrity", ["gmsDevice", "gmsApp", "gmsLicensing"], 
 gmsForm("gmsIntegrityForm", "integrity", ["gmsIntegrityCode"], () => gmsDo("gms integrity next error " + $("gmsIntegrityCode").value, "integrity"));
 $("gmsIntegrityOk").onclick = () => gmsDo("gms integrity next ok", "integrity");
 gmsForm("gmsActivityForm", "activity", ["gmsActivity", "gmsConfidence"], () => gmsDo("gms activity " + $("gmsActivity").value + " " + $("gmsConfidence").value, "activity"));
+// A command's arguments are one line, its words one space apart.
+const gmsLine = id => $(id).value.replace(/\s+/g, " ").trim();
+gmsForm("gmsWatchForm", "wear", [], () => gmsDo(("gms wear connect " + gmsLine("gmsWatchName")).trim(), "wear"));
+$("gmsWatchDisconnect").onclick = () => gmsDo("gms wear disconnect", "wear");
+gmsForm("gmsCapForm", "wear", [], () => gmsDo("gms wear capability add " + $("gmsCap").value, "wear"));
+gmsForm("gmsMessageForm", "wear", [], () => gmsDo(("gms wear message " + $("gmsMessagePath").value + " " + gmsLine("gmsMessageText")).trim(), "wear"));
+gmsForm("gmsDataForm", "wear", [], () => gmsDo("gms wear put " + $("gmsDataPath").value + " " + gmsLine("gmsDataValue"), "wear"));
+$("gmsInboxClear").onclick = () => gmsDo("gms wear messages clear", "wear");
 gmsForm("gmsPushForm", "push", [], async () => {
   const message = {}, data = {}, title = $("gmsPushTitle").value, body = $("gmsPushBody").value;
   for (const line of $("gmsPushData").value.split("\n").filter(l => l.trim())) {
