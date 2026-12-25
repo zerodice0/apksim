@@ -38,10 +38,10 @@ import java.util.zip.ZipFile;
  * ordinary path. {@code -Dapksim.classContent=false} turns it off.
  *
  * <p>A translation reads two things outside its own class: whether each class it calls is an interface, and, for a
- * super call that names an interface, the superclasses and interfaces on the way to it (AppClasses keeps each of
- * those as 14 bits of a hash, under two keys that start with NUL). Each entry records those answers and is used only while they
- * still hold, so a pack stays valid whatever the other DEX files
- * now contain. Packs live under a directory named for the translator's build and the class path ({@link
+ * super call that names an interface or a use of another class's member in a class that inherits from another package,
+ * the superclasses, interfaces and member flags on the way (AppClasses keeps each of those as 14 bits of a hash, under
+ * two keys that start with NUL). Each entry records those answers and is used only while they still hold, so a pack
+ * stays valid whatever the other DEX files now contain. Packs live under a directory named for the translator's build and the class path ({@link
  * #runtimeHash}), since a different translator writes different code; a release that leaves the translator alone keeps
  * every app's translated classes.
  *

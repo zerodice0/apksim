@@ -797,7 +797,7 @@ final class AppClasses {
       return sibling != null ? sibling.shape(cls, name, desc) : installedShape(cls, name, desc);
     }
     DexFile d = dexView(at[0]);
-    return new dev.apksim.dex.Hierarchy.Shape(d.superclassOf(at[1]), d.interfacesOf(at[1]), d.methodAccess(at[1], name, desc));
+    return new dev.apksim.dex.Hierarchy.Shape(d.superclassOf(at[1]), d.interfacesOf(at[1]), d.memberAccess(at[1], name, desc));
   }
 
   /**
@@ -818,9 +818,9 @@ final class AppClasses {
   }
 
   /**
-   * The cache's key for a hierarchy question: {@code NUL class NUL method descriptor}, or for an enum constant's name
-   * {@code NUL class NUL field}; the same with a NUL after it holds the next bits of the answer's hash
-   * ({@link #shapeAnswer}).
+   * The cache's key for a hierarchy question: {@code NUL class NUL method descriptor}, for a field
+   * {@code NUL class NUL field:descriptor}, or for an enum constant's name {@code NUL class NUL field}; the same with a
+   * NUL after it holds the next bits of the answer's hash ({@link #shapeAnswer}).
    */
   private static final char HIERARCHY = '\0';
 
@@ -845,13 +845,16 @@ final class AppClasses {
     int sep = question.indexOf(HIERARCHY, 1);
     String cls = question.substring(1, sep);
     String rest = question.substring(sep + 1);
-    int paren = rest.indexOf('(');  // none: a field's name, which cannot hold one
+    // A member's name holds neither: "(" starts a method's descriptor, ":" parts a field's name and type.
+    int paren = rest.indexOf('(');
+    int colon = paren < 0 ? rest.indexOf(':') : -1;
     String answer;
-    if (paren < 0) {
+    if (paren < 0 && colon < 0) {
       answer = enumConstant(cls, rest);
     } else {
-      var sh = shape(cls, rest.substring(0, paren), rest.substring(paren));
-      answer = sh == null ? null : sh.superclass() + "\n" + String.join("\n", sh.interfaces()) + "\n" + sh.method();
+      var sh = paren < 0 ? shape(cls, rest.substring(0, colon), rest.substring(colon + 1))
+          : shape(cls, rest.substring(0, paren), rest.substring(paren));
+      answer = sh == null ? null : sh.superclass() + "\n" + String.join("\n", sh.interfaces()) + "\n" + sh.access();
     }
     if (answer == null) return -1;
     java.util.zip.CRC32 crc = new java.util.zip.CRC32();
@@ -1042,7 +1045,7 @@ final class AppClasses {
       }, new dev.apksim.dex.Hierarchy() {
         @Override
         public Shape of(String cls, String name, String desc) {
-          String question = HIERARCHY + cls + HIERARCHY + name + desc;
+          String question = HIERARCHY + cls + HIERARCHY + name + (desc.startsWith("(") ? "" : ":") + desc;
           answers.computeIfAbsent(question, o -> (byte) answer(o));
           answers.computeIfAbsent(question + HIERARCHY, o -> (byte) answer(o));
           return shape(cls, name, desc);

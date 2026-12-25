@@ -88,7 +88,7 @@ public class RetargetSuper {
     }
   }
 
-  /** fixture.hidden.Column's method made protected, after the code calling it on a sibling was compiled. */
+  /** fixture.hidden.Column's method and field made protected, after the code using them on a sibling was compiled. */
   private static void protect(Path dir) throws Exception {
     Path p = dir.resolve("fixture/hidden/Column.class");
     if (!Files.exists(p)) return;
@@ -98,6 +98,12 @@ public class RetargetSuper {
       public MethodVisitor visitMethod(int acc, String n, String d, String s, String[] e) {
         if (n.equals("read")) acc = acc & ~Opcodes.ACC_PUBLIC | Opcodes.ACC_PROTECTED;
         return super.visitMethod(acc, n, d, s, e);
+      }
+
+      @Override
+      public FieldVisitor visitField(int acc, String n, String d, String s, Object v) {
+        if (n.equals("label")) acc = acc & ~Opcodes.ACC_PUBLIC | Opcodes.ACC_PROTECTED;
+        return super.visitField(acc, n, d, s, v);
       }
     }, 0);
     Files.write(p, cw.toByteArray());

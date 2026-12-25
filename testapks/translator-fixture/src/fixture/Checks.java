@@ -46,6 +46,8 @@ public final class Checks {
     try {
       expect(out, "protected method called on a sibling subclass", "read asset_key",
           new Siblings.Item().asset(new Siblings.Asset()));
+      expect(out, "protected field of a sibling subclass", "written",
+          new Siblings.Item().label(new Siblings.Asset(), "written"));
     } catch (RuntimeException | LinkageError e) {
       out.append("Siblings threw ").append(e).append('\n');
     }
