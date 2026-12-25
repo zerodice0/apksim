@@ -216,6 +216,34 @@ public final class DexFile {
     return ts;
   }
 
+  /** {@link #methodAccess} for a descriptor that starts with "(", else {@link #fieldAccess}. */
+  public int memberAccess(int def, String name, String descriptor) {
+    return descriptor.startsWith("(") ? methodAccess(def, name, descriptor) : fieldAccess(def, name, descriptor);
+  }
+
+  /** The access flags of the instance field class definition {@code def} declares with this name and type, or -1. */
+  public int fieldAccess(int def, String name, String type) {
+    int data = i32(classDefOffset(def) + 24);
+    if (data == 0) return -1;
+    Cursor cur = new Cursor(data);
+    int sf = cur.uleb();
+    int inf = cur.uleb();
+    cur.uleb();
+    cur.uleb();
+    for (int i = 0; i < sf; i++) {
+      cur.uleb();
+      cur.uleb();
+    }
+    int idx = 0;
+    for (int i = 0; i < inf; i++) {
+      idx += cur.uleb();
+      int access = cur.uleb();
+      FieldRef f = field(idx);
+      if (f.name().equals(name) && f.type().equals(type)) return access;
+    }
+    return -1;
+  }
+
   /** The access flags of the method class definition {@code def} declares with this name and descriptor, or -1. */
   public int methodAccess(int def, String name, String descriptor) {
     int data = i32(classDefOffset(def) + 24);

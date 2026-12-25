@@ -2489,7 +2489,7 @@ final class MethodTranslator implements Opcodes {
     if (o >= 0x52 && o <= 0x58) {
       DexFile.FieldRef f = dex.field(rc);
       load(s, rb, K_OBJ);
-      mv.visitFieldInsn(GETFIELD, f.ownerInternal(), f.name(), f.type());
+      mv.visitFieldInsn(GETFIELD, accessibleOwner(f.ownerInternal(), f.name(), f.type()), f.name(), f.type());
       store(s, i, ra, kindOf(f.type()), o == 0x53);
       return;
     }
@@ -2497,7 +2497,7 @@ final class MethodTranslator implements Opcodes {
       DexFile.FieldRef f = dex.field(rc);
       load(s, rb, K_OBJ);
       load(s, ra, kindOf(f.type()));
-      mv.visitFieldInsn(PUTFIELD, f.ownerInternal(), f.name(), f.type());
+      mv.visitFieldInsn(PUTFIELD, accessibleOwner(f.ownerInternal(), f.name(), f.type()), f.name(), f.type());
       return;
     }
     if (o >= 0x60 && o <= 0x66) {
@@ -2823,7 +2823,7 @@ final class MethodTranslator implements Opcodes {
         loadArgs(s, rs, 1, m.params());
       }
       switch (kind) {
-        case 0 -> call(INVOKEVIRTUAL, accessibleOwner(ownerName, m), m, false);
+        case 0 -> call(INVOKEVIRTUAL, accessibleOwner(ownerName, m.name(), m.descriptor()), m, false);
         case 4 -> call(INVOKEINTERFACE, ownerName, m, true);
         default -> {
           boolean itf = !"<init>".equals(m.name()) && isInterface.test(ownerName);
@@ -2859,40 +2859,57 @@ final class MethodTranslator implements Opcodes {
   }
 
   /**
-   * ART lets a class call a protected method it inherits on any instance (CanAccessMember looks only at the caller and
-   * the declaring class); HotSpot also wants the class the call names to be the caller, a subclass or a superclass of
-   * it, else IllegalAccessError. For a call naming another subclass of the declaring class (play-services-wearable's
-   * zzec calls DataBufferRef.getString on a zzdy), the declaring class is named instead: the same virtual method runs.
-   * Looked for only when the class named is in the caller's package (the shape a library's classes have), so that other
-   * calls ask the hierarchy nothing more.
+   * ART lets a class use a protected method or instance field it inherits on any instance (CanAccessMember looks only at
+   * the caller and the declaring class); HotSpot also wants the class the use names to be the caller, a subclass or a
+   * superclass of it, else IllegalAccessError. For a use naming another subclass of the declaring class
+   * (play-services-wearable's zzec calls DataBufferRef.getString on a zzdy), the declaring class is named instead: the
+   * same member is used. Looked for only when the class named is in the caller's package (the shape a library's classes
+   * have) and the caller inherits from another package of the app's, without which no member can be refused, so that
+   * other uses ask the hierarchy nothing more. A declaring class outside the app is left as written: its members' flags
+   * cannot be told.
    */
-  private String accessibleOwner(String target, DexFile.MethodRef m) {
+  private String accessibleOwner(String target, String name, String descriptor) {
     int slash = owner.lastIndexOf('/') + 1;
     if (target.equals(owner) || target.lastIndexOf('/') + 1 != slash || !target.regionMatches(0, owner, 0, slash)) {
       return target;
     }
     int self = dex.classDefIndex(owner);
     String sup = self < 0 ? null : dex.superclassOf(self);
-    if (sup == null || "java/lang/Object".equals(sup)) return target;
+    if (sup == null || "java/lang/Object".equals(sup) || !inheritsFromAnotherPackage(sup, slash)) return target;
     String declaring = target;
-    Hierarchy.Shape s = shape(declaring, m);
+    Hierarchy.Shape s = hierarchy.of(declaring, name, descriptor);
     for (int depth = 0; s != null && !s.declares() && depth < 32; depth++) {
       declaring = s.superclass();
       if (declaring == null || declaring.equals(owner)) return target;  // a subclass of the caller's
-      s = shape(declaring, m);
+      s = hierarchy.of(declaring, name, descriptor);
     }
-    // Not the app's (its flags cannot be told), not protected, or protected in the caller's package: as written.
-    if (s == null || (s.method() & ACC_PROTECTED) == 0 || declaring.equals(target)
-        || declaring.startsWith(owner.substring(0, slash)) && declaring.lastIndexOf('/') + 1 == slash) {
+    // Not the app's, not protected, or protected in the caller's package: as written.
+    if (s == null || (s.access() & ACC_PROTECTED) == 0 || declaring.equals(target) || inPackage(declaring, slash)) {
       return target;
     }
     for (int depth = 0; sup != null && depth < 32; depth++) {
       if (sup.equals(target)) return target;  // a superclass of the caller's
       if (sup.equals(declaring)) return declaring;
-      Hierarchy.Shape up = shape(sup, m);
+      Hierarchy.Shape up = hierarchy.of(sup, name, descriptor);
       sup = up == null ? null : up.superclass();
     }
     return target;
+  }
+
+  /** Whether {@code name} is in the package of the class being translated, whose name is {@code slash} long. */
+  private boolean inPackage(String name, int slash) {
+    return name.lastIndexOf('/') + 1 == slash && name.regionMatches(0, owner, 0, slash);
+  }
+
+  /** Whether an app class from {@code sup} upwards is in a package other than the translated class's. */
+  private boolean inheritsFromAnotherPackage(String sup, int slash) {
+    for (int depth = 0; sup != null && !"java/lang/Object".equals(sup) && depth < 32; depth++) {
+      Hierarchy.Shape up = hierarchy.of(sup, "<init>", "()V");  // (the superclass is all that is asked)
+      if (up == null) return false;  // the platform's, and all above it
+      if (!inPackage(sup, slash)) return true;
+      sup = up.superclass();
+    }
+    return false;
   }
 
   /**
