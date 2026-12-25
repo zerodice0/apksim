@@ -61,6 +61,22 @@ public final class WearCommand implements GmsCommand {
     }
   }
 
+  /**
+   * A `gms wear put` as a flight recording keeps it: with the bytes of the files it names ($assetHex for $assetFile), so
+   * that a replay reads no file of the recording computer's and the recording names none. Null to keep nothing: the
+   * command fails the same way.
+   */
+  public static String[] recorded(String[] a) {
+    String text = String.join(" ", Arrays.copyOfRange(a, 4, a.length));
+    if (!text.startsWith("{")) return a;
+    try {
+      String portable = DataMaps.withoutFiles(text);
+      return portable == null ? a : new String[] {a[0], a[1], a[2], a[3], portable};
+    } catch (JSONException | IOException | RuntimeException e) {
+      return null;
+    }
+  }
+
   private static String status(WearState state) {
     Node phone = state.phone();
     Node watch = state.watch();
@@ -116,16 +132,21 @@ public final class WearCommand implements GmsCommand {
     String[] words = Arrays.copyOfRange(rest, 1, rest.length);
     String text = String.join(" ", words);
     Map<String, String> assets = new LinkedHashMap<>();
+    Map<String, byte[]> brought = new LinkedHashMap<>();
     byte[] data;
     if (text.startsWith("{")) {
       List<byte[]> bytes = new ArrayList<>();
       data = DataMaps.encode(new JSONObject(text), bytes);
-      for (int i = 0; i < bytes.size(); i++) assets.put(Integer.toString(i), state.asset(bytes.get(i)));
+      for (int i = 0; i < bytes.size(); i++) {
+        String digest = WearState.digest(bytes.get(i));
+        assets.put(Integer.toString(i), digest);
+        brought.put(digest, bytes.get(i));
+      }
     } else {
       data = payload(words);
     }
     if (data.length > WearState.MAX_DATA) return "error: gms wear: a data item's bytes are at most 100 KB";
-    DataItem item = state.put(new DataItem(state.watchId(), path, data, assets));
+    DataItem item = state.put(new DataItem(state.watchId(), path, data, assets), brought);
     return "ok: put " + item.uri();
   }
 

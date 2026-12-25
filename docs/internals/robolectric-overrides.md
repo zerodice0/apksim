@@ -10,7 +10,9 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   upgrade: only `scripts/crossapp-check.py` (ci-smoke's device leg) would catch a break. ShadowParcel stores a file
   descriptor as its int, so a bare descriptor cannot cross. `RemoteFds` subclasses `ShadowParcelFileDescriptor`
   (running instances; SimRunner adds it) and reads its private `file`, `origFile`, `origMode`, `lazyFileId`,
-  `fileIdPledgedOnClose`, `filesInTransitById` and `NEXT_FILE_ID`: the same rule applies to them.
+  `fileIdPledgedOnClose`, `filesInTransitById` and `NEXT_FILE_ID`: the same rule applies to them. The Wear simulation
+  (`gms.wear.Pipes`, `--play-services sim`) reads `file` (of `createPipe`'s ends), `lazyFileId` and `filesInTransitById`
+  (of a descriptor passed with a call): re-check them too (`gms-check.py --only wear`).
 - `RemotePendingIntents` (docs/multi-app.md "PendingIntents across apps") subclasses `ShadowPendingIntent` (running
   instances; SimRunner adds it) and, for a stand-in of another app's, sets its private `savedIntents`, `savedContext` and
   `flags`; it relies on every `send` overload of Robolectric's ending in the 7-argument one, and on `writeToParcel`

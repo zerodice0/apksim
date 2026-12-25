@@ -44,7 +44,7 @@ final class WearState implements RestartState.Holder {
   private final Set<String> addedCapabilities = new LinkedHashSet<>();
   /** By URI, in the order first put. */
   private final Map<String, DataItem> items = new LinkedHashMap<>();
-  /** Assets by digest, those read from the slot or put here. */
+  /** Assets by digest, when there is no slot to keep them in. */
   private final Map<String, byte[]> assets = new HashMap<>();
   /** The connected watch, or null. */
   private Watch watch;
@@ -328,11 +328,16 @@ final class WearState implements RestartState.Holder {
   /** DataApi's size limit: an item's own bytes, without its assets. */
   static final int MAX_DATA = 100 * 1024;
 
-  /** Puts an item and tells the app's listeners, unless nothing changed: the Data Layer says nothing of that. */
-  DataItem put(DataItem item) {
+  /**
+   * Puts an item, with the bytes of the assets it brings by digest, and tells the app's listeners, unless nothing
+   * changed: the Data Layer says nothing of that.
+   */
+  DataItem put(DataItem item, Map<String, byte[]> brought) {
     synchronized (this) {
+      brought.forEach(this::keep);
       DataItem old = items.put(item.uri().toString(), item);
       if (old != null && old.sameContent(item)) return item;
+      if (old != null) release(List.of(old));
       save();
     }
     changed(item, 1);  // TYPE_CHANGED
@@ -357,6 +362,7 @@ final class WearState implements RestartState.Holder {
       gone = items(uri, prefix);
       if (gone.isEmpty()) return 0;
       for (DataItem item : gone) items.remove(item.uri().toString());
+      release(gone);
       save();
     }
     for (DataItem item : gone) changed(new DataItem(item.host(), item.path(), null, Map.of()), 2);  // TYPE_DELETED
@@ -388,20 +394,37 @@ final class WearState implements RestartState.Holder {
     return watchId;
   }
 
-  /** Keeps an asset's bytes; returns the digest the items refer to it by. */
-  String asset(byte[] bytes) {
-    String digest;
+  /** The digest items refer to an asset's bytes by. */
+  static String digest(byte[] bytes) {
     try {
-      digest = "asset-" + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-1").digest(bytes));
+      return "asset-" + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-1").digest(bytes));
     } catch (NoSuchAlgorithmException e) {
       throw new IllegalStateException(e);
     }
+  }
+
+  /** In the slot when there is one, in memory otherwise (a test run). */
+  private void keep(String digest, byte[] bytes) {
     Path dir = assetDir();
-    synchronized (this) {
-      assets.put(digest, bytes);
+    if (dir == null) assets.put(digest, bytes);
+    else if (!Files.exists(dir.resolve(digest))) write(dir.resolve(digest), bytes);
+  }
+
+  /** Drops the assets of {@code gone} items that no item left names. */
+  private void release(List<DataItem> gone) {
+    Path dir = assetDir();
+    for (DataItem item : gone) {
+      for (String digest : item.assets().values()) {
+        if (items.values().stream().anyMatch(i -> i.assets().containsValue(digest))) continue;
+        assets.remove(digest);
+        if (dir == null) continue;
+        try {
+          Files.deleteIfExists(dir.resolve(digest));
+        } catch (IOException e) {
+          gms.log("wear", "cannot delete " + dir.resolve(digest) + ": " + e);
+        }
+      }
     }
-    if (dir != null && !Files.exists(dir.resolve(digest))) write(dir.resolve(digest), bytes);
-    return digest;
   }
 
   /** An asset's bytes, or null if there is none of that digest. */
@@ -423,7 +446,7 @@ final class WearState implements RestartState.Holder {
 
   synchronized Channel openChannel(String node, String path, String by) {
     if (watch == null || !watchId.equals(node)) return null;
-    Channel c = new Channel("ch" + ++channelNumber, node, path, by);
+    Channel c = new Channel("ch" + ++channelNumber, node, path, by, this::channelEvent);
     channels.put(c.token, c);
     while (channels.size() > MAX_CHANNELS) {
       Channel oldest = channels.values().stream().filter(x -> !x.open()).findFirst().orElse(null);
@@ -436,7 +459,7 @@ final class WearState implements RestartState.Holder {
   /** The watch opens a channel: the app's channel callbacks and services hear of it. */
   Channel watchOpens(String path) {
     Channel c = openChannel(watchId, path, "watch");
-    if (c != null) channelEvent(c, 1, 0, 0);  // onChannelOpened
+    if (c != null) channelEvent(c, Channel.OPENED, 0, 0);
     return c;
   }
 
@@ -452,18 +475,14 @@ final class WearState implements RestartState.Holder {
     return channels.values().stream().filter(Channel::open).toList();
   }
 
-  /** The watch ends its output: the app's input stream reaches its end. */
+  /** The watch ends its output: the app's input reaches its end. */
   boolean watchEnds(Channel c) {
-    if (!c.end()) return false;
-    channelEvent(c, 3, 0, 0);  // onInputClosed, CLOSE_REASON_NORMAL
-    return true;
+    return c.end();
   }
 
   /** Closes a channel: {@code reason} is what the app's callbacks are told (ChannelCallback's CLOSE_REASON_*). */
   void closeChannel(Channel c, String by, int reason, int code) {
-    if (!c.open()) return;
-    c.close(gms, by, reason, code);
-    channelEvent(c, 2, reason, code);  // onChannelClosed
+    c.close(gms, by, reason, code, () -> channelEvent(c, Channel.CLOSED, reason, code));
   }
 
   private void channelEvent(Channel c, int type, int reason, int code) {
@@ -490,6 +509,29 @@ final class WearState implements RestartState.Holder {
       p.writeInt(requests);
     });
     return lines;
+  }
+
+  /**
+   * A replay's next channel has the id the recording's had, which its `gms wear channel` commands name. The channels
+   * themselves end with the process.
+   */
+  @Override
+  public synchronized List<String> checkpointCommands() {
+    List<String> lines = new ArrayList<>();
+    int number = channelNumber;
+    if (number > 0) RestartState.registration(lines, gms, RestoreChannels.class, p -> p.writeInt(number));
+    return lines;
+  }
+
+  public static final class RestoreChannels implements RestartState.Restorer {
+    @Override
+    public void restore(Gms gms, Parcel in) {
+      WearState state = of(gms);
+      int number = in.readInt();
+      synchronized (state) {
+        state.channelNumber = number;
+      }
+    }
   }
 
   /** Puts back the connection and the watch's inbox, telling the app nothing: an app's restart reconnects nothing. */

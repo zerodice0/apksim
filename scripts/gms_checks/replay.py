@@ -35,7 +35,8 @@ SET = ["gms signin account second@example.com Second Person " + PHOTO, "gms sign
        "gms integrity verdict device=MEETS_BASIC_INTEGRITY app=UNEVALUATED licensing=UNLICENSED",
        "gms integrity optin labels=on recall=on", "gms integrity next error -12", "gms integrity next dialog failed",
        "gms safetynet verifyapps off", "gms safetynet harmful add com.example.bad 4", "gms activity WALKING 80",
-       "gms wear connect Held Watch", "gms wear capability add held_capability", 'gms wear put /held {"n":1}']
+       "gms wear connect Held Watch", "gms wear capability add held_capability", 'gms wear put /held {"n":1}',
+       "gms wear channel open /held", "gms wear channel close ch1"]
 OPTIONS = ["--no-network", "--permissions", "grant", "--data-slots", "gmsreplay", "--rec", "all"]
 NOT_ON = "error: Play services simulation is off (--play-services sim)"
 # Saved options of this check's own (APKSIM_CONFIG_DIR), so that the user's are neither read nor written.
@@ -150,9 +151,13 @@ def checkpoint(ctx, app):
     return answer
 
 
-def save_here(ctx, app, bundle):
-    """A checkpoint now, and a bundle whose replay starts from it: the window saved begins after it."""
+def save_here(ctx, app, bundle, then=()):
+    """A checkpoint now, and a bundle whose replay starts from it: the window saved begins after it. then: commands of
+    the recording after the checkpoint."""
     answer = checkpoint(ctx, app)
+    for command in then:
+        got = app.command(command)
+        ctx.expect(got.startswith("ok"), f"{command}: {got}")
     time.sleep(1.5)
     bundle.unlink(missing_ok=True)
     saved = app.command(f"rec save 1 {bundle}")
@@ -236,6 +241,17 @@ def held_in_memory(ctx, name):
     tapped(ctx, app, "mock", "location.mock on", "location.mocked ok lat=48.858400")
     app.command("wait 500")
     save_here(ctx, app, mocked)
+    # What a replay repeats: the next channel has the id it had, and a put from a file has the file's bytes, not its
+    # name.
+    asset = OUT / (name + "-asset.txt")
+    asset.write_text("from a file")
+    later = OUT / (name + "-later.apkrec")
+    save_here(ctx, app, later, ["gms wear channel open /later", "gms wear channel send ch2 after",
+                                'gms wear put /file {"a":{"$assetFile":"%s"}}' % asset])
+    with zipfile.ZipFile(later) as z:
+        named = [n for n in z.namelist() if str(asset).encode() in z.read(n).replace(b"\\/", b"/")]
+    ctx.expect(not named, f"the recording holds no host path: {named}")
+    asset.unlink()
     # Last, as it ends the app's own clients: what `gms availability` says.
     for command in ("gms availability 2", "gms availability next cancel"):
         answer = app.command(command)
@@ -282,6 +298,14 @@ def held_in_memory(ctx, name):
     # The client library tells the service to leave mock mode only when it turned it on in this process.
     tapped(ctx, app, "mock", "location.mock on", "location.mocked ok lat=48.858400")
     tapped(ctx, app, "mock off", "location.mock off", ENTERED)
+    app.quit()
+
+    app = replay(ctx, later, ["--permissions", "grant"])
+    listed = json.loads(app.command("gms wear channel list"))
+    ctx.expect([(c["id"], c["path"]) for c in listed if c["open"]] == [("ch2", "/later")],
+               f"the channel ids go on from the checkpoint's: {listed}")
+    data = app.command("gms wear data /file")
+    ctx.expect('"text":"from a file"' in data, "the put's asset is in the recording: " + data)
     app.quit()
 
     app = replay(ctx, outdated, ["--permissions", "grant"])

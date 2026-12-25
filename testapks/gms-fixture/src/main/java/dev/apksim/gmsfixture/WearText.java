@@ -38,7 +38,9 @@ final class WearText {
     var item = event.getDataItem();
     String type = event.getType() == DataEvent.TYPE_CHANGED ? "changed" : "deleted";
     String value = "";
-    if (event.getType() == DataEvent.TYPE_CHANGED && !item.getUri().getPath().equals("/phone/raw")) {
+    String path = item.getUri().getPath();
+    // /phone/raw and the big items are the app's own bytes, not a DataMap.
+    if (event.getType() == DataEvent.TYPE_CHANGED && !path.equals("/phone/raw") && !path.matches("/big/[0-9]+")) {
       value = " " + map(DataMapItem.fromDataItem(item).getDataMap());
     }
     return type + " " + item.getUri().getPath() + value;

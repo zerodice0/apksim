@@ -1038,7 +1038,8 @@ python3 scripts/drive.py 7400 'gms wear connect Pixel Watch' 'gms wear capabilit
 | `gms wear channel list` | Every channel, what the app wrote to it and how it closed |
 
 In `put`'s JSON a number is an `int`, or a `double` with a decimal point; `true`, strings, nested objects (`DataMap`) and
-arrays of strings, ints, objects or `null` (`ArrayList`) map as they read. The other types are written as
+arrays of strings, ints, objects or `null` (`ArrayList`) map as they read. A flight recording keeps the bytes of an
+`$assetFile`, not its path. The other types are written as
 `{"$long": 5}`, `{"$float": 1.5}`, `{"$byte": -1}`, `{"$bytes": "0102"}`, `{"$strings": [..]}`, `{"$longs": [..]}`,
 `{"$floats": [..]}`, and an asset as `{"$asset": "text"}`, `{"$assetHex": "…"}` or `{"$assetFile": "/path"}`. The
 command line's words are joined with one space: write `\u0020` for another inside a JSON string.
@@ -1062,7 +1063,7 @@ follows the library's contract and Google's documentation.
   tokens and server auth codes from what was asked, and order IDs and purchase tokens from the order of purchases. A
   passkey's `assetlinks.json` is read from the site, so its answer is what the site says (or what a recording replays). A
   local token stays the same only while the install does, and the advertising ID while the data slot does: `--fresh` or a
-  new data slot gives another. Passkeys are new keys each time one is registered. Times follow the app's clock, which is
+  new data slot gives another, as it does the Wear node ids. Passkeys are new keys each time one is registered. Times follow the app's clock, which is
   the computer's unless `--clock` sets it.
 - **Instrumented tests** (`--instrument`) take the same options, and a test can run `gms` commands through
   `UiAutomation.executeShellCommand("apksim gms …")`. Every test starts with an empty stand-in. Sign-in and purchases
@@ -1119,7 +1120,8 @@ follows the library's contract and Google's documentation.
   the connected virtual watch with its capabilities and what it received,
   and the geofences (with the side of each the app was last told), `PendingIntent` location updates, activity
   recognition and sleep requests and mock mode the app had set up. What an option you give `replay` says goes over these.
-  Not restored: listeners and callbacks, which the app registers again as after a restart, the simulated location itself
+  Not restored: listeners and callbacks, which the app registers again as after a restart, open Wear channels (a `gms
+  wear channel send` to one opened before the replay's start fails), the simulated location itself
   (give `replay` a `--location`; later `location` commands are replayed), and a registration whose intent holds a
   `Binder` or another `PendingIntent` in its extras. Google's location library tells Play services to leave mock mode
   only if it turned it on in the same process, so in a replay `setMockMode(false)` does nothing to a restored mock mode

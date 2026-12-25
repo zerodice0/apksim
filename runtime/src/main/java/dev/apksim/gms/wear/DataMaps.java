@@ -132,6 +132,53 @@ final class DataMaps {
     return new Proto.Writer().varint(1, type).message(2, body);
   }
 
+  /**
+   * {@code json} with each {"$assetFile": path} as the {"$assetHex": ...} of the file's bytes, or null if it names no
+   * file. Written here: org.json writes a double of a whole number as an int.
+   */
+  static String withoutFiles(String json) throws JSONException, IOException {
+    StringBuilder out = new StringBuilder();
+    return write(new JSONObject(json), out) ? out.toString() : null;
+  }
+
+  private static boolean write(Object v, StringBuilder out) throws JSONException, IOException {
+    boolean files = false;
+    if (v instanceof JSONObject o && "$assetFile".equals(wrapped(o))) {
+      byte[] bytes = Files.readAllBytes(Storage.absolute(o.getString("$assetFile")));
+      out.append("{\"$assetHex\":\"").append(HexFormat.of().formatHex(bytes)).append("\"}");
+      return true;
+    } else if (v instanceof JSONObject o) {
+      out.append('{');
+      String comma = "";
+      for (var keys = o.keys(); keys.hasNext(); comma = ",") {
+        String key = keys.next();
+        out.append(comma);
+        write(key, out);
+        out.append(':');
+        files |= write(o.get(key), out);
+      }
+      out.append('}');
+    } else if (v instanceof JSONArray a) {
+      out.append('[');
+      for (int i = 0; i < a.length(); i++) {
+        if (i > 0) out.append(',');
+        files |= write(a.get(i), out);
+      }
+      out.append(']');
+    } else if (v instanceof String s) {
+      out.append('"');
+      for (char c : s.toCharArray()) {
+        if (c == '"' || c == '\\') out.append('\\').append(c);
+        else if (c < ' ') out.append(String.format("\\u%04x", (int) c));
+        else out.append(c);
+      }
+      out.append('"');
+    } else {
+      out.append(v);  // a number, a boolean or null, as Java writes it: a double stays one
+    }
+    return files;
+  }
+
   private static String wrapped(JSONObject o) {
     if (o.length() != 1) return null;
     String key = o.keys().next();

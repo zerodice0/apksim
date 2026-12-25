@@ -88,14 +88,23 @@ final class Pipes {
   static Pipe open(boolean appReads) throws IOException {
     try (Arena arena = Arena.ofConfined()) {
       link();
+      // A ParcelFileDescriptor over a file of its own, whose number is then given the pipe's end. Opened before the
+      // pipe: a failure to open it leaves no descriptor behind.
+      ParcelFileDescriptor app = ParcelFileDescriptor.open(new File("/dev/null"), ParcelFileDescriptor.MODE_READ_WRITE);
+      int number = fdField.getInt(app.getFileDescriptor());
       MemorySegment fds = arena.allocate(ValueLayout.JAVA_INT, 2);
-      if ((int) pipe.invokeExact(fds) != 0) throw new IOException("pipe failed");
+      if ((int) pipe.invokeExact(fds) != 0) {
+        app.close();
+        throw new IOException("pipe failed");
+      }
       int read = fds.getAtIndex(ValueLayout.JAVA_INT, 0);
       int write = fds.getAtIndex(ValueLayout.JAVA_INT, 1);
-      // A ParcelFileDescriptor over a file of its own, whose number is then given the pipe's end.
-      ParcelFileDescriptor app = ParcelFileDescriptor.open(new File("/dev/null"), ParcelFileDescriptor.MODE_READ_WRITE);
       int theirs = appReads ? read : write;
-      if ((int) dup2.invokeExact(theirs, fdField.getInt(app.getFileDescriptor())) < 0) throw new IOException("dup2 failed");
+      if ((int) dup2.invokeExact(theirs, number) < 0) {
+        int ignored = (int) close.invokeExact(read) + (int) close.invokeExact(write);
+        app.close();
+        throw new IOException("dup2 failed");
+      }
       int ignored = (int) close.invokeExact(theirs);
       FileDescriptor mine = new FileDescriptor();
       fdField.setInt(mine, appReads ? write : read);
@@ -127,8 +136,8 @@ final class Pipes {
         }
       }
       return fd.getFileDescriptor();
-    } catch (ReflectiveOperationException e) {
-      throw new IllegalStateException(e);
+    } catch (ReflectiveOperationException | RuntimeException e) {
+      throw new IOException("Robolectric's ParcelFileDescriptor is not as expected", e);
     } catch (InterruptedException e) {
       throw new IOException(e);
     }
@@ -160,14 +169,21 @@ final class Pipes {
     }
   }
 
+  private static boolean unknownShadow;
+
+  /**
+   * Keeps a new pipe's ends. Every app's createPipe comes here with the simulation on: a Robolectric whose descriptor
+   * cannot be read this way is said once, and the pipe is the app's as it would be without this.
+   */
   private static void made(ParcelFileDescriptor[] ends) {
     try {
       Field file = ShadowParcelFileDescriptor.class.getDeclaredField("file");
       file.setAccessible(true);
       writers.put((RandomAccessFile) file.get(org.robolectric.shadow.api.Shadow.extract(ends[0])),
           (RandomAccessFile) file.get(org.robolectric.shadow.api.Shadow.extract(ends[1])));
-    } catch (ReflectiveOperationException e) {
-      throw new IllegalStateException(e);
+    } catch (ReflectiveOperationException | RuntimeException e) {
+      if (!unknownShadow) System.err.println("[apksim] gms: wear: an asset sent through createPipe may be cut: " + e);
+      unknownShadow = true;
     }
   }
 

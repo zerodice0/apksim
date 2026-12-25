@@ -543,6 +543,11 @@ final class FlightRecorder {
       args.add("<" + n + " characters>");
       redacted++;
     }
+    if (GmsGate.on() && a.length > 4 && a[0].equals("gms") && a[1].equals("wear") && a[2].equals("put")) {
+      String[] portable = dev.apksim.gms.wear.WearCommand.recorded(a);
+      if (portable == null) return;
+      args = new ArrayList<>(List.of(portable));
+    }
     String[] hidden = withoutPassword(a);
     if (hidden != a) {
       args = new ArrayList<>(List.of(hidden));  // as the clipboard's text: the password stays here

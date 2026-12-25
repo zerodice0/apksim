@@ -47,8 +47,9 @@ link sends nothing (`Viewers` refuses every message but acknowledgements, keyfra
 A tab's `gms` commands pass `Session.check`, which lists each form (as mcp.py's `DEVICE` does): **a new `gms`
 subcommand is refused in a tab until it is added there.** `fcm mode real`, `fcm connect` and `fcm disconnect` are not
 listed (only real FCM has a connection). A password of `gms signin password add` is `*` in the instance's `[apksim]
-control` line, so in the session's log too. The queries (`gms`, `gms fcm|signin|billing|integrity|activity|adsid|safetynet|availability`,
-`gms billing purchases`, `gms signin jwks`, `gms signin password|passkey list`) are not input for `--idle`. The same check
+control` line, so in the session's log too. The queries (`gms`, `gms fcm|signin|billing|integrity|activity|adsid|safetynet|availability|wear`,
+`gms billing purchases`, `gms signin jwks`, `gms signin password|passkey list`, `gms wear data|messages|channel list`)
+are not input for `--idle`. The same check
 admits them all in a recording's "Go live from here" journal. A session on a real device refuses `gms`
 (`Session.SIMULATOR_ONLY`), and viewers send no commands.
 
@@ -2048,13 +2049,16 @@ nobody). **None of it was compared with a device: there was no watch.** A phone 
 is what the client library gives when the service answers with no nodes.
 
 - **State** (`WearState`): the nodes' ids, data items, assets and the app's added capabilities in `gms/wear.json` and
-  `gms/wear-assets`; the watch's connection and inbox in memory, in `RestartState`; listeners and channels end with the
-  process. Test runs keep everything in memory.
+  `gms/wear-assets` (an asset goes with the last item that names it); the watch's connection and inbox in memory, in
+  `RestartState`; listeners and channels end with the process. A checkpoint also keeps the number of the last channel, so
+  that a replay's next one has the id the recorded `gms wear channel` commands name, and a recording keeps the bytes of a
+  put's `$assetFile`, not its path (`WearCommand.recorded`). Test runs keep everything in memory.
 - **Delivery** (`Delivery`): added listeners by their `IntentFilter`s on the `apksim-gms-binder` thread, and manifest
   services bound with the event's action and `wear://node/path` (kept bound 10 s past the last event). Events carry Play
   services' uid (`WearableListenerService` refuses others). Node events (`onPeerConnected`, `onConnectedNodes`) go to
   `BIND_LISTENER` services only, which also get every other event.
-- **A client crossing a Parcel.** `DataHolder` carries a `CursorWindow`, which the framework's native code cannot write
+- **A client crossing a Parcel.** A `DataHolder`'s rows go on into another window when one is full (an item's bytes in
+  its first row only). `DataHolder` carries a `CursorWindow`, which the framework's native code cannot write
   to Robolectric's Parcel: `wear.ShadowSimCursorWindow` (sim only) writes the rows out and reads them into a new window.
   `DataItemAssetParcelable` is the one client class made by name: the library reads it out of a Bundle and keeps it from
   R8 (`@KeepName`). The app's `Asset` is read through its own `writeToParcel`.
@@ -2063,8 +2067,12 @@ is what the client library gives when the service answers with no nodes.
   Robolectric is one file opened twice that the client fills on another thread: with the switch on, `createPipe` keeps
   the write end by the read end, and the simulation reads once the client closed it. A descriptor passed with a call
   (`sendFile`, `receiveFile`) is usable once the client closed its own; asking earlier loses it (`Pipes.passed`).
-- **Channel ends.** A stream the watch or a disconnection cuts short gets `IChannelStreamCallbacks.onChannelClosed` with
-  the reason before the pipe ends, on which the client throws `ChannelIOException`; the app's own close says nothing.
+- **Channel ends** (`Channel`). The app takes the input once and the output once (stream or file). `onInputClosed`
+  comes after the last byte went into the app's pipe or file and the watch ended (so a `receiveFile` after `end` still
+  hears it), `onOutputClosed` after the app's last byte was read; a side not over when the channel closes says the close
+  reason instead. A stream that the close cuts short, also the app's own close, gets
+  `IChannelStreamCallbacks.onChannelClosed` before the pipe ends, on which the client throws `ChannelIOException`. The
+  order of these events against `onChannelClosed` follows the reference's descriptions, not a device.
 - **A translator fix it needed**: `zzec` (a DataItem row) calls `DataBufferRef.getString`, protected, on a `zzdy` (an
   asset row), which ART allows and HotSpot does not (translator-and-caches.md "Protected methods of a sibling").
 
@@ -2073,8 +2081,8 @@ module carries the watch through a checkpoint, and `WearTest` runs under `instru
 release fixture too (2026-12-25: `--only wear --apk …-release.apk`).
 
 **Not done.** `sendRequest` to the watch (it answers none), `getCompanionPackageForNode` and `getNodeId` (no answer), the
-`TermsApi`/consent and other first-party calls, capability changes on a node becoming nearby, `setUrgent` (nothing is
-delayed), and asset files of deleted items stay in the slot.
+`TermsApi`/consent and other first-party calls, capability changes on a node becoming nearby and `setUrgent` (nothing
+is delayed).
 
 **Two instances on one Mac** (a phone app and its Wear OS app) are not connected. A `--device watch` instance does get the
 same simulation, where the virtual node plays the phone (checked with the fixture on `--device watch`; no Wear OS app was
