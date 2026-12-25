@@ -220,7 +220,9 @@ the other app's, and that app's PackageManager names the package behind the uid 
 flags reach the service's app (they travel in the intent and are taken out before onBind sees it), so a bind without
 BIND_AUTO_CREATE waits there for the service to be created, as on a device; the service's app is still started for it.
 
-A ParcelFileDescriptor made from a bare FileDescriptor (`dup`, `fromFd`, `adoptFd`) crosses the same way, by the file
+`detachFd`, `adoptFd`, `fromFd` and `dup` work on real descriptors, as on a device (`ShadowSimParcelFileDescriptor`,
+in every mode; until 2026-12-26 `detachFd` threw, `getFd` of an adopted one threw, and `dup` opened or copied the file
+again). A ParcelFileDescriptor made from a bare FileDescriptor that way crosses the same way, by the file
 its descriptor has open, in an argument, a Bundle or a provider's answer (`scripts/crossapp-check.py`; before
 2026-12-25 it crossed as a number the other app could not use, which stopped Google Play services' module loader). The
 other app's descriptor reads, writes or appends as the sender's does (F_GETFL), and one whose file was deleted or

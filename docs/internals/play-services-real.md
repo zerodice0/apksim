@@ -82,7 +82,8 @@ None in CI: the APKs are Google's and the user's. By hand: the launch in `docs/p
 (`testapks/gms-fixture`) takes what real Google needs from the link: `?project=NUMBER` (`gmsfixture://integrity`),
 `?serverClientId=ID` (`signin`, `signin/auth`). From the first such link on, tokens, passwords, phone numbers, `hd`
 and the account's name go to the app's `files/secrets/` (mode 0600, under the data slot above) and the log has their
-lengths; `?secrets=plain` on that link keeps them in the log, `?secrets=file` hides them without either value. Delete
+lengths; `?secrets=plain` on that link keeps them in the log, `?secrets=file` hides them without either value (give it
+to a billing run too: purchase and external transaction tokens are hidden the same way). Delete
 that folder after use and do not record (`--rec`) such a run: a recording copies the data. The link itself, the client
 ID and project number in it, is in the control log. `gmsfixture://maps` takes a key at build time,
 `ORG_GRADLE_PROJECT_mapsApiKey=KEY` (or `-PmapsApiKey=KEY`, which shows in the process list); it stays in the APK and

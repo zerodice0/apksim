@@ -200,7 +200,7 @@ final class Pipes {
 
   /** createPipe of a test run. */
   @Implements(value = ParcelFileDescriptor.class, isInAndroidSdk = false)
-  public static class ShadowTestPipes extends ShadowParcelFileDescriptor {
+  public static class ShadowTestPipes extends dev.apksim.ShadowSimParcelFileDescriptor {
     @Implementation
     protected static ParcelFileDescriptor[] createPipe() throws IOException {
       ParcelFileDescriptor[] ends = ShadowParcelFileDescriptor.createPipe();
