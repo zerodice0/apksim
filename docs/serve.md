@@ -485,6 +485,7 @@ did since (a purchase, a token request) shows after Refresh:
 | Push messages | the FCM mode and the start of the token | send a message (title, body, data) with `push` |
 | Play Integrity | the verdict (device, app and licensing in the menus), the next and last request | set those three; fail the next request with a code |
 | Activity recognition | the activity and the registrations | set the activity and its confidence |
+| Wear OS watch | the virtual watch and its capabilities, the data items, what the app sent the watch | connect or disconnect it; advertise or remove a capability; send the app a message; put a data item (a JSON `DataMap` or text, without backslashes) or delete one; clear the messages |
 
 The card sends the same `gms ...` messages a client of the socket may (one at a time, each answered `r gms: ...`), so the
 server's rules apply ("Input"). While "Go live from here" replays a recording they are refused (`r refused: gms (wait

@@ -31,7 +31,7 @@ function tab() {
     addEventListener(name, fn) { this.listeners[name] = fn; }
   }
   const $ = id => { if (!ids.has(id)) ids.set(id, new Element("input", id)); return ids.get(id); };
-  const groups = ["account", "billing", "push", "integrity", "activity"].map(name => {
+  const groups = ["account", "billing", "push", "integrity", "activity", "wear"].map(name => {
     const d = new Element("details"), summary = new Element("summary");
     d.dataset.gms = name; summary.textContent = name; d.children = [summary];
     return d;
@@ -63,6 +63,9 @@ const billing = next => `gms: simulated Play Store (no money moves; purchase sig
 const PURCHASES = "gms: apksim.1.ab coins inapp pending; apksim.2.cd pro.m+extra subs acknowledged canceled period-end=2030-01-01T00:00:00Z price=4.5";
 const integrity = (device, next) => `gms: simulated Play Integrity (test tokens; Google rejects them); verdict device=${device} app=PLAY_RECOGNIZED licensing=LICENSED sdk=current recent=LEVEL_1 access=KNOWN_INSTALLED protect=NO_ISSUES recall=000 location=LOW_RISK_DEVICE,LOW_RISK_NETWORK account=TYPICAL_BASIC; optin: none; next: ${next}; last request: none`;
 const INTEGRITY = integrity("MEETS_DEVICE_INTEGRITY", "ok");
+const wear = watch => `gms: wear: ${watch}; phone 11112222 "Pixel 8", capabilities [phone_app]; data items 1; listeners: message 1, data 1, capability 0, channel 0; open channels 0`;
+const WEAR_NONE = wear("no watch connected");
+const WEAR = wear('watch 0a1b2c3d "Pixel "Watch"", capabilities [watch_app, voice]');
 
 (async () => {
   // One command at a time, each answered before the next; the answers into the lists and menus.
@@ -176,6 +179,57 @@ const INTEGRITY = integrity("MEETS_DEVICE_INTEGRITY", "ok");
   await t.open("account");
   await t.reply("gms: error: the app restarted its process");
   assert.equal(t.sent.at(-1), "gms signin");
+
+  // The virtual watch: its status, what it advertises, the data items and what the app sent it, with their buttons.
+  t = tab();
+  t.api.session(true, false);
+  await t.open("wear");
+  await t.reply(WEAR_NONE);
+  assert.equal(t.$("gmsWearNow").textContent, "No watch connected.");
+  await t.reply("gms: []");
+  await t.reply("gms: []");
+  assert.deepEqual(t.sent, ["gms wear", "gms wear data", "gms wear messages"]);
+  assert.deepEqual([t.rows("gmsWatchCaps"), t.rows("gmsItems"), t.rows("gmsInbox")], [[], [], []]);
+  assert.equal(t.$("gmsInboxClear").hidden, true);
+  t.sent.length = 0;
+  t.$("gmsWatchName").value = "  Pixel   Watch ";
+  await t.submit("gmsWatchForm");
+  assert.equal(t.sent.at(-1), "gms wear connect Pixel Watch");
+  await t.reply("gms: ok: watch 0a1b2c3d connected");
+  await t.reply(WEAR);
+  assert.equal(t.$("gmsWearNow").textContent, "Connected: Pixel \"Watch\".");
+  assert.deepEqual(t.rows("gmsWatchCaps"), [["Capability watch_app", "Remove"], ["Capability voice", "Remove"]]);
+  await t.reply("gms: " + JSON.stringify([{ uri: "wear://11112222/phone/state", map: { count: 3 } },
+    { uri: "wear://0a1b2c3d/raw", bytes: 2, hex: "0001" }, { uri: "wear://0a1b2c3d/a b", bytes: 0 }]));
+  await t.reply("gms: " + JSON.stringify([{ kind: "message", path: "/from-phone", bytes: 2, text: "hi" }]));
+  assert.deepEqual(t.rows("gmsItems"), [["App /phone/state: {\"count\":3}", "Delete"], ["Watch /raw: hex 0001", "Delete"],
+    ["Watch /a b: empty"]]);
+  assert.deepEqual(t.rows("gmsInbox"), [["message /from-phone: hi"]]);
+  assert.equal(t.$("gmsInboxClear").hidden, false);
+  t.sent.length = 0;
+  await t.click(t.$("gmsItems").children[1].children[1]);
+  assert.deepEqual(t.sent, ["gms wear delete /raw"]);
+  await t.reply("gms: ok: deleted 1 item");
+  for (const reply of [WEAR, "gms: []", "gms: []"]) await t.reply(reply);
+  assert.equal(t.document.activeElement, t.$("gmsWearRefresh"), "no button left in the list: the group's Refresh");
+  // Each form's command; the value's line breaks are spaces.
+  const forms = [
+    ["gmsCapForm", { gmsCap: "watch_app" }, "gms wear capability add watch_app"],
+    ["gmsMessageForm", { gmsMessagePath: "/ping", gmsMessageText: "hello there" }, "gms wear message /ping hello there"],
+    ["gmsMessageForm", { gmsMessagePath: "/ping", gmsMessageText: "" }, "gms wear message /ping"],
+    ["gmsDataForm", { gmsDataPath: "/steps", gmsDataValue: "{\n  \"steps\": 1\n}" }, 'gms wear put /steps { "steps": 1 }'],
+  ];
+  for (const [form, values, command] of forms) {
+    for (const [id, value] of Object.entries(values)) t.$(id).value = value;
+    await t.submit(form);
+    assert.equal(t.sent.at(-1), command);
+    for (const reply of ["gms: ok", WEAR, "gms: []", "gms: []"]) await t.reply(reply);
+  }
+  await t.click(t.$("gmsWatchDisconnect"));
+  assert.equal(t.sent.at(-1), "gms wear disconnect");
+  for (const reply of ["gms: ok", WEAR_NONE, "gms: []", "gms: []"]) await t.reply(reply);
+  await t.click(t.$("gmsInboxClear"));
+  assert.equal(t.sent.at(-1), "gms wear messages clear");
 
   // Push, where the server takes it: a refused message leaves the form; an answer is said.
   t = tab();

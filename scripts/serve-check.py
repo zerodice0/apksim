@@ -727,7 +727,7 @@ def play_services_check(url, token, apk, a):
         shapes = gms_panel.patterns()
         answer("gms signin account kim@example.com Kim, next door")
         for command, name in [("gms signin", "signin"), ("gms billing", "billing"), ("gms integrity", "integrity"),
-                              ("gms activity", "activity")]:
+                              ("gms activity", "activity"), ("gms wear", "wear")]:
             reply = answer(command)
             m = shapes[name].search(reply.removeprefix("r gms: "))
             check(m is not None, f"the panel reads `{command}`'s answer ({reply[:200]!r})")
@@ -740,7 +740,8 @@ def play_services_check(url, token, apk, a):
 
         for command in ["gms integrity", "gms integrity verdict sdk=33 access=KNOWN_INSTALLED,UNKNOWN_CAPTURING",
                         "gms integrity optin all=on", "gms integrity next dialog failed", "gms integrity expire",
-                        "gms activity STILL", "gms signin passkey list", "gms billing product clear"]:
+                        "gms activity STILL", "gms signin passkey list", "gms billing product clear",
+                        "gms wear connect Tab Watch", "gms wear data", "gms wear messages", "gms wear disconnect"]:
             reply = answer(command)
             check(reply.startswith("r gms: ") and not reply.startswith("r gms: error"), f"`{command}` is taken ({reply!r})")
         reply = answer("gms integrity optin foo=on")
