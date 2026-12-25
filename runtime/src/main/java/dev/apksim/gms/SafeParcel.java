@@ -198,6 +198,21 @@ public final class SafeParcel {
     endWrite(p, start);
   }
 
+  public static void writeStringArray(Parcel p, int id, String[] v) {
+    if (v == null) return;
+    int start = begin(p, id);
+    p.writeStringArray(v);
+    endWrite(p, start);
+  }
+
+  /** A typed array of framework Parcelables, as {@code Parcel.createTypedArray} reads it. */
+  public static <T extends Parcelable> void writeTypedArray(Parcel p, int id, T[] v) {
+    if (v == null) return;
+    int start = begin(p, id);
+    p.writeTypedArray(v, 0);
+    endWrite(p, start);
+  }
+
   public static void writeStringList(Parcel p, int id, List<String> v) {
     if (v == null) return;
     int start = begin(p, id);

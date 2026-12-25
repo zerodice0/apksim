@@ -34,7 +34,7 @@ public final class Availability implements GmsCommand {
   }
 
   /** Whether Play services' own services can run: not when the package is missing or disabled. */
-  static boolean runs(Gms gms) {
+  public static boolean runs(Gms gms) {
     int code = of(gms).code;
     return code != SERVICE_MISSING && code != SERVICE_DISABLED;
   }

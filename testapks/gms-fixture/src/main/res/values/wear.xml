@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <!-- What the watch sees this app advertise (CapabilityClient). -->
+  <string-array name="android_wear_capabilities" translatable="false">
+    <item>fixture_phone</item>
+  </string-array>
+</resources>

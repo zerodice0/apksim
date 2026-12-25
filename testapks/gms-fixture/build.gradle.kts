@@ -50,6 +50,7 @@ dependencies {
   implementation("com.google.android.gms:play-services-ads-identifier:18.3.0")
   implementation("androidx.ads:ads-identifier:1.0.0-alpha05")
   implementation("com.google.android.gms:play-services-safetynet:18.1.0")
+  implementation("com.google.android.gms:play-services-wearable:20.0.1")
   androidTestImplementation("androidx.test:runner:1.7.0")
   androidTestImplementation("androidx.test:core:1.7.0")
 }

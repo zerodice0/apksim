@@ -145,7 +145,7 @@ data; else none unless given) and `--delivered-priority high|normal` set
 `google.original_priority` and `google.delivered_priority`; `--proxy allow|deny|if_priority_lowered` is FCM's
 `android.notification.proxy`, which with `--play-services sim` decides whether Play services posts a notification
 message itself (play-services.md "Proxied notifications").
-`gms [fcm|signin|billing|integrity|activity|sleep|location|adsid|safetynet|availability ...]` and `--play-services off|sim` (`dev.apksim.gms`, play-services.md): the stand-in for
+`gms [fcm|signin|billing|integrity|activity|sleep|location|adsid|safetynet|wear|availability ...]` and `--play-services off|sim` (`dev.apksim.gms`, play-services.md): the stand-in for
 Google Play services and the Play Store, off unless asked. `gms` alone reports the FCM mode, binds per service, the
 binds it refused and the transaction codes it does not know; off, every `gms` command says so.
 `gms integrity` shows Play Integrity's verdicts, next answers and last request; `gms integrity verdict
@@ -156,6 +156,7 @@ providers (values: docs/play-services.md "Play Integrity").
 `gms adsid` shows the advertising ID, limit ad tracking and what the app gets; `gms adsid reset` makes a new ID and
 `gms adsid limit on|off` sets the limit. `gms safetynet` shows Verify Apps, the harmful apps and the last request;
 `gms safetynet verifyapps on|off` and `gms safetynet harmful add PACKAGE CATEGORY|clear` set what Verify Apps answers.
+`gms wear ...` plays the virtual Wear OS watch (docs/play-services.md "Wear OS watch").
 `ble [add FILE|PRESET[:ADDR]|remove ADDR|all|rssi ADDR N|notify|set ADDR CHAR HEX|disconnect ADDR]` and `--ble FILE|PRESET`
 (`dev.apksim.ble`, docs/ble.md): scripted BLE peripherals that the framework's own BluetoothLeScanner and BluetoothGatt
 find and talk to (apksim answers their IBluetoothScan/IBluetoothGatt binders), in running instances and test runs

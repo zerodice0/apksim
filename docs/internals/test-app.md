@@ -125,8 +125,8 @@ so a failure on a newer runtime is either the platform's change (look it up in t
 - `testapks/loader-fixture`: a native library of loader and bionic checks inside the test app (see "Instrumentation tests").
 - `testapks/gms-fixture`: an app on the real client libraries (play-services-base, location and auth, firebase-messaging,
   Credential Manager with googleid, Play Billing, Play Integrity, play-services-ads-identifier, androidx
-  ads-identifier and play-services-safetynet), for apksim's stand-in for Play services. A screen per
-  `gmsfixture://availability|location|fcm|signin|billing|subscriptions|programs|integrity|adsid|safetynet` link (or the
+  ads-identifier, play-services-safetynet and play-services-wearable), for apksim's stand-in for Play services. A screen per
+  `gmsfixture://availability|location|fcm|signin|billing|subscriptions|programs|integrity|adsid|safetynet|wear` link (or the
   `screen` string extra); every result is one logcat line `gms-fixture: ITEM RESULT`, also on the screen. The Firebase project is fake, so a token request fails
   (but under `--fcm local`, where apksim stands in), unless `projectId`, `appId`, `apiKey` and `senderId` come as string
   extras, as the link's query or in `gms-fixture.properties` (`Config.java`); the whole token goes to

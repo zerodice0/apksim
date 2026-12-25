@@ -13,7 +13,7 @@ public final class GmsCommands {
     if (a.length == 1) return gms.status();
     String impl = GmsTable.command(a[1]);
     if (impl == null) {
-      return "error: usage: gms [fcm|signin|billing|integrity|activity|sleep|location|adsid|safetynet|availability ...]";
+      return "error: usage: gms [fcm|signin|billing|integrity|activity|sleep|location|adsid|safetynet|wear|availability ...]";
     }
     if (!GmsTable.present(impl)) return "error: gms " + a[1] + ": no implementation in this build";
     return gms.instance(impl, GmsCommand.class).run(gms, Arrays.copyOfRange(a, 1, a.length));

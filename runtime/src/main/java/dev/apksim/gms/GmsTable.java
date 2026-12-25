@@ -58,6 +58,8 @@ final class GmsTable {
         "com.google.android.gms.ads.identifier.service.AdvertisingIdService", DIRECT, "dev.apksim.gms.adid.AdIdService"),
     new Service("safetynet", GmsGate.GMS, "com.google.android.gms.safetynet.service.START",
         "com.google.android.gms.chimera.GmsApiService", 45, "dev.apksim.gms.safetynet.SafetyNetService"),
+    new Service("wearable", GmsGate.GMS, "com.google.android.gms.wearable.BIND",
+        "com.google.android.gms.wearable.service.WearableService", 14, "dev.apksim.gms.wear.WearableService"),
   };
 
   static final Screen[] SCREENS = {
@@ -92,6 +94,7 @@ final class GmsTable {
       case "availability" -> "dev.apksim.gms.Availability";
       case "sleep" -> "dev.apksim.gms.location.SleepCommand";
       case "location" -> "dev.apksim.gms.location.LocationCommand";
+      case "wear" -> "dev.apksim.gms.wear.WearCommand";
       default -> null;
     };
   }
