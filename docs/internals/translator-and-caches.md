@@ -499,9 +499,9 @@ but `dalvik.system.DexFile`'s natives, where ART opens the files and defines a c
   runtime's copy, where a device, whose app has none, gives the plugin's.
 - **How a file was compiled** (`DexFile.getDexFileOptimizationInfo`, a hidden API): apksim compiles none, so it answers
   what ART says of a file without compiled code, `run-from-apk` and `unknown`. Robolectric answered null and the
-  method threw a `NullPointerException`. Not answered yet: `ApplicationRuntime.getBaseApkOptimizationInfo()`, which is
-  still null (the real Play Store reads it, play-services-real.md "Open").
-- Checked: `DexLoadingTest` (testapks/composeapp, 33 tests over the `:plugin` module's APK, test-app.md). The first 14
+  method threw a `NullPointerException`. `ApplicationRuntime.getBaseApkOptimizationInfo()`, the same of the app's own
+  APK, answers it too: it was null, and the real Play Store died of that on a background thread.
+- Checked: `DexLoadingTest` (testapks/composeapp, 34 tests over the `:plugin` module's APK, test-app.md). The first 14
   also passed on an API 37 emulator; the later ones follow libcore's source and the DEX format's specification, not a
   device (`dexFileOptimizationInfoIsAnswered` skips where the method is hidden from apps). `scripts/dex-cache-check.sh`
   (CI): a second launch translates none of the classes the first did, and a

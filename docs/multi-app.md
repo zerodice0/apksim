@@ -220,9 +220,13 @@ the other app's, and that app's PackageManager names the package behind the uid 
 flags reach the service's app (they travel in the intent and are taken out before onBind sees it), so a bind without
 BIND_AUTO_CREATE waits there for the service to be created, as on a device; the service's app is still started for it.
 
+A ParcelFileDescriptor made from a bare FileDescriptor (`dup`, `fromFd`, `adoptFd`) crosses the same way, by the file
+its descriptor has open, in an argument, a Bundle or a provider's answer (`scripts/crossapp-check.py`; before
+2026-12-25 it crossed as a number the other app could not use, which stopped Google Play services' module loader).
+
 Not done yet: a bare file descriptor in a Parcel (`Parcel.writeFileDescriptor`; Robolectric's Parcel holds one as its
-number, so the other app reads a number that means nothing in its process) and a ParcelFileDescriptor made from one
-(`fromFd`, `adoptFd`), which crosses as that number, and a service's binders released when no other app holds them (an
+number, so the other app reads a number that means nothing in its process), a ParcelFileDescriptor of a pipe or socket
+made from one, and a service's binders released when no other app holds them (an
 app keeps each binder it handed out until it ends).
 
 ### Broadcasts across apps

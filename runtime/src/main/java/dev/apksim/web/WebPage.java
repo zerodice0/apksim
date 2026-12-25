@@ -113,6 +113,7 @@ final class WebPage {
   private int scrollX;
   private int scrollY;
   private boolean editable;
+  private boolean password;
   private boolean firstFrame;
   // How the view is drawn (paint): whether the window's renderer has drawn it since it was attached; whether it is only
   // ever drawn into canvases; and the frame as such a canvas gets it, with its number.
@@ -522,6 +523,11 @@ final class WebPage {
     return editable;
   }
 
+  /** The focused element is a password input. */
+  boolean password() {
+    return password;
+  }
+
   boolean firstFrame() {
     return firstFrame;
   }
@@ -694,6 +700,7 @@ final class WebPage {
       }
       case WebHost.FOCUS -> {
         editable = a != 0;
+        password = a == 2;
         InputMethodManager imm = view.getContext().getSystemService(InputMethodManager.class);
         if (imm != null) {
           imm.restartInput(view);

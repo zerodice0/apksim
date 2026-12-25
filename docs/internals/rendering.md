@@ -160,7 +160,8 @@ own `com.google.android.gles_jni.EGLImpl` and `EGLContextImpl` ahead of the fram
 instrumented, so its natives cannot be shadowed, and its class initializer, like GLImpl's, called one nothing
 implements: touching EGL10 ended the app). EGLImpl is EGL10 over `android.opengl.EGL14`, so a real EGL where
 `ShadowSimEGL14` has one and Robolectric's stand-ins otherwise; a window surface is EGL14's pbuffer (512 square for a SurfaceTexture: its
-default buffer size is not read). Not done: pixmap surfaces, `eglCopyBuffers`, `EGLContext.getGL()` (null; the GL10/GL11 interface). `GlesTest`
+default buffer size is not read). Not done: pixmap surfaces, `eglCopyBuffers`, OpenGL ES 1 (`EGLContext.getGL()` answers a
+GL10/GL11 whose methods GLES20 has too call it, and whose fixed functions do nothing, as on a device's ES 2 context). `GlesTest`
 renders through it.
 GLSurfaceView (issue 898) runs its own code on `ShadowSimSurfaceView`'s surface, in running instances and test runs: the GL thread makes
 its context when the surface comes up, and the renderer's three callbacks run, through onPause and onResume. Without
@@ -179,8 +180,9 @@ reads is read back into that consumer's native window** (issue 900; "Java EGL in
   chooser takes only one without.
 - A test run has the same SurfaceHolder (flutter.md "a Flutter activity in a test run"), so the surface comes up and the
   renderer is called there too; nothing of a pbuffer is read back.
-- Not done: `EGLContext.getGL()` is null, so an OpenGL ES 1 renderer that uses its `GL10` argument fails, in a test run as
-  well.
+- Not done: OpenGL ES 1. A renderer's `GL10` argument does what GLES20 has too and nothing else, so an ES 1 renderer draws
+  nothing of its fixed-function calls (until 2026-12-25 the argument was null, and using it crashed: Google Maps' legacy
+  renderer reads `glGetString` from it).
 `scripts/replaced-class-check.sh`.
 
 **Linked programs are cached on disk** (Mac; `native/shadercache.c`), as Android's EGL does for every app: at the first

@@ -56,10 +56,15 @@ Real mode only:
 | Its gservices provider names `exported` and its authority by resources (general) | `SystemLink.resolveReferences`, `Arsc` |
 | The Play Store's old `org.apache.http` path goes through `SSLCertificateSocketFactory` (general: network.md "Android's TLS names") | `AndroidOpenSsl`, `ShadowSimSSLCertificateSocketFactory` |
 | Those classes call Android-only forms of `System.arraycopy` and `ConnectException`: every request of that path failed with `NoSuchMethodError` | `scripts/GmsRealLegacy.java`, run by `gms-real-setup.py` |
-| Google's apps are force-queryable system apps on a device; an app that names no `<queries>` for Play services saw none (`SERVICE_MISSING`) | `SystemLink.visible` |
+| Play services, the Play Store and GSF are force-queryable on a device (all three in an A25's `dumpsys package queries`); an app that names no `<queries>` for Play services saw none (`SERVICE_MISSING`) | `SystemLink.visible` |
 | The client libraries load Play services' modules as from a system app, from its base APK and splits | `RealGms.systemApp` |
 | Another installed app's APK is read-only to an app: loading Play services' split threw "Writable dex file" (general, any `--peer`) | `DexLoading.installedApk` |
-| A WebView opened again (the add-account screen after a cancel) stayed blank (general: webview.md "The store's keeper view") | `keepStoreAnswering` in `webview.m` |
+| A WebView opened again (the add-account screen after a cancel) once stayed blank: the cookie store gave no answer (general: webview.md "The store's keeper view") | `keepStoreAnswering` and the 10 s limit in `webview.m` |
+| Play services' Chimera provider answers with a `ParcelFileDescriptor` made from a bare descriptor, which did not cross instances: no module loaded in another app (general: docs/multi-app.md) | `RemoteFds` |
+| Chimera gives a module its resources by a `ResourcesLoader` of whole APKs; Robolectric read the descriptor as a resource table, so none were found (general) | `CppApkAssets.loadArscFromFd` |
+| The Maps SDK reads the GLES version from `getSystemAvailableFeatures` (general) | `SystemFeatures` |
+| Maps' legacy renderer reads `glGetString` from its `GL10`, which was null (general: rendering.md "GLES") | `EGLContextImpl.getGL` |
+| The Play Store crashed on a background thread: `ApplicationRuntime.getBaseApkOptimizationInfo()` was null (general) | `DexLoading.ShadowSimApplicationRuntime` |
 | Activity recognition refused Play services' own modules: its server reads `android.permission.ACTIVITY_RECOGNITION`'s protection level and refuses when the PackageManager knows none (general: the framework's permissions answer `getPermissionInfo`) | `health/ShadowSimPackageManager`, `InstallState.frameworkPermission` |
 | The Play Store reads the GSF ID from gservices once, at start | `gms-real-run.py` starts it after Play services filled gservices |
 | Another app binds the non-exported account authenticator, as AccountManagerService does | `RealGms.systemService` |
@@ -74,10 +79,14 @@ serve, beam and mcp refuse `real` (it signs in to Google on the host), and so do
 
 None in CI: the APKs are Google's and the user's. By hand: the launch in `docs/play-services.md`, `logcat on`, and
 `Checkin Succeeded` in the log; `gms id`; `gms signin` and `shot` show the sign-in page. The test app
-(`testapks/gms-fixture`) takes what real Google needs from the link and prints no token: `?project=NUMBER`
-(`gmsfixture://integrity`), `?serverClientId=ID` (`signin`, `signin/auth`), `?secrets=file` (tokens and the account's
-name go to the app's `files/secrets/`), and `gmsfixture://maps` with a key built in by `-PmapsApiKey=KEY` or
-`ORG_GRADLE_PROJECT_mapsApiKey`. No key, ID or project number is committed. Run with a data slot you keep
+(`testapks/gms-fixture`) takes what real Google needs from the link: `?project=NUMBER` (`gmsfixture://integrity`),
+`?serverClientId=ID` (`signin`, `signin/auth`). From the first such link on, tokens, passwords, phone numbers, `hd`
+and the account's name go to the app's `files/secrets/` (mode 0600, under the data slot above) and the log has their
+lengths; `?secrets=plain` on that link keeps them in the log, `?secrets=file` hides them without either value. Delete
+that folder after use and do not record (`--rec`) such a run: a recording copies the data. The link itself, the client
+ID and project number in it, is in the control log. `gmsfixture://maps` takes a key at build time,
+`ORG_GRADLE_PROJECT_mapsApiKey=KEY` (or `-PmapsApiKey=KEY`, which shows in the process list); it stays in the APK and
+in the parsed manifest under `work/cache`, and Play services' and the app's files in the data slot hold it after a run. No key, ID or project number is committed. Run with a data slot you keep
 (`--fresh` registers a new device with Google at its check-in).
 
 ## Data and accounts
@@ -116,21 +125,23 @@ name go to the app's `files/secrets/`), and `gmsfixture://maps` with a key built
 - **Play Integrity: no token.** Without a signed-in account, the classic request reaches the real Play Store's
   `IntegrityService`, whose `requestIntegrityToken` fails with -100 (the Play Store's internal error 7637, mapped from
   an error value in the response it handles). Play services logs `[flow pia_attest] DroidGuardRunner.initSignalCollection():
-  VM.init() failed`; whether that is the cause is not known, nor why the VM fails (its library loads; no Java exception
-  and no unimplemented system call is reported). Not tried: standard requests, and with an account.
-- **Maps: the module does not load.** `DynamiteLoader` from Play services now runs in the app and reads the modules'
-  version (203115000), then `loadModule2NoCrashUtils` fails: Play services' Chimera provider answers with a
-  `ParcelFileDescriptor`, which the relay between instances cannot carry
-  (`FileDescriptorFromParcelUnavailableException`). Passing file descriptors across instances is what is missing; the
-  renderer, the GLES path and an API key have not been reached.
-- The Play Store still crashes on a background thread some time after start
-  (`ApplicationRuntime.getBaseApkOptimizationInfo()` is null); `gms-real-run.py` starts it again up to three times.
+  VM.init() failed` (DroidGuard, below); whether that is the cause is not known. Not tried: standard requests, and with
+  an account.
+- **Maps: the map loads, its tiles are not drawn** (2026-12-25, a real key). `MapView` gets its map (`onMapReady`,
+  `onMapLoaded`), the key is accepted (no "Authorization failure"; a made-up one gets it) and the Google logo shows.
+  Play services picks its legacy renderer, which draws with OpenGL ES 1's fixed functions through `GL10`; apksim has
+  only ES 2 and 3 (rendering.md), so those calls do nothing and the map stays blank, with `--gles on` as without it.
+  ES 1 over ANGLE is what is missing. Why the newer renderer is not picked is not known (its module,
+  `maps_core_dynamite`, loads).
 - An app may carry an integrity gate of its own: one game (Unity, two splits) started beside the real Play Store and
   Play services, and its publisher's gate then refused the device for its native library files, before any billing
   call. Not worked around, as with Play Integrity. So no real app has opened the buy sheet here yet: the PendingIntent
   path is checked only between the two test apps (`scripts/crossapp-check.py`).
-- DroidGuard (the device attestation VM Play services downloads) fails with `VM.init() failed`; check-in and sign-in
-  succeed without it. Whether the Play Store or a purchase is refused for it is not known.
+- DroidGuard (the device attestation VM Play services downloads, a native library under `app_dg_cache/`) fails with
+  `VM.init() failed`; check-in and sign-in succeed without it. What it asked of apksim's C library before failing
+  (2026-12-25, a temporary trace): `gettid`, `getrandom`, `futex` and the property `ro.arch`, each answered. No library,
+  symbol or system call was reported missing. Its own checks were not reverse engineered, and nothing is made up to
+  satisfy them. Whether the Play Store or a purchase is refused for it is not known.
 - On SDK 35 and later Play services itself serves `content://com.google.android.gsf.gservices` (GSF's own provider is
   switched off by a resource). Whether GSF's instance is needed at all has not been checked.
 - The Play Store's buy sheet (`BUY_INTENT`) and Play services' resolutions are PendingIntents; they cross instances as

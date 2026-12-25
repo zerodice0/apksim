@@ -391,6 +391,17 @@ final class DexLoading {
     }
   }
 
+  /** The same question of the app's own APK, which ART's runtime answers from what it started the app with. */
+  @Implements(className = "dalvik.system.ApplicationRuntime", isInAndroidSdk = false)
+  public static class ShadowSimApplicationRuntime {
+    @Implementation
+    protected static Object getBaseApkOptimizationInfo() throws ReflectiveOperationException {
+      Method of = dalvik.system.DexFile.class.getDeclaredMethod("getDexFileOptimizationInfo", String.class, String.class);
+      of.setAccessible(true);
+      return of.invoke(null, System.getProperty("apksim.apk"), "arm64");  // (ShadowSimDexFile reads neither)
+    }
+  }
+
   @Implements(className = "dalvik.system.DexFile")
   public static class ShadowSimDexFile extends org.robolectric.shadows.ShadowDexFile {
     @RealObject private dalvik.system.DexFile self;
@@ -427,7 +438,9 @@ final class DexLoading {
      * Robolectric answers null, and DexFile.getDexFileOptimizationInfo threw a NullPointerException.
      */
     @Implementation
-    protected static String[] getDexFileOptimizationStatus(String fileName, String instructionSet) {
+    protected static String[] getDexFileOptimizationStatus(String fileName, String instructionSet)
+        throws java.io.FileNotFoundException {
+      if (!new java.io.File(fileName).exists()) throw new java.io.FileNotFoundException(fileName);
       return new String[] {"run-from-apk", "unknown"};
     }
 

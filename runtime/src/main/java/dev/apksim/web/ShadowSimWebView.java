@@ -560,6 +560,11 @@ public class ShadowSimWebView extends ShadowWebView {
     return p == null || p.destroyed() ? null : input.connection(outAttrs);
   }
 
+  /** Whether the page's focus is in a password input (a recording leaves what is typed there out). */
+  public boolean passwordFocused() {
+    return webKit() && live() != null && page.password();
+  }
+
   @Implementation
   protected boolean onCheckIsTextEditor() {
     return webKit() ? live() != null && page.editable() : provider().onCheckIsTextEditor();

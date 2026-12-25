@@ -22,6 +22,20 @@ import fcntl, glob, os, shutil, socket, subprocess, sys, time
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 
 
+def shown(cmd):
+    """CMD as it is printed: not what it types or puts on the clipboard (passwords, pasted tokens), only its length."""
+    w = cmd.split()
+    for head in ("type", "type64", "clipboard set"):
+        n = len(head.split())
+        if w[:n] == head.split() and len(w) > n:
+            return f"{head} ({len(cmd) - len(head) - 1} characters)"
+    if w[:1] == ["key"] and len(w) > 1 and not {"ctrl", "alt", "meta"} & set(w[2:]) and (len(w[1]) == 1 or w[1].upper() in (
+            "AT", "PERIOD", "COMMA", "MINUS", "PLUS", "EQUALS", "SLASH", "BACKSLASH", "SEMICOLON", "APOSTROPHE",
+            "LEFT_BRACKET", "RIGHT_BRACKET", "GRAVE", "STAR", "POUND", "SPACE")):
+        return "key (a character)"
+    return cmd
+
+
 def installed_state():
     """An installed release's state folder, as the launcher chooses it: ~/Library/Application Support/apksim on a Mac,
     $XDG_STATE_HOME/apksim (else ~/.local/state/apksim) elsewhere."""
@@ -149,7 +163,7 @@ def main(argv):
         f.write(cmd + "\n")
         f.flush()
         reply = f.readline().strip()
-        print(reply if len(cmds) == 1 else f"{cmd} -> {reply}")
+        print(reply if len(cmds) == 1 else f"{shown(cmd)} -> {reply}")
         if reply.startswith("error:") and ("write lease" in reply or cmd.startswith("claim")):
             return 1
     return 0

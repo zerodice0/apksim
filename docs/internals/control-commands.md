@@ -4,6 +4,13 @@ Agent reference notes, moved out of AGENTS.md so they are read only when needed.
 code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's index says which.
 
 ## Control commands
+Each command is printed to stderr as `[apksim] control HH:MM:SS ...` (`Host.run`). What is typed or put on the
+clipboard is not: `type`, `type64`, `clipboard set`, `autofill fill`, `devpush`, a saved password (`gms signin
+password`) and an intent's extras (`system ...`) show their length, and a key that types a character (`key A`, without
+Ctrl, Alt or Meta) shows as `key (a character)` (`scripts/rec-check.py` checks these). `paste` takes no text.
+`drive.py` and `ctl.py` print what they sent the same way (lengths for `type`, `type64` and `clipboard set`). A recording (`--rec`) keeps typed characters for its replay, except in password fields, and
+keeps a placeholder for `clipboard set` (flight-recorder.md).
+
 Control commands: `tap x y`, `swipe x1 y1 x2 y2 [ms]` (a finger moving over ms of the app's clock, 300 by default as `input swipe`, lifting with the last move (#948) so the release
 velocity flings as on a device; before 2026-11-13 it held 120 ms before every lift, so a timed swipe never flung. Its
 moves are a fixed series, one every 8 ms of MS, each with its own event time; a loop turn that finds several due sends

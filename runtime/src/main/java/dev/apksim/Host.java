@@ -367,9 +367,13 @@ public class Host {
         Control.Pending cmd;
         while ((cmd = Control.QUEUE.poll()) != null) {
           // Logged so a scripted session can be followed afterwards. Not each move of a drag (a browser sends one per
-          // frame) or the redraws a stream asks for, and not what is typed (passwords, pasted tokens): only its length.
+          // frame) or the redraws a stream asks for, and not what is typed or put on the clipboard (passwords, pasted
+          // tokens): only its length.
           String shown = cmd.args[0].equals("type") ? "type (" + (String.join(" ", cmd.args).length() - 5) + " characters)"
+              : cmd.args[0].equals("clipboard") && cmd.args.length > 2 && cmd.args[1].equals("set")
+                  ? "clipboard set (" + (String.join(" ", cmd.args).length() - 14) + " characters)"
               : cmd.args[0].equals("autofill") && cmd.args.length > 2 && cmd.args[1].equals("fill") ? "autofill fill (" + cmd.args[2].length() + " characters)"
+              : cmd.args[0].equals("key") && cmd.args.length > 1 && typesText(cmd.args) ? "key (a character)"
               : cmd.args[0].equals("type64") ? "type64 (" + (cmd.args.length > 1 ? cmd.args[1].length() : 0) + " Base64 characters)"
               : cmd.args[0].equals("swipe-path") ? "swipe-path (" + (cmd.args.length - 1) + " points)"
               : cmd.args[0].equals("devpush") && cmd.args.length > 1 ? "devpush " + cmd.args[1] + " (" + (cmd.args.length > 2 ? cmd.args[2].length() : 0) + " characters)"
@@ -3111,6 +3115,16 @@ public class Host {
 
   private boolean cursorOn() {
     return cursor != null ? cursor : FlightRecorder.input;
+  }
+
+  /** Whether `key NAME ...` types a character (no Ctrl, Alt or Meta): one of a password, for the control log. */
+  private static boolean typesText(String[] a) {
+    for (int i = 2; i < a.length; i++) {
+      if (a[i].equals("ctrl") || a[i].equals("alt") || a[i].equals("meta")) return false;
+    }
+    int code = KeyEvent.keyCodeFromString("KEYCODE_" + a[1].toUpperCase());
+    int c = new KeyEvent(KeyEvent.ACTION_DOWN, code).getUnicodeChar();
+    return c != 0 && c != '\n' && c != '\t';
   }
 
   private String runCommand(String[] a) throws Exception {

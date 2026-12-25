@@ -206,6 +206,9 @@ class WebViewActivity : android.app.Activity() {
         log("file path ${file.absolutePath}")
         web.loadUrl("file://${file.absolutePath}")
       }
+      data?.getQueryParameter("load") == "password" ->  // a password field over the top, for a recording's rec-check
+        web.loadData("<input type='password' style='position:absolute;left:0;top:0;width:100%;height:200px'>",
+            "text/html", "utf-8")
       data?.getQueryParameter("load") == "data" ->
         web.loadData("<html><body style='margin:0;background:#ff00ff'></body></html>", "text/html", "utf-8")
       data?.getQueryParameter("late") != null -> {

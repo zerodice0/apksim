@@ -4,8 +4,9 @@
 A device gives it to the apps that name it (Play services' check-in and the Play Store use it), from /system/framework.
 Android's copy of it is AOSP code (Apache 2.0); it is taken from Robolectric's android-all jar of Android 5.1.1, whose
 framework still held those classes, with the calls OpenJDK has no method for rewritten (scripts/GmsRealLegacy.java), and
-written to STATE/real/org.apache.http.legacy.jar (STATE: APKSIM_HOME, else this checkout's work/), which the launcher adds
-to the class path. Run once; again after an apksim update, which rewrites a jar an older one made.
+written to STATE/real/org.apache.http.legacy-2.jar (STATE: APKSIM_HOME, else this checkout's work/), which the launcher adds
+to the class path. Run once; again when the launcher says the library is missing after an apksim update (the file
+name has the version of what GmsRealLegacy.java does).
 """
 import hashlib, os, pathlib, shutil, subprocess, sys, tempfile, urllib.request, zipfile
 
@@ -13,7 +14,8 @@ URL = ("https://repo1.maven.org/maven2/org/robolectric/android-all/5.1.1_r9-robo
        "android-all-5.1.1_r9-robolectric-r2.jar")
 SHA256 = "edced221f686f89ad592b3354bb7fbfeca8537268298cc0d8a2b0b62e740316a"
 KEEP = ("org/apache/http/", "org/apache/commons/logging/", "org/apache/commons/codec/")
-MADE_BY = b"apksim legacy 2"  # the jar's comment; change it with what GmsRealLegacy.java does
+NAME = "org.apache.http.legacy-2.jar"  # change the number (here and in apksim) with what GmsRealLegacy.java does
+MADE_BY = b"apksim legacy 2"  # the jar's comment
 
 
 def java(root):
@@ -45,7 +47,7 @@ def main():
         sys.exit(__doc__)
     root = pathlib.Path(__file__).resolve().parent.parent
     state = pathlib.Path(os.environ.get("APKSIM_HOME") or root / "work")
-    out = state / "real" / "org.apache.http.legacy.jar"
+    out = state / "real" / NAME
     if current(out):
         print(f"{out} is there")
         return
