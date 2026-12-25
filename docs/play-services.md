@@ -1286,6 +1286,9 @@ share them. Then, once:
 scripts/gms-real-setup.py   # the org.apache.http.legacy library a device has (AOSP's, from Maven Central)
 ```
 
+Run it again when a launch says the library is missing: an apksim update that changes how it is made changes its file
+name.
+
 and start Play services (a window; `--headless` works for the checks):
 
 ```bash

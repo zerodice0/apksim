@@ -137,14 +137,19 @@ interface added since is "not found". A `char` an interface method returns is it
 
 ## The store's keeper view
 
-Once no `WKWebView` of the data store is in a window (the last page destroyed, after a moment), WebKit stops answering
-the store: the completion of the next `setCookie`, `getAllCookies` or `fetchDataRecords` never comes. Loads wait for the
-cookie operations before them, so a WebView opened again stayed blank for good when the app set or removed a cookie
-first: the test app's page left and opened 10 s later, and Google's add-account screen opened a second time, which
-removes all cookies before it loads. The first page therefore makes one more `WKWebView`, kept for the process: an empty
-document in an off-screen window of its own, occlusion detection off as a page's (`keepStoreAnswering`, `webview.m`). It
-costs one more WebKit content process. Found by trial: the old page's view kept in its window also answers, an empty view
-with no document or a view in no window does not. `scripts/webview-check.py` opens the page again after 10 s.
+Loads wait for the cookie operations before them, so a completion that never comes would leave every later WebView
+blank. That was seen (2026-12-24, one Mac with a locked screen and a high load): after the last page was destroyed, the
+next `setCookie` or `removeAllCookies` got no answer, in the test app's page opened again 10 s later and in Google's
+add-account screen opened twice. It was not seen again the next day at a low load, and the cause is not known. Two
+guards, both in `webview.m`:
+
+- An operation that has no answer in 10 s is given up (`kCookieSeconds`): a line in the log, and the operations and
+  loads after it go on. The app's callback still comes if the answer does later. `scripts/webview-check.py` loses one
+  answer (`APKSIM_TEST_DROP_COOKIE_ANSWER`) and waits for the page.
+- When a page is first destroyed, one more `WKWebView` is made and kept for the process: an empty document in an
+  off-screen window of its own (`keepStoreAnswering`), one more WebKit content process (about 12 MB). On the Mac where
+  the answers stopped, keeping the old view in its window also answered; an empty view with no document, or one in no
+  window, did not.
 
 ## Navigation and the clients
 

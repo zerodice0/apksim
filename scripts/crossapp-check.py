@@ -282,6 +282,10 @@ def main():
             ok("ParcelFileDescriptors across apps, each way, the offset with them")
         else:
             fail("a file did not cross between the apps: " + re.sub(r".*(files: [^|\n]*).*", r"\1", app.ctl("nodes"), flags=re.S))
+        if app.shows("bare argument: a bare argument", 30):
+            ok("a descriptor made from a bare FileDescriptor crosses as an argument too")
+        else:
+            fail("a bare descriptor did not cross between the apps: " + re.sub(r".*(files: [^|\n]*).*", r"\1", app.ctl("nodes"), flags=re.S))
         if app.shows("callback: 2 from dev.apksim.peer on a binder thread"):
             ok("a one-way call whose callback the peer calls back")
         else:
@@ -393,6 +397,15 @@ def main():
                 ok("a file from another app's provider (openInputStream)")
             else:
                 fail("the peer provider's file did not reach the test app")
+            if app.shows("bare: in a call's bundle, in a cursor's extras"):
+                ok("bare descriptors in a provider's call and cursor extras")
+            else:
+                fail("a bare descriptor of the provider did not reach the test app: "
+                     + ", ".join(re.findall(r"provider file: [^|\n\"]*", app.ctl("nodes"))))
+            if app.shows("peer's APK loaded, a copy refused"):
+                ok("the peer's installed APK loads with a class loader; a writable copy of it is refused")
+            else:
+                fail("loading the peer's APK: " + ", ".join(re.findall(r"provider file: [^|\n\"]*", app.ctl("nodes"))))
             if app.shows("private provider: refused"):
                 ok("a provider that is not exported is refused")
             else:

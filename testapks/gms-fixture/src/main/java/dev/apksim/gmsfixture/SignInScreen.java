@@ -233,7 +233,8 @@ final class SignInScreen extends Screen {
               Credential credential = response.getCredential();
               if (credential instanceof PasswordCredential) {
                 PasswordCredential password = (PasswordCredential) credential;
-                Report.line(item, "ok id=" + password.getId() + " password=" + password.getPassword());
+                Report.line(item, "ok id=" + Report.secret(activity, item + ".id", password.getId())
+                    + " password=" + Report.secret(activity, item + ".password", password.getPassword()));
               } else if (credential instanceof PublicKeyCredential) {
                 Report.line(item, "ok json=" + ((PublicKeyCredential) credential).getAuthenticationResponseJson());
               } else if (credential instanceof CustomCredential && credential.getType()

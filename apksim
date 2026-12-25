@@ -1672,7 +1672,7 @@ fi
 # --play-services real: the org.apache.http.legacy shared library a device gives the apps that name it (Google's own do,
 # and Play services' check-in uses it). scripts/gms-real-setup.py makes it; docs/play-services.md.
 if [[ "${PLAY_SERVICES:-off}" == real ]]; then
-  if [[ -f "$STATE/real/org.apache.http.legacy.jar" ]]; then CP="$CP:$STATE/real/org.apache.http.legacy.jar"
+  if [[ -f "$STATE/real/org.apache.http.legacy-2.jar" ]]; then CP="$CP:$STATE/real/org.apache.http.legacy-2.jar"
   else echo "[apksim] --play-services real: no org.apache.http.legacy library (scripts/gms-real-setup.py)" >&2; fi
 fi
 AOT=()

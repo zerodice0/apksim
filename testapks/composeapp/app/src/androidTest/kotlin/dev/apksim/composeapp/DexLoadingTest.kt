@@ -598,6 +598,20 @@ class DexLoadingTest {
     assertEquals(false, info.javaClass.getMethod("isOptimized").invoke(info))
     assertEquals("run-from-apk", info.javaClass.getMethod("getStatus").invoke(info))
     assertEquals("unknown", info.javaClass.getMethod("getReason").invoke(info))
+    val missing = runCatching { method.invoke(null, "${pluginApk().path}.gone", "arm64") }.exceptionOrNull()
+    assertEquals(java.io.FileNotFoundException::class.java, missing?.cause?.javaClass)
+  }
+
+  /** The same of the running app's own APK, which an app asks ART's runtime for (the Play Store does). */
+  @Test
+  fun baseApkOptimizationInfoIsAnswered() {
+    val method = runCatching {
+      Class.forName("dalvik.system.ApplicationRuntime").getDeclaredMethod("getBaseApkOptimizationInfo")
+    }.getOrNull()
+    assumeTrue("hidden from apps on this device", method != null)
+    val info = method!!.invoke(null)!!
+    assertNotNull(info.javaClass.getMethod("getStatus").invoke(info))
+    info.javaClass.getMethod("isOptimized").invoke(info)
   }
 
   private companion object {

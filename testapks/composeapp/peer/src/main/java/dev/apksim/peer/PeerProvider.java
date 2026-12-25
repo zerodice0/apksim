@@ -10,6 +10,7 @@ import android.os.Binder;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -33,6 +34,11 @@ public class PeerProvider extends ContentProvider {
 
   @Override
   public synchronized Cursor query(Uri uri, String[] projection, String selection, String[] args, String sort) {
+    if ("/bare".equals(uri.getPath())) {
+      MatrixCursor files = new MatrixCursor(new String[] {"_id"});
+      files.setExtras(bare("in a cursor's extras"));
+      return files;
+    }
     MatrixCursor c = new MatrixCursor(new String[] {"_id", "text", "weight"});
     for (int i = 0; i < notes.size(); i++) {
       if (notes.get(i) == null) continue;
@@ -70,6 +76,7 @@ public class PeerProvider extends ContentProvider {
 
   @Override
   public Bundle call(String method, String arg, Bundle extras) {
+    if ("bare".equals(method)) return bare("in a call's bundle");
     Bundle b = new Bundle();
     if ("whoami".equals(method)) {
       PackageManager pm = getContext().getPackageManager();
@@ -78,6 +85,23 @@ public class PeerProvider extends ContentProvider {
       b.putString("package", getCallingPackage());
     }
     return b;
+  }
+
+  /** "file": a descriptor made from a bare FileDescriptor (dup), with no File behind it, as an app's loader may hand out. */
+  private Bundle bare(String text) {
+    File f = new File(getContext().getFilesDir(), "bare.txt");
+    try {
+      try (FileOutputStream o = new FileOutputStream(f)) {
+        o.write(text.getBytes(StandardCharsets.UTF_8));
+      }
+      try (FileInputStream in = new FileInputStream(f)) {
+        Bundle b = new Bundle();
+        b.putParcelable("file", ParcelFileDescriptor.dup(in.getFD()));
+        return b;
+      }
+    } catch (IOException e) {
+      throw new IllegalStateException(e);
+    }
   }
 
   @Override

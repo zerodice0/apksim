@@ -717,20 +717,6 @@ def main():
         print("after leaving the page:")
         leave(ctl, "the page")
 
-        # With no view of the store left in a window, WebKit stops answering it after a while, and a load waits for the
-        # app's setCookie (webview.md "The store's keeper view").
-        print("opened again 10 s after the page was left:")
-        time.sleep(10)
-        seen = len(messages(log))
-        answer = ctl("open apksim://webview")
-        if answer.startswith("error"):
-            fail(f"open: {answer}")
-        wait_message(log, seen, lambda m: m == "finished " + PAGE_URL, "onPageFinished for the page opened again")
-        screen = Screen(ctl, log, shots, seen)
-        page_window(ctl, "the page opened again")
-        screen.expect("reopened", {"red block": (*screen.at(360, 260), RED)})
-        leave(ctl, "the page opened again")
-
         print("loadData, a solid magenta page:")
         seen = len(messages(log))
         answer = ctl("open apksim://webview?load=data")
@@ -1009,7 +995,6 @@ def main():
         check_redirected_load(ctl, log, shots)
         check_late_load(ctl, log, shots)
         check_surface_layers(ctl, log, shots, False)
-        print("webview check ok")
     finally:
         try:
             if ctl:
@@ -1020,7 +1005,39 @@ def main():
             proc.wait(timeout=15)
         except subprocess.TimeoutExpired:
             proc.terminate()
+    check_lost_cookie_answer(args, shots, env)
+    print("webview check ok")
     remove(shots, args)
+
+
+def check_lost_cookie_answer(args, shots, env):
+    """The store never answers the page's setCookie: its load goes on after the limit (webview.md)."""
+    print("a cookie operation whose answer is lost does not hold the load for good:")
+    log = shots / "lost-cookie.log"
+    with open(log, "w") as out:
+        proc = subprocess.Popen([str(ROOT / "apksim"), "--no-defaults", "--headless", "--control", str(args.port), "--fresh",
+                                 args.apk], stdout=out, stderr=subprocess.STDOUT,
+                                env=dict(env, APKSIM_TEST_DROP_COOKIE_ANSWER="1"))
+    ctl = None
+    try:
+        ctl = Control(args.port, proc)
+        answer = ctl("open apksim://webview")
+        if answer.startswith("error"):
+            fail(f"open: {answer}")
+        wait_message(log, 0, lambda m: m == "finished " + PAGE_URL, "onPageFinished after a lost cookie answer", 40)
+        if "the cookie store did not answer" not in log.read_text():
+            fail("no answer was lost: the hook did not run")
+        print("  the page loaded once the operation was given up")
+    finally:
+        try:
+            if ctl:
+                ctl("quit")
+        except Exception:
+            pass
+        try:
+            proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            proc.terminate()
 
 
 def remove(shots, args):

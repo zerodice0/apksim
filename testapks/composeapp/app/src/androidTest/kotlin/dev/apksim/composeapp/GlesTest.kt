@@ -155,6 +155,15 @@ class GlesTest {
         GLES20.glReadPixels(0, 0, 1, 1, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, px)
         assertEquals("green", 255, px.get(1).toInt() and 0xff)
         assertEquals("red", 0, px.get(0).toInt() and 0xff)
+        // The context's GL10, which a GLSurfaceView hands its renderer: what GLES20 has too works, and a
+        // fixed-function call does nothing, as on a device's ES 2 context.
+        val gl = ctx.gl as javax.microedition.khronos.opengles.GL10
+        assertEquals(GLES20.glGetString(GLES20.GL_VERSION), gl.glGetString(GLES20.GL_VERSION))
+        gl.glClearColor(0f, 0f, 1f, 1f)
+        gl.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+        gl.glMatrixMode(javax.microedition.khronos.opengles.GL10.GL_PROJECTION)
+        GLES20.glReadPixels(0, 0, 1, 1, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, px)
+        assertEquals("blue", 255, px.get(2).toInt() and 0xff)
         assertTrue(egl.eglSwapBuffers(dpy, surface))
       } finally {
         egl.eglMakeCurrent(dpy, EGL10.EGL_NO_SURFACE, EGL10.EGL_NO_SURFACE, EGL10.EGL_NO_CONTEXT)

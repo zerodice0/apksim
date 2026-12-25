@@ -14,7 +14,8 @@ android {
     versionCode = 1
     versionName = "1.0"
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-    // gmsfixture://maps: -PmapsApiKey=KEY (never committed). The fake one gets the Maps SDK's authorization failure.
+    // gmsfixture://maps: ORG_GRADLE_PROJECT_mapsApiKey=KEY or -PmapsApiKey=KEY (never committed); it ends up in the APK.
+    // Without one the key is a fake, which Google refuses ("Authorization failure"). No tiles are drawn yet either way.
     manifestPlaceholders["mapsApiKey"] =
       providers.gradleProperty("mapsApiKey").getOrElse("AFAKE-gms-fixture-key-not-a-real-000000")
   }

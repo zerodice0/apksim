@@ -605,7 +605,7 @@ static NSString *nativeScript(void) {
         var a = document.activeElement;
         while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
         if (a && (a.tagName === 'IFRAME' || a.tagName === 'FRAME')) return;
-        var v = isEditable(a) ? 1 : 0;
+        var v = !isEditable(a) ? 0 : a.tagName === 'INPUT' && a.type === 'password' ? 2 : 1;
         if (v !== focused) { focused = v; post({k: 'focus', v: v}); }
       }
       var lastM = "", mTimer = 0, mLast = 0;
@@ -898,17 +898,37 @@ static void gated(dispatch_block_t load) {
 static NSMutableArray<void (^)(dispatch_block_t)> *gCookieQueue;
 static BOOL gCookieRunning;
 
+// How long an operation may take before the ones after it, and the loads, go on without it: the store has been seen not
+// to answer at all, and then every load of the process waited for good. A late answer only reaches the app's callback.
+static const int64_t kCookieSeconds = 10;
+
 static void runNextCookieOp(void) {
   if (gCookieRunning) return;
   if (!gCookieQueue.count) { drainGate(); return; }
   void (^op)(dispatch_block_t) = gCookieQueue.firstObject;
   [gCookieQueue removeObjectAtIndex:0];
   gCookieRunning = YES;
-  op(^{
+  __block BOOL finished = NO;
+  dispatch_block_t done = ^{
+    if (finished) return;
+    finished = YES;
     gCookieRunning = NO;
     gCookieOps--;
     runNextCookieOp();
+  };
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, kCookieSeconds * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+    if (finished) return;
+    fprintf(stderr, "[apksim] WebView: the cookie store did not answer in %lld s; loads go on\n", (long long) kCookieSeconds);
+    done();
   });
+  // For scripts/webview-check.py: the first operation's answer is lost, as one the store never gives.
+  static BOOL dropped;
+  if (!dropped && getenv("APKSIM_TEST_DROP_COOKIE_ANSWER")) {
+    dropped = YES;
+    op(^{});
+    return;
+  }
+  op(done);
 }
 
 static void cookieOp(void (^op)(dispatch_block_t done)) {
@@ -1330,9 +1350,9 @@ static void keepVisible(WKWebView *view) {
   if ([view respondsToSelector:occ]) ((void (*)(id, SEL, BOOL))objc_msgSend)(view, occ, NO);
 }
 
-// Once every page is destroyed, no view of the data store is in a window and WebKit stops answering the store: a later
-// cookie operation's completion never came, and as loads wait for those, the next WebView stayed blank. An empty view in
-// a window of its own, kept from the first page on, keeps it answering.
+// Seen on one Mac: once every page was destroyed, no view of the data store was in a window and WebKit stopped
+// answering the store, so the next WebView stayed blank (webview.md "The store's keeper view"; why is not known). An
+// empty view in a window of its own, made when a page is first destroyed, keeps one in a window.
 static WKWebView *gKeeper;
 static WWindow *gKeeperWindow;
 
@@ -1382,7 +1402,6 @@ static void setupPage(WPage *p, float density, int wpx, int hpx, NSString *ua, B
   p->win.contentView = p->wv;
   [p->win makeFirstResponder:p->wv];
   [p->win orderBack:nil];  // ordered, so the page is visible to itself and animates
-  keepStoreAnswering();
   for (NSString *k in @[ @"title", @"URL", @"estimatedProgress", @"canGoBack", @"canGoForward" ])
     [p->wv addObserver:p forKeyPath:k options:NSKeyValueObservingOptionNew context:NULL];
   if (gOffline && gRules) { [p->ucc addContentRuleList:gRules]; p->rulesOn = YES; }
@@ -1390,6 +1409,7 @@ static void setupPage(WPage *p, float density, int wpx, int hpx, NSString *ua, B
 }
 
 static void teardown(WPage *p) {
+  keepStoreAnswering();  // before this view leaves its window
   disarmTimer(p);
   flingStop(p);
   pthread_mutex_lock(&gLock);

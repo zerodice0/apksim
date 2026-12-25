@@ -583,6 +583,9 @@ final class FlightRecorder {
       if (f != null) {
         if (f instanceof TextView tv) {
           pw = password(tv);
+        } else if (f instanceof android.webkit.WebView
+            && org.robolectric.shadow.api.Shadow.extract(f) instanceof dev.apksim.web.ShadowSimWebView web) {
+          pw = web.passwordFocused();
         } else if (f.getAccessibilityNodeProvider() != null) {
           // Compose: the focused editable node of the semantics tree. Asked for directly first (one node), else the
           // whole tree is walked.

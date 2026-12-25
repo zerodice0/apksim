@@ -4,6 +4,7 @@ import android.os.Parcel;
 import android.os.ParcelFileDescriptor;
 import java.io.File;
 import java.io.FileDescriptor;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.lang.foreign.Arena;
@@ -15,6 +16,7 @@ import java.lang.invoke.MethodHandle;
 import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Map;
 import java.util.WeakHashMap;
@@ -39,10 +41,11 @@ import org.robolectric.shadows.ShadowParcelFileDescriptor;
  * read the others' files (the launcher's sandbox limits writes to the state folder, which holds every app's data), and
  * because Robolectric's pipes are files too. What differs from a device: the two apps' offsets move apart after the
  * hand-over, and a file deleted while open (a temporary file unlinked at once) cannot be reopened, so it is refused.
- * A ParcelFileDescriptor made from a bare FileDescriptor (fromFd, adoptFd) has no file Robolectric can read in the
- * other app either, and crosses as its number, as before. A bare Parcel.writeFileDescriptor is not carried.
+ * A ParcelFileDescriptor made from a bare FileDescriptor (dup, fromFd, adoptFd) is described by the file its
+ * descriptor has open; one of a pipe or socket names none and crosses as its number. A bare
+ * Parcel.writeFileDescriptor is not carried.
  */
-public final class RemoteFds {
+public final class RemoteFds {  // public: CppApkAssets, in Robolectric's package, asks apkOf
   /** Where a marked item's file is, and whether the writer closed its own descriptor (PARCELABLE_WRITE_RETURN_VALUE). */
   record Ref(String path, String mode, long position, boolean returned) {}
 
@@ -59,7 +62,7 @@ public final class RemoteFds {
    */
   private static final java.util.Set<Integer> sentAway = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
-  private static Field file, origFile, origMode, lazyFileId, transit, nextFileId, fdNumber, pledged;
+  private static Field file, origFile, origMode, lazyFileId, transit, nextFileId, fdNumber, pledged, realParcelFd;
 
   private RemoteFds() {}
 
@@ -73,6 +76,7 @@ public final class RemoteFds {
     transit = field(s, "filesInTransitById");
     nextFileId = field(s, "NEXT_FILE_ID");
     pledged = field(s, "fileIdPledgedOnClose");
+    realParcelFd = field(s, "realParcelFd");
     fdNumber = field(FileDescriptor.class, "fd");
   }
 
@@ -127,7 +131,7 @@ public final class RemoteFds {
       int lazy = lazyFileId.getInt(s);
       if (lazy != 0) f = transit().get(lazy);  // read from a Parcel and not opened yet: its file waits in transit
     }
-    if (f == null) return null;  // made from a bare FileDescriptor (fromFd, adoptFd): stays a plain number, as before
+    if (f == null) return bare((ParcelFileDescriptor) realParcelFd.get(s), returned);
     File orig = (File) origFile.get(s);
     Ref from = opened.get(f);
     if (orig == null && from != null) return new Ref(from.path(), from.mode(), f.getFilePointer(), returned);
@@ -141,6 +145,23 @@ public final class RemoteFds {
       mode = Files.isWritable(Path.of(path)) ? "rw" : "r";
     }
     return new Ref(path, mode, f.getFilePointer(), returned);
+  }
+
+  /**
+   * A ParcelFileDescriptor made from a bare FileDescriptor (dup, fromFd, adoptFd), which Robolectric knows no File of:
+   * the descriptor itself says which file it has open. Null for one that names none (a pipe, a socket), which crosses
+   * as its number, as before.
+   */
+  private static Ref bare(ParcelFileDescriptor pfd, boolean returned) {
+    try {
+      FileDescriptor fd = pfd.getFileDescriptor();
+      String path = pathOf(fd);
+      // (A stream over a descriptor it did not open: closing neither is right, and it has nothing else to free.)
+      long position = new FileInputStream(fd).getChannel().position();
+      return new Ref(path, Files.isWritable(Path.of(path)) ? "rw" : "r", position, returned);
+    } catch (IOException | ReflectiveOperationException | RuntimeException e) {
+      return null;
+    }
   }
 
   /** The item's file, if it is a marked one. */
@@ -192,6 +213,18 @@ public final class RemoteFds {
   // ---------------------------------------------------------------- a descriptor's path
 
   private static MethodHandle fcntl;
+
+  /** The path of the APK (a ZIP) FD has open, or null: for Robolectric's loading of assets from a descriptor. */
+  public static String apkOf(FileDescriptor fd) {
+    try {
+      String path = pathOf(fd);
+      try (var in = new FileInputStream(path)) {
+        return Arrays.equals(in.readNBytes(4), new byte[] {'P', 'K', 3, 4}) ? path : null;
+      }
+    } catch (IOException | ReflectiveOperationException | RuntimeException e) {
+      return null;
+    }
+  }
 
   /** The path of the file an open descriptor reads: /proc on Linux, fcntl(F_GETPATH) on macOS. */
   static String pathOf(FileDescriptor fd) throws IOException, ReflectiveOperationException {

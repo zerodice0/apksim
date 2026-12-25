@@ -117,6 +117,10 @@ final class SystemFeatures {
       fi.name = f;
       pm.addSystemAvailableFeature(fi);
     }
+    // And the GLES version, a device's entry without a name: the Maps SDK draws nothing without it.
+    FeatureInfo gles = new FeatureInfo();
+    gles.reqGlEsVersion = ShadowSimActivityManager.GLES_VERSION;
+    pm.addSystemAvailableFeature(gles);
   }
 
   /** -Dapksim.features=a,b,c=false: each one made present (or, with =false, absent). */

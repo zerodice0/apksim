@@ -147,9 +147,24 @@ def main():
         check(d("clipboard set a-secret-clipboard-value").startswith("ok"), "clipboard set")
         pasted = d("paste")
         print("  ..    " + pasted)
+        d("type QXZ9081")  # no character of "a-secret": the input check below looks for those
+        d("key Q")
+        time.sleep(0.5)
+        said = open(os.path.join(out, "rec.log")).read()
+        check("control" in said and "QXZ9081" not in said and "a-secret-clipboard-value" not in said
+              and "key (a character)" in said and " key Q" not in said,
+              "what was typed or set on the clipboard is not in the log")
         check(d("rec off screen") == "screen: off", "screen off on the fly")
         time.sleep(0.5)
         check(d("rec on screen") == "screen: on", "screen on again")
+        d("back")
+        time.sleep(1.5)
+        d("open apksim://webview?load=password")
+        time.sleep(3)
+        d("tap 400 450")
+        time.sleep(1)
+        check(d("type zq7") .startswith("ok"), "typed into a WebView's password field")
+        time.sleep(0.5)
         d("back")
         time.sleep(1.5)
         print("== checkpoint")
@@ -319,6 +334,8 @@ def check_bundle(path):
     pasted = [e for e in chars if e.get("pasted")]
     check(all(e.get("redacted") and "v" not in e for e in pasted) and not [e for e in chars if "v" in e and e["v"] in map(ord, "a-secret")],
           f"pasted characters left out ({len(pasted)} pasted)")
+    typed = [e for e in chars if "v" in e and e["v"] in map(ord, "zq7")]
+    check(not typed, f"a WebView password field's characters left out ({len(typed)} kept)")
     log = z.read("logcat.txt").decode()
     check(len(log.splitlines()) > 5, f"logcat lines ({len(log.splitlines())})")
     har = json.loads(z.read("network.har"))["log"]["entries"]

@@ -35,6 +35,8 @@ public class ShadowSimActivityManager extends ShadowActivityManager {
   private static final long OTHERS = 3000 * MB;
   private static final long CACHED = 2600 * MB;
   private static final long THRESHOLD = 216 * MB;
+  /** What gl/ gives (3.0). */
+  static final int GLES_VERSION = 0x00030000;
 
   @Implementation(minSdk = 34, methodName = "getMemoryInfo")
   @Override
@@ -53,7 +55,7 @@ public class ShadowSimActivityManager extends ShadowActivityManager {
     out.lowMemory = false;
   }
 
-  /** As ActivityTaskManagerService fills it: from the device's configuration, and the GLES version gl/ gives (3.0). */
+  /** As ActivityTaskManagerService fills it: from the device's configuration, and {@link #GLES_VERSION}. */
   @Implementation
   @Override
   protected ConfigurationInfo getDeviceConfigurationInfo() {
@@ -69,7 +71,7 @@ public class ShadowSimActivityManager extends ShadowActivityManager {
     if (c.keyboard != Configuration.KEYBOARD_UNDEFINED && c.keyboard != Configuration.KEYBOARD_NOKEYS) {
       info.reqInputFeatures |= ConfigurationInfo.INPUT_FEATURE_HARD_KEYBOARD;
     }
-    info.reqGlEsVersion = 0x00030000;
+    info.reqGlEsVersion = GLES_VERSION;
     return info;
   }
 

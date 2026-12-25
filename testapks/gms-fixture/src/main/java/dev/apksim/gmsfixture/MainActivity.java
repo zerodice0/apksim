@@ -82,7 +82,11 @@ public class MainActivity extends Activity {
     columns = 1;
     row = null;
     title.setText(name == null ? "GMS fixture" : name);
-    Report.secretsToFiles = uri != null && uri.isHierarchical() && "file".equals(uri.getQueryParameter("secrets"));
+    if (uri != null && uri.isHierarchical()) {
+      boolean real = uri.getQueryParameter("serverClientId") != null || uri.getQueryParameter("project") != null;
+      String secrets = uri.getQueryParameter("secrets");
+      if ("file".equals(secrets) || real && !"plain".equals(secrets)) Report.secretsToFiles = true;
+    }
     if (name != null) {
       switch (name) {
         case "availability": screen = new AvailabilityScreen(this); break;
@@ -102,7 +106,7 @@ public class MainActivity extends Activity {
         case "safetynet": screen = new SafetyNetScreen(this); break;
         case "wear": screen = new WearScreen(this); break;
         case "accounts": screen = new AccountsScreen(this); break;  // --play-services real's: not on the menu
-        case "maps": screen = new MapsScreen(this); break;  // drawn by --play-services real only: not on the menu
+        case "maps": screen = new MapsScreen(this); break;  // for --play-services real (the map loads, no tiles yet): not on the menu
         default: Report.line("screen", "unknown " + name);
       }
     }

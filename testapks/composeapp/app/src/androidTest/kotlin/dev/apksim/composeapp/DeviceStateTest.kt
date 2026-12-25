@@ -145,6 +145,9 @@ class DeviceStateTest {
     assertEquals(config.keyboard, info.reqKeyboardType)
     assertEquals(config.navigation, info.reqNavigation)
     assertTrue("GLES 3 at least: ${info.glEsVersion}", info.reqGlEsVersion >= 0x30000)
+    // The package manager's list says it too, in its entry without a name (the Maps SDK reads it there).
+    val listed = context.packageManager.systemAvailableFeatures.filter { it.name == null }.map { it.reqGlEsVersion }
+    assertEquals(listOf(info.reqGlEsVersion), listed)
   }
 
   @Test

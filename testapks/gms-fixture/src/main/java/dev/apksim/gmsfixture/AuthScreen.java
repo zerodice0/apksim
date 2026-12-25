@@ -327,7 +327,8 @@ final class AuthScreen extends Screen {
       if (requestCode == ONE_TAP) {
         SignInCredential credential = Identity.getSignInClient(activity).getSignInCredentialFromIntent(data);
         Report.line(oneTap, "ok id=" + Report.secret(activity, oneTap + ".id", credential.getId())
-            + (credential.getPassword() == null ? "" : " password=" + credential.getPassword())
+            + (credential.getPassword() == null ? ""
+                : " password=" + Report.secret(activity, oneTap + ".password", credential.getPassword()))
             + (credential.getGoogleIdToken() == null ? ""
                 : " name=" + Report.secret(activity, oneTap + ".name", credential.getDisplayName())
                     + " photo=" + Report.secret(activity, oneTap + ".photo",
@@ -339,7 +340,8 @@ final class AuthScreen extends Screen {
         Report.line("intent.signin", "ok id=" + Report.secret(activity, "intent.signin.id", credential.getId())
             + claims(credential.getGoogleIdToken()));
       } else if (requestCode == PHONE) {
-        Report.line("intent.phone", "ok number=" + Identity.getSignInClient(activity).getPhoneNumberFromIntent(data));
+        Report.line("intent.phone", "ok number="
+            + Report.secret(activity, "intent.phone", Identity.getSignInClient(activity).getPhoneNumberFromIntent(data)));
       } else if (requestCode == LINK) {
         Report.line("link", "resultCode=" + resultCode);
       } else if (requestCode == SAVE_PASSWORD) {
@@ -379,9 +381,10 @@ final class AuthScreen extends Screen {
     }
   }
 
-  private static String claims(String idToken) throws JSONException {
+  private String claims(String idToken) throws JSONException {
     byte[] payload = Base64.decode(idToken.split("\\.")[1], Base64.URL_SAFE);
     JSONObject claims = new JSONObject(new String(payload, StandardCharsets.UTF_8));
-    return " nonce=" + claims.optString("nonce") + " hd=" + claims.optString("hd", "none");
+    return " nonce=" + claims.optString("nonce") + " hd="
+        + (claims.has("hd") ? Report.secret(activity, "claims.hd", claims.optString("hd")) : "none");
   }
 }

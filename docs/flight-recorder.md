@@ -157,8 +157,9 @@ RID (docs/serve.md, issue 516).
 A bundle is meant to be sent to someone else, so by default it leaves out:
 
 - characters and printable keys typed while a password field has the focus (a View with a password input type or
-  `PasswordTransformationMethod`, or a focused, editable Compose node with password semantics), looked at for every
-  character. These are recorded as `{"redacted": true}`, and the manifest counts them (`counts.redactedInput`);
+  `PasswordTransformationMethod`, a focused, editable Compose node with password semantics, or, on a Mac, a WebView
+  whose page has its focus in `<input type="password">`; the page reports the focus a moment after it moves), looked at
+  for every character. These are recorded as `{"redacted": true}`, and the manifest counts them (`counts.redactedInput`);
 - pasted text (Cmd+V, `paste`), wherever it goes: `{"pasted": true, "redacted": true}` per character;
 - that same text in the requests that carried it (a sign-in's body holds the password its field was typed into): the
   recorder keeps each stretch of left-out characters in memory (the last 64; Delete takes the last one back; a touch,

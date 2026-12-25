@@ -137,7 +137,25 @@ class CrossAppActivity : androidx.activity.ComponentActivity() {
         val whoami = r.call(notes, "whoami", null, null)
         runOnUiThread { who = "uid ${whoami?.getString("uid")}, package ${whoami?.getString("package")}, other ${whoami?.getBoolean("other")}" }
         val file = r.openInputStream(android.net.Uri.parse("content://$PEER.notes/file"))!!.use { String(it.readBytes()) }
-        runOnUiThread { providerFile = file }
+        // Descriptors made from a bare FileDescriptor (dup), in the provider's answers.
+        val authority = android.net.Uri.parse("content://$PEER.notes")
+        fun text(b: android.os.Bundle) = ParcelFileDescriptor.AutoCloseInputStream(
+            b.getParcelable("file", ParcelFileDescriptor::class.java)).use { String(it.readBytes()) }
+        val called = text(r.call(authority, "bare", null, null)!!)
+        val queried = r.query(android.net.Uri.withAppendedPath(authority, "bare"), null, null, null, null)!!.use { text(it.extras) }
+        runOnUiThread { providerFile = "$file; bare: $called, $queried" }
+        // The peer's APK is a system file to this app: its classes load (the peer's writable file on the host). A copy
+        // of it that this app could still change is refused, as Android 14 refuses it.
+        fun load(apk: String) = try {
+          dalvik.system.PathClassLoader(apk, classLoader.parent).loadClass("$PEER.PeerProvider")
+          "loaded"
+        } catch (e: Throwable) {
+          "refused"
+        }
+        val installed = packageManager.getApplicationInfo(PEER, 0).sourceDir
+        val copy = java.io.File(codeCacheDir, "peer-copy.apk").also { java.io.File(installed).copyTo(it, overwrite = true) }
+        val dex = "peer's APK ${load(installed)}, a copy ${load(copy.path)}"
+        runOnUiThread { providerFile = "$file; bare: $called, $queried; $dex" }
         "type $type, inserted ${added.lastPathSegment}, updated $updated, rows ${rows.joinToString(" ")}, deleted $deleted, left $left"
       } catch (e: Exception) {
         "failed: $e"
@@ -203,7 +221,11 @@ class CrossAppActivity : androidx.activity.ComponentActivity() {
         val given = ParcelFileDescriptor.open(mine, ParcelFileDescriptor.MODE_READ_ONLY)
         java.io.FileInputStream(given.fileDescriptor).skip(4)  // the offset goes with the descriptor
         val read = given.use { p.readFile(it) }
-        runOnUiThread { files = "$note, peer read: $read" }
+        // A descriptor made from a bare FileDescriptor (dup), as an argument.
+        val argument = java.io.File(cacheDir, "bare-for-peer.txt").apply { writeText("a bare argument") }
+        val dup = java.io.FileInputStream(argument).use { s -> ParcelFileDescriptor.dup(s.fd) }
+        val bare = dup.use { p.readFile(it) }
+        runOnUiThread { files = "$note, peer read: $read; bare argument: $bare" }
         val n = 10_000
         val start = System.nanoTime()
         var total = 0L
@@ -213,6 +235,7 @@ class CrossAppActivity : androidx.activity.ComponentActivity() {
         runOnUiThread { latency = String.format(java.util.Locale.ROOT, "%d calls, %.1f us each%s", n, each, if (check) "" else ", WRONG SUM") }
         "add 13=${sum == 13}, $hello, echo same=$same"
       } catch (e: Exception) {
+        android.util.Log.w("crossapp", "the calls failed", e)
         "failed: $e"
       }
       runOnUiThread { calls = text }

@@ -1,10 +1,11 @@
 package org.robolectric.res.android;
 
-// apksim's copy of Robolectric 4.18.1's CppApkAssets, ahead of it on the class path. Two changes. In LoadImpl: the
+// apksim's copy of Robolectric 4.18.1's CppApkAssets, ahead of it on the class path. Three changes. In LoadImpl: the
 // resource table is handed to LoadedArsc as a mapped file (dev.apksim.MappedResources) rather than read into a
 // byte[] on the Java heap (the framework's is 16.7 MB in every process). When it cannot be mapped, or with
 // -Dapksim.mappedResources=false, LoadImpl does what Robolectric's does. And ForEachFile (AssetManager.list) answers
-// as a device does, from an index of the archive's assets/ entries. Everything else is Robolectric's file.
+// as a device does, from an index of the archive's assets/ entries. And loadArscFromFd, which Robolectric also uses for a
+// descriptor of a whole APK (ResourcesProvider.loadFromApk), loads an APK as one. Everything else is Robolectric's file.
 //
 // transliterated from
 // https://android.googlesource.com/platform/frameworks/base/+/android-9.0.0_r12/libs/androidfw/include/androidfw/ApkAssets.h
@@ -309,6 +310,8 @@ public class CppApkAssets {
   // Creates an ApkAssets of the format ARSC from the given file descriptor, and takes ownership of
   // the file descriptor.
   public static CppApkAssets loadArscFromFd(FileDescriptor fd) {
+    String apk = dev.apksim.RemoteFds.apkOf(fd);
+    if (apk != null) return LoadImpl(-1, apk, null, null, false, false);
     CppApkAssets loadedApk = new CppApkAssets();
     try {
       byte[] bytes = ByteStreams.toByteArray(new FileInputStream(fd));

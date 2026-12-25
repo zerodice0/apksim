@@ -6,10 +6,11 @@ import android.os.Looper;
 import android.util.Log;
 import com.google.android.gms.common.api.ApiException;
 import java.io.File;
-import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
@@ -21,20 +22,28 @@ final class Report {
   static final List<String> LINES = new ArrayList<>();
   static Consumer<String> screen;
   /**
-   * The link said secrets=file (a signed-in real account): tokens and what names the account are written to the app's
-   * files folder instead of the log.
+   * On once a link names a real server client ID or cloud project (or says secrets=file), and for the rest of the
+   * process: tokens, passwords and what names the account are written to the app's files folder instead of the log.
+   * secrets=plain on such a link leaves them in the log.
    */
   static boolean secretsToFiles;
 
-  /** VALUE as a result line shows it; with secrets=file it is in files/secrets/NAME and the line has its length. */
+  /**
+   * VALUE as a result line shows it. With {@link #secretsToFiles} it is in files/secrets/NAME, a file for the app's user
+   * alone, and the line has its length. Delete the folder after use; do not record (--rec) a run that writes it.
+   */
   static String secret(Context context, String name, String value) {
     if (!secretsToFiles || value == null) return value;
-    File folder = new File(context.getFilesDir(), "secrets");
-    folder.mkdirs();
-    try (OutputStream out = new FileOutputStream(new File(folder, name))) {
-      out.write(value.getBytes(StandardCharsets.UTF_8));
+    Path folder = new File(context.getFilesDir(), "secrets").toPath();
+    try {
+      Files.createDirectories(folder);
+      Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("rwx------"));
+      Path file = folder.resolve(name);
+      Files.deleteIfExists(file);
+      Files.createFile(file, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+      Files.write(file, value.getBytes(StandardCharsets.UTF_8));
     } catch (IOException e) {
-      return "(not written: " + e + ")";
+      return "(not written: " + e.getClass().getSimpleName() + ")";
     }
     return "(" + value.length() + " chars in files/secrets/" + name + ")";
   }
