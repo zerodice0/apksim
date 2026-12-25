@@ -100,6 +100,11 @@ final class Activities implements RestartState.Holder {
   }
 
   /** The location's built-in route, or null once it is a position again. */
+  /** A route that is none of the built-in ones took over: the activity stays. */
+  void forgetRoute() {
+    route = null;
+  }
+
   void route(String started) {
     String last = route;
     route = started;
@@ -187,9 +192,12 @@ final class Activities implements RestartState.Holder {
 
   /** One registration line of {@link #registrationLines}: updates go on when the next one was due. */
   void restore(Parcel in) {
+    LocationService.heldBack(gms, "activity", LocationService.mayGetActivity(gms.app()), "ACTIVITY_RECOGNITION");
     if (in.readInt() == KEPT_UPDATES) {
       long period = in.readLong();
-      long left = Math.max(0, in.readLong() - RestartState.away());
+      long left = in.readLong() - RestartState.away();
+      // The line's time is the last write's, not the last update's: the phase is what stays.
+      if (left < 0) left = Math.floorMod(left, period);
       Updates request = add(RestartState.readPendingIntent(in, gms.app()), period);
       schedule(request, left);
       log("updates restored");
@@ -246,8 +254,9 @@ final class Activities implements RestartState.Holder {
     if (!deliver(request.intent, RESULT_EXTRA, result)) stop(request.intent);
   }
 
-  /** False when the PendingIntent was cancelled. */
+  /** False when the PendingIntent was cancelled; a held back event is dropped. */
   private boolean deliver(PendingIntent intent, String extra, byte[] result) {
+    if (!LocationService.mayGetActivity(gms.app())) return true;
     try {
       intent.send(gms.app(), 0, new Intent().putExtra(extra, result));
       return true;

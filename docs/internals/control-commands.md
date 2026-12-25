@@ -145,7 +145,7 @@ data; else none unless given) and `--delivered-priority high|normal` set
 `google.original_priority` and `google.delivered_priority`; `--proxy allow|deny|if_priority_lowered` is FCM's
 `android.notification.proxy`, which with `--play-services sim` decides whether Play services posts a notification
 message itself (play-services.md "Proxied notifications").
-`gms [fcm|signin|billing|integrity|activity|sleep|location|adsid|safetynet|wear|availability ...]` and `--play-services off|sim` (`dev.apksim.gms`, play-services.md): the stand-in for
+`gms [fcm|signin|billing|integrity|activity|sleep|location|analytics|adsid|safetynet|wear|availability ...]` and `--play-services off|sim` (`dev.apksim.gms`, play-services.md): the stand-in for
 Google Play services and the Play Store, off unless asked. `gms` alone reports the FCM mode, binds per service, the
 binds it refused and the transaction codes it does not know; off, every `gms` command says so.
 `gms integrity` shows Play Integrity's verdicts, next answers and last request; `gms integrity verdict
@@ -153,8 +153,9 @@ device=LABEL[,LABEL…]|none app=… licensing=… sdk=… recent=… recall=…
 tokens say, `gms integrity optin NAME=on|off` which optional verdicts they carry, `gms integrity next error
 CODE|dialog RESULT` (or `ok`) what the next request or dialog gets, and `gms integrity expire` ends the standard token
 providers (values: docs/play-services.md "Play Integrity").
-`gms adsid` shows the advertising ID, limit ad tracking and what the app gets; `gms adsid reset` makes a new ID and
-`gms adsid limit on|off` sets the limit. `gms safetynet` shows Verify Apps, the harmful apps and the last request;
+`gms adsid` shows the advertising ID, limit ad tracking and what the app gets; `gms adsid reset` makes a new ID,
+`gms adsid limit on|off` sets the limit and `gms adsid provider on|off` whether androidx finds the ID's provider.
+`gms analytics [events [N]|clear]` shows what Firebase Analytics handed over (docs/play-services.md "Analytics"). `gms safetynet` shows Verify Apps, the harmful apps and the last request;
 `gms safetynet verifyapps on|off` and `gms safetynet harmful add PACKAGE CATEGORY|clear` set what Verify Apps answers.
 `gms wear ...` plays the virtual Wear OS watch (docs/play-services.md "Wear OS watch").
 `ble [add FILE|PRESET[:ADDR]|remove ADDR|all|rssi ADDR N|notify|set ADDR CHAR HEX|disconnect ADDR]` and `--ble FILE|PRESET`

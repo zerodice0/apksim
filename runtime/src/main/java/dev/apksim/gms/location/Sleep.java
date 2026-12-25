@@ -60,6 +60,7 @@ final class Sleep implements RestartState.Holder {
     int data = in.readInt();
     requests.put(RestartState.readPendingIntent(in, gms.app()), data);
     log("updates restored");
+    LocationService.heldBack(gms, "sleep", LocationService.mayGetActivity(gms.app()), "ACTIVITY_RECOGNITION");
   }
 
   void request(PendingIntent intent, int data, IBinder status) {
@@ -88,6 +89,7 @@ final class Sleep implements RestartState.Holder {
   }
 
   private void send(int kind, String extra, byte[] event) {
+    if (!LocationService.mayGetActivity(gms.app())) return;
     for (Map.Entry<PendingIntent, Integer> each : new ArrayList<>(requests.entrySet())) {
       if (each.getValue() != 0 && each.getValue() != kind) continue;
       ArrayList<byte[]> events = new ArrayList<>(1);

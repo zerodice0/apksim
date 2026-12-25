@@ -19,6 +19,12 @@ public final class ActivityCommand implements GmsCommand, RestartState.Restorer 
     if (gms != null) Activities.of(gms).route(route);
   }
 
+  /** A GPX route started: none of the built-in ones is remembered. */
+  public static void forgetRoute() {
+    Gms gms = Gms.current();
+    if (gms != null) Activities.of(gms).forgetRoute();
+  }
+
   @Override
   public void restore(Gms gms, Parcel in) {
     Activities.of(gms).restore(in);

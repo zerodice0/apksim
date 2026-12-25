@@ -186,7 +186,9 @@ public final class LocationSim {
       case "gpx" -> {
         if (a.length < 3) return "usage: location gpx FILE";
         try {
-          return start(readGpx(Path.of(a[2])));
+          String started = start(readGpx(Path.of(a[2])));
+          if (GmsGate.on() && started.startsWith("moving")) dev.apksim.gms.location.ActivityCommand.forgetRoute();
+          return started;
         } catch (java.io.IOException | RuntimeException e) {
           return "cannot read " + a[2] + ": " + e.getMessage();
         }

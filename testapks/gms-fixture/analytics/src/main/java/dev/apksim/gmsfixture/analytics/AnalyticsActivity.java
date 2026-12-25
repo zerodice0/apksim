@@ -9,6 +9,7 @@ import android.widget.ScrollView;
 import com.google.firebase.analytics.FirebaseAnalytics;
 import com.google.firebase.analytics.FirebaseAnalytics.ConsentStatus;
 import com.google.firebase.analytics.FirebaseAnalytics.ConsentType;
+import com.google.android.gms.measurement.api.AppMeasurementSdk;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.Map;
@@ -57,6 +58,20 @@ public class AnalyticsActivity extends Activity {
       analytics.setDefaultEventParameters(params);
       line("analytics.defaults", "set");
     });
+    button("second default", () -> {
+      Bundle params = new Bundle();
+      params.putString("tier", "gold");
+      analytics.setDefaultEventParameters(params);
+      line("analytics.defaults", "second");
+    });
+    button("remove default", () -> {
+      Bundle params = new Bundle();
+      params.putString("level_name", null);
+      analytics.setDefaultEventParameters(params);
+      line("analytics.defaults", "removed");
+    });
+    button("user properties", () -> new Thread(() -> line("analytics.all",
+        AppMeasurementSdk.getInstance(this).getUserProperties(null, null, false).keySet().toString())).start());
     button("consent denied", () -> consent(ConsentStatus.DENIED));
     button("consent granted", () -> consent(ConsentStatus.GRANTED));
     button("collection off", () -> {

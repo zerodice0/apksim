@@ -1,11 +1,16 @@
 """Firebase Analytics on the fixture's analytics APK (testapks/gms-fixture/analytics): the events, user properties and
 consent the library hands Play services' measurement service, read with `gms analytics`, kept in the data slot and gone
 with resetAnalyticsData. With the simulation off nothing answers the library and no dev.apksim.gms class loads."""
+import io
 import json
 import re
 import time
+import zipfile
+from pathlib import Path
 
 from gms_checks.integrity import command
+
+OUT = Path(__file__).resolve().parents[2] / "work" / "gms-check"
 
 OPTIONS = ["--no-network"]
 
@@ -138,5 +143,56 @@ def sim(ctx, apk):
     tap(ctx, app, "reset data", "analytics.reset ")
     answer = until(ctx, app, lambda a: "user id none;" in a and "favorite_food" not in a, "resetAnalyticsData")
     ctx.expect(f"app instance {instance};" not in answer, "a new instance ID: " + answer)
+    ctx.expect("level_name" not in custom(ctx, app), "reset takes the default parameters too")
     command(ctx, app, "gms analytics clear")
     ctx.expect(app.command("gms analytics events") == "[]", "cleared")
+
+    tap(ctx, app, "default parameters", "analytics.defaults ")
+    tap(ctx, app, "second default", "analytics.defaults ")
+    params = custom(ctx, app)
+    ctx.expect(params.get("level_name") == "one" and params.get("tier") == "gold", f"defaults add up: {params}")
+    tap(ctx, app, "remove default", "analytics.defaults ")
+    params = custom(ctx, app)
+    ctx.expect("level_name" not in params and params.get("tier") == "gold", f"one removed: {params}")
+
+    tap(ctx, app, "user property", "analytics.property ")
+    until(ctx, app, lambda a: "favorite_food=pizza" in a, "a property again")
+    line = tap(ctx, app, "user properties", "analytics.all ")
+    ctx.expect("favorite_food" in line and "_id" not in line and "_sid" not in line,
+               "getUserProperties without the internal ones: " + line)
+    app.quit()
+    recorded(ctx, apk)
+
+
+def custom(ctx, app):
+    """The parameters of one fixture_event logged now."""
+    count = len(named(app, "fixture_event"))
+    tap(ctx, app, "custom event", "analytics.event ")
+    until(ctx, app, lambda a: len(named(app, "fixture_event")) > count, "another fixture_event")
+    return named(app, "fixture_event")[-1]["params"]
+
+
+def recorded(ctx, apk):
+    """A flight recording has the app instance ID and consent of the data slot, not its events or user properties."""
+    bundle = OUT / "gms-analytics.apkrec"
+    bundle.unlink(missing_ok=True)
+    app = ctx.launch([*OPTIONS, "--rec", "input"], fresh=False, apk=apk)
+    up(ctx, app)
+    custom(ctx, app)
+    instance = re.search(r"app instance ([0-9a-f]{32});", status(app)).group(1)
+    answer = app.command(f"rec save 60 {bundle}")
+    ctx.expect(answer.startswith("saving "), "saved: " + answer)
+    for _ in range(150):
+        if "KB in" in app.command("rec"):
+            break
+        time.sleep(0.2)
+    app.quit()
+    with zipfile.ZipFile(bundle) as outer, zipfile.ZipFile(io.BytesIO(outer.read("checkpoint/data.zip"))) as data:
+        names = data.namelist()
+        kept = [n for n in names if n.endswith("gms/analytics.json")]
+        ctx.expect(not [n for n in names if n.endswith("gms/registrations")], "no registrations file in a recording")
+        if ctx.expect(len(kept) == 1, f"the recording's analytics.json: {names}"):
+            stored = json.loads(data.read(kept[0]))
+            ctx.expect(stored.get("instance") == instance and stored.get("events") == []
+                       and not [p for p in stored.get("properties") if p["name"] != "_npa"],
+                       f"the instance ID, no events or user properties: {stored}")
