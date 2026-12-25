@@ -516,11 +516,12 @@ final class FlightRecorder {
         || a[1].equals("failures"))) return;
     if (a[0].equals("sensor") && (a.length == 1 || a[1].equals("list"))) return;  // the status query
     if (a[0].equals("ambient") && a.length == 1) return;  // the status query
-    // The queries: `gms`, `gms fcm|signin|billing|integrity|activity|sleep|location|adsid|safetynet|availability`,
-    // `gms billing purchases`, `gms signin jwks`, `gms signin password|passkey|securitykey list`, `gms wear data`,
-    // `gms wear messages`, `gms wear channel list` and `gms wear asset` (which only writes a file of the host's).
+    // The queries: `gms`, `gms fcm|signin|billing|integrity|activity|sleep|location|adsid|safetynet|availability|
+    // analytics|wear`, `gms billing purchases`, `gms signin jwks`, `gms signin password|passkey|securitykey list`,
+    // `gms analytics events [N]`, `gms wear data`, `gms wear messages`, `gms wear channel list` and `gms wear asset`
+    // (which only writes a file of the host's).
     if (a[0].equals("gms") && (a.length < 3 || a[2].equals("purchases") || a[2].equals("jwks")
-        || a.length == 4 && a[3].equals("list") || a[1].equals("wear")
+        || a.length == 4 && a[3].equals("list") || a[1].equals("analytics") && a[2].equals("events") || a[1].equals("wear")
         && (a[2].equals("data") || a[2].equals("asset") || a[2].equals("messages") && a.length == 3))) return;
     if ((a[0].equals("jobs") || a[0].equals("notifications")) && a.length == 1) return;  // listings
     // The system shell's: hearing of changes and reading them change nothing the app sees.
