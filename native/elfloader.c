@@ -165,8 +165,24 @@ static const Sym *find_sym(Module *m, const char *name) {
 
 // A defined symbol's address. Once move_symbol_values has given moved symbols their new values (symbols_moved), the
 // value is the address; before that, the file's, which at() moves.
+// An IFUNC's function: what its resolver answers, called as bionic calls it. arm64's gets AT_HWCAP with
+// _IFUNC_ARG_HWCAP set and the same in an __ifunc_arg_t with AT_HWCAP2: libraries pick their NEON and crypto routines there.
+static uintptr_t resolve_ifunc(uintptr_t resolver) {
+#ifdef __aarch64__
+  unsigned long (*aux)(unsigned long) = (unsigned long (*)(unsigned long))bionic_lookup("getauxval");
+  static struct { unsigned long size, hwcap, hwcap2; } arg;
+  arg.size = sizeof arg;
+  arg.hwcap = aux(16 /* AT_HWCAP */);
+  arg.hwcap2 = aux(26 /* AT_HWCAP2 */);
+  return ((uintptr_t (*)(uint64_t, const void *))resolver)(arg.hwcap | 1ULL << 62 /* _IFUNC_ARG_HWCAP */, &arg);
+#else
+  return ((uintptr_t (*)(void))resolver)();
+#endif
+}
+
 static uintptr_t symbol_address(const Module *m, const Sym *s) {
-  return m->symbols_moved ? m->base + s->value : at(m, m->base + s->value);
+  uintptr_t a = m->symbols_moved ? m->base + s->value : at(m, m->base + s->value);
+  return (s->info & 0xf) == 10 /* STT_GNU_IFUNC */ && s->shndx ? resolve_ifunc(a) : a;
 }
 
 static void *lookup_in(Module *m, const char *name) {
@@ -317,6 +333,14 @@ static uint64_t sleb(const uint8_t **pp) {
   return r;
 }
 
+// A relocation whose value a resolver of this library's gives: put off, since its code cannot run yet.
+static void put_off_ifunc(Module *m, const Rela *r) {
+  if (!(m->ifunc_count & (m->ifunc_count + 1))) {  // full at 0, 1, 3, 7...
+    m->ifuncs = realloc(m->ifuncs, (2 * m->ifunc_count + 1) * sizeof *r);
+  }
+  ((Rela *)m->ifuncs)[m->ifunc_count++] = *r;
+}
+
 static void apply_rela(Module *m, const Rela *r) {
   uint32_t type = (uint32_t)r->info;
   uint32_t symi = (uint32_t)(r->info >> 32);
@@ -331,6 +355,10 @@ static void apply_rela(Module *m, const Rela *r) {
     case R_ABS64:
     case R_GLOB_DAT:
     case R_JUMP_SLOT: {
+      if (sym && sym->shndx && (sym->info & 0xf) == 10 /* STT_GNU_IFUNC */) {
+        put_off_ifunc(m, r);
+        break;
+      }
       void *t = resolve(m, sym, type == R_JUMP_SLOT);
       *where = t ? (uint64_t)t + r->addend : 0;
       break;
@@ -352,8 +380,7 @@ static void apply_rela(Module *m, const Rela *r) {
       break;
     }
     case R_IRELATIVE:
-      m->pending_irelative = 1;
-      *where = ((uint64_t (*)(void))(m->base + r->addend))();
+      put_off_ifunc(m, r);
       break;
     case R_TLS_TPREL:
       fprintf(stderr, "[apksim] %s: static TLS relocation not supported\n", m->name);
@@ -1030,7 +1057,41 @@ Module *elf_load(const char *path, char *err, size_t errlen) { return load_in(0,
 
 Module *elf_load_for(uint64_t space, const char *path, char *err, size_t errlen) { return load_in(space, path, err, errlen); }
 
+// The put-off relocations, the library's code executable by now. A place on a page with code (a 4 KB-aligned library's
+// RELRO) is made writable for the write and given back its protection.
+static void apply_ifuncs(Module *m, const Phdr *ph, int phnum, size_t page) {
+  for (size_t i = 0; i < m->ifunc_count; i++) {
+    const Rela *r = (const Rela *)m->ifuncs + i;
+    uint32_t symi = (uint32_t)(r->info >> 32);
+    uint64_t value = (uint32_t)r->info == R_IRELATIVE ? resolve_ifunc(m->base + r->addend)
+                                                      : symbol_address(m, &((const Sym *)m->symtab)[symi]) + r->addend;
+    uintptr_t where = at(m, m->base + r->offset);
+    int prot = 0;  // of the page, when it has code
+    for (int j = 0; j < phnum; j++) {
+      if (ph[j].type != PT_LOAD || !(ph[j].flags & 1)) continue;
+      uintptr_t from = (m->base + ph[j].vaddr) & ~(page - 1), to = (m->base + ph[j].vaddr + ph[j].memsz + page - 1) & ~(page - 1);
+      if (where >= from && where < to) prot = PROT_READ | PROT_EXEC;
+    }
+#ifndef __APPLE__
+    if (prot) {  // Linux's page with both is writable as it is
+      for (int j = 0; j < phnum; j++) {
+        if (ph[j].type != PT_LOAD || !(ph[j].flags & 2)) continue;
+        if (((m->base + ph[j].vaddr) & ~(page - 1)) <= where && where < m->base + ph[j].vaddr + ph[j].memsz) prot = 0;
+      }
+    }
+#endif
+    void *at_page = (void *)(where & ~(page - 1));
+    if (prot && mprotect(at_page, page, PROT_READ | PROT_WRITE)) continue;
+    *(uint64_t *)where = value;
+    if (prot) mprotect(at_page, page, prot);
+  }
+  free(m->ifuncs);
+  m->ifuncs = NULL;
+  m->ifunc_count = 0;
+}
+
 static void free_module(Module *m) {
+  free(m->ifuncs);
   free(m->dir);
   free(m->phdr_copy);
   free(m);
@@ -1365,8 +1426,7 @@ static Module *load_in(uint64_t space, const char *path, char *err, size_t errle
       munmap(file, st.st_size);
       if (modules == m) {
         modules = m->next;
-        free(m->phdr_copy);
-        free(m);
+        free_module(m);
         release_range(base, total, page);
       }
       goto done;
@@ -1412,6 +1472,7 @@ static Module *load_in(uint64_t space, const char *path, char *err, size_t errle
       }
     }
   }
+  apply_ifuncs(m, ph, phnum, page);
   munmap(file, st.st_size);
 
   if (init) ((void (*)(int, char **, char **))(base + init))(0, NULL, NULL);

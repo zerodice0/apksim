@@ -71,6 +71,13 @@ class DeviceIdentityTest {
     assertEquals(false, ComposeApp.bluetoothOnAtCreate)
   }
 
+  // Before the Application class is initialized, so a library loaded there reads the same ABI as Java does.
+  @Test
+  fun theAbisAreThereWhenTheApplicationClassIsInitialized() {
+    assertEquals("${Build.SUPPORTED_ABIS.joinToString(",")} ${Build.SUPPORTED_ABIS[0]}", ComposeApp.abisAtClassInit)
+    assertTrue(Build.SUPPORTED_ABIS[0].endsWith("64-v8a") || Build.SUPPORTED_ABIS[0] == "x86_64")
+  }
+
   // A 64-bit-only device of the host's architecture, whose ABI is the one the app's libraries are loaded for.
   // Robolectric's build.prop said armeabi-v7a, which FlutterLoader printed as the ABI it looked for.
   @Test

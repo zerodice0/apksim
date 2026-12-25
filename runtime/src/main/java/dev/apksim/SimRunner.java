@@ -338,6 +338,7 @@ public class SimRunner extends RobolectricTestRunner {
       ShadowSimProcess.starting();
       Device.configured = false;
       DeviceSettings.seed();
+      DeviceIdentity.beforeApplication();
       try {
         super.setUpApplicationState(testName, withRunnerApplication(config), manifest);
       } catch (Throwable crash) {

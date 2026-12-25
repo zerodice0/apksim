@@ -162,7 +162,7 @@ static size_t proc_cpuinfo(char *out, size_t size) {
   for (long i = 0; i < cpus && n < size; i++) {
     n += (size_t)snprintf(out + n, size - n,
                           "processor\t: %ld\nBogoMIPS\t: 48.00\n"
-                          "Features\t: fp asimd aes pmull sha1 sha2 crc32 atomics fphp asimdhp jscvt fcma lrcpc sha3 asimddp "
+                          "Features\t: fp asimd aes pmull sha1 sha2 crc32 atomics fphp asimdhp asimdrdm jscvt fcma lrcpc sha3 asimddp "
                           "sha512 asimdfhm dit\n"
                           "CPU implementer\t: 0x61\nCPU architecture: 8\nCPU variant\t: 0x0\nCPU part\t: 0x000\n"
                           "CPU revision\t: 0\n\n",

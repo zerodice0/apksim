@@ -169,8 +169,12 @@ __attribute__((visibility("hidden"), used)) void raw_syscall(uint64_t *tp) {
   tp[432 / 8] = 1;
   long n = (long)x[8], a = (long)x[0], b = (long)x[1], c = (long)x[2];
   x[0] = (uint64_t)linux_syscall(n, a, b, c, (long)x[3], (long)x[4], (long)x[5]);
-  // The thunk's end (Block.back), which is in the library's image.
-  if (native_trace_on()) native_trace_syscall((const void *)tp[424 / 8], n, a, b, c, (long)x[0]);
+  if (native_trace_on()) {
+    // Block.back is the thunk's ldp; the branch after it goes back to the instruction after the library's svc.
+    const uint32_t *back = (const uint32_t *)tp[424 / 8] + 1;
+    int32_t words = (int32_t)(*back << 6) >> 6;  // b's signed 26-bit offset
+    native_trace_syscall(back + words, n, a, b, c, (long)x[0]);
+  }
   tp[432 / 8] = 0;
   bionic_errno_restore(saved, android_saved);
 }

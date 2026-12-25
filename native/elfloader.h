@@ -44,7 +44,9 @@ typedef struct Module {
   const uint64_t *dynamic;  // the DYNAMIC segment (DT_NEEDED for dlsym(RTLD_NEXT))
   void *phdr_copy;
   int phnum;
-  int pending_irelative;
+  // While it loads: the relocations that ask a resolver of its own (IFUNC), applied once its code is executable.
+  void *ifuncs;
+  size_t ifunc_count;
   const void *tls_image;
   size_t tls_filesz;
   size_t tls_memsz;

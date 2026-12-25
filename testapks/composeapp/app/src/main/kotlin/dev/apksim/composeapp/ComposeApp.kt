@@ -174,6 +174,13 @@ open class ComposeApp : Application() {
     @Volatile var peerAtCreate = false
     /** ValueAnimator's duration scale in onCreate (AnimScaleOptionTest: apksim's --anim-scale holds from before it). */
     @Volatile var animScaleAtCreate: Float? = null
+    /**
+     * The ABIs as this class's initializer finds them, where an app may load a library that reads them
+     * (DeviceIdentityTest): Build's and the property's, as SystemProperties answers it.
+     */
+    @SuppressLint("PrivateApi")
+    @JvmField val abisAtClassInit: String = Build.SUPPORTED_ABIS.joinToString(",") + " " +
+        Class.forName("android.os.SystemProperties").getMethod("get", String::class.java).invoke(null, "ro.product.cpu.abi")
     /** The Build fields a device fixes before any app code runs, in attachBaseContext (DeviceIdentityTest). */
     @Volatile var identityAtAttach: String? = null
     /** Whether "AndroidKeyStoreBCWorkaround" was there in the process's first attachBaseContext (KeyStoreWorkaroundTest). */

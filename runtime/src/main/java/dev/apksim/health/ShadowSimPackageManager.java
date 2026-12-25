@@ -208,7 +208,17 @@ public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
     java.util.Map<String, Object> set = org.robolectric.util.ReflectionHelpers.getStaticField(
         org.robolectric.shadows.ShadowPackageManager.class, "packageInstallSourceInfoMap");
     if (set.containsKey(packageName) || getInternalMutablePackageInfo(packageName) == null) {
-      return super.getInstallSourceInfo(packageName);
+      try {
+        Object info = super.getInstallSourceInfo(packageName);
+        if (dev.apksim.QueryTrace.ON) {
+          dev.apksim.QueryTrace.log("getInstallSourceInfo(" + packageName + ") = installing "
+              + ((android.content.pm.InstallSourceInfo) info).getInstallingPackageName() + " (set by the app or a test)");
+        }
+        return info;
+      } catch (PackageManager.NameNotFoundException e) {
+        if (dev.apksim.QueryTrace.ON) dev.apksim.QueryTrace.log("getInstallSourceInfo(" + packageName + ") = NameNotFoundException");
+        throw e;
+      }
     }
     if (dev.apksim.QueryTrace.ON) {
       dev.apksim.QueryTrace.log("getInstallSourceInfo(" + packageName + ") = initiating com.android.shell, installing "
@@ -222,8 +232,14 @@ public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
   @Implementation
   @Override
   protected String getInstallerPackageName(String packageName) {
-    String installer = installer(packageName) == null && getInternalMutablePackageInfo(packageName) != null ? null
-        : super.getInstallerPackageName(packageName);
+    String installer;
+    try {
+      installer = installer(packageName) == null && getInternalMutablePackageInfo(packageName) != null ? null
+          : super.getInstallerPackageName(packageName);
+    } catch (IllegalArgumentException e) {
+      if (dev.apksim.QueryTrace.ON) dev.apksim.QueryTrace.log("getInstallerPackageName(" + packageName + ") = IllegalArgumentException");
+      throw e;
+    }
     if (dev.apksim.QueryTrace.ON) dev.apksim.QueryTrace.log("getInstallerPackageName(" + packageName + ") = " + installer);
     return installer;
   }

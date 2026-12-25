@@ -124,7 +124,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `/proc/self/auxv` answer (native.md "What a device answers"), Apple's implementer code and no part number; statm is the
   process's virtual, resident, shared and own memory in the 16 KB pages `sysconf` names. Linux has its own. Not done:
   the rest of `/proc` (`meminfo`, `self/status`, `self/maps`, `sys/...`), `realpath` of the two answers the host path, and
-  an x86_64 Mac gets an empty cpuinfo. `NativeLoaderTest.procCpuinfoAndStatmAreThere`.
+  an x86_64 Mac has no cpuinfo (ENOENT), as before. `NativeLoaderTest.procCpuinfoAndStatmAreThere`.
 - `MediaStoreProvider`: MediaStore, the content provider `media`, over the files of `/sdcard` (in a test run,
   Robolectric's temp folder for it). Robolectric puts its `FakeMediaProvider` there (`robolectric.installFakeMediaProvider`,
   which `SimRunner` now turns off): random file names, a video refused in Downloads, no IS_PENDING, sizes or owners, so

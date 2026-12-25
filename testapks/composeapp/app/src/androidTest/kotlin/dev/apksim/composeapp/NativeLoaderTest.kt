@@ -287,6 +287,8 @@ class NativeLoaderTest {
 
   @Test fun auxiliaryVectorIsADevices() = assertEquals("ok", libc("auxv"))
 
+  @Test fun ifuncResolversGetTheHardwareCapabilities() = assertEquals("ok", libc("ifunc"))
+
   // Engines read these (Flutter's: cpuinfo, and statm for its memory); the app's Java code reads them too.
   @Test fun procCpuinfoAndStatmAreThere() {
     assertEquals("ok", libc("procFiles"))

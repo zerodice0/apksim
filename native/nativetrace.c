@@ -88,7 +88,8 @@ REAL(access); REAL(faccessat); REAL(readlink); REAL(readlinkat); REAL(readlink_c
 REAL(realpath); REAL(statfs); REAL(statvfs);
 REAL(getenv); REAL(property_get); REAL(property_find); REAL(property_read); REAL(property_read_callback);
 REAL(dlopen); REAL(dlsym); REAL(dladdr); REAL(dl_iterate_phdr);
-REAL(execv); REAL(execve); REAL(execvp); REAL(popen); REAL(system); REAL(posix_spawn); REAL(fork); REAL(vfork);
+REAL(statfs64); REAL(statvfs64); REAL(creat); REAL(freopen64); REAL(dlvsym);
+REAL(execv); REAL(execve); REAL(execvp); REAL(popen); REAL(system); REAL(posix_spawn); REAL(posix_spawnp); REAL(fork); REAL(vfork);
 REAL(ptrace); REAL(prctl); REAL(getauxval); REAL(uname); REAL(kill); REAL(tgkill); REAL(raise); REAL(exit); REAL(_exit);
 REAL(abort); REAL(connect); REAL(getaddrinfo); REAL(inotify_add_watch);
 
@@ -148,7 +149,17 @@ static void *t_opendir(const char *p) {
     TRACE_INT(r, #name "(\"%s\")", S(p));                                  \
     return r;                                                              \
   }
-T_STAT(stat) T_STAT(stat64) T_STAT(lstat) T_STAT(lstat64) T_STAT(statfs) T_STAT(statvfs)
+T_STAT(stat) T_STAT(stat64) T_STAT(lstat) T_STAT(lstat64) T_STAT(statfs) T_STAT(statvfs) T_STAT(statfs64) T_STAT(statvfs64)
+static int t_creat(const char *p, int mode) {
+  int r = ((int (*)(const char *, int))real_creat)(p, mode);
+  TRACE_INT(r, "creat(\"%s\", %#o)", S(p), mode);
+  return r;
+}
+static void *t_freopen64(const char *p, const char *mode, void *stream) {
+  void *r = ((void *(*)(const char *, const char *, void *))real_freopen64)(p, mode, stream);
+  TRACE_PTR(r, "freopen64(\"%s\", \"%s\")", S(p), S(mode));
+  return r;
+}
 static int t_fstatat(int d, const char *p, void *buf, int flags) {
   int r = ((int (*)(int, const char *, void *, int))real_fstatat)(d, p, buf, flags);
   TRACE_INT(r, "fstatat(%d, \"%s\", %#x)", d, S(p), flags);
@@ -243,6 +254,12 @@ static void *t_dlsym(void *handle, const char *name) {
   trace(caller, "dlsym(%p, \"%s\") = %s", handle, S(name), r ? "found" : "NULL");
   return r;
 }
+static void *t_dlvsym(void *handle, const char *name, const char *version) {
+  const void *caller = CALLER;
+  void *r = common_symbol(handle, name, caller);  // versions are not read (bionic_common.c)
+  trace(caller, "dlvsym(%p, \"%s\", \"%s\") = %s", handle, S(name), S(version), r ? "found" : "NULL");
+  return r;
+}
 static int t_dladdr(const void *a, void *info) {
   int r = ((int (*)(const void *, void *))real_dladdr)(a, info);
   trace(CALLER, "dladdr(%p) = %d", a, r);
@@ -264,6 +281,10 @@ static int t_execvp(const char *p, char *const argv[]) {
   trace(CALLER, "execvp(\"%s\")", S(p));
   return ((int (*)(const char *, char *const *))real_execvp)(p, argv);
 }
+static int t_posix_spawnp(void *pid, const char *file, void *actions, void *attr, char *const argv[], char *const envp[]) {
+  trace(CALLER, "posix_spawnp(\"%s\")", S(file));
+  return ((int (*)(void *, const char *, void *, void *, char *const *, char *const *))real_posix_spawnp)(pid, file, actions, attr, argv, envp);
+}
 static void *t_popen(const char *command, const char *mode) {
   void *r = ((void *(*)(const char *, const char *))real_popen)(command, mode);
   TRACE_PTR(r, "popen(\"%s\", \"%s\")", S(command), S(mode));
@@ -283,8 +304,8 @@ static int t_fork(void) {
   if (r) TRACE_INT(r, "%s", "fork()");
   return r;
 }
-static int t_vfork(void) {  // not vfork itself: its child would return through this frame
-  int r = ((int (*)(void))real_fork ? (int (*)(void))real_fork : (int (*)(void))real_vfork)();
+static int t_vfork(void) {  // not vfork itself, whose child would return through this frame and the parent's memory
+  int r = fork();
   if (r) TRACE_INT(r, "%s", "vfork()");
   return r;
 }
@@ -377,7 +398,8 @@ static const struct { const char *name; void *traced; void **real; } traced[] = 
     T("posix_spawn", posix_spawn), T("fork", fork), T("vfork", vfork), T("ptrace", ptrace), T("prctl", prctl),
     T("getauxval", getauxval), T("uname", uname), T("kill", kill), T("tgkill", tgkill), T("raise", raise),
     T("exit", exit), T("_exit", _exit), T("abort", abort), T("connect", connect), T("getaddrinfo", getaddrinfo),
-    T("inotify_add_watch", inotify_add_watch),
+    T("inotify_add_watch", inotify_add_watch), T("statfs64", statfs64), T("statvfs64", statvfs64), T("creat", creat),
+    T("freopen64", freopen64), T("dlvsym", dlvsym), T("posix_spawnp", posix_spawnp),
 };
 
 void *native_trace_wrap(const char *name, void *fn) {
