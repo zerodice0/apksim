@@ -112,6 +112,10 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   Start flags to launcher arguments, FATAL lines, Wipe Data, uninstall's pid check; see "adb device"), `check-exit-statuses.sh` (`--timeout` 124, the ANR watchdog 11 and what must not trip it, docs/exit-statuses.md; the
   docker part is in `ci-smoke.sh`'s exit section), `check-real-trust.sh` (`--play-services real`'s default trust manager refuses another name's certificate, `RealGmsTrustCheck`),
   `check-translator.sh` (translates and runs `testapks/translator-fixture`, see "Instrumentation tests"),
+  `check-docker-context.py` (CI quick check: every file the Dockerfile copies is in `docker-build.sh`'s context),
+  `check-control-log.py` (CI quick check: `drive.py` and `ctl.py` print no secret of what they send, and the launcher and
+  `gms-real-setup.py` name one legacy HTTP library), `check-real-peers.py` (`ci-smoke.sh`'s gms part: under
+  `--play-services real` a peer named like Play services is a visible system app with its splits),
   `real-accounts-check.py` (by hand, needs `testapks/gms-fixture/build.sh`: what `--play-services real` refuses an
   ordinary app of the device's accounts, with seeded fake ones in a data root of its own, and that a Google app's
   instance is not recorded),

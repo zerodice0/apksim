@@ -1275,8 +1275,8 @@ run on apksim because of their own integrity checks.
 
 What did not work when last tried (2026-12-25): Google refused one sign-in attempt on a newly registered device with
 "This browser or app may not be secure" (an earlier build's sign-in had passed); a Play Integrity request ends in error
--100 with no token; and a Google Map does not load, because Play services hands its map module over as a file descriptor
-that one instance cannot yet pass to another.
+-100 with no token; and a Google Map loads and accepts its key but draws no tiles: Play services gives the legacy
+renderer, which needs OpenGL ES 1 (internals/play-services-real.md "Open").
 
 Take the APKs off your device (`adb shell pm path PACKAGE` lists each package's files; `adb pull` them into a folder
 named for the package): `com.google.android.gms`, `com.google.android.gsf` and `com.android.vending`. Never commit or

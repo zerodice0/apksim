@@ -158,7 +158,7 @@ A bundle is meant to be sent to someone else, so by default it leaves out:
 
 - characters and printable keys typed while a password field has the focus (a View with a password input type or
   `PasswordTransformationMethod`, a focused, editable Compose node with password semantics, or, on a Mac, a WebView
-  whose page has its focus in `<input type="password">`; the page reports the focus a moment after it moves, and a frame
+  whose page has its focus in `<input type="password">`, or one that has been one, as "show password" leaves it; the page reports the focus a moment after it moves, and a frame
   left with its password field focused keeps what is typed elsewhere in the page out too), looked at for every
   character. These are recorded as `{"redacted": true}`, and the manifest counts them (`counts.redactedInput`);
 - pasted text (Cmd+V, `paste`), wherever it goes: `{"pasted": true, "redacted": true}` per character;

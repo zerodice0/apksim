@@ -286,7 +286,7 @@ def main():
             ok("a descriptor made from a bare FileDescriptor crosses as an argument too")
         else:
             fail("a bare descriptor did not cross between the apps: " + re.sub(r".*(files: [^|\n]*).*", r"\1", app.ctl("nodes"), flags=re.S))
-        if app.shows("bare descriptors: read kept, write refused, appended one two, replaced refused, deleted refused", 30):
+        if app.shows("bare descriptors: read kept, write refused, appended one two, replaced refused, deleted refused, renamed read moved", 30):
             ok("bare descriptors keep their mode, and one of a replaced or deleted file is refused")
         else:
             fail("bare descriptors' modes: " + ", ".join(re.findall(r"bare descriptors: [^|\n\"]*", app.ctl("nodes"))))

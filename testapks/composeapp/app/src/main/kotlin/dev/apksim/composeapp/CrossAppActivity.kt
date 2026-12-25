@@ -247,7 +247,11 @@ class CrossAppActivity : androidx.activity.ComponentActivity() {
         val gone = written(java.io.File(cacheDir, "deleted.txt"), "gone")
         val deleted = adopted(gone, ParcelFileDescriptor.MODE_READ_ONLY)
         gone.delete()
-        val modes = "read $readOnly, write $write, appended ${log.readText()}, replaced ${sent(replaced)}, deleted ${sent(deleted)}"
+        // Renamed since it was opened: still its file.
+        val named = written(java.io.File(cacheDir, "named.txt"), "moved")
+        val renamed = ParcelFileDescriptor.open(named, ParcelFileDescriptor.MODE_READ_ONLY)
+        named.renameTo(java.io.File(cacheDir, "renamed.txt"))
+        val modes = "read $readOnly, write $write, appended ${log.readText()}, replaced ${sent(replaced)}, deleted ${sent(deleted)}, renamed ${sent(renamed)}"
         runOnUiThread { modesShown = modes }
         val n = 10_000
         val start = System.nanoTime()
