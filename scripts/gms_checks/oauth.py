@@ -105,6 +105,12 @@ class Google:
             hashes["c_hash"] = half_hash(self.codes[-1])
         if self.mode == "another-token":
             answer["access_token"] = "ya29.somebody-elses"
+        if self.mode == "another-code":
+            answer["code"] = "4/somebody-elses"
+        if self.mode == "unasked":
+            answer.setdefault("code", "4/unasked")
+        if self.mode == "no-hashes":
+            hashes = {}
         answer["id_token"] = self.token(asked, hashes)
         return answer
 
@@ -229,6 +235,7 @@ def run(ctx):
             flows(ctx, google)
             others(ctx, google)
             access(ctx, google)
+            revoked_meanwhile(ctx, google)
             default_client(ctx, google)
             os.environ["APKSIM_GOOGLE_OAUTH_TIMEOUT"] = "3"
             forgotten(ctx)
@@ -403,10 +410,11 @@ def access(ctx, google):
     no_browser(ctx, app, "AuthUtil token", "util.token", "failure ", "UNREGISTERED_ON_API_CONSOLE")
 
     asked, _ = allow(ctx, app, "Authorize offline", "auth.offline", "ok ", DRIVE)
+    # Nothing was allowed to this app in this slot: Google's consent screen, whatever Google remembers.
     want = {"client_id": CLIENT_ID, "redirect_uri": REDIRECT, "response_type": "code token id_token",
-            "scope": "openid email profile " + DRIVE, "access_type": "offline", "include_granted_scopes": "true",
-            "prompt": "select_account"}
-    ctx.expect(asked.items() >= want.items(), f"what apksim asks for offline access: {asked}")
+            "scope": "openid email profile " + DRIVE, "access_type": "offline", "prompt": "consent select_account"}
+    ctx.expect(asked.items() >= want.items() and "include_granted_scopes" not in asked,
+               f"what apksim asks for offline access: {asked}")
     line = app.wait_line("auth.offline ") or ""
     token = google.tokens[-1]
     ctx.expect(f"token={token} code={google.codes[-1]} " in line, f"Google's token and code, as they are: {line}")
@@ -442,6 +450,47 @@ def access(ctx, google):
     _, line = allow(ctx, app, "AuthUtil token", "util.token", "ok token=")
     ctx.expect(google.tokens[-1] != short and line.endswith(google.tokens[-1]), f"a new token once it expired: {line}")
 
+    # Several asking at once are one question.
+    tap(ctx, app, "AuthUtil clear")
+    result(ctx, app, "AuthUtil clear", "util.clear", "ok")
+    app.mark()
+    for _ in range(5):
+        app.command("tap-text AuthUtil token")
+    url = next_url(ctx, app, "five at once")
+    if url:
+        app.command("wait 2000")
+        asked_urls = [line for line in app.output[app.since:] if ASKED in line]
+        ctx.expect(len(asked_urls) == 1, f"one browser tab for five requests: {len(asked_urls)}")
+        browse(url)
+        ctx.expect(app._wait(lambda: sum(line.startswith("util.token ok ") for line in app.lines()) == 5, 30),
+                   f"each of the five gets the token: {app.lines()}")
+
+    # A request that opts out of the scopes granted before gets a token without them.
+    drive_token = google.tokens[-1]
+    asked, line = allow(ctx, app, "Authorize only basic", "auth.only", "ok ")
+    ctx.expect(asked.get("scope") == "openid email profile" and drive_token not in line and DRIVE not in line,
+               f"only what is asked for: {asked.get('scope')} {line}")
+
+    # Answers Google did not bind to the ID token are refused, and what was not asked for is dropped.
+    for mode in ("no-hashes", "another-code"):
+        google.mode = mode
+        tap(ctx, app, "Authorize offline")
+        url = next_url(ctx, app, mode)
+        if url:
+            browse(url)
+            if params(url).get("prompt") == "none":  # the silent request's refusal leads to the screen
+                url = next_url(ctx, app, mode, after=url)
+                if url:
+                    browse(url)
+            result(ctx, app, mode, "auth.offline", "failure ", " code=8:")
+    google.mode = "unasked"
+    tap(ctx, app, "Authorize")  # the token Drive's, which is then cleared
+    result(ctx, app, "Authorize", "auth.drive", "ok ")
+    tap(ctx, app, "Clear access token")
+    result(ctx, app, "Clear access token", "auth.clear", "ok")
+    allow(ctx, app, "Authorize", "auth.drive", "ok ", "code=null")
+    google.mode = "ok"
+
     # Access taken away at Google: the silent request is answered with the consent screen.
     google.consented.clear()
     tap(ctx, app, "Authorize offline")
@@ -454,6 +503,21 @@ def access(ctx, google):
             ctx.expect("prompt" not in params(consent), f"Google's own screen: {params(consent)}")
             browse(consent)
             result(ctx, app, "allowed again", "auth.offline", "ok ", DRIVE)
+
+    # A silent request Google answers with "ask the person" is not made again until a sign-in succeeds.
+    google.consented.clear()
+    tap(ctx, app, "Authorize offline")
+    silent = next_url(ctx, app, "access taken away again")
+    if silent:
+        browse(silent)
+        consent = next_url(ctx, app, "then the consent screen", after=silent)
+        if consent:
+            google.mode = "denied"
+            browse(consent)
+            result(ctx, app, "denied", "auth.offline", "failure ", " code=16:")
+            google.mode = "ok"
+    asked, _ = allow(ctx, app, "Authorize offline", "auth.offline", "ok ")
+    ctx.expect("prompt" not in asked, f"no second silent tab: {asked}")
 
     # revokeAccess: the next consent is asked for, though Google's grant stands. Denied, then only partly allowed.
     tap(ctx, app, "Revoke authorization")
@@ -518,18 +582,80 @@ def access(ctx, google):
     ctx.expect(not kept, f"apksim writes no token or code to the slot: {kept}")
 
 
+def revoked_meanwhile(ctx, google):
+    """revokeAccess while a silent request is out: its late answer gives nothing and records nothing."""
+    google.consented.clear()
+    app = screen(ctx, link="gmsfixture://signin/auth?account=" + EMAIL)
+    allow(ctx, app, "Authorize offline", "auth.offline", "ok ")
+    for button, item in (("Authorize offline", "auth.offline"), ("AuthUtil token", "util.token")):
+        if button == "AuthUtil token":  # without a live token, so that it too asks silently
+            tap(ctx, app, "Clear access token")
+            result(ctx, app, "Clear access token", "auth.clear", "ok")
+        tap(ctx, app, button)
+        silent = next_url(ctx, app, f"{button}: asked silently")
+        if not silent:
+            continue
+        ctx.expect(params(silent).get("prompt") == "none", f"silently: {params(silent)}")
+        app.command("tap-text Revoke authorization")
+        ctx.expect(app.wait_line("auth.revoke ok") is not None, "revoked while it is out")
+        browse(silent)
+        consent = next_url(ctx, app, f"{button}: then the consent screen", after=silent)
+        if consent:
+            ctx.expect("consent" in params(consent).get("prompt", ""), f"asked again: {params(consent)}")
+            google.mode = "denied"
+            browse(consent)
+            google.mode = "ok"
+        app.command("wait 1000")
+        got = [line for line in app.lines() if line.startswith(item + " ok ")]
+        ctx.expect(not got, f"{button}: nothing from the answer after the revoke: {got}")
+        if button == "Authorize offline":
+            asked, _ = allow(ctx, app, "Authorize offline", "auth.offline", "ok ")
+            ctx.expect("consent" in asked.get("prompt", ""), f"and nothing was recorded: {asked}")
+    app.quit()
+
+
 def default_client(ctx, google):
-    """A request that names no client ID, in an app that has google-services' default_web_client_id (the noAdId build)."""
+    """A request that names no client ID, in an app that has google-services' default_web_client_id (the noAdId build),
+    in a slot that has allowed nothing, though Google has: the first request shows Google's consent screen. An address
+    of another spelling is the same account."""
     apk = ctx.apk.parents[1] / "noAdId/gms-fixture-noAdId.apk"
     if not ctx.expect(apk.is_file(), f"{apk} (testapks/gms-fixture/build.sh)"):
         return
-    google.consented.clear()
+    google.consented.update(["openid", "email", "profile", DRIVE])
+    app = ctx.launch(["--google-account", f"oauth:{PORT}"], apk=apk)
+    spelled = EMAIL.capitalize()
+    app.open("gmsfixture://signin/auth?account=" + spelled)
+    app.command("wait 1000")
+    tap(ctx, app, "AuthUtil token")
+    url = next_url(ctx, app, "the first token of a new slot")
+    if url:
+        asked = params(url)
+        ctx.expect(asked.get("prompt") == "consent" and asked.get("client_id") == CLIENT_ID,
+                   f"Google's consent screen, as the app's web client: {asked}")
+        browse(url)
+        ctx.expect(app.wait_line("util.token ok token=") is not None, f"{spelled}: the recovery ends in a token")
+    app.quit()
+
     app = ctx.launch(["--google-account", f"oauth:{PORT}"], apk=apk)
     app.open("gmsfixture://signin/auth")
     app.command("wait 1000")
     asked, _ = allow(ctx, app, "Authorize", "auth.drive", "ok ", DRIVE)
-    ctx.expect(asked.get("client_id") == CLIENT_ID and asked.get("response_type") == "token id_token",
-               f"asked as the app's web client: {asked}")
+    ctx.expect(asked.items() >= {"client_id": CLIENT_ID, "response_type": "token id_token",
+                                 "prompt": "consent select_account"}.items(), f"asked as the app's web client: {asked}")
+    app.quit()
+
+    # The app's own client ID stands before the one a request last named.
+    app = ctx.launch(["--google-account", f"oauth:{PORT}"], apk=apk)
+    app.open("gmsfixture://signin/auth?serverClientId=000000000000-another.apps.googleusercontent.com")
+    app.command("wait 1000")
+    allow(ctx, app, "Authorize offline", "auth.offline", "ok ")
+    asked, _ = allow(ctx, app, "Authorize basic", "auth.basic", "ok ")
+    ctx.expect(asked.get("client_id") == CLIENT_ID, f"the app's web client: {asked.get('client_id')}")
+    app.quit()
+
+    # GoogleSignIn with no client ID anywhere is the developer's error, not a cancel.
+    app = screen(ctx, link="gmsfixture://signin/auth")
+    no_browser(ctx, app, "Plain sign-in", "legacy.plain", "failure ", " code=10:")
     app.quit()
 
 
@@ -567,9 +693,17 @@ def forgotten(ctx):
     """With a 3 s limit: a tab nobody answers in is a cancel; a port in use is an error."""
     app = screen(ctx)
     tap(ctx, app, "Credential Manager")
-    ctx.expect(asked_url(app) is not None, "apksim opened a browser address")
+    url = asked_url(app)
+    ctx.expect(url is not None, "apksim opened a browser address")
     result(ctx, app, "nobody answers", "signin.credential", USER_CANCELED)
     status(ctx, app, "no answer from the browser in 3 s")
+    # The tab answers late: apksim's page is still there to take what the address carries out of it.
+    try:
+        code, said = browse(url)
+        ctx.expect(code == 400 and "already ended" in said, f"a late answer: {code} {said}")
+    except OSError as e:
+        ctx.expect(False, f"a late answer finds apksim's page: {e}")
+    app.command("wait 1000")
     with socket.socket() as busy:
         busy.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         busy.bind(("127.0.0.1", PORT))

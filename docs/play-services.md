@@ -449,10 +449,12 @@ and the app gets **what Google issued for the web client it asked as**: the ID t
 where it asks for access, an **access token** for the scopes you allowed and a **server auth code**. The email and name
 come from the ID token. apksim never sees your password, needs no client secret, and never exchanges the code.
 
-**Tried against Google** (the web client of a new Cloud project): for the ID token (2026-12-24), Google's `tokeninfo`
-confirms what the app got, with `iss` `https://accounts.google.com`, `aud` the web client's ID, the app's `nonce` and an
-RS256 signature. apksim's own checks use a stand-in for Google's servers. Whether your server, or Firebase Auth, accepts
-the ID token is for you to see, and a token's nonce can differ from a device's ([below](#differences-of-a-real-sign-in)).
+**Tried against Google** (the web client of a new Cloud project): **the ID token only** (2026-12-24). Google's
+`tokeninfo` confirms what the app got, with `iss` `https://accounts.google.com`, `aud` the web client's ID, the app's
+`nonce` and an RS256 signature. **Not tried against Google: access tokens, server auth codes, silent requests
+(`prompt=none`) and the exchange of a code.** apksim's own checks use a stand-in for Google's servers. Whether your
+server, or Firebase Auth, accepts the ID token is for you to see, and a token's nonce can differ from a device's
+([below](#differences-of-a-real-sign-in)).
 
 **Set up once**, in the [Google Cloud Console](https://console.cloud.google.com/auth/clients), for the **web** client
 whose ID the app passes as `serverClientId` (`setServerClientId`, `requestIdToken`, `requestServerAuthCode`,
@@ -481,33 +483,43 @@ on. In a container, apksim listens on the container's own loopback, which the ho
 | ask to sign in again while one waits | a cancel for the first; the browser opens for the new one |
 
 A client ID, redirect URI or scope that Google does not accept stays on Google's error page, so the app gets the cancel
-after 5 minutes. A token that does not verify, a port another program holds or a second apksim waiting on the same port
-is an error (`GetCredentialUnknownException`, or status 8); `network offline` is status 7. `gms signin` says which.
+after 5 minutes; so would a `response_type`, should Google stop taking the ones apksim asks with. Look at the page in
+the browser when a sign-in times out. A token that does not verify, a port another program holds or a second apksim
+waiting on the same port is an error (`GetCredentialUnknownException`, or status 8); `network offline` is status 7.
+`gms signin` says which.
 
 #### Access tokens and server auth codes of a real sign-in
 
 | The app calls | It gets |
 |---|---|
-| `AuthorizationClient.authorize` | A live token at once. Scopes you allowed before are asked of Google silently. Else `hasResolution()`, whose screen opens Google's consent in the browser |
+| `AuthorizationClient.authorize` | A live token at once. Scopes you allowed this app before are asked of Google silently. Else `hasResolution()`, whose screen opens Google's consent in the browser |
 | `…requestOfflineAccess` | The same, with a new server auth code each time, so never without the browser |
-| `GoogleSignIn` with `requestServerAuthCode` or `requestScopes` | The browser's sign-in and consent; the account has the code, and `GoogleAuthUtil` then the token |
+| `GoogleSignIn` with `requestServerAuthCode` or `requestScopes` | The browser's sign-in and consent, every time; the account has the code, and `GoogleAuthUtil` then the token |
 | `GoogleAuthUtil.getToken("oauth2:…")` | A live token, or a silent fetch while the caller waits, else `UserRecoverableAuthException`, whose Intent opens the browser |
 | `…("audience:server:client_id:…")` | The ID token of that client, in the same way |
 
-- **A silent request still opens a browser tab**, which answers at once when you are signed in to Google there and have
-  allowed the scopes (Google's `prompt=none`); close it yourself. It happens when the access token has expired (an hour),
-  after `clearToken`, and after apksim or the app restarts, for tokens are kept in memory only. When Google wants you, or nothing
-  answers in 30 s, the app gets the consent screen or `UserRecoverableAuthException`, as for a new scope.
+- **What you have not allowed this app in this data slot shows Google's consent screen** (`prompt=consent`), even when
+  Google remembers allowing it, to another slot, your phone or your web app: nothing is issued with no one asked.
+- **A token is for what was asked**, with `openid`, `email` and `profile`, and in `authorize` (unless the request opts
+  out) for the scopes you allowed this app before. Scopes Google holds from elsewhere are not added to it.
+- **A silent request still opens a browser tab**, behind your other windows on a Mac, which answers at once when you are
+  signed in to Google there (Google's `prompt=none`); close it yourself. It happens when the access token has expired (an
+  hour), after `clearToken`, and after apksim or the app restarts, for tokens are kept in memory only. Requests for the
+  same token made meanwhile share the one tab. When Google wants you, or nothing answers in 30 s, the app gets the
+  consent screen or `UserRecoverableAuthException`, and that request is not made silently again for 5 minutes, or until
+  you sign in.
 - **Scopes you leave unticked** on Google's screen are not in the token or in `getGrantedScopes()`.
   `GoogleAuthUtil`'s recovery is `RESULT_CANCELED` unless all it asked were allowed.
 - **Offline** (`network offline`), a live token is still given; a new one is `ApiException` 7 from `authorize` and an
   `IOException` from `getToken`.
-- **`revokeAccess` does not revoke at Google**: apksim forgets its tokens, and the next request shows Google's consent
-  screen again. To remove the grant, use [your Google Account](https://myaccount.google.com/connections).
+- **`revokeAccess` does not revoke at Google**: apksim forgets its tokens, a request that is waiting for the browser
+  gets nothing, and the next one shows Google's consent screen again. To remove the grant, use
+  [your Google Account](https://myaccount.google.com/connections).
 - **A request that names no client ID** (`authorize` without offline access, `GoogleAuthUtil`'s `oauth2:`) is made as
-  the web client the app last named, else as its `default_web_client_id` string (the Google Services Gradle plugin's).
-  With neither, it fails as on a device whose OAuth client is missing: status 10, or `UNREGISTERED_ON_API_CONSOLE`. A
-  device's token is for the app's Android client; this one is for your web client, of the same project.
+  the app's `default_web_client_id` string (the Google Services Gradle plugin's), else as the web client the app last
+  named. With neither, it fails as on a device whose OAuth client is missing: status 10, or
+  `UNREGISTERED_ON_API_CONSOLE`. A device's token is for the app's Android client; this one is for your web client, of
+  the same project.
 - `gms signin consent deny` answers the next consent without the browser; `allow` cannot answer for Google.
 
 **Your server's exchange of the code** must send apksim's redirect URI, where for a device's code it sends your web
@@ -521,15 +533,16 @@ curl https://oauth2.googleapis.com/token \
 ```
 
 (with `oauth:PORT`, that port). Any other `redirect_uri` is `redirect_uri_mismatch`. So give the test build of your
-server the redirect URI to use for apksim's codes. A code works once, and soon expires. It brings a refresh token on your
-first consent for the client, or with `forceCodeForRefreshToken`, as a device's does.
+server the redirect URI to use for apksim's codes. A code works once, and soon expires. A code from Google's consent
+screen brings a refresh token, also where a device's would not (it does on your first consent for the client, or with
+`forceCodeForRefreshToken`); one from a silent request does not.
 
 #### Differences of a real sign-in
 
 **Different from a device and from the made-up account:**
 
 - The old `GoogleSignIn` API needs a web client ID too: `requestIdToken`'s or `requestServerAuthCode`'s, or else one
-  found as above. With none, the request is canceled.
+  found as above. With none, it fails with status 10.
 - The ID token's `azp` is your web client, where a device's has the Android client.
 - "Sign in with Google", One Tap's `getSignInIntent` and a saved sign-in sheet's "Sign in with Google in your browser"
   open the browser instead of an account screen, and `gms signin next ok` cannot skip it.
@@ -551,8 +564,12 @@ first consent for the client, or with `forceCodeForRefreshToken`, as a device's 
     the app names your account). It prints and writes no token or code of its own.
   - apksim keeps which accounts have signed in to the app, the scopes they granted and the web client ID, in the slot's
     `gms/private` folder, which recordings and moves to another machine leave out.
-- It cannot be combined with `--instrument`, `--network replay` or `--no-network`, and `apksim serve` and `beam` refuse
-  it, since the browser would open on the server.
+  - The tokens come back through your browser, to a fixed port on this computer. apksim keeps listening for up to 10
+    minutes for a tab that has not answered, to take the tokens out of its address bar. A tab that answers after apksim
+    has quit leaves them in the address of an error page, and a program that holds the port then gets them.
+- It cannot be combined with `--instrument`, `--network replay` or `--no-network`. `apksim serve` and `beam` refuse it,
+  since the browser would open on the server, and `apksim mcp` does too, since an agent that taps through the app would
+  get tokens for your account.
 
 **Try it with the test fixture** (`testapks/gms-fixture`), with your web client's ID:
 
@@ -1208,10 +1225,10 @@ follows the library's contract and Google's documentation.
   sign-in, the products (adding and removing them), the next purchase, completing and refunding purchases, the token, push messages,
   the Integrity verdict and the activity
   (docs/serve.md "Play services panel").
-- **MCP** sessions accept `--play-services`, `--google-account`, `--fcm` and `--billing`, the last two narrowed as for
-  serve (`off` or `local`; the products as JSON, never a file), not `--billing-key`, and run `gms` commands with the
-  `device` tool (`gms fcm mode local`, `gms billing product add …`, `gms wear message …`; not `gms wear asset`, nor a put
-  that reads a file).
+- **MCP** sessions accept `--play-services`, `--google-account`, `--fcm` and `--billing`, narrowed as for serve (an
+  email or `none`, not `oauth`; `off` or `local`; the products as JSON, never a file), not `--billing-key`, and run
+  `gms` commands with the `device` tool (`gms fcm mode local`, `gms billing product add …`, `gms wear message …`; not
+  `gms wear asset`, nor a put that reads a file).
 - **Replays** restore the options: a recording made with `--play-services sim` keeps it, the `--fcm` mode,
   `--google-account` and the products of `--billing` (their content, not the file's path), and `apksim replay` launches
   with them. `--google-account oauth` is not restored: a replay asks Google for nothing. An option you give to `replay`

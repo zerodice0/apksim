@@ -16,9 +16,9 @@ import java.util.List;
  * The screen of the old GoogleSignIn API (action GOOGLE_SIGN_IN, started by the library's SignInHubActivity), answered
  * without a chooser, or with --google-account oauth by a sign-in in the browser, which needs a web client ID:
  * requestIdToken's or requestServerAuthCode's, or else the app's (GoogleOAuth.clientId). requestServerAuthCode and the
- * scopes beyond the basic ones are Google's there too. With a hosted domain and no simulated account in it the screen to add one comes up, as on a
- * device. The hub reads a SignInAccount Parcelable, one of the app's own classes: it is made from
- * SafeParcel bytes by the class's CREATOR, whose class name and field R8 keeps (SignInAccount implements
+ * scopes beyond the basic ones are Google's there too. With a hosted domain and no simulated account in it the screen
+ * to add one comes up, as on a device. The hub reads a SignInAccount Parcelable, one of the app's own classes: it is
+ * made from SafeParcel bytes by the class's CREATOR, whose class name and field R8 keeps (SignInAccount implements
  * ReflectedParcelable, and play-services-basement's consumer rules keep those names and every CREATOR). A failure is
  * an int extra, errorCode, from which the hub makes the Status itself.
  */
@@ -35,7 +35,6 @@ public final class SignInActivity implements GmsActivity {
     final List<String> scopes = new ArrayList<>();
     boolean idToken;
     boolean serverAuthCode;
-    boolean forceCode;
     String serverClientId;
     /** setAccountName's and setHostedDomain's: an account that is not these does not sign in. */
     Account account;
@@ -68,8 +67,9 @@ public final class SignInActivity implements GmsActivity {
       } else {
         GoogleOAuth.Ask ask = ask(request.gms(), accounts, options);
         if (ask == null) {
-          accounts.answered(asked, "no account (--google-account oauth needs a web client ID: requestIdToken's)");
-          fail(request, SIGN_IN_CANCELLED);
+          accounts.answered(asked, "error " + GoogleOAuth.DEVELOPER_ERROR
+              + " (--google-account oauth needs a web client ID: requestIdToken's)");
+          fail(request, GoogleOAuth.DEVELOPER_ERROR);
           return;
         }
         String said = asked;
@@ -90,9 +90,10 @@ public final class SignInActivity implements GmsActivity {
     String clientId = GoogleOAuth.of(gms).clientId(options.serverClientId);
     if (clientId == null) return null;
     boolean access = options.serverAuthCode || !options.scopes.stream().allMatch(Accounts::basic);
-    boolean consent = options.forceCode || access && accounts.remembered(Accounts.REVOKED) != null;
+    // Access shows Google's consent screen: which account the person chooses, and so whether this app was allowed by
+    // it, is not known yet.
     return new GoogleOAuth.Ask(clientId, null, options.hostedDomain, account, access ? options.scopes : List.of(),
-        access, options.serverAuthCode, consent ? "consent select_account" : "select_account", true);
+        access, options.serverAuthCode, access ? "consent select_account" : "select_account");
   }
 
   private static void finish(GmsActivityRequest request, Accounts accounts, String asked, ClassLoader loader,
@@ -186,8 +187,7 @@ public final class SignInActivity implements GmsActivity {
   }
 
   /**
-   * GoogleSignInOptions: 2 scopes, 3 account, 4 idTokenRequested, 5 serverAuthCode, 6 forceCodeForRefreshToken,
-   * 7 serverClientId, 8 hostedDomain.
+   * GoogleSignInOptions: 2 scopes, 3 account, 4 idTokenRequested, 5 serverAuthCode, 7 serverClientId, 8 hostedDomain.
    */
   private static Options readOptions(Parcel p, Options options) {
     int end = SafeParcel.beginRead(p);
@@ -198,7 +198,6 @@ public final class SignInActivity implements GmsActivity {
         case 3 -> options.account = SafeParcel.readParcelable(p, h, Account.CREATOR);
         case 4 -> options.idToken = SafeParcel.readBoolean(p, h);
         case 5 -> options.serverAuthCode = SafeParcel.readBoolean(p, h);
-        case 6 -> options.forceCode = SafeParcel.readBoolean(p, h);
         case 7 -> options.serverClientId = SafeParcel.readString(p, h);
         case 8 -> options.hostedDomain = SafeParcel.readString(p, h);
         default -> SafeParcel.skip(p, h);

@@ -644,6 +644,9 @@ class Server:
                 # push servers, and the products themselves, never a host file.
                 if o == "--fcm" and v not in ("off", "local"):
                     raise Fail("--fcm: off or local (real would register a device with Google)")
+                if o == "--google-account" and (v == "oauth" or v.startswith("oauth:")):
+                    raise Fail("--google-account takes an email or none here: oauth gets real tokens of the user's "
+                               "Google account, which the user's own launch asks for")
                 if o == "--billing" and not (v.startswith(("[", "{")) and len(v) <= 16384):
                     raise Fail("--billing takes the products as one line of JSON, at most 16384 characters, not a file")
                 if any(ord(c) < 32 for c in v) or (o == "--sdcard-file" and not re.match(r"^/sdcard/[^=]*=(text:|[A-Za-z0-9+/=]+$)", v)) or (

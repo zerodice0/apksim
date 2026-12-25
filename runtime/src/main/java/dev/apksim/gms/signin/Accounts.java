@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Properties;
 import java.util.Set;
@@ -337,9 +338,9 @@ final class Accounts implements RestartState.Holder {
     return granted(account.email(), account.google() != null);
   }
 
-  private Set<String> granted(String email, boolean real) {
+  synchronized Set<String> granted(String email, boolean real) {
     Set<String> scopes = new LinkedHashSet<>();
-    for (String scope : grants(real).getProperty("scopes." + email, "").split(" ")) {
+    for (String scope : grants(real).getProperty("scopes." + key(email), "").split(" ")) {
       if (!scope.isEmpty()) scopes.add(scope);
     }
     return scopes;
@@ -351,7 +352,7 @@ final class Accounts implements RestartState.Holder {
     Set<String> all = granted(account);
     if (!all.addAll(scopes)) return;
     boolean real = account.google() != null;
-    grants(real).setProperty("scopes." + account.email(), String.join(" ", all));
+    grants(real).setProperty("scopes." + key(account.email()), String.join(" ", all));
     save(real ? GRANTS_REAL : GRANTS, grants(real), "scopes granted to this app");
   }
 
@@ -395,14 +396,14 @@ final class Accounts implements RestartState.Holder {
   }
 
   synchronized boolean isAuthorized(String email, boolean real) {
-    return authorized(real).containsKey(email);
+    return authorized(real).containsKey(key(email));
   }
 
   synchronized void authorize(Account account) {
     boolean real = account.google() != null;
     if (real) remember(ACCOUNT, account.email());  // whom a request that names nobody is for
     Properties accounts = authorized(real);
-    if (accounts.put(account.email(), "1") != null) return;
+    if (accounts.put(key(account.email()), "1") != null) return;
     save(real ? AUTHORIZED_REAL : AUTHORIZED, accounts, "accounts that have signed in to this app");
   }
 
@@ -415,13 +416,14 @@ final class Accounts implements RestartState.Holder {
     grantsReal = new Properties();
     save(GRANTS, cleared.isEmpty() ? null : cleared, "scopes granted to this app");
     save(GRANTS_REAL, null, null);
-    if (authorized(false).isEmpty() && authorized(true).isEmpty()) return false;
     if (oauthPort != 0) {
-      // Google's grant stays; its consent screen is shown again, as after a device's revoke.
+      // Google's grant stays; its consent screen is shown again, as after a device's revoke. A request that is out now
+      // gives nothing.
       GoogleOAuth.of(gms).forgetAll();
       remember(ACCOUNT, null);
       remember(REVOKED, "1");
     }
+    if (authorized(false).isEmpty() && authorized(true).isEmpty()) return false;
     authorized = new Properties();
     authorizedReal = new Properties();
     save(AUTHORIZED, null, null);
@@ -431,20 +433,37 @@ final class Accounts implements RestartState.Holder {
 
   private Properties authorized(boolean real) {
     if (!real) {
-      if (authorized == null) authorized = load(AUTHORIZED);
+      if (authorized == null) authorized = byAddress(load(AUTHORIZED), "");
       return authorized;
     }
-    if (authorizedReal == null) authorizedReal = load(AUTHORIZED_REAL);
+    if (authorizedReal == null) authorizedReal = byAddress(load(AUTHORIZED_REAL), "");
     return authorizedReal;
   }
 
   private Properties grants(boolean real) {
     if (!real) {
-      if (grants == null) grants = load(GRANTS);
+      if (grants == null) grants = byAddress(load(GRANTS), "scopes.");
       return grants;
     }
-    if (grantsReal == null) grantsReal = load(GRANTS_REAL);
+    if (grantsReal == null) grantsReal = byAddress(load(GRANTS_REAL), "scopes.");
     return grantsReal;
+  }
+
+  /** An address as the slot's files key it: however an app spells it, it is one account. */
+  private static String key(String email) {
+    return email.toLowerCase(Locale.ROOT);
+  }
+
+  /** A file with its keys of prefix and an address (in an earlier one as spelled) under {@link #key}. */
+  private static Properties byAddress(Properties saved, String prefix) {
+    Properties keyed = new Properties();
+    for (String name : saved.stringPropertyNames()) {
+      String as = name.startsWith(prefix) ? prefix + key(name.substring(prefix.length())) : name;
+      String other = keyed.getProperty(as);
+      keyed.setProperty(as, other == null || other.equals(saved.getProperty(name)) ? saved.getProperty(name)
+          : other + " " + saved.getProperty(name));
+    }
+    return keyed;
   }
 
   /** The slot's file, empty when there is none (or no slot: a test run keeps all in memory). */
