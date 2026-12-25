@@ -53,6 +53,14 @@ public class GlActivity extends Activity implements GLSurfaceView.Renderer, Surf
     glThread = Thread.currentThread();
     Say.line("onSurfaceCreated on " + (Thread.currentThread() == getMainLooper().getThread() ? "the main thread" : "a GL thread"));
     android.util.Log.i("replacedversion", String.valueOf(GLES20.glGetString(GLES20.GL_VERSION)));
+    // The renderer's GL10, with a real GL behind it or the stand-in: a version and a largest texture either way.
+    String version = gl.glGetString(GL10.GL_VERSION);
+    int[] max = new int[1];
+    gl.glGetIntegerv(GL10.GL_MAX_TEXTURE_SIZE, max, 0);
+    java.nio.IntBuffer buffer = java.nio.IntBuffer.allocate(1);
+    gl.glGetIntegerv(GL10.GL_MAX_TEXTURE_SIZE, buffer);
+    Say.line("GL10 answers " + (version != null && version.startsWith("OpenGL ES") && max[0] > 0 && buffer.get(0) > 0
+        && gl instanceof javax.microedition.khronos.opengles.GL11ExtensionPack));
   }
 
   @Override

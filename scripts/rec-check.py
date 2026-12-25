@@ -161,10 +161,13 @@ def main():
         time.sleep(1.5)
         d("open apksim://webview?load=password")
         time.sleep(3)
-        d("tap 400 450")
-        time.sleep(1)
-        check(d("type zq7") .startswith("ok"), "typed into a WebView's password field")
-        time.sleep(0.5)
+        # Its fields (WebViewActivity.PASSWORDS) are 400 pixels high from y 356: password, text in a frame, then a text
+        # field that turns into a password field. "j" goes into the frame, and only that may be recorded.
+        for y, text in ((556, "uv"), (956, "jj"), (556, "kw"), (1356, "gh")):
+            d(f"tap 400 {y}")
+            time.sleep(1.5)
+            check(d(f"type {text}").startswith("ok"), f"typed {text} into the page")
+            time.sleep(0.5)
         d("back")
         time.sleep(1.5)
         print("== checkpoint")
@@ -334,8 +337,8 @@ def check_bundle(path):
     pasted = [e for e in chars if e.get("pasted")]
     check(all(e.get("redacted") and "v" not in e for e in pasted) and not [e for e in chars if "v" in e and e["v"] in map(ord, "a-secret")],
           f"pasted characters left out ({len(pasted)} pasted)")
-    typed = [e for e in chars if "v" in e and e["v"] in map(ord, "zq7")]
-    check(not typed, f"a WebView password field's characters left out ({len(typed)} kept)")
+    typed = "".join(chr(e["v"]) for e in chars if "v" in e and chr(e["v"]) in "uvjkwgh")
+    check(typed == "jj", f"a WebView password field's characters left out, a frame's text field's kept: {typed!r} kept")
     log = z.read("logcat.txt").decode()
     check(len(log.splitlines()) > 5, f"logcat lines ({len(log.splitlines())})")
     har = json.loads(z.read("network.har"))["log"]["entries"]

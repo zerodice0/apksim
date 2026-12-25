@@ -372,10 +372,11 @@ final class AuthScreen extends Screen {
    * " json=" and the answer in WebAuthn's JSON, as the FIDO library writes it: what androidx.credentials returns for One
    * Tap's passkeys. Its toJson is not in the library's compile-time API.
    */
-  private static String passkey(SignInCredential credential) {
+  private String passkey(SignInCredential credential) {
     try {
-      return " json=" + com.google.android.gms.fido.fido2.api.common.PublicKeyCredential.class.getMethod("toJson")
-          .invoke(credential.getPublicKeyCredential());
+      return " json=" + Report.secret(activity, "onetap.passkey", String.valueOf(
+          com.google.android.gms.fido.fido2.api.common.PublicKeyCredential.class.getMethod("toJson")
+              .invoke(credential.getPublicKeyCredential())));
     } catch (ReflectiveOperationException e) {
       throw new IllegalStateException(e);
     }

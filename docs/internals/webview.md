@@ -143,9 +143,11 @@ next `setCookie` or `removeAllCookies` got no answer, in the test app's page ope
 add-account screen opened twice. It was not seen again the next day at a low load, and the cause is not known. Two
 guards, both in `webview.m`:
 
-- An operation that has no answer in 10 s is given up (`kCookieSeconds`): a line in the log, and the operations and
-  loads after it go on. The app's callback still comes if the answer does later. `scripts/webview-check.py` loses one
-  answer (`APKSIM_TEST_DROP_COOKIE_ANSWER`) and waits for the page.
+- An operation that has no answer in 10 s is given up (`kCookieSeconds`): a line in the log, and the loads go on, at
+  once from then on until the store answers again. A `removeAllCookies` or `removeSessionCookies` whose list of cookies
+  comes later removes nothing. `onPageFinished`, which waits for the store's cookies, waits no longer either. The app's
+  cookie callbacks do not come from the store (`SimCookieManager` calls them). `scripts/webview-check.py` loses one
+  answer, then every one (`APKSIM_TEST_DROP_COOKIE_ANSWER=1`, `=all`), and waits for the page.
 - When a page is first destroyed, one more `WKWebView` is made and kept for the process: an empty document in an
   off-screen window of its own (`keepStoreAnswering`), one more WebKit content process (about 12 MB). On the Mac where
   the answers stopped, keeping the old view in its window also answered; an empty view with no document, or one in no

@@ -34,10 +34,12 @@ check() {  # NAME ACTIVITY EXPECTED [OPTION...]
 }
 GL="GLSurfaceView made
 onSurfaceCreated on a GL thread
+GL10 answers true
 onSurfaceChanged to the view's size true
 60 frames paced by the display true
 paused
 onSurfaceCreated on a GL thread
+GL10 answers true
 onSurfaceChanged to the view's size true
 60 frames paced by the display true
 removed"

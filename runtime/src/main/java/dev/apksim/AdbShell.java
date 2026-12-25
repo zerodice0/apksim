@@ -1184,7 +1184,9 @@ final class AdbShell {
           return 0;
         }
         if (what.equals("features")) {
-          // What hasSystemFeature answers true for (SystemFeatures: the device's defaults and --feature), as pm prints it.
+          // What hasSystemFeature answers true for (SystemFeatures: the device's defaults and --feature), as pm prints it,
+          // the GLES version first.
+          print(String.format("feature:reqGlEsVersion=0x%x\n", ShadowSimActivityManager.GLES_VERSION));
           for (String f : onMain(SystemFeatures::present)) print("feature:" + f + "\n");
           return 0;
         }

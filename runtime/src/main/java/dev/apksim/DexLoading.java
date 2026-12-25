@@ -396,9 +396,12 @@ final class DexLoading {
   public static class ShadowSimApplicationRuntime {
     @Implementation
     protected static Object getBaseApkOptimizationInfo() throws ReflectiveOperationException {
-      Method of = dalvik.system.DexFile.class.getDeclaredMethod("getDexFileOptimizationInfo", String.class, String.class);
-      of.setAccessible(true);
-      return of.invoke(null, System.getProperty("apksim.apk"), "arm64");  // (ShadowSimDexFile reads neither)
+      // As ShadowSimDexFile answers for a file, without looking: an app's APK replaced while it runs is still the one
+      // it was started with.
+      var info = Class.forName("dalvik.system.DexFile$OptimizationInfo", true, dalvik.system.DexFile.class.getClassLoader())
+          .getDeclaredConstructor(String.class, String.class);
+      info.setAccessible(true);
+      return info.newInstance("run-from-apk", "unknown");
     }
   }
 

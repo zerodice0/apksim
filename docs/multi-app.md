@@ -222,7 +222,10 @@ BIND_AUTO_CREATE waits there for the service to be created, as on a device; the 
 
 A ParcelFileDescriptor made from a bare FileDescriptor (`dup`, `fromFd`, `adoptFd`) crosses the same way, by the file
 its descriptor has open, in an argument, a Bundle or a provider's answer (`scripts/crossapp-check.py`; before
-2026-12-25 it crossed as a number the other app could not use, which stopped Google Play services' module loader).
+2026-12-25 it crossed as a number the other app could not use, which stopped Google Play services' module loader). The
+other app's descriptor reads, writes or appends as the sender's does (F_GETFL), and one whose file was deleted or
+replaced at its path since it was opened is refused: the path would name another file (a device's binder hands over
+the open file itself).
 
 Not done yet: a bare file descriptor in a Parcel (`Parcel.writeFileDescriptor`; Robolectric's Parcel holds one as its
 number, so the other app reads a number that means nothing in its process), a ParcelFileDescriptor of a pipe or socket

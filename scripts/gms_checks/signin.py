@@ -150,6 +150,28 @@ def public_spki(jwk):
     return der(0x30, rsa_encryption + der(3, b"\0" + der(0x30, integer(jwk["n"]) + integer(jwk["e"]))))
 
 
+def secrets_hidden(ctx):
+    """A link that names a server client ID, as a real run's does, keeps tokens and the account out of the log, for the
+    rest of the process too; secrets=plain on it leaves them in."""
+    app = open_screen(ctx, ACCOUNT, screen="signin?serverClientId=" + CLIENT_ID)
+    line = press(ctx, app, "Credential Manager", "signin.credential", "chars in files/secrets/")
+    ctx.expect(EMAIL not in line, f"no account name in the log: {line}")
+    app.open("gmsfixture://signin")  # a link without it: still hidden
+    app.command("wait 1000")
+    line = press(ctx, app, "GoogleSignIn", "signin.legacy", "chars in files/secrets/")
+    ctx.expect(EMAIL not in line, f"nor in the legacy sign-in's line: {line}")
+    app.mark()
+    app.command("tap-text Print ID token")
+    line = app.wait_line("signin.token ") or ""
+    ctx.expect("chars in files/secrets/" in line and "eyJ" not in line, f"no token in the log: {line[:120]}")
+    data = Path(os.environ.get("APKSIM_HOME") or ROOT / "work") / "cache" / "data" / "dev.apksim.gmsfixture"
+    files = [f for f in data.glob("*/files/secrets/*") if f.is_file()]
+    modes = {f.stat().st_mode & 0o777 for f in files} | {f.parent.stat().st_mode & 0o777 for f in files}
+    ctx.expect(files and modes == {0o600, 0o700}, f"{len(files)} files, the user's alone: {[oct(m) for m in modes]}")
+    plain = open_screen(ctx, ACCOUNT, screen=f"signin?serverClientId={CLIENT_ID}&secrets=plain")
+    press(ctx, plain, "Credential Manager", "signin.credential", "ok id=" + EMAIL)
+
+
 def token(ctx, app):
     """A token's RS256 signature against `gms signin jwks`, which is what `apksim gms-jwks` prints."""
     app.mark()
@@ -239,6 +261,7 @@ def sim(ctx):
     press(ctx, app, "Nonce", "signin.nonce", "ok id=" + EMAIL + " nonce=" + NONCE)
     status(ctx, app, "nonce=" + NONCE, "(fake ID token)")
     token(ctx, app)
+    secrets_hidden(ctx)
 
     # The library's saved account answers silently; signOut forgets it.
     press(ctx, app, "Silent sign-in", "signin.silent", "ok email=" + EMAIL)

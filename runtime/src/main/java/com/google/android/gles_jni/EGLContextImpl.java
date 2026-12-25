@@ -4,13 +4,17 @@ import android.opengl.GLES20;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.nio.IntBuffer;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import javax.microedition.khronos.egl.EGLContext;
 import javax.microedition.khronos.opengles.GL;
 import javax.microedition.khronos.opengles.GL10;
+import javax.microedition.khronos.opengles.GL10Ext;
 import javax.microedition.khronos.opengles.GL11;
+import javax.microedition.khronos.opengles.GL11Ext;
+import javax.microedition.khronos.opengles.GL11ExtensionPack;
 
 /**
  * apksim's copy of the framework's EGLContextImpl (ahead of it on the class path): the framework's constructor makes a
@@ -32,7 +36,8 @@ public class EGLContextImpl extends EGLContext {
   public GL getGL() {
     if (gl == null) {
       gl = (GL) Proxy.newProxyInstance(EGLContextImpl.class.getClassLoader(),
-          new Class<?>[] {GL10.class, GL11.class}, EGLContextImpl::call);
+          new Class<?>[] {GL10.class, GL10Ext.class, GL11.class, GL11Ext.class, GL11ExtensionPack.class},
+          EGLContextImpl::call);  // the interfaces the framework's GLImpl has
     }
     return gl;
   }
@@ -58,11 +63,12 @@ public class EGLContextImpl extends EGLContext {
         Object answer = es2.invoke(null, args);
         // Without --gles on there is no GL behind GLES20: a device's strings are never null with a context current.
         // Nor is its largest texture 0 (GL_MAX_TEXTURE_SIZE: an ES 2 device's is 4096 or more).
-        if (args != null && args.length == 3 && method.getName().equals("glGetIntegerv") && args[1] instanceof int[] out
-            && (Integer) args[0] == GLES20.GL_MAX_TEXTURE_SIZE && out[(Integer) args[2]] == 0) {
-          out[(Integer) args[2]] = 4096;
+        if (args != null && method.getName().equals("glGetIntegerv") && (Integer) args[0] == GLES20.GL_MAX_TEXTURE_SIZE) {
+          if (args[1] instanceof int[] out && out[(Integer) args[2]] == 0) out[(Integer) args[2]] = 4096;
+          if (args[1] instanceof IntBuffer out && out.get(out.position()) == 0) out.put(out.position(), 4096);
         }
-        return answer == null && method.getReturnType() == String.class ? "" : answer;
+        if (answer != null || method.getReturnType() != String.class) return answer;
+        return (Integer) args[0] == GLES20.GL_VERSION ? "OpenGL ES 3.0" : "";  // the stand-in's version
       } catch (InvocationTargetException e) {
         throw e.getCause();
       }

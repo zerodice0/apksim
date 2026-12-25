@@ -25,6 +25,9 @@ interface IPeerService {
     /** Reads what is left of a file the caller opened and handed over, from the descriptor's offset. */
     String readFile(in ParcelFileDescriptor file);
 
+    /** Writes text at the descriptor's place (from its start, or its end when it appends): "written" or "refused". */
+    String writeFile(in ParcelFileDescriptor file, String text);
+
     /** As a billing service's answer: "buy", a mutable PendingIntent for an activity that is not exported; "note", an
      * immutable one for a broadcast receiver that is not exported. */
     Bundle pendingIntents();
