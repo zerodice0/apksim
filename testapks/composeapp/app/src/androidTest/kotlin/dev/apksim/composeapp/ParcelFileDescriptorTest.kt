@@ -6,11 +6,13 @@ import android.os.ParcelFileDescriptor.MODE_CREATE
 import android.os.ParcelFileDescriptor.MODE_READ_ONLY
 import android.os.ParcelFileDescriptor.MODE_READ_WRITE
 import android.os.ParcelFileDescriptor.MODE_TRUNCATE
+import android.os.StrictMode
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
@@ -100,6 +102,92 @@ class ParcelFileDescriptorTest {
       out.write(" and after".toByteArray())  // the dup's close left this one open
     }
     assertEquals("through and after", f.readText())
+  }
+
+  @Test
+  fun aDetachedDescriptorIsNotReportedAsALeak() {
+    val violations = java.util.concurrent.CopyOnWriteArrayList<String>()
+    val before = StrictMode.getVmPolicy()
+    StrictMode.setVmPolicy(StrictMode.VmPolicy.Builder().detectLeakedClosableObjects()
+        // (Only what this class opened: other tests' leaks are collected in the same process.)
+        .penaltyListener({ it.run() }) { violation ->
+          val opened = violation.cause?.stackTrace.orEmpty()
+          if (opened.any { it.className == ParcelFileDescriptorTest::class.java.name }) violations += violation.toString()
+        }.build())
+    try {
+      ParcelFileDescriptor.adoptFd(detached(file("leak", "closed"))).close()
+      ParcelFileDescriptor(ParcelFileDescriptor.open(file("leak-wrapped", "closed"), MODE_READ_ONLY)).let {
+        ParcelFileDescriptor.adoptFd(it.detachFd()).close()
+        it.close()
+      }
+      repeat(5) {
+        System.gc()
+        System.runFinalization()
+        Thread.sleep(100)
+      }
+      assertEquals(emptyList<String>(), violations)
+    } finally {
+      StrictMode.setVmPolicy(before)
+    }
+  }
+
+  @Test
+  fun aDetachedDescriptorTellsItsCloseListener() {
+    val told = java.util.concurrent.LinkedBlockingQueue<Any>()
+    val thread = android.os.HandlerThread("pfd").apply { start() }
+    val pfd = ParcelFileDescriptor.open(file("listener", "told"), MODE_READ_ONLY, android.os.Handler(thread.looper)) {
+      told.add(it ?: "closed")
+    }
+    ParcelFileDescriptor.adoptFd(pfd.detachFd()).close()
+    pfd.close()
+    val heard = told.poll(5, java.util.concurrent.TimeUnit.SECONDS)
+    assertTrue("$heard", heard is ParcelFileDescriptor.FileDescriptorDetachedException)
+    thread.quitSafely()
+  }
+
+  @Test
+  fun aDetachedWrapperDetachesWhatItWraps() {
+    val inner = ParcelFileDescriptor.open(file("wrapped", "inside"), MODE_READ_ONLY)
+    val outer = ParcelFileDescriptor(inner)
+    val number = outer.detachFd()
+    assertThrows(IllegalStateException::class.java) { inner.fd }
+    outer.close()
+    ParcelFileDescriptor.adoptFd(number).use { assertEquals("inside", read(it)) }
+  }
+
+  @Test
+  fun anAppendingDescriptorWithAListenerAppends() {
+    val f = file("append-listener", "one")
+    val thread = android.os.HandlerThread("pfd").apply { start() }
+    ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_APPEND,
+        android.os.Handler(thread.looper)) {}.use {
+      f.appendText(" two")
+      write(it, " three")
+    }
+    assertEquals("one two three", f.readText())
+    thread.quitSafely()
+  }
+
+  @Test
+  fun onlyAFileHasASize() {
+    val (read, write) = ParcelFileDescriptor.createPipe()
+    FileOutputStream(write.fileDescriptor).write("waiting".toByteArray())
+    assertEquals(-1L, read.statSize)
+    read.dup().use { assertEquals(-1L, it.statSize) }
+    ParcelFileDescriptor.open(File("/dev/null"), MODE_READ_ONLY).use { assertEquals(-1L, it.statSize) }
+    read.close()
+    write.close()
+  }
+
+  @Test
+  fun aWrittenThenDetachedDescriptorStillGoesThroughItsParcel() {
+    val parcel = Parcel.obtain()
+    val pfd = ParcelFileDescriptor.open(file("sent", "sent"), MODE_READ_ONLY)
+    pfd.writeToParcel(parcel, 0)
+    ParcelFileDescriptor.adoptFd(pfd.detachFd()).close()
+    parcel.setDataPosition(0)
+    ParcelFileDescriptor.CREATOR.createFromParcel(parcel).use { assertEquals("sent", read(it)) }
+    parcel.recycle()
   }
 
   @Test

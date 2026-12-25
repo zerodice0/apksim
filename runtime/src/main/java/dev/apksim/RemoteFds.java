@@ -2,7 +2,6 @@ package dev.apksim;
 
 import android.os.Parcel;
 import android.os.ParcelFileDescriptor;
-import java.io.File;
 import java.io.FileDescriptor;
 import java.io.FileInputStream;
 import java.io.IOException;
@@ -43,8 +42,9 @@ import org.robolectric.shadows.ShadowParcelFileDescriptor;
  * hand-over, and a file deleted while open (a temporary file unlinked at once) or replaced at its path since then cannot
  * be reopened, so it is refused (the path's inode is compared with the descriptor's). The other app's descriptor reads,
  * writes or appends as this one's does (F_GETFL), not as the file's permissions would let it.
- * One from adoptFd, fromFd or dup (ShadowSimParcelFileDescriptor), or one the framework made from a FileDescriptor
- * itself, is described by the file its descriptor has open; one of a pipe or socket names none and crosses as its number. A bare
+ * Every one is described by the file its descriptor has open now (one renamed since it was opened still crosses). One of
+ * a socket or a system's pipe that adoptFd, fromFd or dup made (ShadowSimParcelFileDescriptor) names no file and is
+ * refused; one the framework made from a FileDescriptor itself crosses as its number, which means nothing there. A bare
  * Parcel.writeFileDescriptor is not carried.
  */
 public final class RemoteFds {  // public: CppApkAssets, in Robolectric's package, asks apkOf
@@ -64,7 +64,7 @@ public final class RemoteFds {  // public: CppApkAssets, in Robolectric's packag
    */
   private static final java.util.Set<Integer> sentAway = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
-  private static Field file, origFile, origMode, lazyFileId, transit, nextFileId, fdNumber, pledged, realParcelFd;
+  private static Field file, origFile, lazyFileId, transit, nextFileId, fdNumber, pledged, realParcelFd;
 
   private RemoteFds() {}
 
@@ -73,7 +73,6 @@ public final class RemoteFds {  // public: CppApkAssets, in Robolectric's packag
     Class<?> s = ShadowParcelFileDescriptor.class;
     file = field(s, "file");
     origFile = field(s, "origFile");
-    origMode = field(s, "origMode");
     lazyFileId = field(s, "lazyFileId");
     transit = field(s, "filesInTransitById");
     nextFileId = field(s, "NEXT_FILE_ID");
@@ -97,6 +96,11 @@ public final class RemoteFds {  // public: CppApkAssets, in Robolectric's packag
   /** Running instances only (SimRunner adds it outside test runs): marks the item writeToParcel writes. */
   @Implements(ParcelFileDescriptor.class)
   public static class ShadowSharedParcelFileDescriptor extends ShadowSimParcelFileDescriptor {
+    @Override
+    protected boolean keptForReader(int parcel) {
+      return !sentAway.remove(parcel);  // the other app opened its own
+    }
+
     @Implementation
     @Override
     protected void writeToParcel(Parcel out, int flags) {
@@ -134,22 +138,10 @@ public final class RemoteFds {  // public: CppApkAssets, in Robolectric's packag
       if (lazy != 0) f = transit().get(lazy);  // read from a Parcel and not opened yet: its file waits in transit
     }
     if (f == null) return bare((ParcelFileDescriptor) realParcelFd.get(s), returned);
-    File orig = (File) origFile.get(s);
     Ref from = opened.get(f);
-    if (orig == null && from != null) return new Ref(from.path(), from.mode(), f.getFilePointer(), returned);
-    int n = fdNumber.getInt(f.getFD());
-    String path = orig != null ? orig.getAbsolutePath() : pathOf(f.getFD());
-    if (orig != null && !sameFile(n, path)) throw new IOException("replaced or deleted since it was opened: " + path);
-    String mode;
-    if (orig != null) {
-      int m = origMode.getInt(s);
-      mode = (m & ParcelFileDescriptor.MODE_APPEND) != 0 ? "rwa"
-          : (m & ParcelFileDescriptor.MODE_CREATE) == 0
-              && (m & ParcelFileDescriptor.MODE_READ_WRITE) == ParcelFileDescriptor.MODE_READ_ONLY ? "r" : "rw";
-    } else {
-      mode = modeOf(n);
-    }
-    return new Ref(path, mode, f.getFilePointer(), returned);
+    // Handed on: as it came. Else as the descriptor was opened (read, write or append).
+    String mode = from != null && origFile.get(s) == null ? from.mode() : modeOf(fdNumber.getInt(f.getFD()));
+    return new Ref(pathOf(f.getFD()), mode, f.getFilePointer(), returned);
   }
 
   /**

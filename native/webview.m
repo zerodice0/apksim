@@ -595,6 +595,15 @@ static NSString *nativeScript(void) {
       var isTop = false;
       try { isTop = window.top === window; } catch (e) {}
       var focused = 0, frame = Math.random().toString(36).slice(2), watched = new WeakSet();
+      // Fields that have been password fields: shown as text ("show password") they still hold one.
+      var secret = new WeakSet();
+      function mutated(records) {
+        for (var i = 0; i < records.length; i++) {
+          var r = records[i];
+          if (r.attributeName === 'type' && String(r.oldValue).toLowerCase() === 'password') secret.add(r.target);
+        }
+        focusCheck();
+      }
       function isEditable(el) {
         if (!el || el.nodeType !== 1) return false;
         var t = el.tagName;
@@ -610,7 +619,8 @@ static NSString *nativeScript(void) {
         while (a && a.shadowRoot && a.shadowRoot.activeElement) {
           if (!watched.has(a.shadowRoot)) {  // a type change in there is not the document's mutation
             watched.add(a.shadowRoot);
-            new MutationObserver(focusCheck).observe(a.shadowRoot, {subtree: true, childList: true, attributes: true});
+            new MutationObserver(mutated).observe(a.shadowRoot,
+              {subtree: true, childList: true, attributes: true, attributeOldValue: true});
           }
           a = a.shadowRoot.activeElement;
         }
@@ -619,7 +629,8 @@ static NSString *nativeScript(void) {
           if (focused) { focused = 0; post({k: 'focus', v: 0, f: frame, away: 1}); }
           return;
         }
-        var v = !isEditable(a) ? 0 : a.tagName === 'INPUT' && a.type === 'password' ? 2 : 1;
+        if (a && a.tagName === 'INPUT' && a.type === 'password') secret.add(a);
+        var v = !isEditable(a) ? 0 : secret.has(a) ? 2 : 1;
         if (v !== focused) { focused = v; post({k: 'focus', v: v, f: frame}); }
       }
       var lastM = "", mTimer = 0, mLast = 0;
@@ -653,7 +664,8 @@ static NSString *nativeScript(void) {
         dom();
       }
       try {
-        new MutationObserver(function () { focusCheck(); dom(); sched(); }).observe(document, {subtree: true, childList: true, attributes: true, characterData: true});
+        new MutationObserver(function (records) { mutated(records); dom(); sched(); }).observe(document,
+          {subtree: true, childList: true, attributes: true, attributeOldValue: true, characterData: true});
       } catch (e) {}
       var w = window;
       document.addEventListener("apksim-console", function (e) {
@@ -661,6 +673,8 @@ static NSString *nativeScript(void) {
       }, true);
       w.addEventListener('focusin', function () { setTimeout(focusCheck, 0); }, true);
       w.addEventListener('focusout', function () { setTimeout(focusCheck, 0); }, true);
+      // A page gone back to comes as it was, its field focused, with no focus event.
+      w.addEventListener('pageshow', function () { setTimeout(focusCheck, 0); }, true);
       w.addEventListener('pagehide', function () {  // a frame that goes takes its field with it
         if (focused) { focused = 0; post({k: 'focus', v: 0, f: frame, away: 1}); }
       }, true);

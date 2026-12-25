@@ -41,7 +41,7 @@ CHECKS = [
     ("Class-cache hints check", ["scripts/check-class-cache-hints.sh"]),
     ("Baseline profile check", ["scripts/check-baseline-profile.sh", MINIFIED_APK]),
     ("Upload digest check", ["scripts/check-upload-digest.sh"]),
-    ("Real-mode peers check", [sys.executable, "scripts/check-real-peers.py", DEBUG_APK]),
+    ("Docker build context check", [sys.executable, "scripts/check-docker-context.py"]),
     ("Control log redaction check", [sys.executable, "scripts/check-control-log.py"]),
     ("Rotated APK key check", ["scripts/check-apk-rotation.sh"]),
     ("Media probe check", ["scripts/check-media-probe.sh"]),

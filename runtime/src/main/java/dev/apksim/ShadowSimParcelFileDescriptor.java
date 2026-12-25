@@ -1,5 +1,6 @@
 package dev.apksim;
 
+import android.os.Handler;
 import android.os.ParcelFileDescriptor;
 import java.io.File;
 import java.io.FileDescriptor;
@@ -27,8 +28,9 @@ import org.robolectric.shadows.ShadowParcelFileDescriptor;
  * descriptor, so detachFd had no number to hand over, adoptFd and fromFd made descriptors getFd threw on, and dup opened
  * the file again (truncating a file opened with MODE_TRUNCATE) or copied it. Here each of those is a real descriptor:
  * detachFd hands the file's number to the caller, and adoptFd, fromFd and dup put theirs under a RandomAccessFile, which
- * the rest of Robolectric's shadow (close, getStatSize, the Parcel) takes as one it opened. A number belongs to one
- * RandomAccessFile: closing it closes the number, and one left unclosed is closed with the object, as on a device.
+ * the rest of Robolectric's shadow (close, the Parcel) takes as one it opened. A number belongs to one RandomAccessFile:
+ * closing it closes the number, and one left unclosed is closed with the object, as on a device. A detached one is closed
+ * as the framework's detachFd leaves it (no leak for StrictMode, the close listener told).
  */
 @Implements(value = ParcelFileDescriptor.class, isInAndroidSdk = false)
 public class ShadowSimParcelFileDescriptor extends ShadowParcelFileDescriptor {
@@ -36,9 +38,19 @@ public class ShadowSimParcelFileDescriptor extends ShadowParcelFileDescriptor {
 
   @Implementation
   protected static ParcelFileDescriptor open(File file, int mode) throws FileNotFoundException {
-    ParcelFileDescriptor opened = ShadowParcelFileDescriptor.open(file, mode);
+    return appending(ShadowParcelFileDescriptor.open(file, mode), mode);
+  }
+
+  // (Robolectric's calls its own open(File, int), not the one above.)
+  @Implementation
+  protected static ParcelFileDescriptor open(File file, int mode, Handler handler,
+      ParcelFileDescriptor.OnCloseListener listener) throws IOException {
+    return appending(ShadowParcelFileDescriptor.open(file, mode, handler, listener), mode);
+  }
+
+  /** Robolectric only moves to the end: a device opens with O_APPEND, which the number keeps wherever it goes. */
+  private static ParcelFileDescriptor appending(ParcelFileDescriptor opened, int mode) throws FileNotFoundException {
     if ((mode & ParcelFileDescriptor.MODE_APPEND) != 0) {
-      // Robolectric only moves to the end: a device opens with O_APPEND, which the number keeps wherever it goes.
       try {
         Libc.appends(number(fileOf(Shadow.extract(opened)).getFD()));
       } catch (IOException e) {
@@ -71,17 +83,38 @@ public class ShadowSimParcelFileDescriptor extends ShadowParcelFileDescriptor {
 
   @Implementation
   protected int detachFd() throws IOException {
+    // A wrapper's (openFileDescriptor's ParcelFileDescriptorInner) is what it wraps, as in the framework.
+    ParcelFileDescriptor wrapped = (ParcelFileDescriptor) get(WRAPPED, real);
+    if (wrapped != null) return wrapped.detachFd();
     if (closed()) throw new IllegalStateException("Already closed");
     RandomAccessFile file = fileOf(this);
     // Without a file it is a descriptor the framework made itself (a socket's): its own.
     FileDescriptor descriptor = file != null ? file.getFD() : real.getFileDescriptor();
     int fd = number(descriptor);
+    int parcel = (Integer) get(PLEDGED, this);
+    // A Parcel it was written to has its own descriptor on a device: the reader gets a second one of this file.
+    if (file != null && parcel != 0 && keptForReader(parcel)) transit().put(parcel, holding(Libc.dup(fd)));
+    set(PLEDGED, this, 0);
     disown(descriptor);
     set(FD, descriptor, -1);
     if (file != null) file.close();  // closes nothing: the number is the caller's
     set(FILE, this, null);
     set(CLOSED, this, true);
+    // The framework's own state, as its detachFd leaves it.
+    set(MCLOSED, real, true);
+    Object guard = get(GUARD, real);
+    call(method(guard.getClass(), "close"), guard);
+    Handler handler = (Handler) get(HANDLER, this);
+    ParcelFileDescriptor.OnCloseListener listener = (ParcelFileDescriptor.OnCloseListener) get(LISTENER, this);
+    if (handler != null && listener != null) {
+      handler.post(() -> listener.onClose(new ParcelFileDescriptor.FileDescriptorDetachedException()));
+    }
     return fd;
+  }
+
+  /** Whether a Parcel's reader is still to take the file this was written with ({@code parcel}'s). */
+  protected boolean keptForReader(int parcel) {
+    return true;
   }
 
   @Implementation
@@ -99,12 +132,24 @@ public class ShadowSimParcelFileDescriptor extends ShadowParcelFileDescriptor {
   @Implementation
   @Override
   protected long getStatSize() {
-    if (fileOf(this) != null) return super.getStatSize();
     try {
-      BasicFileAttributes stat = Files.readAttributes(Path.of("/dev/fd/" + getFd()), BasicFileAttributes.class);
-      return stat.isRegularFile() ? stat.size() : -1;
+      RandomAccessFile file = fileOf(this);
+      FileDescriptor descriptor = file != null ? file.getFD() : real.getFileDescriptor();
+      BasicFileAttributes stat = Files.readAttributes(Path.of("/dev/fd/" + number(descriptor)), BasicFileAttributes.class);
+      return stat.isRegularFile() && !robolectricPipe(descriptor) ? stat.size() : -1;
     } catch (IOException e) {
       return -1;
+    }
+  }
+
+  /** Robolectric's pipes are files (createPipe); a device's have no size. */
+  private static boolean robolectricPipe(FileDescriptor descriptor) {
+    try {
+      Path path = Path.of(RemoteFds.pathOf(descriptor));
+      return path.getFileName().toString().startsWith("pipe-")
+          && path.getParent().endsWith("ShadowParcelFileDescriptor");
+    } catch (IOException | ReflectiveOperationException e) {
+      return false;
     }
   }
 
@@ -113,6 +158,13 @@ public class ShadowSimParcelFileDescriptor extends ShadowParcelFileDescriptor {
   private static final Field FD = field(FileDescriptor.class, "fd");
   private static final Field FILE = field(ShadowParcelFileDescriptor.class, "file");
   private static final Field CLOSED = field(ShadowParcelFileDescriptor.class, "closed");
+  private static final Field PLEDGED = field(ShadowParcelFileDescriptor.class, "fileIdPledgedOnClose");
+  private static final Field TRANSIT = field(ShadowParcelFileDescriptor.class, "filesInTransitById");
+  private static final Field HANDLER = field(ShadowParcelFileDescriptor.class, "handler");
+  private static final Field LISTENER = field(ShadowParcelFileDescriptor.class, "onCloseListener");
+  private static final Field WRAPPED = field(ParcelFileDescriptor.class, "mWrapped");
+  private static final Field MCLOSED = field(ParcelFileDescriptor.class, "mClosed");
+  private static final Field GUARD = field(ParcelFileDescriptor.class, "mGuard");
   private static final Method GET_FILE = method(ShadowParcelFileDescriptor.class, "getFile");
   private static final Method NEW = method(ShadowParcelFileDescriptor.class, "newParcelFileDescriptor");
   private static final Method OWN = method("java.io.FileCleanable", "register");
@@ -120,6 +172,13 @@ public class ShadowSimParcelFileDescriptor extends ShadowParcelFileDescriptor {
 
   /** A ParcelFileDescriptor that owns descriptor number {@code fd}. */
   private static ParcelFileDescriptor over(int fd) throws IOException {
+    ParcelFileDescriptor made = (ParcelFileDescriptor) call(NEW, null);
+    set(FILE, Shadow.extract(made), holding(fd));
+    return made;
+  }
+
+  /** A file over descriptor number {@code fd}, which closing it closes (an unclosed one, when it is collected). */
+  private static RandomAccessFile holding(int fd) throws IOException {
     RandomAccessFile file = new RandomAccessFile("/dev/null", "rw");
     FileDescriptor descriptor = file.getFD();
     int placeholder = number(descriptor);
@@ -127,9 +186,12 @@ public class ShadowSimParcelFileDescriptor extends ShadowParcelFileDescriptor {
     set(FD, descriptor, fd);
     call(OWN, null, descriptor);
     Libc.close(placeholder);
-    ParcelFileDescriptor made = (ParcelFileDescriptor) call(NEW, null);
-    set(FILE, Shadow.extract(made), file);
-    return made;
+    return file;
+  }
+
+  @SuppressWarnings("unchecked")
+  private static java.util.Map<Integer, RandomAccessFile> transit() {
+    return (java.util.Map<Integer, RandomAccessFile>) get(TRANSIT, null);
   }
 
   /** The descriptor's number is no longer its object's to close. */

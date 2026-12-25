@@ -20,7 +20,7 @@ files, `rec clear` and `rec off logcat` keep what came before out of the next sa
 none while the screen animates (the Shader tab), one once it is still, and one before the next input after the
 interval rather than after it (issue 320).
 """
-import argparse, json, os, re, shutil, socket, struct, subprocess, sys, time, zipfile, io
+import argparse, http.server, json, os, re, shutil, socket, struct, subprocess, sys, threading, time, zipfile, io
 
 ROOT = os.path.abspath(os.path.dirname(os.path.abspath(sys.argv[0])) + "/..")
 PORT = int(os.environ.get("RECCHECK_PORT", "7493"))
@@ -87,6 +87,32 @@ def avi(data):
     movi = data.index(b"movi")
     jpeg_ok = n == 0 or data[movi + first + 8:movi + first + 10] == b"\xff\xd8"
     return w, h, round(1_000_000 / usec), frames, n, jpeg_ok
+
+
+def signin_page():
+    """A local sign-in page at the URL returned: /next goes back to it."""
+    pages = {
+        "/login": b"<style>input, button { position: absolute; left: 0; width: 100%; height: 200px; margin: 0; border: 0 }"
+                  b"</style><form action='/next'><input type='password' id='p' style='top: 0'></form>"
+                  b"<button style='top: 200px' onclick=\"p.type = 'text'; p.focus()\">Show</button>",
+        "/next": b"<script>history.back()</script>",
+    }
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = pages.get(self.path.split("?")[0], b"")
+            self.send_response(200 if body else 404)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return f"http://127.0.0.1:{server.server_address[1]}/login"
 
 
 def launch(out, log, *extra):
@@ -168,6 +194,25 @@ def main():
             time.sleep(1.5)
             check(d(f"type {text}").startswith("ok"), f"typed {text} into the page")
             time.sleep(0.5)
+        d("back")
+        time.sleep(1.5)
+        # A sign-in page: its password field, then "Show", which makes it a text field. Enter submits to a page that
+        # goes back, and the field comes back with the focus and no click. Nothing typed into it is recorded.
+        login = signin_page()
+        d(f"open apksim://webview?url={login}")
+        time.sleep(3)
+        d("tap 400 556")
+        time.sleep(1.5)
+        check(d("type mn").startswith("ok"), "typed mn into the sign-in page")
+        time.sleep(0.5)
+        d("tap 400 956")  # Show
+        time.sleep(1)
+        check(d("type bd").startswith("ok"), "typed bd into the shown password")
+        time.sleep(0.5)
+        d("key ENTER")
+        time.sleep(3)
+        check(d("type qy").startswith("ok"), "typed qy into the page gone back to")
+        time.sleep(0.5)
         d("back")
         time.sleep(1.5)
         print("== checkpoint")
@@ -339,6 +384,8 @@ def check_bundle(path):
           f"pasted characters left out ({len(pasted)} pasted)")
     typed = "".join(chr(e["v"]) for e in chars if "v" in e and chr(e["v"]) in "uvjkwgh")
     check(typed == "jj", f"a WebView password field's characters left out, a frame's text field's kept: {typed!r} kept")
+    typed = "".join(chr(e["v"]) for e in chars if "v" in e and chr(e["v"]) in "mnbdqy")
+    check(not typed, f"a shown password and one gone back to are left out: {typed!r} kept")
     log = z.read("logcat.txt").decode()
     check(len(log.splitlines()) > 5, f"logcat lines ({len(log.splitlines())})")
     har = json.loads(z.read("network.har"))["log"]["entries"]

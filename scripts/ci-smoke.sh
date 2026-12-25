@@ -978,6 +978,15 @@ elif [[ "${SMOKE_GMS:-}" == required ]]; then
 else
   echo "gms fixture: skipped (no APK: testapks/gms-fixture/build.sh builds it with an Android SDK)"
 fi
+# --play-services real treats a peer named like Play services as a device has it (check-real-peers.py): the peer APK is
+# made here (aapt2 is the SDK's), the app runs in the image.
+if python3 "$ROOT/scripts/check-real-peers.py" --make "$OUT/real-peers"; then
+  docker run --rm --init --platform "$PLATFORM" \
+    -v "$ROOT/scripts/check-real-peers.py:/opt/apksim/scripts/check-real-peers.py:ro" -v "$OUT:/work" \
+    --entrypoint python3 "$IMAGE" /opt/apksim/scripts/check-real-peers.py /work/app.apk /work/real-peers
+elif [[ "${SMOKE_GMS:-}" == required ]]; then
+  exit 1
+fi
 fi  # gms
 
 if part replay; then

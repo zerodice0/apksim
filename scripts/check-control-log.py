@@ -24,7 +24,7 @@ def main():
     for name in ("drive.py", "ctl.py"):
         if "from control_log import shown" not in (ROOT / "scripts" / name).read_text():
             bad.append(f"{name} does not use control_log.shown")
-    for name, text in (("docker/Dockerfile", None), ("scripts/package-release.sh", None)):
+    for name in ("docker/Dockerfile", "scripts/package-release.sh"):
         if "control_log.py" not in (ROOT / name).read_text():
             bad.append(f"{name} copies drive.py without control_log.py")
     setup = (ROOT / "scripts" / "gms-real-setup.py").read_text()
