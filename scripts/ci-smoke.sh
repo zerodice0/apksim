@@ -960,11 +960,14 @@ if part gms; then
 GMS_APKS="$ROOT/testapks/gms-fixture/build/outputs/apk"
 if [[ -f "$GMS_APKS/debug/gms-fixture-debug.apk" ]]; then
   # Mounted among the image's own scripts: gms-check.py takes its parent folder's parent for apksim's, and its
-  # modules from scripts/gms_checks there. --init: python as PID 1 would ignore the SIGTERM that limit sends.
+  # modules from scripts/gms_checks there, which read serve's panel patterns (gms_panel.py, from serve.html).
+  # --init: python as PID 1 would ignore the SIGTERM that limit sends.
   GMS_NAME=apksim-gms-smoke-$$
   if ! limit 1500 docker run --rm --init --name "$GMS_NAME" --platform "$PLATFORM" \
     -v "$ROOT/scripts/gms-check.py:/opt/apksim/scripts/gms-check.py:ro" \
     -v "$ROOT/scripts/gms_checks:/opt/apksim/scripts/gms_checks:ro" -v "$GMS_APKS:/gms-apk:ro" \
+    -v "$ROOT/scripts/gms_panel.py:/opt/apksim/scripts/gms_panel.py:ro" \
+    -v "$ROOT/runtime/src/main/resources/dev/apksim/serve/serve.html:/opt/apksim/runtime/src/main/resources/dev/apksim/serve/serve.html:ro" \
     --entrypoint python3 "$IMAGE" /opt/apksim/scripts/gms-check.py all --apk /gms-apk/debug/gms-fixture-debug.apk \
     | tee "$OUT/gms-check.log"; then
     docker rm -f "$GMS_NAME" >/dev/null 2>&1 || true
