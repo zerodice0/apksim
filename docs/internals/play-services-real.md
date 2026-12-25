@@ -127,12 +127,16 @@ in the parsed manifest under `work/cache`, and Play services' and the app's file
   an error value in the response it handles). Play services logs `[flow pia_attest] DroidGuardRunner.initSignalCollection():
   VM.init() failed` (DroidGuard, below); whether that is the cause is not known. Not tried: standard requests, and with
   an account.
-- **Maps: the map loads, its tiles are not drawn** (2026-12-25, a real key). `MapView` gets its map (`onMapReady`,
+- **Maps: the map loads, its tiles are not drawn** (2026-12-26, a real key). `MapView` gets its map (`onMapReady`,
   `onMapLoaded`), the key is accepted (no "Authorization failure"; a made-up one gets it) and the Google logo shows.
-  Play services picks its legacy renderer, which draws with OpenGL ES 1's fixed functions through `GL10`; apksim has
-  only ES 2 and 3 (rendering.md), so those calls do nothing and the map stays blank, with `--gles on` as without it.
-  ES 1 over ANGLE is what is missing. Why the newer renderer is not picked is not known (its module,
-  `maps_core_dynamite`, loads).
+  The renderer is the legacy one although the app asks for `Renderer.LATEST`: this Play services does not serve the
+  newer module. Its Chimera has no module `maps_core_dynamite` (`Unknown dynamite feature maps_core_dynamite`, and it
+  answers the legacy version for it) although the APK set has the split `maps_core_dynamite_ondemand`; asked for, it
+  logs `maps_core feature is module is not recognized` and `Download of container feature maps_core is disabled`. A
+  phone registers that split as a module set of its own after the feature was requested; why this Play services (no
+  account) does not recognise the feature is not known. So the newer renderer's native library was never loaded here.
+  The legacy renderer draws with OpenGL ES 1's fixed functions through `GL10`, and apksim has only ES 2 and 3
+  (rendering.md): those calls do nothing and the map stays blank.
 - An app may carry an integrity gate of its own: one game (Unity, two splits) started beside the real Play Store and
   Play services, and its publisher's gate then refused the device for its native library files, before any billing
   call. Not worked around, as with Play Integrity. So no real app has opened the buy sheet here yet: the PendingIntent
