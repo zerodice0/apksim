@@ -390,7 +390,8 @@ final class BillingScreen extends Screen {
       client.showInAppMessages(activity,
           InAppMessageParams.newBuilder().addAllInAppMessageCategoriesToShow().build(),
           result -> Report.line("billing.message",
-              "code=" + result.getResponseCode() + " token=" + result.getPurchaseToken()));
+              "code=" + result.getResponseCode() + " token="
+                  + Report.secret(activity, "billing.message.token", result.getPurchaseToken())));
     } catch (RuntimeException e) {
       Report.failure("billing.message", e);
     }

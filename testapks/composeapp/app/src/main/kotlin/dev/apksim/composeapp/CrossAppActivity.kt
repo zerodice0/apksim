@@ -84,7 +84,6 @@ class CrossAppActivity : androidx.activity.ComponentActivity() {
   private var latency by mutableStateOf("not measured")
   private var files by mutableStateOf("none yet")
   private var modesShown by mutableStateOf("none yet")
-  private val streams = java.util.Collections.synchronizedList(mutableListOf<java.io.Closeable>())
   private var privateBind by mutableStateOf("not tried")
   private var peerDied by mutableStateOf("no")
   private var provider by mutableStateOf("none yet")
@@ -230,17 +229,13 @@ class CrossAppActivity : androidx.activity.ComponentActivity() {
         runOnUiThread { files = "$note, peer read: $read; bare argument: $bare" }
         // Bare descriptors of the file itself (adoptFd, as fromFd): read-only stays so, appending appends, and one
         // whose file was replaced or deleted is refused rather than read as whatever is at the path now.
-        // Its number is what java.io gives (on a device, native code would hand one over); the streams stay open here.
-        val number = java.io.FileDescriptor::class.java.getDeclaredField("fd").apply { isAccessible = true }
-        fun adopted(f: java.io.File, mode: Int) = ParcelFileDescriptor.adoptFd(number.getInt(
-            if (mode == ParcelFileDescriptor.MODE_READ_ONLY) java.io.FileInputStream(f).also(streams::add).fd
-            else java.io.FileOutputStream(f, true).also(streams::add).fd))
+        fun adopted(f: java.io.File, mode: Int) = ParcelFileDescriptor.adoptFd(ParcelFileDescriptor.open(f, mode).detachFd())
         fun written(f: java.io.File, text: String) = f.apply { writeText(text) }
         val kept = written(java.io.File(cacheDir, "read-only.txt"), "kept")
         val readOnly = adopted(kept, ParcelFileDescriptor.MODE_READ_ONLY).use { p.readFile(it) }
         val write = adopted(kept, ParcelFileDescriptor.MODE_READ_ONLY).use { p.writeFile(it, "gone") }
         val log = written(java.io.File(cacheDir, "append.txt"), "one")
-        adopted(log, ParcelFileDescriptor.MODE_APPEND).use { p.writeFile(it, " two") }
+        adopted(log, ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_APPEND).use { p.writeFile(it, " two") }
         fun sent(pfd: ParcelFileDescriptor) = try {
           pfd.use { "read " + p.readFile(it) }
         } catch (e: IllegalArgumentException) {

@@ -556,12 +556,13 @@ public class SimRunner extends RobolectricTestRunner {
     if (GmsGate.real()) {
       org.robolectric.internal.bytecode.LazyShadows.add(builder, "android.app.slice.SliceManager",
           "dev.apksim.ShadowRealGmsSliceManager", false);
-      org.robolectric.internal.bytecode.LazyShadows.add(builder, "libcore.io.IoUtils",
-          "dev.apksim.ShadowRealGmsIoUtils", false);
       org.robolectric.internal.bytecode.LazyShadows.add(builder, "android.accounts.AccountManager",
           "dev.apksim.ShadowRealGmsAccountManager", false);
     }
     boolean testRun = System.getProperty("apksim.instrument") != null;
+    // A descriptor's number and its owner; what follows for running instances and the Wear simulation extends this one.
+    org.robolectric.internal.bytecode.LazyShadows.add(builder, "android.os.ParcelFileDescriptor",
+        "dev.apksim.ShadowSimParcelFileDescriptor", false);
     if (GmsGate.on()) {  // the Wearable client's DataHolder crosses in a CursorWindow (dev.apksim.gms.wear)
       org.robolectric.internal.bytecode.LazyShadows.add(builder, "android.database.CursorWindow",
           "dev.apksim.gms.wear.ShadowSimCursorWindow", true);

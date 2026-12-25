@@ -54,13 +54,15 @@ final class ProgramsScreen extends Screen {
     activity.button("altDialog", () -> started("alternativeDialog",
         client.showAlternativeBillingOnlyInformationDialog(activity, result -> line("alternativeDialogClosed", result, null))));
     activity.button("altDetails", () -> client.createAlternativeBillingOnlyReportingDetailsAsync((result, details) ->
-        line("alternativeDetails", result, details == null ? null : details.getExternalTransactionToken())));
+        line("alternativeDetails", result,
+            details == null ? null : Report.secret(activity, "programs.alternativeDetails", details.getExternalTransactionToken()))));
     activity.button("offerAvailable", () -> client.isExternalOfferAvailableAsync(
         result -> line("offerAvailable", result, null)));
     activity.button("offerDialog", () -> started("offerDialog",
         client.showExternalOfferInformationDialog(activity, result -> line("offerDialogClosed", result, null))));
     activity.button("offerDetails", () -> client.createExternalOfferReportingDetailsAsync((result, details) ->
-        line("offerDetails", result, details == null ? null : details.getExternalTransactionToken())));
+        line("offerDetails", result,
+            details == null ? null : Report.secret(activity, "programs.offerDetails", details.getExternalTransactionToken()))));
     activity.button("linkAvailable", () -> available("linkAvailable", CONTENT_LINK));
     activity.button("linkDetails", () -> details("linkDetails", CONTENT_LINK));
     activity.button("programAvailable", () -> available("programAvailable", EXTERNAL_OFFER));
@@ -127,7 +129,8 @@ final class ProgramsScreen extends Screen {
       params.setDeveloperBillingType(BillingProgramReportingDetailsParams.DeveloperBillingType.IN_APP);
     }
     client.createBillingProgramReportingDetailsAsync(params.build(),
-        (result, details) -> line(item, result, details == null ? null : details.getExternalTransactionToken()));
+        (result, details) -> line(item, result,
+            details == null ? null : Report.secret(activity, "programs." + item, details.getExternalTransactionToken())));
   }
 
   private void launchLink(String item, int program, String token) {
@@ -187,7 +190,7 @@ final class ProgramsScreen extends Screen {
       products.append(product.getId()).append(':').append(product.getType());
     }
     Report.line("programs.developer",
-        details.getExternalTransactionToken() + " " + products + " " + details.getLinkUri());
+        Report.secret(activity, "programs.developer", details.getExternalTransactionToken()) + " " + products + " " + details.getLinkUri());
   }
 
   private void chose(UserChoiceDetails details) {
@@ -195,7 +198,8 @@ final class ProgramsScreen extends Screen {
     for (UserChoiceDetails.Product product : details.getProducts()) {
       products.append(product.getId()).append(':').append(product.getType());
     }
-    Report.line("programs.choice", details.getExternalTransactionToken() + " " + products);
+    Report.line("programs.choice",
+        Report.secret(activity, "programs.choice", details.getExternalTransactionToken()) + " " + products);
   }
 
   @Override

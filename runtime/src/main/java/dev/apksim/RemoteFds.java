@@ -43,8 +43,8 @@ import org.robolectric.shadows.ShadowParcelFileDescriptor;
  * hand-over, and a file deleted while open (a temporary file unlinked at once) or replaced at its path since then cannot
  * be reopened, so it is refused (the path's inode is compared with the descriptor's). The other app's descriptor reads,
  * writes or appends as this one's does (F_GETFL), not as the file's permissions would let it.
- * A ParcelFileDescriptor made from a bare FileDescriptor (dup, fromFd, adoptFd) is described by the file its
- * descriptor has open; one of a pipe or socket names none and crosses as its number. A bare
+ * One from adoptFd, fromFd or dup (ShadowSimParcelFileDescriptor), or one the framework made from a FileDescriptor
+ * itself, is described by the file its descriptor has open; one of a pipe or socket names none and crosses as its number. A bare
  * Parcel.writeFileDescriptor is not carried.
  */
 public final class RemoteFds {  // public: CppApkAssets, in Robolectric's package, asks apkOf
@@ -96,7 +96,7 @@ public final class RemoteFds {  // public: CppApkAssets, in Robolectric's packag
 
   /** Running instances only (SimRunner adds it outside test runs): marks the item writeToParcel writes. */
   @Implements(ParcelFileDescriptor.class)
-  public static class ShadowSharedParcelFileDescriptor extends ShadowParcelFileDescriptor {
+  public static class ShadowSharedParcelFileDescriptor extends ShadowSimParcelFileDescriptor {
     @Implementation
     @Override
     protected void writeToParcel(Parcel out, int flags) {
@@ -153,7 +153,7 @@ public final class RemoteFds {  // public: CppApkAssets, in Robolectric's packag
   }
 
   /**
-   * A ParcelFileDescriptor made from a bare FileDescriptor (dup, fromFd, adoptFd), which Robolectric knows no File of:
+   * A ParcelFileDescriptor the framework made from a FileDescriptor itself, which Robolectric keeps no file of:
    * the descriptor itself says which file it has open. Null for one that names none (a pipe, a socket, a closed one),
    * which crosses as its number, as before.
    */
