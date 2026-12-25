@@ -11,6 +11,7 @@ location (coarse, 10 minutes apart), and two instrumentation tests that share th
 updates, a geofence and mock mode. With the switch off, availability.py's baseline covers the screen."""
 import re
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
@@ -938,6 +939,119 @@ def registrations_outlive_the_process(ctx):
         app.quit()
 
 
+def gms_folder(app):
+    """The running app's gms folder in its data slot."""
+    return Path(re.search(r" data=(.*?) clockAheadMs=", app.command("stats")).group(1) + ".device") / "gms"
+
+
+def kept_as_the_app_left_them(ctx):
+    """What is kept follows what the app did after it registered: a cancelled PendingIntent's registration is gone, new
+    extras are the ones sent, nothing is written while nothing changes, and a failed write is tried again."""
+    place, away = "37.5665 126.9780", "35.1796,129.0756"
+    slot = [*OPTIONS, "--data-slots", "gmskept"]
+    app = ctx.launch(slot)  # no location: nothing else is written
+    app.open("gmsfixture://location")
+    line(ctx, app, "location.updates requested")
+    kept = gms_folder(app) / "registrations"
+    tap(ctx, app, "later cancelled geofence")
+    said(ctx, app, "location.later cancelled")
+    ctx.expect(until(lambda: not kept.exists(), 5), "a cancelled PendingIntent's geofence is not kept")
+    blocked = kept.with_name("registrations.tmp")  # a folder where the new file is written first
+    blocked.mkdir(parents=True)
+    app.mark()
+    since = len(app.output)
+    tap(ctx, app, "changed extras")
+    said(ctx, app, "location.changed updated")
+    ctx.expect(logged(app, "gms: state: registrations not saved", since, 10), "a write that fails is said")
+    blocked.rmdir()
+    ctx.expect(until(kept.exists, 5), "and tried again")
+    app.command("wait 1000")
+    app.quit()
+
+    app = ctx.launch([*slot, "--location", away, "--no-activity"], fresh=False)
+    app.command("wait 1500")
+    written = kept.stat().st_mtime_ns
+    app.command("wait 3000")
+    ctx.expect(kept.stat().st_mtime_ns == written, "nothing changes, nothing is written")
+    app.mark()
+    app.command("location " + place)
+    ctx.expect(app.wait_line("location.lasting ENTER changed note=second") is not None,
+               f"the extras of the last getBroadcast: {app.lines()}")
+    app.command("wait 1000")
+    ctx.expect(not any("later" in each for each in app.lines()), f"the cancelled one stays gone: {app.lines()}")
+    app.quit()
+
+
+def registrations_need_the_permission(ctx):
+    """What was kept sends nothing to an app without the permission its request needed, and does once it has it again."""
+    place, away = "37.5665 126.9780", "35.1796,129.0756"
+    slot = ["--no-network", "--data-slots", "gmsdenied"]
+    app = ctx.launch([*slot, "--permissions", "grant", "--location", away])
+    app.open("gmsfixture://location")
+    line(ctx, app, "location.update 2 ")
+    for button, want in (("lasting geofence", "location.lasting added"), ("slow updates", "location.slow update"),
+                         ("receiver activity", "activity.receiver sleep")):
+        app.mark()
+        tap(ctx, app, button)
+        said(ctx, app, want)
+    app.command("wait 1000")
+    app.quit()
+
+    app = ctx.launch([*slot, "--permissions", "deny", "--location", away, "--no-activity"], fresh=False)
+    app.mark()
+    for command in ("location " + place, "gms activity RUNNING", "gms sleep classify 80"):
+        app.command(command)
+    app.command("wait 3000")
+    ctx.expect(not app.lines(), f"no event without the permissions: {app.lines()}")
+    ctx.expect(logged(app, "held back until the app has"), "and apksim says why")
+    ctx.expect(app.command("gms sleep") == "sleep 1 requests", "the registrations are still there")
+    for name in ("ACCESS_FINE_LOCATION", "ACCESS_BACKGROUND_LOCATION", "ACTIVITY_RECOGNITION"):
+        app.command("permission grant " + name)
+    app.mark()
+    app.command("location 37.5666 126.9781")
+    app.command("gms sleep classify 80")
+    for want in ("location.lasting ENTER lasting", "sleep.slow event"):
+        said(ctx, app, want, 10)
+    app.quit()
+
+
+def activity_updates_keep_their_time(ctx):
+    """An activity request's next update is when it was due, not at once, when more than a period has gone by."""
+    slot = [*OPTIONS, "--data-slots", "gmsperiod"]
+    app = ctx.launch(slot)
+    app.open("gmsfixture://location")
+    line(ctx, app, "location.updates requested")
+    app.mark()
+    tap(ctx, app, "receiver activity")
+    said(ctx, app, "activity.slow update")  # the one at once
+    kept = gms_folder(app) / "registrations"
+    app.command("wait 1000")
+    app.quit()
+    written = int(kept.read_text().splitlines()[2])
+
+    # A period and a half later on the app's clock: the next one is half a minute off.
+    app = ctx.launch([*slot, "--no-activity", "--clock", str(written + 90_000)], fresh=False)
+    app.command("wait 3000")
+    ctx.expect("activity.slow update" not in app.lines(), f"none at once: {app.lines()}")
+    ctx.expect(app.command("gms activity").endswith("1 update requests, 1 transition requests"), app.command("gms activity"))
+    app.quit()
+
+
+def unreadable_registrations(ctx):
+    """A damaged file, and geofences that expired meanwhile."""
+    slot = [*OPTIONS, "--data-slots", "gmsdamaged"]
+    app = ctx.launch(slot)
+    app.open("gmsfixture://location")
+    line(ctx, app, "location.updates requested")
+    kept = gms_folder(app) / "registrations"
+    app.quit()
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    kept.write_text("garbage\n")
+    app = ctx.launch([*slot, "--no-activity"], fresh=False)
+    ctx.expect(logged(app, "gms: state: registrations not restored: the file is damaged"), "said as damage")
+    app.quit()
+
+
 def mock_location_app(ctx):
     """`gms location mock-app none`: mock mode asks for the app to be the developer options' mock location app, as a
     device does; kept in the data slot."""
@@ -974,6 +1088,18 @@ def routes_set_the_activity(ctx):
     app.mark()
     tap(ctx, app, "activity updates")
     said(ctx, app, "activity.updates requested")
+    with tempfile.TemporaryDirectory() as folder:
+        gpx = Path(folder) / "walk.gpx"
+        gpx.write_text('<gpx><trk><trkseg><trkpt lat="51.5007" lon="-0.1246"></trkpt>'
+                       '<trkpt lat="51.5017" lon="-0.1246"></trkpt></trkseg></trk></gpx>')
+        app.command("location run")
+        answer = app.command(f"location gpx {gpx}")
+        ctx.expect(answer.startswith("moving: "), "the GPX route started: " + answer)
+        app.command("gms activity routes on")
+        ctx.expect(app.command("gms activity").startswith("activity STILL 100;"),
+                   "a GPX route ends what was remembered of the built-in one: " + app.command("gms activity"))
+        app.command("gms activity routes off")
+    app.mark()
     app.command("location run")
     app.command("wait 1500")
     ctx.expect("activity.update RUNNING 100" not in app.lines(), "off: a route leaves the activity alone")
@@ -1010,6 +1136,10 @@ def run(ctx):
     coarse(ctx)
     lasting_geofence(ctx)
     registrations_outlive_the_process(ctx)
+    kept_as_the_app_left_them(ctx)
+    registrations_need_the_permission(ctx)
+    activity_updates_keep_their_time(ctx)
+    unreadable_registrations(ctx)
     sleep_events(ctx)
     orientation(ctx)
     switched_off(ctx)

@@ -47,13 +47,17 @@ final class GmsPackages {
 
   private record Version(String name, long code) {}
 
+  private record Chosen(boolean older) {}
+
   /**
    * Whether this launch reports the older versions: asked for, or with real FCM, which answers the library's Messenger
-   * protocol and not the registration by installation ID.
+   * protocol and not the registration by installation ID. Chosen as the packages are installed, so that Play services
+   * coming back (`gms availability`) has the version the Play Store beside it has.
    */
   private static boolean older(Gms gms) {
-    return "old".equals(Settings.Global.getString(gms.app().getContentResolver(), VERSIONS_SETTING))
-        || "real".equals(GmsGate.fcm());
+    return gms.state(Chosen.class, () -> new Chosen(
+        "old".equals(Settings.Global.getString(gms.app().getContentResolver(), VERSIONS_SETTING))
+            || "real".equals(GmsGate.fcm()))).older();
   }
 
   static void add(Gms gms) {

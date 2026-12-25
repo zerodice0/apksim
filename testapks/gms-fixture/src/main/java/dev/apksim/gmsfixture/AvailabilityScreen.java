@@ -23,6 +23,7 @@ final class AvailabilityScreen extends Screen {
   void open() {
     activity.button("check", this::check);
     activity.button("signers", this::signers);
+    activity.button("versions", this::versions);
     // What an app does about an error the library calls resolvable: its dialog, its PendingIntent, and the activity the
     // library puts between a ConnectionResult's resolution and the app.
     activity.button("update dialog", () -> GoogleApiAvailability.getInstance()
@@ -113,6 +114,17 @@ final class AvailabilityScreen extends Screen {
       for (int i = 0; i < 4; i++) s.append(String.format("%02x", sha1[i]));
     }
     return s.toString();
+  }
+
+  private void versions() {
+    try {
+      PackageManager packages = activity.getPackageManager();
+      Report.line("availability.versions",
+          packages.getPackageInfo("com.google.android.gms", 0).getLongVersionCode() + " "
+              + packages.getPackageInfo("com.android.vending", 0).getLongVersionCode());
+    } catch (PackageManager.NameNotFoundException e) {
+      Report.failure("availability.versions", e);
+    }
   }
 
   private void check() {

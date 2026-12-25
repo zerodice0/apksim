@@ -111,7 +111,8 @@ for that option's `none` deletes the slot's saved account or added products too.
 copies it.
 
 A registration goes through `RestartState.registration` with its PendingIntent, which writes none for a cancelled one
-(the simulation drops it only at the next send, and making it again would revive it). What cannot be written is left out
+(the simulation drops it only at the next send, and making it again would revive it). `RestartState.sent` says what a
+line would say of a PendingIntent now, for `Registrations` to notice a `cancel()` or new extras. What cannot be written is left out
 and logged, and never fails the checkpoint: a `Binder` in the intent's extras (Robolectric's marshall throws an
 `AssertionError` for it), or another PendingIntent there, which Robolectric writes as its place in a list of this
 process, at any depth. `restartCommands` runs on the thread that exits for a restart, not always the main one: a list
@@ -145,14 +146,23 @@ Safe Browsing's session and `integrity expire`'s providers end with the process:
 
 A device's Play services keeps an app's PendingIntent registrations while the app has no process, until a reboot, the
 app's data is cleared or the app is updated. So each holder's `registrationLines` (the same `@CLASS BASE64` lines) are
-also written to `<slot>.device/gms/registrations`, after a first line `apk KEY` (`ApkCache.key` of the running APK) and
-the app's clock at the write. The classes that change a registration call `Registrations.changed` (their `log`, and where
-a geofence's side or a subscription's last fix moves); the next `Gms.flush` (Host's loop, every 250 ms at most, and at
-exit) rewrites the file, or deletes it with nothing held. A launch that is neither a restart nor a replay (those have
-the same lines in their restart state) makes them again before the providers, unless the key differs (an update) and
-with `RestartState.away()` at the time since the write, which a `Restorer` takes off durations, expiry, dwell and report
-timers and fix ages. `--fresh` empties the folder, as clearing the data does. apksim has no reboot, so nothing models one.
-A PendingIntent that cannot be written (above) is said once and is gone at the next launch. A broadcast to a manifest
+also written to `<slot>.device/gms/registrations`, after three lines: `format 1` (raised when a holder's fields change),
+`apk KEY` (`ApkCache.key` of the running APK) and the app's clock at the write. The classes that change a registration
+call `Registrations.changed` (their `log`, and where a geofence's side or a subscription's last fix moves). The app can
+also change one without telling anyone, so each `Gms.flush` (Host's loop, every 250 ms at most, and at exit) compares
+each written PendingIntent (cancelled, or its intents' bytes) with what was written. On either, it rewrites the file, or
+deletes it with nothing held; a write that fails, or a holder that cannot be read, leaves the file and is tried at the
+next flush. A launch that is neither a restart nor a replay (those have the same lines in their restart state) makes
+them again before the providers, unless the key differs (an update) and with `RestartState.away()` at the time since the
+write, which a `Restorer` takes off durations, expiry, dwell and report timers and fix ages (an activity request's next
+update keeps its phase: its line is only as new as the last change). `--fresh` empties the folder, as clearing the data
+does. apksim has no reboot, so nothing models one. A PendingIntent that cannot be written (above) is said once and is
+gone at the next launch.
+
+Events to these PendingIntents go only while the app holds what the request needed (`LocationService.mayGetUpdates`,
+`mayGetGeofences`, `mayGetActivity`), checked at each send and not at the restore: runtime grants are not kept between
+launches, and the registration stays for when the app has asked again. A geofence does not move meanwhile, so the fix
+after the grant reports it. A recording's checkpoint leaves the file out (the replay has the lines in its restart state). A broadcast to a manifest
 receiver reaches the app with no activity (`--no-activity`), which is how a device's wakes it. Mock mode, listeners and
 callbacks are not kept. A test run keeps nothing.
 
@@ -171,7 +181,7 @@ callbacks are not kept. A test run keeps nothing.
 | `ServiceManager` lookup of `credential` | `LazyBinderServices.onMiss` → `Gms.systemService` |
 | `gms` control command | `DeviceControls` → `GmsCommands.run` |
 | Settings flush (periodic and at exit) | `SlotDevice.flush` → `Gms.flush` |
-| A recording's checkpoint | `FlightRecorder` leaves `<slot>.device/gms/private/` out; `gms` commands that change state are recorded; with the switch on, the checkpoint's `device.playServices` holds the options |
+| A recording's checkpoint | `FlightRecorder` leaves `<slot>.device/gms/private/`, `gms/registrations` and Analytics' events and user properties out; `gms` commands that change state are recorded; with the switch on, the checkpoint's `device.playServices` holds the options |
 | `apksim replay` | `ReplayPlan.playServicesOptions` turns `device.playServices` back into launch options; the slot's `gms/restart-state`, from the checkpoint, is run at launch ("What outlives the process") |
 
 `startIntentSenderForResult` needs no hook for the simulation: Robolectric's `ShadowActivity` sends the PendingIntent
@@ -2193,16 +2203,17 @@ own measurement code hands each event and property over, every call two-way.
 | 2 | setUserProperty: `UserAttributeParcel` (2 name, 4 long, 6 string, 7 origin, 8 double; no value removes), `AppMetadata` | the property |
 | 4, 6, 20, 25, 26, 27 | app launched, measurement enabled, consent and background: `AppMetadata` | its consent and enabled flag |
 | 5, 9 | logEventAndBundle: `EventParcel`, strings | the event (9 answers no bundle) |
-| 7, 14 | getAllUserProperties, getUserProperties | answered with what is kept |
+| 7, 14 | getAllUserProperties, getUserProperties (…, int includeInternal, …) | answered with what is kept, without the `_` names unless asked for |
 | 11 | getAppInstanceId | a random ID, 32 hex digits |
-| 18, 19 | resetAnalyticsData; setDefaultEventParameters: Bundle, `AppMetadata` | reset; merged |
+| 18, 19 | resetAnalyticsData; setDefaultEventParameters: Bundle, `AppMetadata` | reset, the default parameters too; the Bundle is the whole set (the library merges and removes keys itself) |
 | 10, 12, 13, 15–17, 21, 24, 29–31 | current screen, conditional properties, another app's properties, consent, trigger URIs, server-side tagging | nothing, or an empty answer |
 
 `AppMetadata` (`zzr`): 9 measurement enabled, 25 the storage consent string (`G1` then `ad_storage` and
 `analytics_storage`, `0` denied, `1` granted, `+` unset), 31 the DMA one (`SOURCE:` then `ad_user_data`);
 `ad_personalization` is the `_npa` user property. Reserved names are shown as DebugView names them (`Analytics`' tables;
 `_err` and `_ev` are the library's note that it dropped a parameter). State is `<slot>.device/gms/analytics.json` (the
-newest 1,000 events). Below `FirebaseAnalytics`' own API nothing is simulated: no upload, sampling, server
+newest 1,000 events); `FlightRecorder` takes the events and every user property but `_npa` out of its copy
+(`Analytics.forRecording`). Below `FirebaseAnalytics`' own API nothing is simulated: no upload, sampling, server
 configuration, DebugView, conditional properties or key events. **Not compared with a device**, any of it.
 
 Checks: `scripts/gms_checks/analytics.py` on the fixture's `analytics` module (its own APK: the library reads the

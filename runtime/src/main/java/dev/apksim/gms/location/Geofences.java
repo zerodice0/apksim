@@ -211,7 +211,8 @@ final class Geofences {
   /** ENTER and EXIT for the geofences this fix is on the other side of than the last report (the first: the triggers). */
   void evaluate(Location fix) {
     last = fix;
-    if (fences.isEmpty()) return;
+    // Nothing moves while the app may not be told, so that it is once it may.
+    if (fences.isEmpty() || !LocationService.mayGetGeofences(gms.app())) return;
     long now = SystemClock.uptimeMillis();
     float[] distance = new float[1];
     for (Fence f : fences.values()) {
@@ -222,6 +223,7 @@ final class Geofences {
       if (f.next != null) {
         if (f.inside != null && inside == f.inside) {  // back before the report: as if it never left
           f.next = null;
+          Registrations.changed(gms);
           if (f.cut) {
             f.cut = false;
             dwell(f, f.spec.loiteringMs());
@@ -230,6 +232,7 @@ final class Geofences {
       } else if (f.inside == null || inside != f.inside) {
         f.next = inside;
         f.due = now + (f.inside == null ? 0 : Math.max(0, f.spec.responsivenessMs()));
+        Registrations.changed(gms);
         if (!inside && f.dwell != null) {
           main.removeCallbacks(f.dwell);
           f.dwell = null;
@@ -243,8 +246,8 @@ final class Geofences {
 
   /** Sends what is due, the geofences one moment moves the same way in one event, and waits for the next. */
   private void report() {
-    Registrations.changed(gms);  // the side of each geofence the app was last told
     main.removeCallbacks(report);
+    if (!LocationService.mayGetGeofences(gms.app())) return;
     long now = SystemClock.uptimeMillis();
     long soonest = Long.MAX_VALUE;
     Map<PendingIntent, List<Parcels.Fence>> entered = new LinkedHashMap<>();
@@ -255,6 +258,7 @@ final class Geofences {
         soonest = Math.min(soonest, f.due);
         continue;
       }
+      Registrations.changed(gms);  // the side of the geofence the app was last told
       boolean first = f.inside == null;
       int wanted = first ? f.spec.transitions() & f.initialTrigger : f.spec.transitions();
       f.inside = f.next;
@@ -285,6 +289,7 @@ final class Geofences {
   }
 
   private void send(PendingIntent intent, int transition, List<Parcels.Fence> specs) {
+    if (!LocationService.mayGetGeofences(gms.app())) return;  // a DWELL whose permission went meanwhile
     ArrayList<byte[]> list = new ArrayList<>(specs.size());
     for (Parcels.Fence spec : specs) list.add(Parcels.bytes(p -> Parcels.writeFence(p, spec)));
     Intent extras = new Intent()
@@ -313,6 +318,7 @@ final class Geofences {
       drop(fence);
     }
     fences.clear();
+    if (!LocationService.mayGetGeofences(gms.app())) told.clear();
     for (PendingIntent intent : told) {
       try {
         intent.send(gms.app(), 0, new Intent().putExtra("gms_error_code", NOT_AVAILABLE));

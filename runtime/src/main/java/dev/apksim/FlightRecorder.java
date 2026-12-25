@@ -951,6 +951,12 @@ final class FlightRecorder {
           Path device = data.resolveSibling(data.getFileName() + ".device");
           if (Files.isDirectory(device)) cloneTree(device, dir.resolve("slot.device"), List.of(), notes);
           Storage.deleteTree(dir.resolve("slot.device/gms/private"));  // credentials never enter a recording
+          // Nor what the Play services simulation kept that a replay does not need: the registrations of the next launch
+          // (the replay has them from the restart state below), and Analytics' events and user properties.
+          Files.deleteIfExists(dir.resolve("slot.device/gms/" + dev.apksim.gms.Registrations.FILE));
+          Files.deleteIfExists(dir.resolve("slot.device/gms/analytics.json.tmp"));
+          Path analytics = dir.resolve("slot.device/gms/analytics.json");
+          if (Files.exists(analytics)) dev.apksim.gms.analytics.Analytics.forRecording(analytics);
           // What the simulated Play services hold in memory, for a replay from here (reads only). Never a file the
           // slot still had from an earlier exit.
           Files.deleteIfExists(dir.resolve("slot.device/gms/" + dev.apksim.gms.RestartState.FILE));

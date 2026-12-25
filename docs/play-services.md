@@ -40,7 +40,14 @@ activity recognition and Sleep API requests are kept in the data slot: the next 
 sends the `PendingIntent` to your app, also in a launch with no activity (`--no-activity`). Time that passed by the
 app's clock counts against their durations and expiry. They go with the app's data (`--fresh`, a new data slot) and
 with an update (another APK); a device drops them at a reboot too, which apksim does not have. Listeners and callbacks
-end with the process, as on a device. An instrumented test keeps none.
+end with the process, as on a device. An instrumented test keeps none. A registration whose `PendingIntent` the app
+cancelled is not kept, and new extras (`FLAG_UPDATE_CURRENT`) are what the next launch sends.
+
+A registration sends nothing while the app lacks the permission its request needed: a location permission for location
+updates, fine and (from Android 10) background location for geofences, `ACTIVITY_RECOGNITION` for activity recognition
+and sleep. Runtime grants are not kept from one launch to the next, so relaunch with `--permissions grant`, or let the
+app ask again (`permission allow`), before expecting events; stderr says which registrations are held back. A device
+keeps its grants, and what it does with a registration whose permission was taken away was not compared.
 
 ## What works
 
@@ -1030,10 +1037,11 @@ your app.) Without `--play-services sim` nothing changes: the library finds no P
 | `gms analytics events [N]` | The newest N events (20) as one line of JSON, with their parameters, items included, under DebugView's names |
 | `gms analytics clear` | Forgets the events |
 
-Each event and change is also printed as it arrives (`[apksim] gms: analytics: …`). The events (the newest 1,000), the
-properties and the instance ID are kept in the data slot; an instrumented test keeps none. `resetAnalyticsData()`
-removes the user ID and properties and gives a new instance ID. Default event parameters are added to the events that
-follow. The library collects events on its own threads, so `gms analytics` may lag a call by a moment.
+Each event and change is also printed as it arrives, with its values (`[apksim] gms: analytics: …`). The events (the
+newest 1,000), the properties and the instance ID are kept in the data slot; an instrumented test keeps none. A flight
+recording takes the instance ID and consent only, not the events or user properties. `resetAnalyticsData()` removes the
+user ID, properties and default event parameters and gives a new instance ID. Default event parameters are added to the
+events that follow. The library collects events on its own threads, so `gms analytics` may lag a call by a moment.
 
 **Not compared with a device:** all of it. In particular Play services there also decides what to upload and when,
 applies conditional user properties and server settings, and builds DebugView; apksim does none of that.
@@ -1159,7 +1167,8 @@ follows the library's contract and Google's documentation.
   with them. `--google-account oauth` is not restored: a replay asks Google for nothing. An option you give to `replay`
   wins over the recorded one; [saved options](saved-options.md) do not change these. The account's email is in the
   recording, so use a made-up one. `--fcm real` is replayed as `--fcm local`, with
-  a line saying so; with `--live-network` it is not restored, so add `--fcm real` if you mean to register with Google
+  a line saying so, and the app then sees the current Play services version rather than the older one `--fcm real`
+  reports; with `--live-network` it is not restored, so add `--fcm real` if you mean to register with Google
   again (the recording does not carry the registration). `--billing-key` is not recorded: give it to `replay` again if
   the app checks signatures. Purchases, products added with `gms billing product add`, programs enrolled with
   `gms billing enroll`, the billing country and prices of `gms billing country` and `price`, and the account chosen with
@@ -1179,6 +1188,8 @@ follows the library's contract and Google's documentation.
   `Binder` or another `PendingIntent` in its extras. Google's location library tells Play services to leave mock mode
   only if it turned it on in the same process, so in a replay `setMockMode(false)` does nothing to a restored mock mode
   until the app has called `setMockMode(true)` again.
+- **Analytics** events and user properties (the user ID among them) are not in a recording, only the app instance ID
+  and consent. The `PendingIntent`s of the app's registrations are, with their extras.
 - **Saved passwords and passkeys** are not in a recording. A replay that reads one saved before the recording's start
   finds no credential. A `gms signin password add` in a recording keeps the ID, not the password.
 

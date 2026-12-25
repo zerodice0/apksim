@@ -231,10 +231,14 @@ final class Fixes implements ShadowSimLocationManager.ExactListener, RestartStat
         expireLater(subscription);
         listen();
         log("updates restored");
+        LocationService.heldBack(gms, "location", LocationService.mayGetUpdates(gms.app()), "a location permission");
       }
       case KEPT_GEOFENCE -> {
         geofences.restore(in);
-        listen();
+        if (geofences.isEmpty()) stopIfIdle();
+        else listen();
+        LocationService.heldBack(gms, "location", LocationService.mayGetGeofences(gms.app()),
+            "ACCESS_FINE_LOCATION and ACCESS_BACKGROUND_LOCATION");
       }
       default -> throw new IllegalArgumentException("unknown location registration");
     }
@@ -514,7 +518,12 @@ final class Fixes implements ShadowSimLocationManager.ExactListener, RestartStat
     sendAvailability(s);
   }
 
+  private boolean heldBack(Subscription s) {
+    return s.receiver.type() == Parcels.Receiver.PENDING_INTENT && !LocationService.mayGetUpdates(gms.app());
+  }
+
   private void offer(Subscription s, Location raw, boolean gps) {
+    if (heldBack(s)) return;
     if (!served(s.request.priority(), gps)) {
       unavailable(s);
       return;
@@ -629,6 +638,7 @@ final class Fixes implements ShadowSimLocationManager.ExactListener, RestartStat
 
   /** onLocationAvailability to a LocationCallback; to a PendingIntent, an Intent with the availability alone. */
   private void sendAvailability(Subscription s) {
+    if (heldBack(s)) return;
     if (s.receiver.type() == Parcels.Receiver.PENDING_INTENT) {
       Parcelable availability = availability(s);
       if (availability != null) sendIntent(s, new Intent().putExtra(AVAILABILITY_EXTRA, availability));

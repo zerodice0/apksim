@@ -28,7 +28,7 @@ import org.json.JSONObject;
  * collection is on, as DebugView would show them. Kept in {@code <slot>.device/gms/analytics.json} (a test run keeps
  * nothing), as Play services keeps a user's properties across the app's processes. Nothing is sent anywhere.
  */
-final class Analytics implements Flushable {
+public final class Analytics implements Flushable {
   /** An event as the library handed it over. */
   record Event(String name, String origin, Bundle params, long time) {}
 
@@ -71,6 +71,24 @@ final class Analytics implements Flushable {
 
   private Analytics(Gms gms) {
     this.gms = gms;
+  }
+
+  /**
+   * A flight recording's copy of the file at {@code file}: the app instance ID, consent and collection stay, so that a
+   * replay has them; the events and the user's ID and properties, which the recording's window says nothing of, go.
+   */
+  public static void forRecording(Path file) throws IOException {
+    try {
+      JSONObject kept = new JSONObject(Files.readString(file, StandardCharsets.UTF_8));
+      JSONArray users = kept.getJSONArray("properties");
+      for (int i = users.length() - 1; i >= 0; i--) {
+        if (!users.getJSONObject(i).getString("name").equals("_npa")) users.remove(i);
+      }
+      kept.put("events", new JSONArray());
+      Files.writeString(file, kept.toString(), StandardCharsets.UTF_8);
+    } catch (JSONException e) {
+      Files.delete(file);  // damaged: nothing of it goes out
+    }
   }
 
   static Analytics of(Gms gms) {
@@ -174,30 +192,28 @@ final class Analytics implements Flushable {
   }
 
   /** The user properties whose library name starts with {@code prefix}. */
-  synchronized List<Property> properties(String prefix) {
-    return properties.values().stream().filter(p -> prefix == null || p.name().startsWith(prefix)).toList();
+  synchronized List<Property> properties(String prefix, boolean internal) {
+    return properties.values().stream().filter(p -> (internal || !p.name().startsWith("_"))
+        && (prefix == null || p.name().startsWith(prefix))).toList();
   }
 
+  /** The whole set: the library merges what the app gives and leaves out what it removed. */
   synchronized void defaults(Bundle params) {
-    // Null clears them; otherwise each call merges, a null value removing its parameter.
-    if (params == null) {
-      defaults = null;
-    } else {
-      if (defaults == null) defaults = new Bundle();
-      for (String key : params.keySet()) {
-        if (params.get(key) == null) defaults.remove(key);
-        else put(defaults, key, params.get(key));
-      }
+    defaults = null;
+    if (params != null && !params.isEmpty()) {
+      defaults = new Bundle();
+      for (String key : params.keySet()) put(defaults, key, params.get(key));
     }
     note("default event parameters " + (defaults == null ? "cleared" : "set"));
   }
 
   /**
-   * resetAnalyticsData: the user's ID, properties and instance ID go; what was already logged stays in the list, and so
-   * does _npa, which follows from the consent.
+   * resetAnalyticsData: the user's ID, properties, instance ID and default event parameters go; what was already logged
+   * stays in the list, and so does _npa, which follows from the consent.
    */
   synchronized void reset() {
     properties.keySet().retainAll(List.of("_npa"));
+    defaults = null;
     instance = newInstance();
     dirty = true;
     note("analytics data reset");

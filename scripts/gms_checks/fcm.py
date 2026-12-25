@@ -394,6 +394,24 @@ def by_installation_id(ctx):
         app.quit()
 
 
+def versions_stay(ctx):
+    """The Play services and Play Store versions are chosen at the launch: nothing later changes one of them alone."""
+    old = "254730035 84731030"
+    app = ctx.launch([*OPTIONS, "--setting", "global:apksim_play_versions=old"])
+    app.open("gmsfixture://availability")
+    app.wait_line("availability ")
+    app.command("wait 500")  # the buttons are laid out after the first check
+    ctx.expect(pressed(app, "versions", "availability.versions") == "availability.versions " + old, "the older versions")
+    put = base64.b64encode(b"settings put global apksim_play_versions new").decode()
+    answer = app.command("tabshell full " + put)
+    ctx.expect(answer.startswith("ok 0"), "the setting changed: " + answer)
+    for state in ("2", "ok"):
+        app.command("gms availability " + state)
+    got = pressed(app, "versions", "availability.versions")
+    ctx.expect(got == "availability.versions " + old, "and still after Play services came back: " + got)
+    app.quit()
+
+
 def run(ctx):
     # A recording launches cold, and the server's certificate needs openssl.
     served = ctx.cold and shutil.which("openssl") is not None
@@ -416,6 +434,7 @@ def run(ctx):
     delegation(ctx)
     old_libraries(ctx)
     by_installation_id(ctx)
+    versions_stay(ctx)
     rules(ctx)
     if ctx.cold:
         in_memory(ctx)  # a --jvm option launches cold

@@ -135,6 +135,10 @@ final class LocationScreen extends Screen {
     activity.button("check passive", () -> checkSettings("location.passive", Priority.PRIORITY_PASSIVE));
     activity.button("slow updates", this::slowUpdates);
     activity.button("cancelled geofence", this::addCancelledGeofence);
+    activity.button("later cancelled geofence", this::addLaterCancelledGeofence);
+    activity.button("changed extras", this::addChangedGeofence);
+    activity.button("brief lasting geofence", this::addBriefGeofence);
+    activity.button("receiver activity", this::receiverActivity);
     activity.button("unsaved geofences", this::addUnsavedGeofences);
     activity.button("binder intent", () -> activity.getIntent().putExtra("binder", binder()));
     activity.button("restart app", this::restart);
@@ -566,6 +570,56 @@ final class LocationScreen extends Screen {
   private void addCancelledGeofence() {
     PendingIntent to = toReceiver(8, new Intent());
     receiverGeofence("cancelled", to, to::cancel);
+  }
+
+  /** Cancelled two seconds after it was added: after apksim has kept it. */
+  private void addLaterCancelledGeofence() {
+    PendingIntent to = toReceiver(12, new Intent());
+    receiverGeofence("later", to, () -> later(() -> {
+      to.cancel();
+      Report.line("location.later", "cancelled");
+    }));
+  }
+
+  /** Its extras changed two seconds after it was added, as FLAG_UPDATE_CURRENT does for every holder. */
+  private void addChangedGeofence() {
+    receiverGeofence("changed", toReceiver(13, new Intent().putExtra("note", "first")), () -> later(() -> {
+      toReceiver(13, new Intent().putExtra("note", "second"));
+      Report.line("location.changed", "updated");
+    }));
+  }
+
+  private static void later(Runnable r) {
+    new android.os.Handler(Looper.getMainLooper()).postDelayed(r, 2000);
+  }
+
+  /** A geofence that expires after three seconds. */
+  private void addBriefGeofence() {
+    GeofencingRequest request = new GeofencingRequest.Builder()
+        .addGeofence(fence("expiring")
+            .setExpirationDuration(3000)
+            .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_ENTER)
+            .build())
+        .build();
+    geofencing.addGeofences(request, toReceiver(14, new Intent()))
+        .addOnSuccessListener(v -> Report.line("location.expiring", "added"))
+        .addOnFailureListener(e -> Report.failure("location.expiring", e));
+  }
+
+  /** Activity updates a minute apart, transitions and sleep events, all to the manifest receiver. */
+  private void receiverActivity() {
+    try {
+      report("activity.receiver updates", recognition.requestActivityUpdates(60_000, toReceiver(15, new Intent())));
+      List<ActivityTransition> wanted = new ArrayList<>();
+      wanted.add(new ActivityTransition.Builder().setActivityType(DetectedActivity.RUNNING)
+          .setActivityTransition(ActivityTransition.ACTIVITY_TRANSITION_ENTER).build());
+      report("activity.receiver transitions", recognition.requestActivityTransitionUpdates(
+          new ActivityTransitionRequest(wanted), toReceiver(16, new Intent())));
+      report("activity.receiver sleep", recognition.requestSleepSegmentUpdates(toReceiver(17, new Intent()),
+          SleepSegmentRequest.getDefaultSleepSegmentRequest()));
+    } catch (RuntimeException e) {
+      Report.failure("activity.receiver", e);
+    }
   }
 
   private android.os.Messenger binder() {

@@ -41,8 +41,7 @@ public final class MeasurementService implements GmsService {
           }
           case 7 -> {  // getAllUserProperties(AppMetadata, includeInternal)
             analytics.seen(object(data, MeasurementService::metadata));
-            data.readInt();
-            list(reply, analytics.properties(""));
+            list(reply, analytics.properties("", data.readInt() != 0));
             return true;
           }
           case 10 -> {  // setCurrentScreen: its screen_view comes as an event
@@ -56,7 +55,8 @@ public final class MeasurementService implements GmsService {
           case 12, 13 -> analytics.note("a conditional user property was set; conditions are not simulated");
           case 14 -> {  // getUserProperties(origin, namePrefix, includeInternal, AppMetadata)
             data.readString();
-            list(reply, analytics.properties(data.readString()));
+            String prefix = data.readString();
+            list(reply, analytics.properties(prefix, data.readInt() != 0));
             return true;
           }
           case 15, 16, 17, 24 -> {  // properties of another app, conditional properties, trigger URIs: none

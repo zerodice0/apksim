@@ -159,14 +159,38 @@ public final class LocationService implements GmsService, RestartState.Restorer 
   }
 
   private static void requireActivityRecognition(Application app) {
-    if (app.checkSelfPermission(Manifest.permission.ACTIVITY_RECOGNITION) == PackageManager.PERMISSION_GRANTED) return;
-    // Apps for Android 9 and older declare the Play services permission instead, granted at install.
-    if (app.getApplicationInfo().targetSdkVersion < 29
-        && app.checkSelfPermission("com.google.android.gms.permission.ACTIVITY_RECOGNITION")
-            == PackageManager.PERMISSION_GRANTED) {
-      return;
-    }
+    if (mayGetActivity(app)) return;
     throw new SecurityException("Activity detection usage requires the ACTIVITY_RECOGNITION permission");
+  }
+
+  // What the request for each kind of event needed. A registration outlives the grant (kept for the next launch, or the
+  // permission revoked): its events go only while the app holds it.
+
+  static boolean mayGetUpdates(Application app) {
+    return holds(app, Manifest.permission.ACCESS_FINE_LOCATION)
+        || holds(app, Manifest.permission.ACCESS_COARSE_LOCATION);
+  }
+
+  static boolean mayGetGeofences(Application app) {
+    return holds(app, Manifest.permission.ACCESS_FINE_LOCATION)
+        && (app.getApplicationInfo().targetSdkVersion < 29
+            || holds(app, Manifest.permission.ACCESS_BACKGROUND_LOCATION));
+  }
+
+  /** Apps for Android 9 and older declare the Play services permission instead, granted at install. */
+  static boolean mayGetActivity(Application app) {
+    return holds(app, Manifest.permission.ACTIVITY_RECOGNITION)
+        || app.getApplicationInfo().targetSdkVersion < 29
+            && holds(app, "com.google.android.gms.permission.ACTIVITY_RECOGNITION");
+  }
+
+  private static boolean holds(Application app, String permission) {
+    return app.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED;
+  }
+
+  /** As a registration is restored: says so when the app cannot have its events yet. */
+  static void heldBack(Gms gms, String module, boolean may, String permission) {
+    if (!may) gms.log(module, "its events are held back until the app has " + permission);
   }
 
   /**

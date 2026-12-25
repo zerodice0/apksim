@@ -14,6 +14,7 @@ import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import org.robolectric.Shadows;
@@ -66,8 +67,10 @@ public final class RestartState {
   public static final String FILE = "restart-state";
 
   private static long away;
-  /** Where this thread says that a registration cannot be written, or null: the log. */
-  private static final ThreadLocal<Consumer<String>> LEFT_OUT = new ThreadLocal<>();
+  /** While this thread collects the registration lines: what hears of them, or null. */
+  private static final ThreadLocal<Noting> NOTING = new ThreadLocal<>();
+
+  private record Noting(Consumer<String> leftOut, Map<PendingIntent, byte[]> sent) {}
 
   private RestartState() {}
 
@@ -76,18 +79,42 @@ public final class RestartState {
     return away;
   }
 
-  /** Every holder's {@link Holder#registrationLines}; {@code leftOut} hears of what cannot be written. */
-  static List<String> registrationLines(Gms gms, Consumer<String> leftOut) {
+  /**
+   * Every holder's {@link Holder#registrationLines}, or null when one could not be read. {@code leftOut} hears of what
+   * cannot be written, and {@code sent} gets each written PendingIntent with what {@link #sent(PendingIntent)} says
+   * of it.
+   */
+  static List<String> registrationLines(Gms gms, Consumer<String> leftOut, Map<PendingIntent, byte[]> sent) {
     List<String> lines = new ArrayList<>();
-    LEFT_OUT.set(leftOut);
+    NOTING.set(new Noting(leftOut, sent));
     try {
       for (Object state : gms.states()) {
-        if (state instanceof Holder holder) lines.addAll(read(gms, holder::registrationLines));
+        if (!(state instanceof Holder holder)) continue;
+        List<String> held = read(gms, holder::registrationLines);
+        if (held == null) return null;
+        lines.addAll(held);
       }
     } finally {
-      LEFT_OUT.remove();
+      NOTING.remove();
     }
     return lines;
+  }
+
+  /**
+   * What a line of {@code to} would say of it now: null once cancelled, empty when it cannot be written. A cancel() and
+   * the new extras of FLAG_UPDATE_CURRENT tell no one, so the kept lines are compared with this.
+   */
+  static byte[] sent(PendingIntent to) {
+    if (Shadows.shadowOf(to).isCanceled()) return null;
+    Parcel parcel = Parcel.obtain();
+    try {
+      writePendingIntent(parcel, to);
+      return parcel.marshall();
+    } catch (RuntimeException | AssertionError e) {
+      return new byte[0];
+    } finally {
+      parcel.recycle();
+    }
   }
 
   /** The registration lines a launch kept, {@code ms} old. */
@@ -112,8 +139,8 @@ public final class RestartState {
       lines.add("@" + by.getName() + " " + Base64.getEncoder().encodeToString(parcel.marshall()));
     } catch (RuntimeException | AssertionError e) {
       // AssertionError: what Robolectric's marshall throws for a Binder (a Messenger or ResultReceiver extra).
-      Consumer<String> leftOut = LEFT_OUT.get();
-      if (leftOut != null) leftOut.accept(e.toString());
+      Noting noting = NOTING.get();
+      if (noting != null) noting.leftOut().accept(e.toString());
       else gms.log("state", "a registration is not kept: " + e);
     } finally {
       parcel.recycle();
@@ -128,10 +155,13 @@ public final class RestartState {
   public static void registration(List<String> lines, Gms gms, Class<? extends Restorer> by, PendingIntent to,
       Consumer<Parcel> writer) {
     if (Shadows.shadowOf(to).isCanceled()) return;
+    int before = lines.size();
     registration(lines, gms, by, parcel -> {
       writer.accept(parcel);
       writePendingIntent(parcel, to);
     });
+    Noting noting = NOTING.get();
+    if (noting != null && lines.size() > before) noting.sent().computeIfAbsent(to, RestartState::sent);
   }
 
   /** What makes the same PendingIntent again: its kind, request code, flags and intents. */
@@ -198,12 +228,13 @@ public final class RestartState {
     List<String> lines = new ArrayList<>();
     for (Object state : gms.states()) {
       if (!(state instanceof Holder holder)) continue;
-      lines.addAll(read(gms, () -> {
+      List<String> more = read(gms, () -> {
         List<String> held = new ArrayList<>(holder.restartCommands());
         held.addAll(holder.registrationLines());
         if (checkpoint) held.addAll(holder.checkpointCommands());
         return held;
-      }));
+      });
+      if (more != null) lines.addAll(more);
     }
     Path file = dir.resolve(FILE);
     Path temp = dir.resolve(FILE + ".tmp");
@@ -230,8 +261,8 @@ public final class RestartState {
   }
 
   /**
-   * One holder's lines. An app's restart reads them on the thread that exits, which need not be the main thread the
-   * holders' lists belong to: what fails on a list changing under it is read again.
+   * One holder's lines, or null. An app's restart reads them on the thread that exits, which need not be the main thread
+   * the holders' lists belong to: what fails on a list changing under it is read again.
    */
   private static List<String> read(Gms gms, Supplier<List<String>> holder) {
     for (int attempt = 1; ; attempt++) {
@@ -240,7 +271,7 @@ public final class RestartState {
       } catch (RuntimeException | AssertionError e) {
         if (attempt == 3) {
           gms.log("state", "not kept: " + e);
-          return List.of();
+          return null;
         }
       }
     }
