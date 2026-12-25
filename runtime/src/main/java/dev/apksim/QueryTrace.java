@@ -1,5 +1,9 @@
 package dev.apksim;
 
+import java.io.FileDescriptor;
+import java.io.FileOutputStream;
+import java.io.PrintStream;
+
 /**
  * {@code APKSIM_QUERY_TRACE=1}: what the app asks of the device, on stderr, for comparing each answer with a device's
  * (docs/internals/native.md "What an app asks"). Here the Java half: the package manager's answers about packages, their
@@ -8,6 +12,9 @@ package dev.apksim;
  */
 public final class QueryTrace {
   public static final boolean ON = on(System.getenv("APKSIM_QUERY_TRACE"));
+  // The process's own stderr, not System.err: an app may put a stream of its own there, whose code would then run for
+  // each line (and, making a File of a system path, trace again from inside it).
+  private static final PrintStream OUT = ON ? new PrintStream(new FileOutputStream(FileDescriptor.err), true) : null;
   private static final String[] SYSTEM_PATHS = {"/proc", "/sys", "/system", "/vendor", "/product", "/apex", "/dev", "/sbin",
       "/data/local", "/su", "/magisk", "/cache", "/metadata", "/odm"};
 
@@ -19,7 +26,7 @@ public final class QueryTrace {
 
   /** One line; call only when {@link #ON}. */
   public static void log(String line) {
-    System.err.println("[apksim] query-trace java " + line.replace('\n', ' '));
+    OUT.println("[apksim] query-trace java " + line.replace('\n', ' '));
   }
 
   /** A path the app's code made a File or stream of, when it is the system's rather than the app's own. */

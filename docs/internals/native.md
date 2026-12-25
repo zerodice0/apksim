@@ -591,17 +591,24 @@ SIGSYS (host.md "Fatal signals"; `gaps-fixture`). A 4 KB-aligned library of this
 ## What a device answers
 
 `getauxval` and `/proc/self/auxv` answer one auxiliary vector (`bionic.c` `AUXV`): the 16 KB page, `AT_HWCAP` of every
-Apple Silicon Mac (FP, ASIMD, AES, PMULL, SHA1, SHA2, CRC32, atomics and the rest; not CPUID, whose registers EL0
+Apple Silicon Mac (FP, ASIMD, AES, PMULL, SHA1, SHA2, CRC32, atomics, RDM and the rest; not CPUID, whose registers EL0
 cannot read here), 100 clock ticks, not secure. Before, `getauxval` answered 0 to all but the page size, so a library
 that picks its NEON or crypto paths by `AT_HWCAP` took a CPU without them, which no arm64 device is
-(`NativeLoaderTest.auxiliaryVectorIsADevices`). `/proc/cpuinfo` and `/proc/self/statm`: storage-and-device.md
+(`NativeLoaderTest.auxiliaryVectorIsADevices`). An IFUNC resolver gets them as bionic passes them (`elfloader.c`
+`resolve_ifunc`): arm64's `AT_HWCAP | _IFUNC_ARG_HWCAP` and the `__ifunc_arg_t`. A library's relocations that need a
+resolver of its own are applied once its code is executable, before its initializers (`apply_ifuncs`): an IRELATIVE
+resolver was called while the library was not executable yet, which ended the process (SIGBUS), and an exported IFUNC
+symbol was bound to the resolver in place of its function (`NativeLoaderTest.ifuncResolversGetTheHardwareCapabilities`).
+`/proc/cpuinfo` and `/proc/self/statm`: storage-and-device.md
 "`/proc` on the Mac".
 
 ## System properties
 
 `__system_property_get`, `_find`, `_read` and `_read_callback` (`bionic_common.c`, both hosts) answer what
 `android.os.SystemProperties` answers the app's Java code: ElfLoader gives the shim the framework's properties (Robolectric's
-build.prop with apksim's overrides, such as the ABIs) before each library loads. Before, no property had a value, so a
+build.prop with apksim's overrides, such as the ABIs) before each library loads. The ABIs are overridden before the
+app's Application class is initialized (`DeviceIdentity.beforeApplication`): a library loaded in its static initializer
+keeps what it reads there. Before, no property had a value, so a
 library read `""` for `ro.build.version.sdk` while Java read `37`, which no device does. The values are the framework's:
 `ro.product.model` is `robolectric` in both (`--build MODEL=...` changes `Build.MODEL`, not the property, as before).
 `NativeLoaderTest.systemPropertiesFindAndReadBack` checks the API level and the ABI through each reader. Not done:
@@ -614,14 +621,17 @@ library read `""` for `ro.build.version.sdk` while Java read `37`, which no devi
 differs from a device's: run the app with it, then ask the device the same with `adb shell`. It launches cold (a
 standby's JVM does not take the launch's environment), and nothing of it runs without the variable.
 `scripts/native-trace-check.sh` (in `native-loader-check.sh`) checks a line of each main kind on the test app and that
-none is printed without it.
+none is printed without it. **Do not share the output as it is:** nothing is masked, so it holds the strings the app
+passes through JNI (300 characters of each: tokens and passwords among them), environment values, the addresses it
+connects to, the commands it runs, and paths of the host, with the user's name.
 
 - The APK's own libraries (`native/nativetrace.c`): `[apksim] query-trace libfoo.so+0x1a2b stat("/system/bin/su") = -1
   errno=2`, errno in Android's numbers. Files and folders (open, fopen, stat, access, readlink, realpath, opendir,
   statfs, inotify), system properties, environment variables, dlopen/dlsym/dladdr/dl_iterate_phdr, commands and
   processes (exec, popen, system, posix_spawn, fork), ptrace, prctl, getauxval, uname, signals sent, exit and abort,
   connections and name lookups, the library's own system calls (rawsyscalls.c; not closes, reads, writes, futexes,
-  clocks or sleeps), and through JNI FindClass, member lookups and strings both ways. Only calls from ELF code.
+  clocks or sleeps), and through JNI FindClass, member lookups and strings both ways. Only calls from ELF code. A system
+  call's offset is the instruction after the library's `svc`, as a libc call's is the one after the call.
   `bionic_lookup` wraps the shim's function for a traced name, and the JNI table is wrapped where it is installed (both
   hosts).
 - Java (`QueryTrace`): `[apksim] query-trace java ...` for the package manager's getPackageInfo, getInstalledPackages,
@@ -629,8 +639,9 @@ none is printed without it.
   apksim's own calls among them), and each system path (/proc, /sys, /system, /dev, /data/local...) the app's code
   makes a File, FileInputStream or FileReader of (`SysFiles.map`; not Paths.get or `File(parent, child)`).
 
-Not done: a Linux build's own `svc` goes to the kernel, unseen; what is read from a file once it is open; Build fields
-(static reads) and the other services.
+Not done, so no line does not mean the app did not ask: `execl`, `execlp` and `execle` (variadic); a Linux build's own
+`svc`, which goes to the kernel; what is read from a file once it is open; Build fields (static reads), system
+properties read from Java and the other services.
 
 ## Checking an APK before launch
 

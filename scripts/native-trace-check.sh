@@ -28,6 +28,19 @@ expect "an environment variable" 'getenv\("ANDROID_ROOT"\) = "/system"'
 expect "a library loaded at run time" 'dlopen\("libdoesnotexist\.so", 0x2\) = 0x0'
 expect "a symbol looked up" 'dlsym\(0x0, "no_such_symbol_here"\) = NULL'
 expect "a system call of the library's own, with its path" 'syscall 56 \("[^"]+", '
+# The offset is the place in the library that asked: after an `svc #0` of its code.
+so="$ROOT/testapks/composeapp/app/src/main/jniLibs/arm64-v8a/librawfixture.so"
+python3 - "$so" "$OUT/trace.log" <<'PY' || fail=1
+import re, struct, sys
+so = open(sys.argv[1], "rb").read()
+phoff, phnum = struct.unpack_from("<Q", so, 32)[0], struct.unpack_from("<H", so, 56)[0]
+code = [(va, off, size) for kind, flags, off, va, _, size, _, _ in (struct.unpack_from("<IIQQQQQQ", so, phoff + 56 * i) for i in range(phnum)) if kind == 1 and flags & 1]
+at = [int(m, 16) for m in re.findall(r"query-trace librawfixture\.so\+0x([0-9a-f]+) syscall ", open(sys.argv[2]).read())]
+svc = lambda a: any(va <= a - 4 < va + size and so[off + a - 4 - va:off + a - va] == b"\x01\x00\x00\xd4" for va, off, size in code)
+if not at or not all(map(svc, at)):
+    sys.exit("FAIL: a system call's offset is not after an svc of the library: " + ", ".join(hex(a) for a in sorted(set(at))[:5]))
+print("ok: a system call's offset is where the library made it")
+PY
 expect "a string read from Java" 'jni GetStringUTFChars\(\) = "dlopen"'
 expect "a Java member asked for" 'jni GetMethodID\(L.* loadClass '
 if grep -Eq '^\[apksim\] query-trace java getPackageInfo\(dev\.apksim\.composeapp, 0x[0-9a-f]+\) = found' "$OUT/trace.log"; then

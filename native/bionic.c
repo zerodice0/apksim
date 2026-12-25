@@ -1198,10 +1198,10 @@ static int unmap_open_flags(int d) {
 // The auxiliary vector of an app's process, answered by getauxval and /proc/self/auxv: libraries pick their NEON and
 // crypto paths by AT_HWCAP, and Go's runtime reads the page size and the CPU's features from the file (its cpu package
 // reads the ID registers when there is none, which EL0 cannot here). HWCAP is every Apple Silicon Mac's: FP ASIMD AES
-// PMULL SHA1 SHA2 CRC32 ATOMICS FPHP ASIMDHP JSCVT FCMA LRCPC SHA3 ASIMDDP SHA512 ASIMDFHM DIT; not CPUID, for the
+// PMULL SHA1 SHA2 CRC32 ATOMICS FPHP ASIMDHP ASIMDRDM JSCVT FCMA LRCPC SHA3 ASIMDDP SHA512 ASIMDFHM DIT; not CPUID, for the
 // reason above (native/devicepaths.c's /proc/cpuinfo names the same).
 #ifdef __aarch64__
-#define APKSIM_HWCAP 0x1b2e7fb
+#define APKSIM_HWCAP 0x1b2f7fb
 #else
 #define APKSIM_HWCAP 0
 #endif

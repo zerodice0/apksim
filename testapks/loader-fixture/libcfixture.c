@@ -578,6 +578,10 @@ static const char *check_inotify(const char *base) {
 // it; apksim answered EINVAL).
 #include <sys/prctl.h>
 #include <sys/auxv.h>
+#ifdef __aarch64__
+#include <asm/hwcap.h>
+#include <sys/ifunc.h>
+#endif
 static const char *check_prctl_name(void) {
   char before[16] = {0}, got[16] = {0};
   if (prctl(PR_GET_NAME, before)) FAIL("prctl(PR_GET_NAME): errno %d", errno);
@@ -588,15 +592,15 @@ static const char *check_prctl_name(void) {
   return "ok";
 }
 
-// /proc/self/exe is a link to the process's binary, which code reads for its own executable (Dart's
-// Platform.resolvedExecutable): lstat says a link, readlink and readlinkat answer an absolute path of that length, and
-// /proc/PID/exe of this process is the same. A Flutter release build's Dart VM crashed where lstat failed.
 // What every arm64 and x86_64 device answers: a page size, and on arm64 the CPU's FP and SIMD bits (libraries pick
 // their NEON and crypto paths by AT_HWCAP), the same from getauxval as from /proc/self/auxv.
 static const char *check_auxv(void) {
   if (getauxval(AT_PAGESZ) != (unsigned long)sysconf(_SC_PAGESIZE)) FAIL("AT_PAGESZ %lu", getauxval(AT_PAGESZ));
 #ifdef __aarch64__
-  if ((getauxval(AT_HWCAP) & 3) != 3) FAIL("AT_HWCAP %#lx lacks fp and asimd", getauxval(AT_HWCAP));
+  unsigned long hwcap = getauxval(AT_HWCAP);
+  if ((hwcap & 3) != 3) FAIL("AT_HWCAP %#lx lacks fp and asimd", hwcap);
+  // RDM came in ARMv8.1, so a CPU with the dot product (ARMv8.2) has it.
+  if ((hwcap & HWCAP_ASIMDDP) && !(hwcap & HWCAP_ASIMDRDM)) FAIL("AT_HWCAP %#lx has asimddp and no asimdrdm", hwcap);
 #endif
   int fd = open("/proc/self/auxv", O_RDONLY);
   if (fd < 0) return "ok";  // a device may refuse an app its auxv
@@ -614,11 +618,13 @@ static const char *check_proc_files(void) {
   FILE *f = fopen("/proc/cpuinfo", "r");
   if (!f) FAIL("fopen /proc/cpuinfo: errno %d", errno);
   char line[1024];
-  long processors = 0, features = 0;
+  long processors = 0, features = 0, dot = 0, rdm = 0;
   while (fgets(line, sizeof line, f)) {
     if (!strncmp(line, "processor\t:", 11)) processors++;
 #ifdef __aarch64__
     if (!strncmp(line, "Features\t:", 10) && strstr(line, " asimd")) features++;
+    if (!strncmp(line, "Features\t:", 10) && strstr(line, " asimddp")) dot++;
+    if (!strncmp(line, "Features\t:", 10) && strstr(line, " asimdrdm")) rdm++;
 #else
     if (!strncmp(line, "flags\t\t:", 8)) features++;
 #endif
@@ -626,6 +632,7 @@ static const char *check_proc_files(void) {
   fclose(f);
   if (processors < 1 || processors > sysconf(_SC_NPROCESSORS_CONF) || features != processors)
     FAIL("/proc/cpuinfo: %ld processors, %ld with features", processors, features);
+  if (rdm < dot) FAIL("/proc/cpuinfo: asimddp without asimdrdm");
   char path[64];
   snprintf(path, sizeof path, "/proc/%d/statm", getpid());
   const char *paths[] = {"/proc/self/statm", path};
@@ -643,6 +650,41 @@ static const char *check_proc_files(void) {
   return "ok";
 }
 
+static int ifunc_answer(void) { return 1; }
+#ifdef __aarch64__
+// An arm64 IFUNC resolver gets AT_HWCAP with _IFUNC_ARG_HWCAP set, and the same again in a struct with AT_HWCAP2:
+// libraries pick their NEON and crypto routines there, at load.
+static uint64_t ifunc_hwcap;
+static __ifunc_arg_t ifunc_seen;
+static void *ifunc_resolver(uint64_t hwcap, const __ifunc_arg_t *arg) {
+  ifunc_hwcap = hwcap;
+  if (hwcap & _IFUNC_ARG_HWCAP) ifunc_seen = *arg;
+  return (void *)ifunc_answer;
+}
+#else
+static void *ifunc_resolver(void) { return (void *)ifunc_answer; }
+#endif
+// Both ways a library calls one: its own (an IRELATIVE relocation) and an exported one (an IFUNC symbol).
+__attribute__((visibility("hidden"))) int ifunc_own(void) __attribute__((ifunc("ifunc_resolver")));
+int ifunc_exported(void) __attribute__((ifunc("ifunc_resolver")));
+
+static const char *check_ifunc(void) {
+  if (ifunc_own() != 1) FAIL("a library's own IFUNC did not call its function");
+  if (ifunc_exported() != 1) FAIL("an exported IFUNC did not call its function");
+  int (*found)(void) = (int (*)(void))dlsym(RTLD_DEFAULT, "ifunc_exported");
+  if (!found || found() != 1) FAIL("dlsym of an IFUNC did not give its function");
+#ifdef __aarch64__
+  unsigned long hwcap = getauxval(AT_HWCAP);
+  if (ifunc_hwcap != (hwcap | _IFUNC_ARG_HWCAP)) FAIL("the resolver got %#llx, AT_HWCAP is %#lx", (unsigned long long)ifunc_hwcap, hwcap);
+  if (ifunc_seen._size != sizeof(__ifunc_arg_t) || ifunc_seen._hwcap != hwcap || ifunc_seen._hwcap2 != getauxval(AT_HWCAP2))
+    FAIL("the resolver's struct: size %lu hwcap %#lx hwcap2 %#lx", ifunc_seen._size, ifunc_seen._hwcap, ifunc_seen._hwcap2);
+#endif
+  return "ok";
+}
+
+// /proc/self/exe is a link to the process's binary, which code reads for its own executable (Dart's
+// Platform.resolvedExecutable): lstat says a link, readlink and readlinkat answer an absolute path of that length, and
+// /proc/PID/exe of this process is the same. A Flutter release build's Dart VM crashed where lstat failed.
 static const char *check_proc_exe(void) {
   struct stat st;
   if (lstat("/proc/self/exe", &st)) FAIL("lstat(/proc/self/exe): errno %d", errno);
@@ -906,6 +948,7 @@ JNIEXPORT jstring JNICALL Java_dev_apksim_composeapp_LoaderFixture_checkLibc(JNI
                   : !strcmp(name, "errnoAfterClear") ? check_errno_after_clear()
                   : !strcmp(name, "procExe")      ? check_proc_exe()
                   : !strcmp(name, "auxv")         ? check_auxv()
+                  : !strcmp(name, "ifunc")        ? check_ifunc()
                   : !strcmp(name, "procFiles")    ? check_proc_files()
                   : !strcmp(name, "prctlName")    ? check_prctl_name()
                   : !strcmp(name, "epollDup")     ? check_epoll_dup()
