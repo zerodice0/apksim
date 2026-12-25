@@ -22,6 +22,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -581,6 +582,22 @@ class DexLoadingTest {
     val third = DexFile(File(dir, "other.apk"))
     third.close()
     assertEquals(GREETING, greet(other))
+  }
+
+  /**
+   * ART's answer for how a file was compiled, a hidden API (the Play Store reads it and fails on a null). apksim has no
+   * compiled code of the app's, so it says what ART says of a file without any.
+   */
+  @Test
+  fun dexFileOptimizationInfoIsAnswered() {
+    val method = runCatching {
+      DexFile::class.java.getDeclaredMethod("getDexFileOptimizationInfo", String::class.java, String::class.java)
+    }.getOrNull()
+    assumeTrue("hidden from apps on this device", method != null)
+    val info = method!!.invoke(null, pluginApk().path, "arm64")!!
+    assertEquals(false, info.javaClass.getMethod("isOptimized").invoke(info))
+    assertEquals("run-from-apk", info.javaClass.getMethod("getStatus").invoke(info))
+    assertEquals("unknown", info.javaClass.getMethod("getReason").invoke(info))
   }
 
   private companion object {

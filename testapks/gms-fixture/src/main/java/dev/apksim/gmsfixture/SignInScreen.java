@@ -92,12 +92,12 @@ final class SignInScreen extends Screen {
     activity.button("Domain GoogleSignIn",
         () -> legacy(options().setHostedDomain(DOMAIN).setAccountName("someone@" + DOMAIN)));
     activity.button("Silent sign-in", () -> client().silentSignIn().addOnCompleteListener(task -> {
-      if (task.isSuccessful()) Report.line("signin.silent", "ok email=" + task.getResult().getEmail());
+      if (task.isSuccessful()) Report.line("signin.silent", "ok email=" + email(task.getResult()));
       else Report.failure("signin.silent", task.getException());
     }));
     activity.button("Sign out", () -> client().signOut().addOnCompleteListener(task -> {
       GoogleSignInAccount last = GoogleSignIn.getLastSignedInAccount(activity);
-      if (task.isSuccessful()) Report.line("signin.signout", "ok last=" + (last == null ? "none" : last.getEmail()));
+      if (task.isSuccessful()) Report.line("signin.signout", "ok last=" + (last == null ? "none" : email(last)));
       else Report.failure("signin.signout", task.getException());
     }));
     activity.button("Revoke access", () -> client().revokeAccess().addOnCompleteListener(task -> {
@@ -240,9 +240,11 @@ final class SignInScreen extends Screen {
                   .equals(GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL)) {
                 try {
                   GoogleIdTokenCredential id = GoogleIdTokenCredential.createFrom(credential.getData());
-                  Report.line(item, "ok id=" + id.getId() + nonce(id.getIdToken())
-                      + (id.getProfilePictureUri() == null ? "" : " photo=" + id.getProfilePictureUri())
-                      + (item.equals("signin.token") ? " token=" + id.getIdToken() : ""));
+                  Report.line(item, "ok id=" + Report.secret(activity, item + ".id", id.getId()) + nonce(id.getIdToken())
+                      + (id.getProfilePictureUri() == null ? ""
+                          : " photo=" + Report.secret(activity, item + ".photo", id.getProfilePictureUri().toString()))
+                      + (item.equals("signin.token") || Report.secretsToFiles
+                          ? " token=" + Report.secret(activity, item + ".idtoken", id.getIdToken()) : ""));
                 } catch (RuntimeException | JSONException e) {
                   Report.failure(item, e);
                 }
@@ -260,6 +262,10 @@ final class SignInScreen extends Screen {
     } catch (RuntimeException e) {
       Report.failure(item, e);
     }
+  }
+
+  private String email(GoogleSignInAccount account) {
+    return Report.secret(activity, "signin.email", account.getEmail());
   }
 
   private static String nonce(String idToken) throws JSONException {
@@ -280,8 +286,10 @@ final class SignInScreen extends Screen {
   void onResult(int requestCode, int resultCode, Intent data) {
     if (requestCode != LEGACY) return;
     try {
-      Report.line("signin.legacy", "ok resultCode=" + resultCode + " email="
-          + GoogleSignIn.getSignedInAccountFromIntent(data).getResult(ApiException.class).getEmail());
+      GoogleSignInAccount account = GoogleSignIn.getSignedInAccountFromIntent(data).getResult(ApiException.class);
+      Report.line("signin.legacy", "ok resultCode=" + resultCode + " email=" + email(account)
+          + (Report.secretsToFiles
+              ? " token=" + Report.secret(activity, "signin.legacy.idtoken", account.getIdToken()) : ""));
     } catch (ApiException | RuntimeException e) {
       Report.line("signin.legacy", "failure resultCode=" + resultCode + " " + Report.describe(e));
     }

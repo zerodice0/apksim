@@ -41,7 +41,8 @@ import org.json.JSONObject;
  * API, a server auth code from GoogleSignIn and GoogleAuthUtil. GoogleAuthUtil names the account tester@example.com.
  * The authorization API, the server auth code and GoogleAuthUtil take the link's serverClientId and account (for
  * --google-account oauth), and "Authorize" names no client ID, as an app that only calls Google's APIs itself.
- * "Watch lifecycle" logs what the Application's ActivityLifecycleCallbacks hear.
+ * "Watch lifecycle" logs what the Application's ActivityLifecycleCallbacks hear. The server client ID is SignInScreen's
+ * unless the link names one (?serverClientId=...).
  */
 final class AuthScreen extends Screen {
   private static final String CLIENT_ID = SignInScreen.CLIENT_ID;
@@ -91,7 +92,7 @@ final class AuthScreen extends Screen {
       else Report.failure("onetap.signout", task.getException());
     }));
     activity.button("Sign-in intent", () -> Identity.getSignInClient(activity)
-        .getSignInIntent(GetSignInIntentRequest.builder().setServerClientId(CLIENT_ID).setNonce("intent-nonce").build())
+        .getSignInIntent(GetSignInIntentRequest.builder().setServerClientId(clientId).setNonce("intent-nonce").build())
         .addOnCompleteListener(task -> {
           if (task.isSuccessful()) send("intent.signin", task.getResult().getIntentSender(), SIGN_IN_INTENT);
           else Report.failure("intent.signin", task.getException());
@@ -225,8 +226,8 @@ final class AuthScreen extends Screen {
     Report.line("lifecycle", "watching");
   }
 
-  private static BeginSignInRequest.GoogleIdTokenRequestOptions google(boolean onlyAuthorized) {
-    return BeginSignInRequest.GoogleIdTokenRequestOptions.builder().setSupported(true).setServerClientId(CLIENT_ID)
+  private BeginSignInRequest.GoogleIdTokenRequestOptions google(boolean onlyAuthorized) {
+    return BeginSignInRequest.GoogleIdTokenRequestOptions.builder().setSupported(true).setServerClientId(clientId)
         .setNonce("one-tap-nonce").setFilterByAuthorizedAccounts(onlyAuthorized).build();
   }
 
@@ -290,8 +291,10 @@ final class AuthScreen extends Screen {
   private void authorized(String item, AuthorizationResult result) {
     accessToken = result.getAccessToken();
     GoogleSignInAccount account = result.toGoogleSignInAccount();
-    Report.line(item, "ok token=" + accessToken + " code=" + result.getServerAuthCode() + " scopes="
-        + String.join(",", result.getGrantedScopes()) + " email=" + (account == null ? null : account.getEmail()));
+    Report.line(item, "ok token=" + Report.secret(activity, item + ".accesstoken", accessToken) + " code="
+        + Report.secret(activity, item + ".code", result.getServerAuthCode()) + " scopes="
+        + String.join(",", result.getGrantedScopes()) + " email="
+        + (account == null ? null : Report.secret(activity, item + ".email", account.getEmail())));
   }
 
   private void send(String item, IntentSender sender, int requestCode) {
@@ -308,7 +311,7 @@ final class AuthScreen extends Screen {
     new Thread(() -> {
       try {
         utilToken = GoogleAuthUtil.getToken(activity, new Account(email, "com.google"), scope);
-        Report.line(item, "ok token=" + utilToken);
+        Report.line(item, "ok token=" + Report.secret(activity, item, utilToken));
       } catch (UserRecoverableAuthException e) {
         Report.line(item, "recoverable " + e.getMessage());
         activity.runOnUiThread(() -> activity.startActivityForResult(e.getIntent(), RECOVER));
@@ -323,15 +326,18 @@ final class AuthScreen extends Screen {
     try {
       if (requestCode == ONE_TAP) {
         SignInCredential credential = Identity.getSignInClient(activity).getSignInCredentialFromIntent(data);
-        Report.line(oneTap, "ok id=" + credential.getId()
+        Report.line(oneTap, "ok id=" + Report.secret(activity, oneTap + ".id", credential.getId())
             + (credential.getPassword() == null ? "" : " password=" + credential.getPassword())
             + (credential.getGoogleIdToken() == null ? ""
-                : " name=" + credential.getDisplayName() + " photo=" + credential.getProfilePictureUri()
+                : " name=" + Report.secret(activity, oneTap + ".name", credential.getDisplayName())
+                    + " photo=" + Report.secret(activity, oneTap + ".photo",
+                        String.valueOf(credential.getProfilePictureUri()))
                     + claims(credential.getGoogleIdToken()))
             + (credential.getPublicKeyCredential() == null ? "" : passkey(credential)));
       } else if (requestCode == SIGN_IN_INTENT) {
         SignInCredential credential = Identity.getSignInClient(activity).getSignInCredentialFromIntent(data);
-        Report.line("intent.signin", "ok id=" + credential.getId() + claims(credential.getGoogleIdToken()));
+        Report.line("intent.signin", "ok id=" + Report.secret(activity, "intent.signin.id", credential.getId())
+            + claims(credential.getGoogleIdToken()));
       } else if (requestCode == PHONE) {
         Report.line("intent.phone", "ok number=" + Identity.getSignInClient(activity).getPhoneNumberFromIntent(data));
       } else if (requestCode == LINK) {
@@ -342,11 +348,12 @@ final class AuthScreen extends Screen {
         authorized(authorization, Identity.getAuthorizationClient(activity).getAuthorizationResultFromIntent(data));
       } else if (requestCode == SERVER_CODE) {
         GoogleSignInAccount account = GoogleSignIn.getSignedInAccountFromIntent(data).getResult(ApiException.class);
-        Report.line("legacy.code", "ok email=" + account.getEmail() + " code=" + account.getServerAuthCode()
-            + " photo=" + account.getPhotoUrl());
+        Report.line("legacy.code", "ok email=" + Report.secret(activity, "legacy.code.email", account.getEmail())
+            + " code=" + Report.secret(activity, "legacy.code", account.getServerAuthCode())
+            + " photo=" + Report.secret(activity, "legacy.code.photo", String.valueOf(account.getPhotoUrl())));
       } else if (requestCode == PLAIN) {
-        Report.line("legacy.plain", "ok email="
-            + GoogleSignIn.getSignedInAccountFromIntent(data).getResult(ApiException.class).getEmail());
+        Report.line("legacy.plain", "ok email=" + Report.secret(activity, "legacy.plain.email",
+            GoogleSignIn.getSignedInAccountFromIntent(data).getResult(ApiException.class).getEmail()));
       } else if (requestCode == RECOVER) {
         if (resultCode == Activity.RESULT_OK) utilToken("util.token", utilScope);
         else Report.line("util.token", "denied resultCode=" + resultCode);

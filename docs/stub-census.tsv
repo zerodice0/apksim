@@ -5830,7 +5830,7 @@ dalvik.system.BaseDexClassLoader	computeClassLoaderContextsNative	()[Ljava/lang/
 dalvik.system.DexFile	closeDexFile	(Ljava/lang/Object;)Z	shadowed-by dev.apksim.DexLoading$ShadowSimDexFile	internal
 dalvik.system.DexFile	defineClassNative	(Ljava/lang/String;Ljava/lang/ClassLoader;Ljava/lang/Object;Ldalvik/system/DexFile;)Ljava/lang/Class;	shadowed-by dev.apksim.DexLoading$ShadowSimDexFile	internal
 dalvik.system.DexFile	getClassNameList	(Ljava/lang/Object;)[Ljava/lang/String;	shadowed-by dev.apksim.DexLoading$ShadowSimDexFile	internal
-dalvik.system.DexFile	getDexFileOptimizationStatus	(Ljava/lang/String;Ljava/lang/String;)[Ljava/lang/String;	unshadowed	internal
+dalvik.system.DexFile	getDexFileOptimizationStatus	(Ljava/lang/String;Ljava/lang/String;)[Ljava/lang/String;	shadowed-by dev.apksim.DexLoading$ShadowSimDexFile	internal
 dalvik.system.DexFile	getDexFileOutputPaths	(Ljava/lang/String;Ljava/lang/String;)[Ljava/lang/String;	unshadowed	public
 dalvik.system.DexFile	getDexOptNeeded	(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZ)I	unshadowed	public
 dalvik.system.DexFile	getNonProfileGuidedCompilerFilter	(Ljava/lang/String;)Ljava/lang/String;	unshadowed	public

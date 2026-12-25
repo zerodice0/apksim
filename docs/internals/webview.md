@@ -135,6 +135,17 @@ interface added since is "not found". A `char` an interface method returns is it
   client, or one that returns false, they are answered at once (OK, false, null): no dialog is shown (not done).
 - `setWebContentsDebuggingEnabled(true)` makes the pages inspectable from Safari's Develop menu (`inspectable`).
 
+## The store's keeper view
+
+Once no `WKWebView` of the data store is in a window (the last page destroyed, after a moment), WebKit stops answering
+the store: the completion of the next `setCookie`, `getAllCookies` or `fetchDataRecords` never comes. Loads wait for the
+cookie operations before them, so a WebView opened again stayed blank for good when the app set or removed a cookie
+first: the test app's page left and opened 10 s later, and Google's add-account screen opened a second time, which
+removes all cookies before it loads. The first page therefore makes one more `WKWebView`, kept for the process: an empty
+document in an off-screen window of its own, occlusion detection off as a page's (`keepStoreAnswering`, `webview.m`). It
+costs one more WebKit content process. Found by trial: the old page's view kept in its window also answers, an empty view
+with no document or a view in no window does not. `scripts/webview-check.py` opens the page again after 10 s.
+
 ## Navigation and the clients
 
 | WebKit | Android |

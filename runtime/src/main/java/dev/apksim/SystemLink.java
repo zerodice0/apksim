@@ -67,6 +67,8 @@ final class SystemLink {
 
   // Read from binder threads too (RemoteProviders, RemoteBroadcasts); written from Host's.
   private static final Map<String, Peer> PEERS = java.util.Collections.synchronizedMap(new LinkedHashMap<>());
+  /** The APKs of other installed apps, splits included: read-only to apps on a device (DexLoading). */
+  private static final java.util.Set<String> APKS = java.util.concurrent.ConcurrentHashMap.newKeySet();
   /** The peers this app's PackageManager shows (package visibility): only their services can be bound. */
   private static final java.util.Set<String> VISIBLE = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
@@ -96,6 +98,11 @@ final class SystemLink {
     else VISIBLE.remove(p.pkg());
     if (visible && !installed(app, p.pkg())) install(app, p);
     return p;
+  }
+
+  /** The APKs of the other apps installed in this app's PackageManager. */
+  static java.util.Set<String> installedApks() {
+    return java.util.Collections.unmodifiableSet(APKS);
   }
 
   /**
@@ -240,6 +247,9 @@ final class SystemLink {
     ai.flags |= ApplicationInfo.FLAG_INSTALLED;
     ai.enabled = true;
     ai.targetSdkVersion = p.targetSdk();
+    if (GmsGate.real() && GmsGate.googleApp(p.pkg())) RealGms.systemApp(ai);
+    APKS.add(ai.sourceDir);
+    if (ai.splitSourceDirs != null) APKS.addAll(java.util.List.of(ai.splitSourceDirs));
     // A data folder of its own, kept with the app's slot: createPackageContext of a peer that shares its user ID
     // (Google Play services of the Google Services Framework) opens it, and failed with none ("No data directory").
     try {
@@ -283,6 +293,9 @@ final class SystemLink {
    */
   private static boolean visible(Context app, Peer p) throws Exception {
     if (app.getApplicationInfo().targetSdkVersion < 30) return true;
+    // Play services, the Play Store and the Services Framework are force-queryable on a device (system apps), which an
+    // app sees with no <queries>: the Maps SDK and others look Play services up first (--play-services real).
+    if (GmsGate.real() && GmsGate.googleApp(p.pkg())) return true;
     String own = System.getProperty("apksim.apk");
     if (own == null) return true;
     Element root = manifest(Path.of(own));

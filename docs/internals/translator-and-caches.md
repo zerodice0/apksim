@@ -497,9 +497,14 @@ but `dalvik.system.DexFile`'s natives, where ART opens the files and defines a c
   copy is what its classes get from a `DelegateLastClassLoader`, and from a `PathClassLoader` or `DexClassLoader` whose
   parent is null or `getSystemClassLoader()`. With the app's loader as parent, a parent-first loader gives the
   runtime's copy, where a device, whose app has none, gives the plugin's.
-- Checked: `DexLoadingTest` (testapks/composeapp, 32 tests over the `:plugin` module's APK, test-app.md). The first 14
+- **How a file was compiled** (`DexFile.getDexFileOptimizationInfo`, a hidden API): apksim compiles none, so it answers
+  what ART says of a file without compiled code, `run-from-apk` and `unknown`. Robolectric answered null and the
+  method threw a `NullPointerException`. Not answered yet: `ApplicationRuntime.getBaseApkOptimizationInfo()`, which is
+  still null (the real Play Store reads it, play-services-real.md "Open").
+- Checked: `DexLoadingTest` (testapks/composeapp, 33 tests over the `:plugin` module's APK, test-app.md). The first 14
   also passed on an API 37 emulator; the later ones follow libcore's source and the DEX format's specification, not a
-  device. `scripts/dex-cache-check.sh` (CI): a second launch translates none of the classes the first did, and a
+  device (`dexFileOptimizationInfoIsAnswered` skips where the method is hidden from apps). `scripts/dex-cache-check.sh`
+  (CI): a second launch translates none of the classes the first did, and a
   replaced class stays replaced. The container reader, once by hand, on what R8 9.6.0-alpha16 writes with
   `-Dcom.android.tools.r8.dexContainerExperiment=1` for the test app: 5 files in one, all 34,850 classes translated,
   34,585 byte for byte as from the same D8's ordinary DEX files and 265 with the same instructions but their exception
