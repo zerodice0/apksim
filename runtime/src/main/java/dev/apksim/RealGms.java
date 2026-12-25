@@ -16,9 +16,11 @@ import android.os.IBinder;
 import android.os.IInterface;
 import android.os.Looper;
 import android.os.PermissionEnforcer;
+import java.io.File;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import org.robolectric.Shadows;
@@ -131,6 +133,29 @@ final class RealGms {
         // Already set (Robolectric's or apksim's), or not in this framework.
       }
     }
+  }
+
+  /**
+   * Another instance's Google app, as an app on a device has it installed: a system app (the client libraries load
+   * Play services' modules differently from a GmsCore that is not one), with the splits beside its base APK, which its
+   * package context's class loader needs.
+   */
+  static void systemApp(ApplicationInfo ai) {
+    ai.flags |= ApplicationInfo.FLAG_SYSTEM;
+    File base = new File(ai.sourceDir);
+    if (!base.getName().equals("base.apk")) return;
+    File[] splits = base.getParentFile().listFiles((dir, name) -> name.startsWith("split_") && name.endsWith(".apk"));
+    if (splits == null || splits.length == 0) return;
+    Arrays.sort(splits);
+    String[] names = new String[splits.length];
+    String[] paths = new String[splits.length];
+    for (int i = 0; i < splits.length; i++) {
+      paths[i] = splits[i].getPath();
+      names[i] = splits[i].getName().substring("split_".length(), splits[i].getName().length() - ".apk".length());
+    }
+    ai.splitNames = names;
+    ai.splitSourceDirs = paths;
+    ai.splitPublicSourceDirs = paths;
   }
 
   /**

@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
+import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -81,6 +82,7 @@ public class MainActivity extends Activity {
     columns = 1;
     row = null;
     title.setText(name == null ? "GMS fixture" : name);
+    Report.secretsToFiles = uri != null && uri.isHierarchical() && "file".equals(uri.getQueryParameter("secrets"));
     if (name != null) {
       switch (name) {
         case "availability": screen = new AvailabilityScreen(this); break;
@@ -100,6 +102,7 @@ public class MainActivity extends Activity {
         case "safetynet": screen = new SafetyNetScreen(this); break;
         case "wear": screen = new WearScreen(this); break;
         case "accounts": screen = new AccountsScreen(this); break;  // --play-services real's: not on the menu
+        case "maps": screen = new MapsScreen(this); break;  // drawn by --play-services real only: not on the menu
         default: Report.line("screen", "unknown " + name);
       }
     }
@@ -111,6 +114,12 @@ public class MainActivity extends Activity {
         "integrity", "adsid", "safetynet", "wear"}) {
       button(each, () -> open(new Intent(Intent.ACTION_VIEW, Uri.parse("gmsfixture://" + each))));
     }
+  }
+
+  /** A view of a fixed height among the buttons. */
+  void content(View view, int heightDp) {
+    int height = Math.round(heightDp * getResources().getDisplayMetrics().density);
+    buttons.addView(view, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, height));
   }
 
   void button(String text, Runnable pressed) {

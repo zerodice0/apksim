@@ -1,5 +1,6 @@
 package dev.apksim.gmsfixture;
 
+import android.net.Uri;
 import android.util.Base64;
 import com.google.android.play.core.integrity.IntegrityDialogRequest;
 import com.google.android.play.core.integrity.IntegrityDialogRequest.IntegrityResponse;
@@ -21,10 +22,12 @@ import java.util.Collections;
  * Play Integrity: a classic token request with a good nonce, a short one, the longest and one over it; the standard API's
  * prepare and requests (the longest request hash and one over it, one opting out of app access risk); the remediation
  * dialog of each type on the last classic token, one on the last standard token, and one on the last failed request of
- * each API. The cloud project number is fake.
+ * each API. The cloud project number is fake unless the link names one (gmsfixture://integrity?project=NUMBER, for a
+ * real token with --play-services real).
  */
 final class IntegrityScreen extends Screen {
-  private static final long PROJECT = 123456789012L;
+  private static final long FAKE_PROJECT = 123456789012L;
+  private long project = FAKE_PROJECT;
   private static final String NONCE = encode("gms-fixture-integrity-nonce");
   private static final String REQUEST_HASH = "gms-fixture-request-hash";
 
@@ -52,6 +55,9 @@ final class IntegrityScreen extends Screen {
 
   @Override
   void open() {
+    Uri link = activity.getIntent().getData();
+    String given = link == null ? null : link.getQueryParameter("project");
+    if (given != null) project = Long.parseLong(given);
     activity.columns = 2;
     activity.button("Classic token", () -> request("integrity.classic", NONCE));
     activity.button("Short nonce", () -> request("integrity.short", encode("too short")));
@@ -78,10 +84,10 @@ final class IntegrityScreen extends Screen {
   private void request(String item, String nonce) {
     try {
       classic.requestIntegrityToken(
-              IntegrityTokenRequest.builder().setNonce(nonce).setCloudProjectNumber(PROJECT).build())
+              IntegrityTokenRequest.builder().setNonce(nonce).setCloudProjectNumber(project).build())
           .addOnSuccessListener(result -> {
             response = result;
-            Report.line(item, "ok token=" + result.token());
+            Report.line(item, "ok token=" + Report.secret(activity, item, result.token()));
           })
           .addOnFailureListener(e -> failed(item, e));
     } catch (RuntimeException e) {
@@ -92,7 +98,7 @@ final class IntegrityScreen extends Screen {
   private void prepare() {
     try {
       standard.prepareIntegrityToken(
-              StandardIntegrityManager.PrepareIntegrityTokenRequest.builder().setCloudProjectNumber(PROJECT).build())
+              StandardIntegrityManager.PrepareIntegrityTokenRequest.builder().setCloudProjectNumber(project).build())
           .addOnSuccessListener(result -> {
             provider = result;
             Report.line("integrity.prepare", "ok");
@@ -115,7 +121,7 @@ final class IntegrityScreen extends Screen {
       provider.request(request.build())
           .addOnSuccessListener(token -> {
             standardToken = token;
-            Report.line(item, "ok token=" + token.token());
+            Report.line(item, "ok token=" + Report.secret(activity, item, token.token()));
           })
           .addOnFailureListener(e -> failed(item, e));
     } catch (RuntimeException e) {

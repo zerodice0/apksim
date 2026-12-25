@@ -14,6 +14,9 @@ android {
     versionCode = 1
     versionName = "1.0"
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    // gmsfixture://maps: -PmapsApiKey=KEY (never committed). The fake one gets the Maps SDK's authorization failure.
+    manifestPlaceholders["mapsApiKey"] =
+      providers.gradleProperty("mapsApiKey").getOrElse("AFAKE-gms-fixture-key-not-a-real-000000")
   }
   buildTypes {
     // build.sh --release: R8 renames the app's and the libraries' classes, as in a shipped app.
@@ -55,6 +58,7 @@ dependencies {
   implementation("androidx.ads:ads-identifier:1.0.0-alpha05")
   implementation("com.google.android.gms:play-services-safetynet:18.1.0")
   implementation("com.google.android.gms:play-services-wearable:20.0.1")
+  implementation("com.google.android.gms:play-services-maps:19.2.0")
   androidTestImplementation("androidx.test:runner:1.7.0")
   androidTestImplementation("androidx.test:core:1.7.0")
   androidTestImplementation("androidx.test.espresso:espresso-intents:3.7.0")

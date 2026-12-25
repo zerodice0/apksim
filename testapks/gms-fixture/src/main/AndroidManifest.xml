@@ -16,6 +16,7 @@
       android:label="GMS fixture"
       android:theme="@android:style/Theme.Material.Light.NoActionBar">
     <meta-data android:name="asset_statements" android:resource="@string/asset_statements" />
+    <meta-data android:name="com.google.android.geo.API_KEY" android:value="${mapsApiKey}" />
     <activity
         android:name=".MainActivity"
         android:exported="true"

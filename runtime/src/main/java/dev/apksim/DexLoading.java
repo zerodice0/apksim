@@ -288,6 +288,7 @@ final class DexLoading {
       String apk = System.getProperty(property);
       if (apk != null) apks.add(Path.of(apk));
     }
+    for (String apk : SystemLink.installedApks()) apks.add(Path.of(apk));
     Path source = Path.of(sourceName);
     for (Path apk : apks) {
       try {
@@ -419,6 +420,15 @@ final class DexLoading {
     @Implementation
     protected static boolean isReadOnlyJavaDclEnforced() {
       return android.compat.Compatibility.isChangeEnabled(218865702L);
+    }
+
+    /**
+     * How a file was compiled ({status, reason}): as ART says of one with no compiled code, apksim compiling none.
+     * Robolectric answers null, and DexFile.getDexFileOptimizationInfo threw a NullPointerException.
+     */
+    @Implementation
+    protected static String[] getDexFileOptimizationStatus(String fileName, String instructionSet) {
+      return new String[] {"run-from-apk", "unknown"};
     }
 
     @Implementation

@@ -55,6 +55,11 @@ Real mode only:
 | `org.apache.http.legacy` | `scripts/gms-real-setup.py`, added by the launcher |
 | Its gservices provider names `exported` and its authority by resources (general) | `SystemLink.resolveReferences`, `Arsc` |
 | The Play Store's old `org.apache.http` path goes through `SSLCertificateSocketFactory` (general: network.md "Android's TLS names") | `AndroidOpenSsl`, `ShadowSimSSLCertificateSocketFactory` |
+| Those classes call Android-only forms of `System.arraycopy` and `ConnectException`: every request of that path failed with `NoSuchMethodError` | `scripts/GmsRealLegacy.java`, run by `gms-real-setup.py` |
+| Google's apps are force-queryable system apps on a device; an app that names no `<queries>` for Play services saw none (`SERVICE_MISSING`) | `SystemLink.visible` |
+| The client libraries load Play services' modules as from a system app, from its base APK and splits | `RealGms.systemApp` |
+| Another installed app's APK is read-only to an app: loading Play services' split threw "Writable dex file" (general, any `--peer`) | `DexLoading.installedApk` |
+| A WebView opened again (the add-account screen after a cancel) stayed blank (general: webview.md "The store's keeper view") | `keepStoreAnswering` in `webview.m` |
 | Activity recognition refused Play services' own modules: its server reads `android.permission.ACTIVITY_RECOGNITION`'s protection level and refuses when the PackageManager knows none (general: the framework's permissions answer `getPermissionInfo`) | `health/ShadowSimPackageManager`, `InstallState.frameworkPermission` |
 | The Play Store reads the GSF ID from gservices once, at start | `gms-real-run.py` starts it after Play services filled gservices |
 | Another app binds the non-exported account authenticator, as AccountManagerService does | `RealGms.systemService` |
@@ -68,7 +73,11 @@ serve, beam and mcp refuse `real` (it signs in to Google on the host), and so do
 ## Checks
 
 None in CI: the APKs are Google's and the user's. By hand: the launch in `docs/play-services.md`, `logcat on`, and
-`Checkin Succeeded` in the log; `gms id`; `gms signin` and `shot` show the sign-in page. Run with a data slot you keep
+`Checkin Succeeded` in the log; `gms id`; `gms signin` and `shot` show the sign-in page. The test app
+(`testapks/gms-fixture`) takes what real Google needs from the link and prints no token: `?project=NUMBER`
+(`gmsfixture://integrity`), `?serverClientId=ID` (`signin`, `signin/auth`), `?secrets=file` (tokens and the account's
+name go to the app's `files/secrets/`), and `gmsfixture://maps` with a key built in by `-PmapsApiKey=KEY` or
+`ORG_GRADLE_PROJECT_mapsApiKey`. No key, ID or project number is committed. Run with a data slot you keep
 (`--fresh` registers a new device with Google at its check-in).
 
 ## Data and accounts
@@ -96,9 +105,26 @@ None in CI: the APKs are Google's and the user's. By hand: the launch in `docs/p
 
 ## Open
 
-- The `SSLCertificateSocketFactory` and activity recognition rows above were found in a real run's log and fixed from
-  the code (the permission check read in Play services' dex, both failures reproduced with the test app). Neither has
-  been run against the real Play services since.
+- The activity recognition row above was found in a real run's log and fixed from the code (the permission check read in
+  Play services' dex, reproduced with the test app); not run against the real Play services since. The Play Store's old
+  HTTP path has been: its experiment sync answers 200 (2026-12-25).
+- **Signing in (2026-12-25, a new device registered at google.com/android/uncertified, typed through `type`): not
+  completed.** One attempt passed the address step and was cancelled by `back`; the next was answered "This browser or
+  app may not be secure" after the address. apksim logged no error, and the WebView's code was the one a sign-in
+  completed with on 2026-12-24. What Google judged is not known; apksim does not disguise its WebView or its input. So
+  the test app's real ID token, access token and `GoogleSignIn` have not been tried.
+- **Play Integrity: no token.** Without a signed-in account, the classic request reaches the real Play Store's
+  `IntegrityService`, whose `requestIntegrityToken` fails with -100 (the Play Store's internal error 7637, mapped from
+  an error value in the response it handles). Play services logs `[flow pia_attest] DroidGuardRunner.initSignalCollection():
+  VM.init() failed`; whether that is the cause is not known, nor why the VM fails (its library loads; no Java exception
+  and no unimplemented system call is reported). Not tried: standard requests, and with an account.
+- **Maps: the module does not load.** `DynamiteLoader` from Play services now runs in the app and reads the modules'
+  version (203115000), then `loadModule2NoCrashUtils` fails: Play services' Chimera provider answers with a
+  `ParcelFileDescriptor`, which the relay between instances cannot carry
+  (`FileDescriptorFromParcelUnavailableException`). Passing file descriptors across instances is what is missing; the
+  renderer, the GLES path and an API key have not been reached.
+- The Play Store still crashes on a background thread some time after start
+  (`ApplicationRuntime.getBaseApkOptimizationInfo()` is null); `gms-real-run.py` starts it again up to three times.
 - An app may carry an integrity gate of its own: one game (Unity, two splits) started beside the real Play Store and
   Play services, and its publisher's gate then refused the device for its native library files, before any billing
   call. Not worked around, as with Play Integrity. So no real app has opened the buy sheet here yet: the PendingIntent

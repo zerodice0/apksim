@@ -1309,6 +1309,45 @@ static void applySize(WPage *p, int wpx, int hpx, float density) {
 - (NSRect)constrainFrameRect:(NSRect)r toScreen:(NSScreen *)s { return r; }
 @end
 
+// A page's window: borderless, far off screen, transparent, out of the Windows menu and the window cycle.
+static WWindow *offscreenWindow(NSSize size) {
+  WWindow *win = [[WWindow alloc] initWithContentRect:NSMakeRect(-20000, -20000, MAX(size.width, 1), MAX(size.height, 1))
+                                             styleMask:NSWindowStyleMaskBorderless
+                                               backing:NSBackingStoreBuffered
+                                                 defer:NO];
+  win.releasedWhenClosed = NO;
+  win.alphaValue = 0;
+  win.hasShadow = NO;
+  win.ignoresMouseEvents = YES;
+  win.excludedFromWindowsMenu = YES;
+  win.collectionBehavior = NSWindowCollectionBehaviorTransient | NSWindowCollectionBehaviorIgnoresCycle;
+  win.animationBehavior = NSWindowAnimationBehaviorNone;
+  return win;
+}
+
+static void keepVisible(WKWebView *view) {
+  SEL occ = NSSelectorFromString(@"_setWindowOcclusionDetectionEnabled:");
+  if ([view respondsToSelector:occ]) ((void (*)(id, SEL, BOOL))objc_msgSend)(view, occ, NO);
+}
+
+// Once every page is destroyed, no view of the data store is in a window and WebKit stops answering the store: a later
+// cookie operation's completion never came, and as loads wait for those, the next WebView stayed blank. An empty view in
+// a window of its own, kept from the first page on, keeps it answering.
+static WKWebView *gKeeper;
+static WWindow *gKeeperWindow;
+
+static void keepStoreAnswering(void) {
+  if (gKeeper) return;
+  WKWebViewConfiguration *cfg = [WKWebViewConfiguration new];
+  cfg.websiteDataStore = dataStore();
+  gKeeper = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 1, 1) configuration:cfg];
+  keepVisible(gKeeper);
+  gKeeperWindow = offscreenWindow(NSMakeSize(1, 1));
+  gKeeperWindow.contentView = gKeeper;
+  [gKeeperWindow orderBack:nil];
+  [gKeeper loadHTMLString:@"" baseURL:nil];
+}
+
 static void setupPage(WPage *p, float density, int wpx, int hpx, NSString *ua, BOOL js) {
   if (NSApp == nil) {
     [NSApplication sharedApplication];
@@ -1332,28 +1371,18 @@ static void setupPage(WPage *p, float density, int wpx, int hpx, NSString *ua, B
 
   CGFloat d = density > 0 ? density : 1;
   NSRect frame = NSMakeRect(0, 0, wpx / d, hpx / d);
-  p->win = [[WWindow alloc] initWithContentRect:NSMakeRect(-20000, -20000, MAX(frame.size.width, 1), MAX(frame.size.height, 1))
-                                      styleMask:NSWindowStyleMaskBorderless
-                                        backing:NSBackingStoreBuffered
-                                          defer:NO];
-  p->win.releasedWhenClosed = NO;
-  p->win.alphaValue = 0;
-  p->win.hasShadow = NO;
-  p->win.ignoresMouseEvents = YES;
-  p->win.excludedFromWindowsMenu = YES;
-  p->win.collectionBehavior = NSWindowCollectionBehaviorTransient | NSWindowCollectionBehaviorIgnoresCycle;
-  p->win.animationBehavior = NSWindowAnimationBehaviorNone;
+  p->win = offscreenWindow(frame.size);
   p->wv = [[WKWebView alloc] initWithFrame:frame configuration:cfg];
   p->wv.navigationDelegate = p;
   p->wv.UIDelegate = p;
   if (ua.length) p->wv.customUserAgent = ua;
-  SEL occ = NSSelectorFromString(@"_setWindowOcclusionDetectionEnabled:");
-  if ([p->wv respondsToSelector:occ]) ((void (*)(id, SEL, BOOL))objc_msgSend)(p->wv, occ, NO);
+  keepVisible(p->wv);
   SEL sf = NSSelectorFromString(@"_setOverrideDeviceScaleFactor:");
   if ([p->wv respondsToSelector:sf]) ((void (*)(id, SEL, CGFloat))objc_msgSend)(p->wv, sf, d);
   p->win.contentView = p->wv;
   [p->win makeFirstResponder:p->wv];
   [p->win orderBack:nil];  // ordered, so the page is visible to itself and animates
+  keepStoreAnswering();
   for (NSString *k in @[ @"title", @"URL", @"estimatedProgress", @"canGoBack", @"canGoForward" ])
     [p->wv addObserver:p forKeyPath:k options:NSKeyValueObservingOptionNew context:NULL];
   if (gOffline && gRules) { [p->ucc addContentRuleList:gRules]; p->rulesOn = YES; }

@@ -15,7 +15,7 @@ of its own and checks:
   - a tap on the text field and `type` fill it (the page logs each input), a tap on the button clicks it, a tap on the
     link goes to shouldOverrideUrlLoading, which keeps it (the page does not navigate);
   - a `swipe` scrolls the page: the point that was red is green, and the page logged its scroll;
-  - `back` leaves the page and no native window or buffer is left;
+  - `back` leaves the page and no native window or buffer is left; opened again 10 s later, it loads again;
   - the same page with `?load=data`, loadData of a solid magenta page: magenta in `shot`, and again no window left;
   - with `?retain=1` the activity keeps its WebView across `rotate`, `recreate` and `rotate` back: the page is not loaded
     again, still shows (red in `shot`) and still answers (a tap on its button), and no window is left after `back`;
@@ -716,6 +716,20 @@ def main():
 
         print("after leaving the page:")
         leave(ctl, "the page")
+
+        # With no view of the store left in a window, WebKit stops answering it after a while, and a load waits for the
+        # app's setCookie (webview.md "The store's keeper view").
+        print("opened again 10 s after the page was left:")
+        time.sleep(10)
+        seen = len(messages(log))
+        answer = ctl("open apksim://webview")
+        if answer.startswith("error"):
+            fail(f"open: {answer}")
+        wait_message(log, seen, lambda m: m == "finished " + PAGE_URL, "onPageFinished for the page opened again")
+        screen = Screen(ctl, log, shots, seen)
+        page_window(ctl, "the page opened again")
+        screen.expect("reopened", {"red block": (*screen.at(360, 260), RED)})
+        leave(ctl, "the page opened again")
 
         print("loadData, a solid magenta page:")
         seen = len(messages(log))
