@@ -72,6 +72,16 @@ public class PeerService extends Service {
     }
 
     @Override
+    public String writeFile(ParcelFileDescriptor file, String text) {
+      try (java.io.OutputStream out = new ParcelFileDescriptor.AutoCloseOutputStream(file)) {
+        out.write(text.getBytes("UTF-8"));
+        return "written";
+      } catch (IOException e) {
+        return "refused";
+      }
+    }
+
+    @Override
     public String readFile(ParcelFileDescriptor file) {
       try (InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(file)) {
         ByteArrayOutputStream b = new ByteArrayOutputStream();

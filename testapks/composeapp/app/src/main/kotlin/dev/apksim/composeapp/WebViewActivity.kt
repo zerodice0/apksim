@@ -206,9 +206,8 @@ class WebViewActivity : android.app.Activity() {
         log("file path ${file.absolutePath}")
         web.loadUrl("file://${file.absolutePath}")
       }
-      data?.getQueryParameter("load") == "password" ->  // a password field over the top, for a recording's rec-check
-        web.loadData("<input type='password' style='position:absolute;left:0;top:0;width:100%;height:200px'>",
-            "text/html", "utf-8")
+      data?.getQueryParameter("load") == "password" ->  // for a recording's rec-check: what is typed where
+        web.loadData(PASSWORDS, "text/html", "utf-8")
       data?.getQueryParameter("load") == "data" ->
         web.loadData("<html><body style='margin:0;background:#ff00ff'></body></html>", "text/html", "utf-8")
       data?.getQueryParameter("late") != null -> {
@@ -315,6 +314,13 @@ class WebViewActivity : android.app.Activity() {
   }
 
   private companion object {
+    // 200 px each: a password field, a text field in a frame, and a text field that turns into a password field 0.4 s
+    // after it takes the focus.
+    private const val PASSWORDS = "<style>input, iframe { position: absolute; left: 0; width: 100%; height: 200px; " +
+        "border: 0; margin: 0 }</style><input type='password' style='top: 0'>" +
+        "<iframe style='top: 200px' srcdoc=\"<input style='position: absolute; left: 0; top: 0; width: 100%; " +
+        "height: 200px'>\"></iframe>" +
+        "<input style='top: 400px' onfocus=\"setTimeout(() => this.type = 'password', 400)\">"
     /** The WebViews `?retain=N` keeps (by N), across a restart of the activity. */
     val kept = HashMap<String, WebView>()
 

@@ -700,7 +700,7 @@ final class WebPage {
       }
       case WebHost.FOCUS -> {
         editable = a != 0;
-        password = a == 2;
+        password = b != 0;
         InputMethodManager imm = view.getContext().getSystemService(InputMethodManager.class);
         if (imm != null) {
           imm.restartInput(view);

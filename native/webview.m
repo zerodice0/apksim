@@ -204,6 +204,10 @@ enum { TK_NAV = 1, TK_BRIDGE, TK_ALERT, TK_CONFIRM, TK_PROMPT };
   NSString *lastHistUrl, *lastHistText;
   int lastHistBack, lastHistFwd;
   int lastCW, lastCH, lastSX, lastSY;
+  // The frames whose focused element is a password field, by the id their script made: a recording leaves out what is
+  // typed while there is one. And whether the last frame to report had an editable element focused.
+  NSMutableSet<NSString *> *passwordFrames;
+  BOOL editableFocus;
   // frames
   ANativeWindow *window;
   BOOL inflight;
@@ -590,7 +594,7 @@ static NSString *nativeScript(void) {
       function post(o) { try { h.postMessage(o); } catch (e) {} }
       var isTop = false;
       try { isTop = window.top === window; } catch (e) {}
-      var focused = 0;
+      var focused = 0, frame = Math.random().toString(36).slice(2), watched = new WeakSet();
       function isEditable(el) {
         if (!el || el.nodeType !== 1) return false;
         var t = el.tagName;
@@ -603,10 +607,20 @@ static NSString *nativeScript(void) {
       }
       function focusCheck() {
         var a = document.activeElement;
-        while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
-        if (a && (a.tagName === 'IFRAME' || a.tagName === 'FRAME')) return;
+        while (a && a.shadowRoot && a.shadowRoot.activeElement) {
+          if (!watched.has(a.shadowRoot)) {  // a type change in there is not the document's mutation
+            watched.add(a.shadowRoot);
+            new MutationObserver(focusCheck).observe(a.shadowRoot, {subtree: true, childList: true, attributes: true});
+          }
+          a = a.shadowRoot.activeElement;
+        }
+        if (a && (a.tagName === 'IFRAME' || a.tagName === 'FRAME')) {
+          // The frame reports its own field. This document's has lost the focus, and is reported again when it is back.
+          if (focused) { focused = 0; post({k: 'focus', v: 0, f: frame, away: 1}); }
+          return;
+        }
         var v = !isEditable(a) ? 0 : a.tagName === 'INPUT' && a.type === 'password' ? 2 : 1;
-        if (v !== focused) { focused = v; post({k: 'focus', v: v}); }
+        if (v !== focused) { focused = v; post({k: 'focus', v: v, f: frame}); }
       }
       var lastM = "", mTimer = 0, mLast = 0;
       function metrics() {
@@ -639,7 +653,7 @@ static NSString *nativeScript(void) {
         dom();
       }
       try {
-        new MutationObserver(function () { dom(); sched(); }).observe(document, {subtree: true, childList: true, attributes: true, characterData: true});
+        new MutationObserver(function () { focusCheck(); dom(); sched(); }).observe(document, {subtree: true, childList: true, attributes: true, characterData: true});
       } catch (e) {}
       var w = window;
       document.addEventListener("apksim-console", function (e) {
@@ -647,6 +661,9 @@ static NSString *nativeScript(void) {
       }, true);
       w.addEventListener('focusin', function () { setTimeout(focusCheck, 0); }, true);
       w.addEventListener('focusout', function () { setTimeout(focusCheck, 0); }, true);
+      w.addEventListener('pagehide', function () {  // a frame that goes takes its field with it
+        if (focused) { focused = 0; post({k: 'focus', v: 0, f: frame, away: 1}); }
+      }, true);
       w.addEventListener('scroll', function () { dom(); sched(); }, true);
       w.addEventListener('resize', function () { dom(); sched(); }, true);
       w.addEventListener('load', function () { sched(); focusCheck(); dom(); }, true);
@@ -878,7 +895,8 @@ static void applyOffline(void) {
 
 // Loads wait while the rule list that makes the page offline is compiling, and while cookie operations are in flight:
 // a load that goes out first would reach the network, or miss the cookies the app just set. Main thread only.
-static BOOL gateOpen(void) { return gCookieOps == 0 && !(gOffline && !gRules && gRulesCompiling); }
+static BOOL gStoreSilent;  // an operation was given up and none has answered since: loads do not wait for the store
+static BOOL gateOpen(void) { return (gCookieOps == 0 || gStoreSilent) && !(gOffline && !gRules && gRulesCompiling); }
 
 static void drainGate(void) {
   while (gPendingLoads.count && gateOpen()) {
@@ -898,9 +916,18 @@ static void gated(dispatch_block_t load) {
 static NSMutableArray<void (^)(dispatch_block_t)> *gCookieQueue;
 static BOOL gCookieRunning;
 
-// How long an operation may take before the ones after it, and the loads, go on without it: the store has been seen not
-// to answer at all, and then every load of the process waited for good. A late answer only reaches the app's callback.
+// How long an operation may take before the ones after it go on without it: the store has been seen not to answer at
+// all, and then every load of the process waited for good. After one that was given up the loads go at once, until the
+// store answers again. A page's onPageFinished waits no longer than this either.
 static const int64_t kCookieSeconds = 10;
+static NSUInteger gCookieSerial, gCookieCurrent;  // of the operations; current: the one running, not given up
+
+// For scripts/webview-check.py, answers lost as ones the store never gives: 1 the first operation's
+// (APKSIM_TEST_DROP_COOKIE_ANSWER=1), 2 every one, a page's onPageFinished too (=all).
+static int answersLost(void) {
+  const char *lost = getenv("APKSIM_TEST_DROP_COOKIE_ANSWER");
+  return !lost ? 0 : strcmp(lost, "all") == 0 ? 2 : 1;
+}
 
 static void runNextCookieOp(void) {
   if (gCookieRunning) return;
@@ -909,21 +936,27 @@ static void runNextCookieOp(void) {
   [gCookieQueue removeObjectAtIndex:0];
   gCookieRunning = YES;
   __block BOOL finished = NO;
-  dispatch_block_t done = ^{
-    if (finished) return;
+  gCookieCurrent = ++gCookieSerial;
+  dispatch_block_t next = ^{
     finished = YES;
+    gCookieCurrent = 0;
     gCookieRunning = NO;
     gCookieOps--;
     runNextCookieOp();
   };
+  dispatch_block_t done = ^{
+    gStoreSilent = NO;
+    if (!finished) next();
+  };
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, kCookieSeconds * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
     if (finished) return;
     fprintf(stderr, "[apksim] WebView: the cookie store did not answer in %lld s; loads go on\n", (long long) kCookieSeconds);
-    done();
+    gStoreSilent = YES;
+    next();
+    drainGate();
   });
-  // For scripts/webview-check.py: the first operation's answer is lost, as one the store never gives.
   static BOOL dropped;
-  if (!dropped && getenv("APKSIM_TEST_DROP_COOKIE_ANSWER")) {
+  if (answersLost() == 2 || (answersLost() == 1 && !dropped)) {
     dropped = YES;
     op(^{});
     return;
@@ -1050,11 +1083,17 @@ static void reportTitle(WPage *p) {
 // onPageFinished, once Java has the cookies the load set: a device's CookieManager answers them there, and the store's
 // observer may tell of them later (Google's sign-in reads its token cookie in onPageFinished).
 static void finished(WPage *p, NSString *url) {
-  reportCookies(p->wv.configuration.websiteDataStore.httpCookieStore, ^{
+  __block BOOL told = NO;
+  dispatch_block_t tell = ^{
+    if (told) return;
+    told = YES;
     if (p->dead) return;
     event(p, 3, url, nil, 0, 0);
     reportHistory(p);
-  });
+  };
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, kCookieSeconds * NSEC_PER_SEC), dispatch_get_main_queue(), tell);
+  if (answersLost() == 2) return;
+  reportCookies(p->wv.configuration.websiteDataStore.httpCookieStore, tell);
 }
 
 static BOOL consumeAppNav(WPage *p) {
@@ -1148,6 +1187,7 @@ static BOOL consumeAppNav(WPage *p) {
 
 - (void)webView:(WKWebView *)view didCommitNavigation:(WKNavigation *)n {
   lastTitle = nil;  // a new document reports its title again, the same one included
+  [passwordFrames removeAllObjects];  // and its frames their fields
   event(self, 2, view.URL.absoluteString ?: @"", nil, loadNumber, 0);
   reportHistory(self);
 }
@@ -1261,7 +1301,15 @@ static BOOL consumeAppNav(WPage *p) {
   if ([k isEqualToString:@"console"]) {
     hostConsole(p, [b[@"l"] intValue], [b[@"m"] description] ?: @"", [b[@"s"] description] ?: @"", [b[@"n"] intValue]);
   } else if ([k isEqualToString:@"focus"]) {
-    hostEvent(p, 10, nil, nil, [b[@"v"] intValue], 0);
+    NSString *f = [b[@"f"] description] ?: @"";
+    int v = [b[@"v"] intValue];
+    BOOL away = [b[@"away"] boolValue];
+    BOOL hadPassword = p->passwordFrames.count > 0;
+    if (!p->passwordFrames) p->passwordFrames = [NSMutableSet new];
+    if (v == 2) [p->passwordFrames addObject:f]; else [p->passwordFrames removeObject:f];
+    if (!away) p->editableFocus = v != 0;
+    BOOL password = p->passwordFrames.count > 0;
+    if (!away || password != hadPassword) hostEvent(p, 10, nil, nil, p->editableFocus, password);
   } else if ([k isEqualToString:@"m"]) {
     int cw = [b[@"w"] intValue], ch = [b[@"h"] intValue], sx = [b[@"x"] intValue], sy = [b[@"y"] intValue];
     if (cw != p->lastCW || ch != p->lastCH) { p->lastCW = cw; p->lastCH = ch; hostEvent(p, 8, nil, nil, cw, ch); }
@@ -1945,7 +1993,10 @@ NATIVE(void, removeCookies, jboolean sessionOnly) {
   onMain(^{
     cookieOp(^(dispatch_block_t done) {
       WKHTTPCookieStore *store = dataStore().httpCookieStore;
+      NSUInteger serial = gCookieCurrent;
       [store getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
+        // A list that comes after the operation was given up holds cookies set since: they stay.
+        if (serial != gCookieCurrent) return;
         NSMutableArray *doomed = [NSMutableArray new];
         for (NSHTTPCookie *c in cookies)
           if (!so || c.isSessionOnly) [doomed addObject:c];

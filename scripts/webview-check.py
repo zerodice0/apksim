@@ -1005,29 +1005,31 @@ def main():
             proc.wait(timeout=15)
         except subprocess.TimeoutExpired:
             proc.terminate()
-    check_lost_cookie_answer(args, shots, env)
+    for lost in ("1", "all"):
+        check_lost_cookie_answer(args, shots, env, lost)
     print("webview check ok")
     remove(shots, args)
 
 
-def check_lost_cookie_answer(args, shots, env):
-    """The store never answers the page's setCookie: its load goes on after the limit (webview.md)."""
-    print("a cookie operation whose answer is lost does not hold the load for good:")
-    log = shots / "lost-cookie.log"
+def check_lost_cookie_answer(args, shots, env, lost):
+    """The store never answers (webview.md): the load and onPageFinished go on after the limit."""
+    what = "no cookie answer at all" if lost == "all" else "a lost answer to the page's setCookie"
+    print(f"{what} does not hold the load for good:")
+    log = shots / f"lost-cookie-{lost}.log"
     with open(log, "w") as out:
         proc = subprocess.Popen([str(ROOT / "apksim"), "--no-defaults", "--headless", "--control", str(args.port), "--fresh",
                                  args.apk], stdout=out, stderr=subprocess.STDOUT,
-                                env=dict(env, APKSIM_TEST_DROP_COOKIE_ANSWER="1"))
+                                env=dict(env, APKSIM_TEST_DROP_COOKIE_ANSWER=lost))
     ctl = None
     try:
         ctl = Control(args.port, proc)
         answer = ctl("open apksim://webview")
         if answer.startswith("error"):
             fail(f"open: {answer}")
-        wait_message(log, 0, lambda m: m == "finished " + PAGE_URL, "onPageFinished after a lost cookie answer", 40)
+        wait_message(log, 0, lambda m: m == "finished " + PAGE_URL, f"onPageFinished after {what}", 40)
         if "the cookie store did not answer" not in log.read_text():
             fail("no answer was lost: the hook did not run")
-        print("  the page loaded once the operation was given up")
+        print("  the page finished once the operation was given up")
     finally:
         try:
             if ctl:

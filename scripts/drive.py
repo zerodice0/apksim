@@ -2,19 +2,7 @@
 """Drives a running instance over its --control port. Usage: drive.py PORT 'cmd' ['cmd' ...] ; 'wait MS' sleeps.
 APKSIM_CONTROL_TOKEN_FILE names the token file of an instance started with --control-token-file."""
 import os, socket, sys, time
-
-def shown(cmd):
-    """CMD as it is printed: not what it types or puts on the clipboard (passwords, pasted tokens), only its length."""
-    w = cmd.split()
-    for head in ("type", "type64", "clipboard set"):
-        n = len(head.split())
-        if w[:n] == head.split() and len(w) > n:
-            return f"{head} ({len(cmd) - len(head) - 1} characters)"
-    if w[:1] == ["key"] and len(w) > 1 and not {"ctrl", "alt", "meta"} & set(w[2:]) and (len(w[1]) == 1 or w[1].upper() in (
-            "AT", "PERIOD", "COMMA", "MINUS", "PLUS", "EQUALS", "SLASH", "BACKSLASH", "SEMICOLON", "APOSTROPHE",
-            "LEFT_BRACKET", "RIGHT_BRACKET", "GRAVE", "STAR", "POUND", "SPACE")):
-        return "key (a character)"
-    return cmd
+from control_log import shown
 
 port = int(sys.argv[1])
 tries = max(1, int(os.environ.get("APKSIM_DRIVE_TRIES", "400")))

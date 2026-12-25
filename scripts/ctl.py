@@ -19,21 +19,9 @@ Instances need --control PORT or --control auto. Commands are those of the contr
 """
 import fcntl, glob, os, shutil, socket, subprocess, sys, time
 
+from control_log import shown
+
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
-
-
-def shown(cmd):
-    """CMD as it is printed: not what it types or puts on the clipboard (passwords, pasted tokens), only its length."""
-    w = cmd.split()
-    for head in ("type", "type64", "clipboard set"):
-        n = len(head.split())
-        if w[:n] == head.split() and len(w) > n:
-            return f"{head} ({len(cmd) - len(head) - 1} characters)"
-    if w[:1] == ["key"] and len(w) > 1 and not {"ctrl", "alt", "meta"} & set(w[2:]) and (len(w[1]) == 1 or w[1].upper() in (
-            "AT", "PERIOD", "COMMA", "MINUS", "PLUS", "EQUALS", "SLASH", "BACKSLASH", "SEMICOLON", "APOSTROPHE",
-            "LEFT_BRACKET", "RIGHT_BRACKET", "GRAVE", "STAR", "POUND", "SPACE")):
-        return "key (a character)"
-    return cmd
 
 
 def installed_state():

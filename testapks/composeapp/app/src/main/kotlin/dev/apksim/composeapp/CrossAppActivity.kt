@@ -83,6 +83,8 @@ class CrossAppActivity : androidx.activity.ComponentActivity() {
   private var callback by mutableStateOf("none yet")
   private var latency by mutableStateOf("not measured")
   private var files by mutableStateOf("none yet")
+  private var modesShown by mutableStateOf("none yet")
+  private val streams = java.util.Collections.synchronizedList(mutableListOf<java.io.Closeable>())
   private var privateBind by mutableStateOf("not tried")
   private var peerDied by mutableStateOf("no")
   private var provider by mutableStateOf("none yet")
@@ -226,6 +228,32 @@ class CrossAppActivity : androidx.activity.ComponentActivity() {
         val dup = java.io.FileInputStream(argument).use { s -> ParcelFileDescriptor.dup(s.fd) }
         val bare = dup.use { p.readFile(it) }
         runOnUiThread { files = "$note, peer read: $read; bare argument: $bare" }
+        // Bare descriptors of the file itself (adoptFd, as fromFd): read-only stays so, appending appends, and one
+        // whose file was replaced or deleted is refused rather than read as whatever is at the path now.
+        // Its number is what java.io gives (on a device, native code would hand one over); the streams stay open here.
+        val number = java.io.FileDescriptor::class.java.getDeclaredField("fd").apply { isAccessible = true }
+        fun adopted(f: java.io.File, mode: Int) = ParcelFileDescriptor.adoptFd(number.getInt(
+            if (mode == ParcelFileDescriptor.MODE_READ_ONLY) java.io.FileInputStream(f).also(streams::add).fd
+            else java.io.FileOutputStream(f, true).also(streams::add).fd))
+        fun written(f: java.io.File, text: String) = f.apply { writeText(text) }
+        val kept = written(java.io.File(cacheDir, "read-only.txt"), "kept")
+        val readOnly = adopted(kept, ParcelFileDescriptor.MODE_READ_ONLY).use { p.readFile(it) }
+        val write = adopted(kept, ParcelFileDescriptor.MODE_READ_ONLY).use { p.writeFile(it, "gone") }
+        val log = written(java.io.File(cacheDir, "append.txt"), "one")
+        adopted(log, ParcelFileDescriptor.MODE_APPEND).use { p.writeFile(it, " two") }
+        fun sent(pfd: ParcelFileDescriptor) = try {
+          pfd.use { "read " + p.readFile(it) }
+        } catch (e: IllegalArgumentException) {
+          "refused"
+        }
+        val old = written(java.io.File(cacheDir, "replaced.txt"), "old")
+        val replaced = adopted(old, ParcelFileDescriptor.MODE_READ_ONLY)
+        written(java.io.File(cacheDir, "replacement.txt"), "new").renameTo(old)
+        val gone = written(java.io.File(cacheDir, "deleted.txt"), "gone")
+        val deleted = adopted(gone, ParcelFileDescriptor.MODE_READ_ONLY)
+        gone.delete()
+        val modes = "read $readOnly, write $write, appended ${log.readText()}, replaced ${sent(replaced)}, deleted ${sent(deleted)}"
+        runOnUiThread { modesShown = modes }
         val n = 10_000
         val start = System.nanoTime()
         var total = 0L
@@ -265,6 +293,14 @@ class CrossAppActivity : androidx.activity.ComponentActivity() {
     } catch (e: Exception) {
       "no"
     }
+    // Google's apps as --play-services real installs a peer named like one (scripts/check-real-peers.py).
+    val gms = try {
+      val info = packageManager.getApplicationInfo("com.google.android.gms", 0)
+      "system ${info.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM != 0}, splits ${info.splitSourceDirs?.size ?: 0}"
+    } catch (e: Exception) {
+      "not installed"
+    }
+    android.util.Log.i("crossapp", "Play services: $gms")
     setContent {
       MaterialTheme {
         Surface(Modifier.fillMaxSize()) {
@@ -287,6 +323,7 @@ class CrossAppActivity : androidx.activity.ComponentActivity() {
             Text("callback: $callback", Modifier.padding(top = 4.dp))
             Text("latency: $latency", Modifier.padding(top = 4.dp))
             Text("files: $files", Modifier.padding(top = 4.dp))
+            Text("bare descriptors: $modesShown", Modifier.padding(top = 4.dp))
             Text("private service: $privateBind", Modifier.padding(top = 4.dp))
             Text("peer died: $peerDied", Modifier.padding(top = 4.dp))
             Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

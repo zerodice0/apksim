@@ -166,7 +166,7 @@ final class SignInScreen extends Screen {
               try {
                 String json = ((CreatePublicKeyCredentialResponse) response).getRegistrationResponseJson();
                 passkey = new JSONObject(json).getString("id");
-                Report.line(item, "ok origin=" + origin() + " json=" + json);
+                Report.line(item, "ok origin=" + origin() + " json=" + Report.secret(activity, item + ".json", json));
               } catch (JSONException | PackageManager.NameNotFoundException | NoSuchAlgorithmException e) {
                 Report.failure(item, e);
               }
@@ -236,7 +236,8 @@ final class SignInScreen extends Screen {
                 Report.line(item, "ok id=" + Report.secret(activity, item + ".id", password.getId())
                     + " password=" + Report.secret(activity, item + ".password", password.getPassword()));
               } else if (credential instanceof PublicKeyCredential) {
-                Report.line(item, "ok json=" + ((PublicKeyCredential) credential).getAuthenticationResponseJson());
+                Report.line(item, "ok json="
+                    + Report.secret(activity, item + ".json", ((PublicKeyCredential) credential).getAuthenticationResponseJson()));
               } else if (credential instanceof CustomCredential && credential.getType()
                   .equals(GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL)) {
                 try {

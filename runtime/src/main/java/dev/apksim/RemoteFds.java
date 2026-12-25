@@ -40,7 +40,9 @@ import org.robolectric.shadows.ShadowParcelFileDescriptor;
  * <p>Reopening by path rather than handing over the descriptor itself (SCM_RIGHTS) works because every app's sandbox may
  * read the others' files (the launcher's sandbox limits writes to the state folder, which holds every app's data), and
  * because Robolectric's pipes are files too. What differs from a device: the two apps' offsets move apart after the
- * hand-over, and a file deleted while open (a temporary file unlinked at once) cannot be reopened, so it is refused.
+ * hand-over, and a file deleted while open (a temporary file unlinked at once) or replaced at its path since then cannot
+ * be reopened, so it is refused (the path's inode is compared with the descriptor's). The other app's descriptor reads,
+ * writes or appends as this one's does (F_GETFL), not as the file's permissions would let it.
  * A ParcelFileDescriptor made from a bare FileDescriptor (dup, fromFd, adoptFd) is described by the file its
  * descriptor has open; one of a pipe or socket names none and crosses as its number. A bare
  * Parcel.writeFileDescriptor is not carried.
@@ -135,33 +137,40 @@ public final class RemoteFds {  // public: CppApkAssets, in Robolectric's packag
     File orig = (File) origFile.get(s);
     Ref from = opened.get(f);
     if (orig == null && from != null) return new Ref(from.path(), from.mode(), f.getFilePointer(), returned);
+    int n = fdNumber.getInt(f.getFD());
     String path = orig != null ? orig.getAbsolutePath() : pathOf(f.getFD());
+    if (orig != null && !sameFile(n, path)) throw new IOException("replaced or deleted since it was opened: " + path);
     String mode;
     if (orig != null) {
       int m = origMode.getInt(s);
-      mode = (m & ParcelFileDescriptor.MODE_CREATE) == 0
-          && (m & ParcelFileDescriptor.MODE_READ_WRITE) == ParcelFileDescriptor.MODE_READ_ONLY ? "r" : "rw";
+      mode = (m & ParcelFileDescriptor.MODE_APPEND) != 0 ? "rwa"
+          : (m & ParcelFileDescriptor.MODE_CREATE) == 0
+              && (m & ParcelFileDescriptor.MODE_READ_WRITE) == ParcelFileDescriptor.MODE_READ_ONLY ? "r" : "rw";
     } else {
-      mode = Files.isWritable(Path.of(path)) ? "rw" : "r";
+      mode = modeOf(n);
     }
     return new Ref(path, mode, f.getFilePointer(), returned);
   }
 
   /**
    * A ParcelFileDescriptor made from a bare FileDescriptor (dup, fromFd, adoptFd), which Robolectric knows no File of:
-   * the descriptor itself says which file it has open. Null for one that names none (a pipe, a socket), which crosses
-   * as its number, as before.
+   * the descriptor itself says which file it has open. Null for one that names none (a pipe, a socket, a closed one),
+   * which crosses as its number, as before.
    */
-  private static Ref bare(ParcelFileDescriptor pfd, boolean returned) {
+  private static Ref bare(ParcelFileDescriptor pfd, boolean returned) throws IOException, ReflectiveOperationException {
+    FileDescriptor fd;
+    int n;
+    long position;
     try {
-      FileDescriptor fd = pfd.getFileDescriptor();
-      String path = pathOf(fd);
-      // (A stream over a descriptor it did not open: closing neither is right, and it has nothing else to free.)
-      long position = new FileInputStream(fd).getChannel().position();
-      return new Ref(path, Files.isWritable(Path.of(path)) ? "rw" : "r", position, returned);
-    } catch (IOException | ReflectiveOperationException | RuntimeException e) {
+      fd = pfd.getFileDescriptor();
+      n = fdNumber.getInt(fd);
+      // (Not through a FileChannel: an interrupted thread's would close the app's descriptor.)
+      position = n < 0 ? -1 : lseek(n);
+    } catch (RuntimeException e) {
       return null;
     }
+    if (position < 0) return null;
+    return new Ref(pathOf(fd), modeOf(n), position, returned);  // throws for a deleted or replaced file
   }
 
   /** The item's file, if it is a marked one. */
@@ -196,10 +205,14 @@ public final class RemoteFds {  // public: CppApkAssets, in Robolectric's packag
   /** In the receiving app: opens a file another app passed and returns the number Robolectric's CREATOR reads here. */
   static int open(String path, String mode, long position) throws IOException {
     if (!Files.exists(Path.of(path))) throw new IOException("the file another app passed is gone: " + path);
-    RandomAccessFile f = new RandomAccessFile(path, mode);
+    RandomAccessFile f = new RandomAccessFile(path, mode.equals("r") ? "r" : "rw");
     try {
       f.seek(position);
       reflect();
+      if (mode.equals("rwa")) {
+        int n = fdNumber.getInt(f.getFD());
+        fcntl(n, 4 /* F_SETFL */, MemorySegment.ofAddress(fcntl(n, 3 /* F_GETFL */, MemorySegment.NULL) | O_APPEND));
+      }
       int id = ((AtomicInteger) nextFileId.get(null)).incrementAndGet();
       opened.put(f, new Ref(path, mode, 0, false));
       transit().put(id, f);
@@ -212,7 +225,56 @@ public final class RemoteFds {  // public: CppApkAssets, in Robolectric's packag
 
   // ---------------------------------------------------------------- a descriptor's path
 
-  private static MethodHandle fcntl;
+  private static final boolean MAC = System.getProperty("os.name").startsWith("Mac");
+  private static final int O_APPEND = MAC ? 0x8 : 0x400;
+  private static MethodHandle fcntl, lseek;
+
+  private static synchronized void link() {
+    if (fcntl != null) return;
+    Linker l = Linker.nativeLinker();
+    lseek = l.downcallHandle(l.defaultLookup().find("lseek").orElseThrow(),
+        FunctionDescriptor.of(ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT));
+    fcntl = l.downcallHandle(l.defaultLookup().find("fcntl").orElseThrow(),
+        FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.ADDRESS),
+        Linker.Option.firstVariadicArg(2));
+  }
+
+  private static int fcntl(int n, int command, MemorySegment argument) throws IOException {
+    link();
+    try {
+      int r = (int) fcntl.invokeExact(n, command, argument);
+      if (r == -1) throw new IOException("fcntl " + command + " failed for descriptor " + n);
+      return r;
+    } catch (IOException e) {
+      throw e;
+    } catch (Throwable e) {
+      throw new IOException(e);
+    }
+  }
+
+  /** The descriptor's offset, or -1 for one that has none (a pipe, a socket). */
+  private static long lseek(int n) {
+    link();
+    try {
+      return (long) lseek.invokeExact(n, 0L, 1 /* SEEK_CUR */);
+    } catch (Throwable e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
+  private static String modeOf(int n) throws IOException {
+    int flags = fcntl(n, 3 /* F_GETFL */, MemorySegment.NULL);
+    return (flags & 3 /* O_ACCMODE */) == 0 ? "r" : (flags & O_APPEND) != 0 ? "rwa" : "rw";
+  }
+
+  /** Whether the file at the path is the one descriptor n has open (/dev/fd's inode is the open file's). */
+  private static boolean sameFile(int n, String path) throws IOException {
+    try {
+      return Files.getAttribute(Path.of("/dev/fd/" + n), "unix:ino").equals(Files.getAttribute(Path.of(path), "unix:ino"));
+    } catch (java.nio.file.NoSuchFileException e) {
+      return false;
+    }
+  }
 
   /** The path of the APK (a ZIP) FD has open, or null: for Robolectric's loading of assets from a descriptor. */
   public static String apkOf(FileDescriptor fd) {
@@ -226,34 +288,27 @@ public final class RemoteFds {  // public: CppApkAssets, in Robolectric's packag
     }
   }
 
-  /** The path of the file an open descriptor reads: /proc on Linux, fcntl(F_GETPATH) on macOS. */
+  /**
+   * The path of the file an open descriptor reads (/proc on Linux, fcntl(F_GETPATH) on macOS); IOException when the file
+   * at that path is no longer that one.
+   */
   static String pathOf(FileDescriptor fd) throws IOException, ReflectiveOperationException {
     reflect();
     int n = fdNumber.getInt(fd);
     if (n < 0) throw new IOException("a closed descriptor");
+    String path;
     Path proc = Path.of("/proc/self/fd/" + n);
     if (Files.exists(Path.of("/proc/self/fd"))) {
-      String p = Files.readSymbolicLink(proc).toString();
-      if (p.endsWith(" (deleted)") || !p.startsWith("/")) throw new IOException("not a file another app can open: " + p);
-      return p;
-    }
-    synchronized (RemoteFds.class) {
-      if (fcntl == null) {
-        Linker l = Linker.nativeLinker();
-        fcntl = l.downcallHandle(l.defaultLookup().find("fcntl").orElseThrow(),
-            FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.ADDRESS),
-            Linker.Option.firstVariadicArg(2));
+      path = Files.readSymbolicLink(proc).toString();
+      if (path.endsWith(" (deleted)") || !path.startsWith("/")) throw new IOException("not a file another app can open: " + path);
+    } else {
+      try (Arena a = Arena.ofConfined()) {
+        MemorySegment buf = a.allocate(1024);  // MAXPATHLEN
+        fcntl(n, 50 /* F_GETPATH */, buf);
+        path = buf.getString(0);
       }
     }
-    try (Arena a = Arena.ofConfined()) {
-      MemorySegment buf = a.allocate(1024);  // MAXPATHLEN
-      int r = (int) fcntl.invokeExact(n, 50 /* F_GETPATH */, buf);
-      if (r == -1) throw new IOException("fcntl(F_GETPATH) failed for descriptor " + n);
-      return buf.getString(0);
-    } catch (IOException e) {
-      throw e;
-    } catch (Throwable e) {
-      throw new IOException(e);
-    }
+    if (!sameFile(n, path)) throw new IOException("replaced or deleted since it was opened: " + path);
+    return path;
   }
 }

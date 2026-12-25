@@ -93,6 +93,8 @@ class BluetoothTest {
     for (f in listOf(PackageManager.FEATURE_BLUETOOTH, PackageManager.FEATURE_BLUETOOTH_LE, PackageManager.FEATURE_TOUCHSCREEN, PackageManager.FEATURE_WIFI)) {
       assertTrue("feature:$f in $lines", "feature:$f" in lines)
     }
+    val gles = context.packageManager.systemAvailableFeatures.single { it.name == null }.reqGlEsVersion
+    assertTrue("$lines", "feature:reqGlEsVersion=0x%x".format(gles) in lines)
     // What PackageManager reports to the app is what pm prints.
     val available = context.packageManager.systemAvailableFeatures.mapNotNull { it.name }.toSet()
     val printed = lines.filter { it.startsWith("feature:") && !it.startsWith("feature:reqGlEsVersion") }

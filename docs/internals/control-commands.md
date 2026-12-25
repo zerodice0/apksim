@@ -8,7 +8,7 @@ Each command is printed to stderr as `[apksim] control HH:MM:SS ...` (`Host.run`
 clipboard is not: `type`, `type64`, `clipboard set`, `autofill fill`, `devpush`, a saved password (`gms signin
 password`) and an intent's extras (`system ...`) show their length, and a key that types a character (`key A`, without
 Ctrl, Alt or Meta) shows as `key (a character)` (`scripts/rec-check.py` checks these). `paste` takes no text.
-`drive.py` and `ctl.py` print what they sent the same way (lengths for `type`, `type64` and `clipboard set`). A recording (`--rec`) keeps typed characters for its replay, except in password fields, and
+`drive.py` and `ctl.py` print what they send the same way (`scripts/control_log.py`, `scripts/check-control-log.py`). A recording (`--rec`) keeps typed characters for its replay, except in password fields, and
 keeps a placeholder for `clipboard set` (flight-recorder.md).
 
 Control commands: `tap x y`, `swipe x1 y1 x2 y2 [ms]` (a finger moving over ms of the app's clock, 300 by default as `input swipe`, lifting with the last move (#948) so the release
