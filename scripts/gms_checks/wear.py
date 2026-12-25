@@ -186,7 +186,8 @@ def data_items(ctx, app):
 
 def channels(ctx, app):
     tapped(ctx, app, "Open channel", "wear.channel opened /to-watch node=true", "wear.channel closed",
-           "wear.listener.channel closed /to-watch reason=3 error=7")
+           "wear.listener.channel closed /to-watch reason=3 error=7",
+           "wear.listener.channel output closed /to-watch reason=0 error=0")
     got = query(ctx, app, "gms wear channel list")
     ctx.expect(len(got) == 1 and got[0].get("fromApp", {}).get("text") == "bytes to the watch"
                and got[0].get("appOutputEnded") is True and got[0].get("closedBy") == "app"
@@ -195,7 +196,8 @@ def channels(ctx, app):
     run_command(ctx, app, "gms wear channel open /from-watch")
     said(ctx, app, "wear.listener.channel opened /from-watch", "wear.service.channel opened /from-watch")
     run_command(ctx, app, "gms wear channel send ch2 kept in a file")
-    tapped(ctx, app, "Channel file", "wear.file sent", "wear.file.received kept in a file")
+    tapped(ctx, app, "Channel file", "wear.file sent", "wear.file.received kept in a file",
+           "wear.listener.channel output closed /to-watch reason=0 error=0")
     got = query(ctx, app, "gms wear channel list")
     ctx.expect(len(got) == 3 and got[2].get("fromApp", {}).get("text") == "a file for the watch",
                f"the watch got the file: {got}")
@@ -218,19 +220,55 @@ def channels(ctx, app):
     run_command(ctx, app, "gms wear channel close ch5 3")
     line = app.wait_line("wear.read failure ")
     ctx.expect(line is not None and "Channel closed unexpectedly" in line, f"a stream cut short throws: {line}")
-    said(ctx, app, "wear.listener.channel closed /cut reason=2 error=3")
+    said(ctx, app, "wear.listener.channel closed /cut reason=2 error=3",
+         "wear.listener.channel input closed /cut reason=2 error=3")
 
     tapped(ctx, app, "Write channel", "wear.write open")
     run_command(ctx, app, "gms wear channel close ch6 4")
     line = app.wait_line("wear.write failure ")
     ctx.expect(line is not None and "Channel closed unexpectedly" in line,
                f"a write after the watch closed the channel throws: {line}")
+    said(ctx, app, "wear.listener.channel output closed /to-watch reason=2 error=4")
+
+    # receiveFile after the watch sent and ended its stream, then before.
+    run_command(ctx, app, "gms wear channel open /late")
+    said(ctx, app, "wear.listener.channel opened /late")
+    run_command(ctx, app, "gms wear channel send ch7 all of it")
+    run_command(ctx, app, "gms wear channel end ch7")
+    quiet(ctx, app, "wear.listener.channel input closed", "the input is not closed before the app takes it")
+    tapped(ctx, app, "Receive file", "wear.receive asked /late", "wear.receive closed /late reason=0 'all of it'")
+    run_command(ctx, app, "gms wear channel open /early")
+    said(ctx, app, "wear.listener.channel opened /early")
+    tapped(ctx, app, "Receive file", "wear.receive asked /early")
+    run_command(ctx, app, "gms wear channel send ch8 first,")
+    run_command(ctx, app, "gms wear channel send ch8 last")
+    run_command(ctx, app, "gms wear channel end ch8")
+    said(ctx, app, "wear.receive closed /early reason=0 'first,last'")
+
+    run_command(ctx, app, "gms wear channel open /own")
+    said(ctx, app, "wear.listener.channel opened /own")
+    run_command(ctx, app, "gms wear channel send ch9 unread")
+    tapped(ctx, app, "Close reading", "wear.listener.channel input closed /own reason=3 error=0")
+    line = app.wait_line("wear.selfclose failure ")
+    ctx.expect(line is not None and "Channel closed unexpectedly" in line,
+               f"a read after the app closed the channel throws: {line}")
+
+    run_command(ctx, app, "gms wear channel open /twice")
+    said(ctx, app, "wear.listener.channel opened /twice")
+    tapped(ctx, app, "Streams twice", "wear.twice input=refused receive=refused output=refused send=refused")
+    run_command(ctx, app, "gms wear channel close ch10")
+
+
+def big_data(ctx, app):
+    tapped(ctx, app, "Big data", "wear.big 26 items 26 whole 25 assets", "wear.big deleted 26")
+    tapped(ctx, app, "Old asset", "wear.assets replaced=refused current='two' deleted=refused")
 
 
 def leaving(ctx, app):
     run_command(ctx, app, "gms wear disconnect")
     said(ctx, app, "wear.peer disconnected Pixel Watch", "wear.listener.capability fixture_watch []",
-         "wear.listener.channel closed /from-watch reason=1 error=0")
+         "wear.listener.channel closed /from-watch reason=1 error=0",
+         "wear.listener.channel input closed /from-watch reason=1 error=0")
     tapped(ctx, app, "Remove listeners", "wear.remove true true true true true")
     ctx.expect("listeners: message 0, data 0, capability 0, channel 0; open channels 0" in status(app),
                "no listener is left: " + status(app))
@@ -254,6 +292,7 @@ def sim(ctx):
     messages(ctx, app)
     data_items(ctx, app)
     channels(ctx, app)
+    big_data(ctx, app)
     leaving(ctx, app)
     unavailable(ctx, app)
     answer = app.command("gms")

@@ -186,18 +186,20 @@ public final class WearableService implements GmsService {
       case 38 -> {  // receiveFile(channel, descriptor)
         Channel channel = state.channel(data.readString());
         ParcelFileDescriptor file = Parcels.present(data) ? ParcelFileDescriptor.CREATOR.createFromParcel(data) : null;
-        boolean open = channel != null && channel.open() && file != null;
-        if (open) receive(gms, channel, file);
-        response(gms, callbacks, 19, open ? 0 : TARGET_NODE_NOT_CONNECTED, out -> {});
+        int status = channel == null || !channel.open() || file == null ? TARGET_NODE_NOT_CONNECTED
+            : channel.takeInput() ? 0 : ERROR;
+        if (status == 0) receive(gms, channel, file);
+        response(gms, callbacks, 19, status, out -> {});
       }
       case 39 -> {  // sendFile(channel, descriptor, offset, length)
         Channel channel = state.channel(data.readString());
         ParcelFileDescriptor file = Parcels.present(data) ? ParcelFileDescriptor.CREATOR.createFromParcel(data) : null;
         long offset = data.readLong();
         long length = data.readLong();
-        boolean open = channel != null && channel.open() && file != null;
-        if (open) send(gms, channel, file, offset, length);
-        response(gms, callbacks, 20, open ? 0 : TARGET_NODE_NOT_CONNECTED, out -> {});
+        int status = channel == null || !channel.open() || file == null ? TARGET_NODE_NOT_CONNECTED
+            : channel.takeOutput() ? 0 : ERROR;
+        if (status == 0) send(gms, channel, file, offset, length);
+        response(gms, callbacks, 20, status, out -> {});
       }
       default -> {
         return false;
@@ -219,6 +221,7 @@ public final class WearableService implements GmsService {
     int status = !state.node(host) ? INVALID_TARGET_NODE
         : put.data() != null && put.data().length > WearState.MAX_DATA ? DATA_ITEM_TOO_LARGE : 0;
     Map<String, String> assets = new LinkedHashMap<>();
+    Map<String, byte[]> brought = new LinkedHashMap<>();
     if (status == 0 && put.assets() != null) {
       Set<String> keys = put.assets().keySet();
       for (String key : keys) {
@@ -228,7 +231,9 @@ public final class WearableService implements GmsService {
         try {
           byte[] bytes = ref.data() != null ? ref.data() : ref.fd() != null ? Pipes.readAll(ref.fd(), 10_000) : null;
           if (bytes != null) {
-            assets.put(key, state.asset(bytes));
+            String digest = WearState.digest(bytes);
+            assets.put(key, digest);
+            brought.put(digest, bytes);
           } else if (ref.digest() != null && state.assetBytes(ref.digest()) != null) {
             assets.put(key, ref.digest());
           } else {
@@ -240,7 +245,8 @@ public final class WearableService implements GmsService {
         }
       }
     }
-    DataItem item = status == 0 ? state.put(new DataItem(host, put.uri().getPath(), put.data(), assets)) : null;
+    DataItem item = status == 0
+        ? state.put(new DataItem(host, put.uri().getPath(), put.data(), assets), brought) : null;
     int code = status;
     answer(gms, callbacks, 3, out -> {
       out.writeInt(1);
@@ -262,7 +268,12 @@ public final class WearableService implements GmsService {
   private void dataItems(Gms gms, IBinder callbacks, List<DataItem> items) {
     answer(gms, callbacks, 5, out -> {
       out.writeInt(1);
-      Parcels.dataHolder(out, items, 0);
+      try {
+        Parcels.dataHolder(out, items, 0);
+      } catch (RuntimeException e) {
+        gms.log("wear", "getDataItems fails: " + e);
+        Parcels.failedDataHolder(out, ERROR);  // an answer: the app's Task must not wait for good
+      }
     });
   }
 
@@ -309,7 +320,7 @@ public final class WearableService implements GmsService {
 
   /** The watch's bytes go on into the app's file. */
   private static void receive(Gms gms, Channel channel, ParcelFileDescriptor file) {
-    background(gms, () -> channel.sink(new FileOutputStream(Pipes.passed(file))));
+    background(gms, () -> channel.sink(new FileOutputStream(Pipes.passed(file)), true));
   }
 
   private static void send(Gms gms, Channel channel, ParcelFileDescriptor file, long offset, long length) {
@@ -318,7 +329,7 @@ public final class WearableService implements GmsService {
         in.skipNBytes(offset);
         byte[] bytes = length < 0 ? in.readAllBytes() : in.readNBytes((int) Math.min(length, Integer.MAX_VALUE - 8));
         channel.received(bytes, bytes.length);
-        channel.outputEnded();
+        channel.outputClosed(channel.open());
       }
     });
   }

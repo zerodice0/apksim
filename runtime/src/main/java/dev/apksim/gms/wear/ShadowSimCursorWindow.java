@@ -3,6 +3,7 @@ package dev.apksim.gms.wear;
 import android.database.Cursor;
 import android.database.CursorWindow;
 import android.os.Parcel;
+import android.os.Parcelable;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 import org.robolectric.annotation.RealObject;
@@ -54,6 +55,8 @@ public class ShadowSimCursorWindow {
         }
       }
     }
+    // As a device's: the caller gave its window away.
+    if ((flags & Parcelable.PARCELABLE_WRITE_RETURN_VALUE) != 0) window.close();
   }
 
   @Implementation

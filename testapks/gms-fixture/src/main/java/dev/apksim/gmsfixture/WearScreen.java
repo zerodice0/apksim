@@ -71,6 +71,11 @@ final class WearScreen extends Screen {
     activity.button("Channel file", () -> run("wear.file", this::file));
     activity.button("Read channel", () -> run("wear.read", this::readChannel));
     activity.button("Write channel", () -> run("wear.write", this::write));
+    activity.button("Receive file", () -> run("wear.receive", this::receive));
+    activity.button("Close reading", () -> run("wear.selfclose", this::closeReading));
+    activity.button("Streams twice", () -> run("wear.twice", this::twice));
+    activity.button("Big data", () -> run("wear.big", this::big));
+    activity.button("Old asset", () -> run("wear.assets", this::oldAsset));
     activity.button("Remove listeners", () -> run("wear.remove", this::remove));
     run("wear.listen", this::listen);
   }
@@ -295,6 +300,116 @@ final class WearScreen extends Screen {
       out.write('.');
     }
     Report.line("wear.write", "never failed");
+  }
+
+  /** receiveFile, before or after the watch ends: the file is whole once the input is reported closed. */
+  private void receive() throws Exception {
+    ChannelClient client = Wearable.getChannelClient(context);
+    ChannelClient.Channel channel = fromWatch;
+    java.io.File file = new java.io.File(context.getCacheDir(), "wear-received-" + channel.getPath().substring(1));
+    file.delete();
+    await(client.registerChannelCallback(channel, new ChannelClient.ChannelCallback() {
+      @Override
+      public void onInputClosed(ChannelClient.Channel closed, int reason, int error) {
+        String text;
+        try {
+          text = WearText.text(java.nio.file.Files.readAllBytes(file.toPath()));
+        } catch (java.io.IOException e) {
+          text = e.getClass().getSimpleName();
+        }
+        Report.line("wear.receive", "closed " + channel.getPath() + " reason=" + reason + " '" + text + "'");
+        client.unregisterChannelCallback(channel, this);
+      }
+    }));
+    await(client.receiveFile(channel, Uri.fromFile(file), false));
+    Report.line("wear.receive", "asked " + channel.getPath());
+  }
+
+  /** The app closes a channel whose input it has not read to the end: the next read says so. */
+  private void closeReading() throws Exception {
+    ChannelClient client = Wearable.getChannelClient(context);
+    ChannelClient.Channel channel = fromWatch;
+    try (InputStream in = await(client.getInputStream(channel))) {
+      await(client.close(channel));
+      byte[] buffer = new byte[256];
+      for (int n; (n = in.read(buffer)) >= 0; ) Report.line("wear.selfclose", "read " + n);
+    }
+    Report.line("wear.selfclose", "end");
+  }
+
+  /** A channel gives its input once and its output once, as a stream or as a file. */
+  private void twice() throws Exception {
+    ChannelClient client = Wearable.getChannelClient(context);
+    ChannelClient.Channel channel = fromWatch;
+    java.io.File file = new java.io.File(context.getCacheDir(), "wear-twice");
+    java.nio.file.Files.write(file.toPath(), new byte[] {'x'});
+    InputStream in = await(client.getInputStream(channel));
+    OutputStream out = await(client.getOutputStream(channel));
+    Report.line("wear.twice", "input=" + asked(client.getInputStream(channel))
+        + " receive=" + asked(client.receiveFile(channel, Uri.fromFile(file), false))
+        + " output=" + asked(client.getOutputStream(channel))
+        + " send=" + asked(client.sendFile(channel, Uri.fromFile(file))));
+    out.close();
+    in.close();
+  }
+
+  private static String asked(Task<?> task) {
+    try {
+      await(task);
+      return "given";
+    } catch (Exception e) {
+      return "refused";
+    }
+  }
+
+  /** More items than one CursorWindow holds, and an item with many assets. */
+  private void big() throws Exception {
+    DataClient client = Wearable.getDataClient(context);
+    byte[] bytes = new byte[90 * 1024];
+    for (int i = 0; i < 25; i++) {
+      PutDataRequest request = PutDataRequest.create("/big/" + i);
+      request.setData(bytes);
+      await(client.putDataItem(request));
+    }
+    PutDataMapRequest many = PutDataMapRequest.create("/big/assets");
+    many.getDataMap().putByteArray("raw", bytes);
+    for (int i = 0; i < 25; i++) {
+      many.getDataMap().putAsset("a" + i, Asset.createFromBytes(("asset " + i).getBytes(StandardCharsets.UTF_8)));
+    }
+    await(client.putDataItem(many.asPutDataRequest()));
+    Uri prefix = new Uri.Builder().scheme("wear").path("/big").build();
+    DataItemBuffer items = await(client.getDataItems(prefix, DataClient.FILTER_PREFIX));
+    int whole = 0;
+    int assets = 0;
+    try {
+      for (DataItem item : items) {
+        if (item.getData().length >= bytes.length) whole++;
+        assets += item.getAssets().size();
+      }
+      Report.line("wear.big", items.getCount() + " items " + whole + " whole " + assets + " assets");
+    } finally {
+      items.release();
+    }
+    Report.line("wear.big", "deleted " + await(client.deleteDataItems(prefix, DataClient.FILTER_PREFIX)));
+  }
+
+  /** An asset no item refers to any more is gone. */
+  private void oldAsset() throws Exception {
+    DataClient client = Wearable.getDataClient(context);
+    Asset first = putAsset(client, "one");
+    Asset second = putAsset(client, "two");
+    String old = asked(client.getFdForAsset(first));
+    String now = assetText(client, second);
+    await(client.deleteDataItems(new Uri.Builder().scheme("wear").path("/gc").build()));
+    Report.line("wear.assets", "replaced=" + old + " current=" + now + " deleted=" + asked(client.getFdForAsset(second)));
+  }
+
+  /** Puts /gc with an asset of {@code text}; returns the stored item's reference to it. */
+  private static Asset putAsset(DataClient client, String text) throws Exception {
+    PutDataMapRequest request = PutDataMapRequest.create("/gc");
+    request.getDataMap().putAsset("a", Asset.createFromBytes(text.getBytes(StandardCharsets.UTF_8)));
+    DataItem item = await(client.putDataItem(request.asPutDataRequest()));
+    return DataMapItem.fromDataItem(item).getDataMap().getAsset("a");
   }
 
   private void readChannel() throws Exception {

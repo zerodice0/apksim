@@ -1,6 +1,7 @@
 package dev.apksim.gms.wear;
 
 import android.content.IntentFilter;
+import android.database.CursorWindow;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Parcel;
@@ -187,40 +188,69 @@ final class Parcels {
 
   /**
    * DataHolder (play-services-basement): 1 columns, 2 CursorWindows, 3 status, 1000 version. A DataItem takes one row per
-   * asset (at least one), grouped by the client by consecutive equal {@code path}; {@code eventType} 0 leaves the event
-   * column out (a DataItemBuffer).
+   * asset (at least one), grouped by the client by consecutive equal {@code path}, its {@code data} read from the first;
+   * {@code eventType} 0 leaves the event column out (a DataItemBuffer). Rows go on into another window once one is full,
+   * each starting at the row it is read at.
    */
   static void dataHolder(Parcel p, List<DataItem> items, int eventType) {
     String[] columns = eventType == 0 ? new String[] {"path", "data", "asset_key", "asset_id"}
         : new String[] {"event_type", "path", "data", "asset_key", "asset_id"};
-    android.database.CursorWindow window = new android.database.CursorWindow("apksim-wear");
-    window.setNumColumns(columns.length);
-    int row = 0;
-    int offset = eventType == 0 ? 0 : 1;
-    for (DataItem item : items) {
-      List<Map.Entry<String, String>> assets = new ArrayList<>(item.assets().entrySet());
-      for (int i = 0; i < Math.max(1, assets.size()); i++, row++) {
-        if (!window.allocRow()) throw new IllegalStateException("too many data items for one DataHolder");
-        if (offset == 1) window.putLong(eventType, row, 0);
-        window.putString(item.uri().toString(), row, offset);
-        boolean stored = item.data() == null ? window.putNull(row, offset + 1) : window.putBlob(item.data(), row, offset + 1);
-        if (!stored) throw new IllegalStateException("a data item does not fit a DataHolder");
-        if (i < assets.size()) {
-          window.putString(assets.get(i).getKey(), row, offset + 2);
-          window.putString(assets.get(i).getValue(), row, offset + 3);
-        } else {
-          window.putNull(row, offset + 2);
-          window.putNull(row, offset + 3);
+    List<CursorWindow> windows = new ArrayList<>();
+    try {
+      CursorWindow window = window(windows, columns.length, 0);
+      int row = 0;
+      for (DataItem item : items) {
+        List<Map.Entry<String, String>> assets = new ArrayList<>(item.assets().entrySet());
+        for (int i = 0; i < Math.max(1, assets.size()); i++, row++) {
+          Map.Entry<String, String> asset = i < assets.size() ? assets.get(i) : null;
+          byte[] data = i == 0 ? item.data() : null;
+          if (fill(window, row, eventType, item, data, asset)) continue;
+          window = window(windows, columns.length, row);
+          if (!fill(window, row, eventType, item, data, asset)) {
+            throw new IllegalStateException("a data item does not fit a CursorWindow: " + item.path());
+          }
         }
       }
+      dataHolder(p, columns, windows, 0);
+    } finally {
+      windows.forEach(CursorWindow::close);  // their rows are in the Parcel
     }
+  }
+
+  /** A DataHolder of no rows that says why. */
+  static void failedDataHolder(Parcel p, int status) {
+    dataHolder(p, new String[] {"path"}, List.of(), status);
+  }
+
+  private static void dataHolder(Parcel p, String[] columns, List<CursorWindow> windows, int status) {
     int start = SafeParcel.beginWrite(p);
     SafeParcel.writeStringArray(p, 1, columns);
-    SafeParcel.writeTypedArray(p, 2, new android.database.CursorWindow[] {window});
-    window.close();  // its rows are in the Parcel
-    SafeParcel.writeInt(p, 3, 0);
+    SafeParcel.writeTypedArray(p, 2, windows.toArray(new CursorWindow[0]));
+    SafeParcel.writeInt(p, 3, status);
     SafeParcel.writeInt(p, 1000, 1);
     SafeParcel.endWrite(p, start);
+  }
+
+  private static CursorWindow window(List<CursorWindow> windows, int columns, int start) {
+    CursorWindow window = new CursorWindow("apksim-wear");
+    windows.add(window);
+    window.setNumColumns(columns);
+    window.setStartPosition(start);
+    return window;
+  }
+
+  /** One row into {@code window}; false, with nothing added, if it is full. */
+  private static boolean fill(CursorWindow window, int row, int eventType, DataItem item, byte[] data,
+      Map.Entry<String, String> asset) {
+    if (!window.allocRow()) return false;
+    int path = eventType == 0 ? 0 : 1;
+    boolean stored = (eventType == 0 || window.putLong(eventType, row, 0))
+        && window.putString(item.uri().toString(), row, path)
+        && (data == null ? window.putNull(row, path + 1) : window.putBlob(data, row, path + 1))
+        && (asset == null ? window.putNull(row, path + 2) && window.putNull(row, path + 3)
+            : window.putString(asset.getKey(), row, path + 2) && window.putString(asset.getValue(), row, path + 3));
+    if (!stored) window.freeLastRow();
+    return stored;
   }
 
   /** A response callback's argument: present, its status at field 2, then what {@code rest} writes. */
