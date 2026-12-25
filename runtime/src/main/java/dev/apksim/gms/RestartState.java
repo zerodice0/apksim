@@ -15,6 +15,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import org.robolectric.Shadows;
 import org.robolectric.shadows.ShadowPendingIntent;
 import org.robolectric.util.ReflectionHelpers;
@@ -40,6 +41,14 @@ public final class RestartState {
     List<String> restartCommands();
 
     /**
+     * The {@link #registration} lines of what a device's Play services keeps for an app that is not running: a restart
+     * and a checkpoint have them after {@link #restartCommands}, and so does the next launch (Registrations).
+     */
+    default List<String> registrationLines() {
+      return List.of();
+    }
+
+    /**
      * Lines a checkpoint has and a restart does not: what a device ends with the app's process, though the recorded run
      * a replay repeats still had it.
      */
@@ -56,7 +65,40 @@ public final class RestartState {
   /** In the slot's gms folder. */
   public static final String FILE = "restart-state";
 
+  private static long away;
+  /** Where this thread says that a registration cannot be written, or null: the log. */
+  private static final ThreadLocal<Consumer<String>> LEFT_OUT = new ThreadLocal<>();
+
   private RestartState() {}
+
+  /** While a {@link Restorer} runs: how long ago its line was written, in ms of the app's clock; 0 for a restart. */
+  public static long away() {
+    return away;
+  }
+
+  /** Every holder's {@link Holder#registrationLines}; {@code leftOut} hears of what cannot be written. */
+  static List<String> registrationLines(Gms gms, Consumer<String> leftOut) {
+    List<String> lines = new ArrayList<>();
+    LEFT_OUT.set(leftOut);
+    try {
+      for (Object state : gms.states()) {
+        if (state instanceof Holder holder) lines.addAll(read(gms, holder::registrationLines));
+      }
+    } finally {
+      LEFT_OUT.remove();
+    }
+    return lines;
+  }
+
+  /** The registration lines a launch kept, {@code ms} old. */
+  static void restoreAfter(Gms gms, long ms, List<String> lines) {
+    away = ms;
+    try {
+      run(gms, lines);
+    } finally {
+      away = 0;
+    }
+  }
 
   /**
    * Adds to {@code lines} the line that hands what {@code writer} wrote to {@code by}: {@code @CLASS BASE64}. One that
@@ -70,7 +112,9 @@ public final class RestartState {
       lines.add("@" + by.getName() + " " + Base64.getEncoder().encodeToString(parcel.marshall()));
     } catch (RuntimeException | AssertionError e) {
       // AssertionError: what Robolectric's marshall throws for a Binder (a Messenger or ResultReceiver extra).
-      gms.log("state", "a registration is not kept: " + e);
+      Consumer<String> leftOut = LEFT_OUT.get();
+      if (leftOut != null) leftOut.accept(e.toString());
+      else gms.log("state", "a registration is not kept: " + e);
     } finally {
       parcel.recycle();
     }
@@ -153,7 +197,13 @@ public final class RestartState {
   private static void write(Gms gms, Path dir, boolean checkpoint) {
     List<String> lines = new ArrayList<>();
     for (Object state : gms.states()) {
-      if (state instanceof Holder holder) lines.addAll(lines(gms, holder, checkpoint));
+      if (!(state instanceof Holder holder)) continue;
+      lines.addAll(read(gms, () -> {
+        List<String> held = new ArrayList<>(holder.restartCommands());
+        held.addAll(holder.registrationLines());
+        if (checkpoint) held.addAll(holder.checkpointCommands());
+        return held;
+      }));
     }
     Path file = dir.resolve(FILE);
     Path temp = dir.resolve(FILE + ".tmp");
@@ -183,12 +233,10 @@ public final class RestartState {
    * One holder's lines. An app's restart reads them on the thread that exits, which need not be the main thread the
    * holders' lists belong to: what fails on a list changing under it is read again.
    */
-  private static List<String> lines(Gms gms, Holder holder, boolean checkpoint) {
+  private static List<String> read(Gms gms, Supplier<List<String>> holder) {
     for (int attempt = 1; ; attempt++) {
       try {
-        List<String> lines = new ArrayList<>(holder.restartCommands());
-        if (checkpoint) lines.addAll(holder.checkpointCommands());
-        return lines;
+        return holder.get();
       } catch (RuntimeException | AssertionError e) {
         if (attempt == 3) {
           gms.log("state", "not kept: " + e);
@@ -233,6 +281,10 @@ public final class RestartState {
       gms.log("state", "not restored: " + e);
       return;
     }
+    run(gms, lines);
+  }
+
+  private static void run(Gms gms, List<String> lines) {
     for (String line : lines) {
       try {
         if (line.startsWith("@")) register(gms, line);

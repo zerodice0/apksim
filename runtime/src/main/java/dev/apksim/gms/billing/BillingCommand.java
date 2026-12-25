@@ -18,7 +18,7 @@ public final class BillingCommand implements GmsCommand {
   private static final String USAGE = "error: usage: gms billing [product add ID inapp|subs PRICE CURRENCY [TITLE]"
       + " | product remove ID | product clear | next ok|cancel|pending|error CODE | purchases | complete TOKEN"
       + " | refund TOKEN | payment TOKEN ok|grace|hold | pause TOKEN P1W..P4W|P1M..P3M | resume TOKEN"
-      + " | price ID[/PLAN] PRICE [opt-in|opt-out] | country CC|default | enroll " + String.join("|", Purchases.PROGRAMS) + " on|off | clear]";
+      + " | price ID[/PLAN] PRICE [opt-in|opt-out] | country CC|default | published on|off | enroll " + String.join("|", Purchases.PROGRAMS) + " on|off | clear]";
 
   @Override
   public String run(Gms gms, String[] a) {
@@ -77,6 +77,11 @@ public final class BillingCommand implements GmsCommand {
         }
         return "ok: the billing country is " + BillingService.country(gms);
       }
+      case "published" -> {
+        if (a.length != 3 || !a[2].matches("on|off")) return USAGE;
+        owned.published(a[2].equals("on"));
+        return "ok: the app is " + (a[2].equals("on") ? "published" : "not published") + " on Google Play";
+      }
       case "enroll" -> {
         if (a.length != 4 || !Purchases.PROGRAMS.contains(a[2]) || !a[3].matches("on|off")) return USAGE;
         owned.enroll(a[2], a[3].equals("on"));
@@ -102,7 +107,8 @@ public final class BillingCommand implements GmsCommand {
     String signatures = PurchaseKey.of(gms).signs()
         ? "purchases are signed with --billing-key, not Play's key, so only a check against its public key passes"
         : "purchase signatures are empty, so a server's check fails";
-    return "simulated Play Store (no money moves; " + signatures + "); products: "
+    return "simulated Play Store (no money moves; " + signatures + ")"
+        + (owned.published() ? "" : "; the app is not published") + "; products: "
         + (products.isEmpty() ? "none" : products)
         + "; country: " + BillingService.country(gms)
         + (owned.programs().isEmpty() ? "" : "; enrolled in " + String.join(", ", owned.programs()))

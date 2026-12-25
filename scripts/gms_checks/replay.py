@@ -35,6 +35,7 @@ SET = ["gms signin account second@example.com Second Person " + PHOTO, "gms sign
        "gms integrity verdict device=MEETS_BASIC_INTEGRITY app=UNEVALUATED licensing=UNLICENSED",
        "gms integrity optin labels=on recall=on", "gms integrity next error -12", "gms integrity next dialog failed",
        "gms safetynet verifyapps off", "gms safetynet harmful add com.example.bad 4", "gms activity WALKING 80",
+       "gms activity routes on",
        "gms wear connect Held Watch", "gms wear capability add held_capability", 'gms wear put /held {"n":1}',
        "gms wear channel open /held", "gms wear channel close ch1"]
 OPTIONS = ["--no-network", "--permissions", "grant", "--data-slots", "gmsreplay", "--rec", "all"]
@@ -232,7 +233,8 @@ def held_in_memory(ctx, name):
                and "verify apps off; harmful apps: com.example.bad (4)" in recorded["gms safetynet"]
                and '"Held Watch", capabilities [held_capability]' in recorded["gms wear"]
                and '"map":{"n":1}' in recorded["gms wear data"]
-               and recorded["gms activity"] == "activity WALKING 80; 1 update requests, 1 transition requests",
+               and recorded["gms activity"]
+               == "activity WALKING 80; 1 update requests, 1 transition requests; routes set the activity",
                f"set before the checkpoint: {recorded}")
     since = len(app.output)
     save_here(ctx, app, plain)
@@ -253,7 +255,7 @@ def held_in_memory(ctx, name):
     ctx.expect(not named, f"the recording holds no host path: {named}")
     asset.unlink()
     # Last, as it ends the app's own clients: what `gms availability` says.
-    for command in ("gms availability 2", "gms availability next cancel"):
+    for command in ("gms availability 2", "gms availability next cancel", "gms signin next wait"):
         answer = app.command(command)
         ctx.expect(answer.startswith("ok"), f"{command}: {answer}")
     outdated = OUT / (name + "-availability.apkrec")
@@ -284,7 +286,7 @@ def held_in_memory(ctx, name):
     # The app's own removals find the restored registrations: their PendingIntents are equal to the app's.
     tapped(ctx, app, "remove activity", "activity.removed updates", "activity.removed transitions")
     answer = app.command("gms activity")
-    ctx.expect(answer.endswith("0 update requests, 0 transition requests"), "the app removed them: " + answer)
+    ctx.expect("; 0 update requests, 0 transition requests" in answer, "the app removed them: " + answer)
     since = len(app.output)
     tapped(ctx, app, "remove pending", "location.pending removed")
     ctx.expect(logged(app, "gms: location: updates removed", since), "and the PendingIntent's location updates")
@@ -312,6 +314,8 @@ def held_in_memory(ctx, name):
     answer = app.command("gms availability")
     ctx.expect("2 SERVICE_VERSION_UPDATE_REQUIRED" in answer and "screen is cancelled" in answer,
                f"availability after a replay from the checkpoint: {answer}")
+    answer = app.command("gms signin")
+    ctx.expect("next GoogleSignIn screen waits" in answer, f"and the screen that is to wait: {answer}")
     app.quit()
 
     app = replay(ctx, plain, ["--permissions", "grant", "--google-account", OTHER, "--billing", str(shop)])

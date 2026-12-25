@@ -18,3 +18,4 @@ rootProject.name = "gms-fixture"
 include(":legacy")
 include(":legacyfcm")
 include(":billing-legacy")
+include(":analytics")

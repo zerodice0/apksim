@@ -626,7 +626,10 @@ public final class BillingService implements GmsService {
 
   /** The last purchase of each product of the type, whatever became of it. */
   private static Bundle history(Gms gms, String type) {
-    List<Purchases.Purchase> past = Purchases.of(gms).history();
+    Purchases owned = Purchases.of(gms);
+    // Both phones compared answered ERROR for an app Play does not know, though its other queries succeeded.
+    if (!owned.published()) return result(ERROR);
+    List<Purchases.Purchase> past = owned.history();
     past.removeIf(p -> !p.type().equals(type));
     return list(gms, past, Purchases.Purchase::history);
   }

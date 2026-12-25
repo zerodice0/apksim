@@ -1,7 +1,8 @@
 """The advertising ID on the fixture's adsid screen: the ID play-services-ads-identifier reads, kept for the data slot and
 new with `gms adsid reset` or --fresh, zeros with ad tracking limited or without the AD_ID permission (the fixture's
-noAdId build); androidx.ads.identifier finds no provider, as on a device. With the simulation off, neither client gets an
-ID and no dev.apksim.gms class loads."""
+noAdId build); androidx.ads.identifier finds no provider, as on the devices compared, until `gms adsid provider on`.
+With the simulation off, neither client gets an ID and no dev.apksim.gms class
+loads."""
 import re
 
 from gms_checks.integrity import command
@@ -30,6 +31,17 @@ def given(ctx, app, want_limit, how="tap-text Advertising ID"):
     match = re.fullmatch(rf"adsid\.info ok id=({UUID}|{ZEROS}) limit={want_limit}", line)
     ctx.expect(match is not None, f"an ID with limit={want_limit}: {line}")
     return match.group(1) if match else ""
+
+
+def androidx(ctx, app, how, want_id, want_limit):
+    """With `gms adsid provider on`, androidx.ads.identifier finds Play services' provider and reads the same ID."""
+    app.mark()
+    answer = app.command(how)
+    ctx.expect(not answer.startswith("not found"), how)
+    line = app.wait_line("adsid.androidx.available ")
+    ctx.expect(line == "adsid.androidx.available true", f"a provider is found: {line}")
+    line = app.wait_line("adsid.androidx ")
+    ctx.expect(line == f"adsid.androidx ok id={want_id} limit={want_limit}", f"the provider's answer: {line}")
 
 
 def launch(ctx, fresh=True, apk=None):
@@ -79,6 +91,18 @@ def sim(ctx):
     command(ctx, app, "gms adsid limit maybe", "error: usage")
     answer = app.command("gms")
     ctx.expect("adsid x" in answer and "unknown codes: none" in answer, "`gms` lists the service: " + answer)
+    command(ctx, app, "gms adsid provider on")
+    answer = app.command("gms adsid")
+    ctx.expect(answer.endswith("; the app gets it; AndroidX provider on"), "`gms adsid` says so: " + answer)
+    androidx(ctx, app, "tap-text Advertising ID", second, "false")
+    command(ctx, app, "gms adsid limit on")
+    androidx(ctx, app, "tap-text Advertising ID", ZEROS, "true")
+    command(ctx, app, "gms adsid limit off")
+    app.quit()
+
+    app = launch(ctx, fresh=False)
+    androidx(ctx, app, "open gmsfixture://adsid", second, "false")  # the provider is kept in the data slot
+    command(ctx, app, "gms adsid provider off")
     app.quit()
 
     app = launch(ctx, fresh=False)

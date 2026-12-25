@@ -88,6 +88,15 @@ public final class SafeParcel {
     return p.readDouble();
   }
 
+  /** A boxed field: null when written empty. */
+  public static Long readLongObject(Parcel p, int header) {
+    return size(p, header) == 0 ? null : p.readLong();
+  }
+
+  public static Double readDoubleObject(Parcel p, int header) {
+    return size(p, header) == 0 ? null : p.readDouble();
+  }
+
   public static String readString(Parcel p, int header) {
     return size(p, header) == 0 ? null : p.readString();
   }
@@ -175,6 +184,14 @@ public final class SafeParcel {
   public static void writeDouble(Parcel p, int id, double v) {
     fixed(p, id, 8);
     p.writeDouble(v);
+  }
+
+  public static void writeLongObject(Parcel p, int id, Long v) {
+    if (v != null) writeLong(p, id, v);
+  }
+
+  public static void writeDoubleObject(Parcel p, int id, Double v) {
+    if (v != null) writeDouble(p, id, v);
   }
 
   public static void writeFloats(Parcel p, int id, float[] v) {

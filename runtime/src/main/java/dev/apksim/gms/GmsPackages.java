@@ -13,6 +13,7 @@ import android.content.pm.SigningDetails;
 import android.content.pm.SigningInfo;
 import android.os.PatternMatcher;
 import android.os.Process;
+import android.provider.Settings;
 import dev.apksim.GmsGate;
 import java.util.Base64;
 import java.util.HashSet;
@@ -27,17 +28,38 @@ import org.robolectric.shadows.ShadowPackageManager;
 final class GmsPackages {
   private GmsPackages() {}
 
-  /** Play services 25.47.30: above what the client libraries require, and new enough that FCM's later requests come. */
-  static final long GMS_VERSION = 254730035L;
-  /** Above what Play Integrity's library asks of the Play Store (82380000; 83830000 for a WebView standard request). */
-  static final long VENDING_VERSION = 84731030L;
+  /**
+   * `--setting global:apksim_play_versions=old`: the versions apksim answered before, below Play services 26.12.00, from
+   * which firebase-messaging can register by installation ID (CloudMessagingService).
+   */
+  private static final String VERSIONS_SETTING = "apksim_play_versions";
+
+  /**
+   * Play services 26.49.34 and Play Store 55.1.15, as on a phone (2026-12-24). The Play Store's is above what Play
+   * Integrity's library asks (82380000; 83830000 for a WebView standard request).
+   */
+  private static final Version GMS = new Version("26.49.34 (260400-000000000)", 264934035L);
+  private static final Version VENDING = new Version("55.1.15-34 [0] [PR] 000000000", 85511540L);
+  private static final Version OLDER_GMS = new Version("25.47.30 (190400-000000000)", 254730035L);
+  private static final Version OLDER_VENDING = new Version("47.3.10-31 [0] [PR] 000000000", 84731030L);
   /** Play services 11.0: older than the 12.4.51 the client libraries require. */
-  private static final long OLD_GMS_VERSION = 11_000_000L;
+  private static final Version OUTDATED_GMS = new Version("11.0.00 (000300-000000000)", 11_000_000L);
+
+  private record Version(String name, long code) {}
+
+  /**
+   * Whether this launch reports the older versions: asked for, or with real FCM, which answers the library's Messenger
+   * protocol and not the registration by installation ID.
+   */
+  private static boolean older(Gms gms) {
+    return "old".equals(Settings.Global.getString(gms.app().getContentResolver(), VERSIONS_SETTING))
+        || "real".equals(GmsGate.fcm());
+  }
 
   static void add(Gms gms) {
     ShadowPackageManager pm = shadowOf(gms.app().getPackageManager());
-    pm.addPackage(playServices(Availability.OK));
-    pm.addPackage(info(GmsGate.VENDING, "Google Play Store", "47.3.10-31 [0] [PR] 000000000", VENDING_VERSION, uid() + 1,
+    pm.addPackage(playServices(gms, Availability.OK));
+    pm.addPackage(info(GmsGate.VENDING, "Google Play Store", older(gms) ? OLDER_VENDING : VENDING, uid() + 1,
         GmsCertificates.FIRST, GmsCertificates.SECOND));
     components(gms);
   }
@@ -48,8 +70,8 @@ final class GmsPackages {
   }
 
   /** Play services as {@code code}, one of Availability's, finds it (but for SERVICE_MISSING). */
-  private static PackageInfo playServices(int code) {
-    boolean old = code == Availability.SERVICE_VERSION_UPDATE_REQUIRED;
+  private static PackageInfo playServices(Gms gms, int code) {
+    Version version = code == Availability.SERVICE_VERSION_UPDATE_REQUIRED ? OUTDATED_GMS : older(gms) ? OLDER_GMS : GMS;
     String[] lineage = {GmsCertificates.FIRST, GmsCertificates.SECOND, GmsCertificates.THIRD};
     if (code == Availability.SERVICE_INVALID) {
       // A certificate that is not Google's: the first, its own signature's last byte changed (it still parses).
@@ -57,9 +79,7 @@ final class GmsPackages {
       other[other.length - 1] ^= 1;
       lineage = new String[] {Base64.getEncoder().encodeToString(other)};
     }
-    PackageInfo services = info(GmsGate.GMS, "Google Play services",
-        old ? "11.0.00 (000300-000000000)" : "25.47.30 (190400-000000000)", old ? OLD_GMS_VERSION : GMS_VERSION, uid(),
-        lineage);
+    PackageInfo services = info(GmsGate.GMS, "Google Play services", version, uid(), lineage);
     services.applicationInfo.enabled = code != Availability.SERVICE_DISABLED;
     // FCM's client asks whether Play services holds the permission its messages come with.
     services.requestedPermissions = new String[] {"com.google.android.c2dm.permission.SEND"};
@@ -77,7 +97,7 @@ final class GmsPackages {
       }
     }
     pm.removePackage(GmsGate.GMS);
-    if (code != Availability.SERVICE_MISSING) pm.addPackage(playServices(code));
+    if (code != Availability.SERVICE_MISSING) pm.addPackage(playServices(gms, code));
     components(gms);
   }
 
@@ -87,12 +107,11 @@ final class GmsPackages {
    * {@code getSigningCertificateHistory} all of them; a check for any of them passes. A caller gets each only with its
    * flag (ShadowSimPackageManager).
    */
-  private static PackageInfo info(String name, String label, String versionName, long version, int uid,
-      String... lineage) {
+  private static PackageInfo info(String name, String label, Version version, int uid, String... lineage) {
     PackageInfo pi = new PackageInfo();
     pi.packageName = name;
-    pi.versionName = versionName;
-    pi.setLongVersionCode(version);
+    pi.versionName = version.name();
+    pi.setLongVersionCode(version.code());
     pi.applicationInfo = new ApplicationInfo();
     pi.applicationInfo.packageName = name;
     pi.applicationInfo.name = label;
@@ -135,7 +154,12 @@ final class GmsPackages {
       pm.addIntentFilterForActivity(name, links);
     }
     for (GmsTable.Service row : GmsTable.SERVICES) {
-      if (!row.served() || !runs && row.pkg().equals(GmsGate.GMS) || !listed.add(row.key())) continue;
+      if (!row.served() || !runs && row.pkg().equals(GmsGate.GMS)) continue;
+      if (!GmsTable.enabled(gms, row)) {
+        if (listed.remove(row.key())) pm.removeService(new ComponentName(row.pkg(), row.component()));
+        continue;
+      }
+      if (!listed.add(row.key())) continue;
       ComponentName name = new ComponentName(row.pkg(), row.component());
       pm.addServiceIfNotPresent(name).exported = true;
       pm.addIntentFilterForService(name, new IntentFilter(row.action()));

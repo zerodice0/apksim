@@ -5,7 +5,7 @@ import dev.apksim.gms.GmsCommand;
 import java.util.Arrays;
 
 /**
- * `gms signin [account EMAIL [NAME] [PHOTO_URL]|none] [next ok|cancel|error CODE] [consent allow|deny|ask]
+ * `gms signin [account EMAIL [NAME] [PHOTO_URL]|none] [next ok|cancel|error CODE|wait] [consent allow|deny|ask]
  * [phone NUMBER|none] [password ...] [passkey ...] [securitykey ...] [jwks]`: the simulated account, the next answers,
  * the phone number, the saved passwords and passkeys, the virtual security key, and the ID tokens' public key.
  */
@@ -51,6 +51,7 @@ public final class SignInCommand implements GmsCommand {
       case "next" -> {
         if (args.length == 3 && args[2].equals("ok")) accounts.next(Accounts.Kind.OK, 0);
         else if (args.length == 3 && args[2].equals("cancel")) accounts.next(Accounts.Kind.CANCEL, 0);
+        else if (args.length == 3 && args[2].equals("wait")) accounts.nextScreenWaits();
         else if (args.length == 4 && args[2].equals("error") && args[3].matches("[0-9]{1,5}")) {
           accounts.next(Accounts.Kind.ERROR, Integer.parseInt(args[3]));
         } else return USAGE;

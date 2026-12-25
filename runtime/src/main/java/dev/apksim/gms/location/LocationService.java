@@ -122,6 +122,17 @@ public final class LocationService implements GmsService, RestartState.Restorer 
     requireEither(app, Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION);
   }
 
+  /**
+   * What setMockMode(true) and setMockLocation need: the permission, and with `gms location mock-app none` the app
+   * selected as the developer options' mock location app.
+   */
+  private static void requireMocking(Gms gms) {
+    requirePermissionCoarseFirst(gms.app());
+    if (LocationCommand.mockRefused(gms)) {
+      throw new SecurityException("Caller must be selected as the mock location app in developer settings.");
+    }
+  }
+
   private static void requireEither(Application app, String first, String second) {
     if (app.checkSelfPermission(first) != PackageManager.PERMISSION_GRANTED
         && app.checkSelfPermission(second) != PackageManager.PERMISSION_GRANTED) {
@@ -371,7 +382,7 @@ public final class LocationService implements GmsService, RestartState.Restorer 
         case SET_MOCK_MODE -> {
           boolean on = data.readInt() != 0;
           IBinder status = data.readStrongBinder();
-          if (on) requirePermissionCoarseFirst(gms.app());
+          if (on) requireMocking(gms);
           fixes.mockMode(on);
           gms.onMain(success(status));
           reply.writeNoException();
@@ -379,7 +390,7 @@ public final class LocationService implements GmsService, RestartState.Restorer 
         case SET_MOCK_LOCATION -> {
           Location location = Parcels.argument(data, Location.CREATOR::createFromParcel);
           IBinder status = data.readStrongBinder();
-          requirePermissionCoarseFirst(gms.app());
+          requireMocking(gms);
           boolean mocked = fixes.mockLocation(location);
           gms.onMain(() -> Wire.statusCallback(gms, status, mocked ? Wire.Status.SUCCESS
               : new Wire.Status(10, "FLP is not in mock mode.", null)));  // CommonStatusCodes.DEVELOPER_ERROR
@@ -387,13 +398,13 @@ public final class LocationService implements GmsService, RestartState.Restorer 
         }
         case OLD_MOCK_MODE -> {
           boolean on = data.readInt() != 0;
-          if (on) requirePermissionCoarseFirst(gms.app());
+          if (on) requireMocking(gms);
           fixes.mockMode(on);
           reply.writeNoException();
         }
         case OLD_MOCK_LOCATION -> {
           Location location = Parcels.argument(data, Location.CREATOR::createFromParcel);
-          requirePermissionCoarseFirst(gms.app());
+          requireMocking(gms);
           if (!fixes.mockLocation(location)) gms.log("location", "a mock location was ignored: mock mode is not on");
           reply.writeNoException();
         }

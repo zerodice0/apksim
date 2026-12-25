@@ -17,4 +17,14 @@ public class MessagingService extends FirebaseMessagingService {
         + (n == null ? "" : " title=" + n.getTitle() + " body=" + n.getBody())
         + " priority=" + message.getPriority() + " original=" + message.getOriginalPriority());
   }
+
+  @Override
+  public void onRegistered(String installationId) {
+    Report.line("fcm.onRegistered", "ok " + installationId);
+  }
+
+  @Override
+  public void onUnregistered(String installationId) {
+    Report.line("fcm.onUnregistered", "ok " + installationId);
+  }
 }

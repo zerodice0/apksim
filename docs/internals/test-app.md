@@ -132,7 +132,8 @@ so a failure on a newer runtime is either the platform's change (look it up in t
   extras, as the link's query or in `gms-fixture.properties` (`Config.java`); the whole token goes to
   `files/fcm-token.txt`, its first 12 characters to the log. Built by its
   `build.sh` (Gradle, the test app's wrapper), the APK not committed; so is its `noAdId` build type, the debug build
-  without the `AD_ID` permission. `scripts/gms-check.py` drives it, as
+  without the `AD_ID` permission, and `fidRegistration`, whose manifest has push register by installation ID. Its
+  `analytics` module is a second app for Firebase Analytics (the project as string resources), a button per call. `scripts/gms-check.py` drives it, as
   `ci-smoke.sh`'s device part does in the Linux image when the APK was built. Its `legacy` module is a second app on
   play-services-location 19.0.1, 20.0.0 and 21.0.1 (a flavor each: the older transactions), and its `billing-legacy`
   module one on Play Billing 4.1.0 and 5.2.1 that also speaks the old `IInAppBillingService` AIDL; `build.sh` copies both

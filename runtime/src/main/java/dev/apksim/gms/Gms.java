@@ -110,6 +110,11 @@ public final class Gms {
     return current;
   }
 
+  /** Lists the services the packages have now, after a module changed which there are. */
+  public void listServices() {
+    GmsPackages.components(this);
+  }
+
   public Application app() {
     return app;
   }

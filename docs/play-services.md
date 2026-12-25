@@ -35,6 +35,13 @@ yet, the verdict, the activity and `gms fcm mode`, and what the app registered w
 location updates, activity recognition), but for one whose intent holds a `Binder` or another `PendingIntent` in its
 extras, which no other process can be given (stderr says so). Mock mode ends with the app's process, as on a device.
 
+**Registrations outlive the app**, as Play services holds them on a device. Geofences, `PendingIntent` location updates,
+activity recognition and Sleep API requests are kept in the data slot: the next launch has them again, and an event
+sends the `PendingIntent` to your app, also in a launch with no activity (`--no-activity`). Time that passed by the
+app's clock counts against their durations and expiry. They go with the app's data (`--fresh`, a new data slot) and
+with an update (another APK); a device drops them at a reboot too, which apksim does not have. Listeners and callbacks
+end with the process, as on a device. An instrumented test keeps none.
+
 ## What works
 
 | The app uses | With `--play-services sim` | Controlled by |
@@ -53,8 +60,9 @@ extras, which no other process can be given (stderr says so). Mock mode ends wit
 | Advertising ID (`AdvertisingIdClient`) | An ID of the data slot's own, or zeros ([Advertising ID](#advertising-id)) | `gms adsid` |
 | SafetyNet | Attestation and reCAPTCHA fail as on a device now, Verify Apps works, Safe Browsing lookups fail ([SafetyNet](#safetynet)) | `gms safetynet` |
 | Wear OS Data Layer (messages, data items, capabilities, channels, `WearableListenerService`) | A phone with no watch paired, until you connect a virtual one ([Wear OS watch](#wear-os-watch)) | `gms wear` |
+| Firebase Analytics (GA4) | What your app logs is kept for you to read, and nothing is sent ([Analytics](#analytics)) | `gms analytics` |
 | Google Maps | No map: run the app with [`--engine droidsim`](droidsim-engine.md) | |
-| Analytics and other modules | Refused, as on a device whose Play services lacks them | |
+| Other modules | Refused, as on a device whose Play services lacks them | |
 
 ## When Play services are unavailable
 
@@ -147,8 +155,7 @@ and there is no conservative error. A device without sensors (a TV) gets one ori
 
 **Geofences.** `GeofencingClient` geofences are checked against each location: ENTER, EXIT and DWELL reach your
 `PendingIntent`, with the initial trigger, expiry, removal by ID or `PendingIntent`, and the permissions of a device
-(fine location, and from Android 10 background location). Registrations are kept in memory: they are gone when apksim
-quits, as a device drops them when it reboots.
+(fine location, and from Android 10 background location). Registrations are kept in the data slot, as said at the top.
 
 - A fix enters a geofence when its whole accuracy circle is within the radius, and leaves it when none of the circle is;
   in between nothing changes. apksim's own fixes are accurate to 5 m.
@@ -163,13 +170,23 @@ about every 5 s, so their ENTER and EXIT came up to 5 s after the location moved
 **Activity recognition** reports what you tell it: `gms activity WALKING` (`STILL` until then; also `RUNNING`,
 `ON_BICYCLE`, `IN_VEHICLE`, `ON_FOOT`, `TILTING`, `UNKNOWN`), with a confidence of 100 or the number you add. Update
 requests get it at once, at each change and every detection interval (a second at least); transition requests get EXIT
-and ENTER at each change. The app needs the `ACTIVITY_RECOGNITION` permission. The `location run`, `bike` and `drive`
-routes do **not** change the activity: a test says both, and gets the same result each time.
+and ENTER at each change. The app needs the `ACTIVITY_RECOGNITION` permission.
+
+The `location run`, `bike` and `drive` routes leave the activity alone unless you say otherwise: a test says both, and
+gets the same result each time. After `gms activity routes on` a route sets it (`RUNNING`, `ON_BICYCLE`, `IN_VEHICLE`,
+at once for the route under way), and `location LAT LNG` or `location none` after a route sets `STILL`. A GPX track has
+no kind of its own and changes nothing.
 
 **Mock mode** (`setMockMode`, `setMockLocation`) gives the fused location and the geofences your app's own locations,
 with the provider you set and `isMock()` true. With the location setting off there are none, mock ones neither.
-`setMockLocation` outside mock mode fails with `DEVELOPER_ERROR` (10). `LocationManager` keeps the simulated location. A
-device also asks for the app to be chosen as the "mock location app" in its developer options; apksim does not.
+`setMockLocation` outside mock mode fails with `DEVELOPER_ERROR` (10). `LocationManager` keeps the simulated location
+(whether a device's follows Play services' mock mode has not been compared).
+
+**The mock location app.** A device lets only the app chosen under "Select mock location app" in its developer options
+mock the location; any other gets a `SecurityException` from `setMockMode(true)` and `setMockLocation`. apksim asks for
+no such choice by default. `gms location mock-app none` refuses your app as such a device does, `selected` stands for
+your app having been chosen, and `any` is the default. It is kept in the data slot, and
+`--setting secure:apksim_mock_location_app=none` starts with it.
 
 Location libraries from 17 on work, the `GoogleApiClient` form of the API included.
 
@@ -187,7 +204,7 @@ app asks for before it can be messaged:
 
 | `--fcm` | The app's token request | Messages |
 |---|---|---|
-| `off` | Fails, as without the stand-in | `push` |
+| `off` | Fails: `FIS_AUTH_ERROR` when the library's Firebase Installations request failed first (a made-up project, no network), as on a phone, else `MISSING_INSTANCEID_SERVICE` | `push` |
 | `local` | A token made by apksim: the same for the same install, a new one after `deleteToken` or `--fresh` | `push` |
 | `real` | Google's token | Google's push servers, and `push` |
 
@@ -196,6 +213,14 @@ instance that was started without `--fcm`. Use `local` and `push` in tests.
 
 The old client libraries that ask for a token with a `com.google.iid.TOKEN_REQUEST` broadcast (firebase-iid up to 11.4,
 GCM's `play-services-iid` up to 11.8) get one too, as do later libraries, which bind to Play services.
+
+An app whose manifest sets `firebase_messaging_installation_id_enabled` registers by installation ID instead
+(`FirebaseMessaging.register()`, `onRegistered`): with `local` apksim answers that too, and the token is the
+installation ID. It is not compared with a device.
+
+**The versions apksim reports** are a phone's: Play services 26.49.34 and Play Store 55.1.15. With `--fcm real` they are
+25.47.30 and 47.3.10, since apksim registers with Google through the older protocol only;
+`--setting global:apksim_play_versions=old` gives those older ones with any mode.
 
 ### Priority and proxied notifications
 
@@ -330,7 +355,8 @@ they are Play services': your activity is paused under them, and their result ar
 Your `ActivityLifecycleCallbacks`, androidx.test's lifecycle monitor and `PackageManager`'s lists of your app's
 activities do not have them. The `activity` control command names the one shown `dev.apksim.gms.signin.ScreenActivity`.
 Espresso, unlike on a device, finds their views, and Espresso Intents records the start of a screen apksim opens for
-Credential Manager.
+Credential Manager. The `GoogleSignIn` screen answers on its own; after `gms signin next wait` the next one stays up
+with no result, as a device's does while nobody touches it, so a test can hand your activity a result of its own.
 
 | Command | Does |
 |---|---|
@@ -338,6 +364,7 @@ Credential Manager.
 | `gms signin next cancel` | The next request: the user cancelled |
 | `gms signin next error CODE` | The next request: an error with this status code |
 | `gms signin next ok` | The next request: answered without a sheet or screen (the account, the phone number, the newest saved sign-in); a save goes through. Consent screens are `gms signin consent`'s |
+| `gms signin next wait` | The next `GoogleSignIn` screen answers nothing |
 | `gms signin consent allow\|deny` | Answers the next consent screen without showing it (`ask` shows it again) |
 | `gms signin phone NUMBER\|none` | The number the phone number hint offers |
 
@@ -688,6 +715,7 @@ the added ones; `--billing` brings its own back at the next launch.
 | `gms billing payment TOKEN grace\|hold\|ok` | Declines a subscription's renewal payment, or settles it |
 | `gms billing pause TOKEN P1W`…`P4W`, `P1M`…`P3M` | Pauses a subscription from the end of its period: weeks for a weekly plan, months for longer ones |
 | `gms billing resume TOKEN` | Resumes a paused subscription now, or drops a scheduled pause |
+| `gms billing published off`, `on` | Whether the app is on Google Play, kept in the data slot (it is until you say otherwise). Off: Play Billing 4.1.0's `queryPurchaseHistoryAsync` answers `ERROR` (6), as two phones did for an unpublished app |
 | `gms billing country CC\|default` | Sets the billing country, kept in the data slot; `default` goes back to `--billing`'s or the locale's |
 | `gms billing price ID[/PLAN] PRICE [opt-in\|opt-out]` | Changes a [price](#price-changes) |
 | `gms billing enroll PROGRAM on\|off` | Puts the app in an [alternative billing or offer program](#alternative-billing-and-external-offers), or takes it out |
@@ -843,7 +871,7 @@ external offer calls and `isBillingProgramAvailableAsync` of an app not enrolled
 `acknowledgePurchase` and `consumeAsync` of an unknown token (`DEVELOPER_ERROR`), no in-app message without a declined
 payment, and a product the store does not have (`ERROR`; the app being unpublished, a published app's missing product may
 be answered differently). The devices answered Play Billing 4.1.0's `queryPurchaseHistoryAsync` with `ERROR` (6) for the
-unpublished app; apksim answers OK and the history.
+unpublished app; apksim answers OK and the history, and `ERROR` after `gms billing published off`.
 
 **Not compared with a device:** `launchExternalLink`, `createBillingProgramReportingDetailsAsync` and billing choice's
 other calls of an app not enrolled, everything of an enrolled app, offers and their eligibility, declined payments and their
@@ -983,9 +1011,32 @@ does not run again). An instrumented test runs `apksim gms …` before it starts
 An app that targets Android 13 or later without the `com.google.android.gms.permission.AD_ID` permission also gets
 zeros, as on a device (the library's manifest declares it for you unless you remove it).
 
-`androidx.ads.identifier` asks for a separate "AndroidX provider", which Google Play services on a device does not
-offer: `isAdvertisingIdProviderAvailable` is false and `getAdvertisingIdInfo` fails with
-`AdvertisingIdNotAvailableException`, with the stand-in as on the phone.
+`androidx.ads.identifier` asks for a separate "AndroidX provider". The two phones compared offer none, and so does
+apksim by default: `isAdvertisingIdProviderAvailable` is false and `getAdvertisingIdInfo` fails with
+`AdvertisingIdNotAvailableException`. `gms adsid provider on` gives the device one, which answers the same ID and limit
+setting, to try the code your app has for a device that has one; `provider off` takes it away. It is kept in the data
+slot.
+
+## Analytics
+
+Firebase Analytics keeps working without Play services on a device, by uploading from the app itself; with the stand-in
+it hands what it collects to Play services' measurement service, as on a phone, and apksim keeps it. **Nothing is sent
+to Google.** (The library may still make requests of its own, such as fetching its configuration, as any traffic of
+your app.) Without `--play-services sim` nothing changes: the library finds no Play services.
+
+| Command | Does |
+|---|---|
+| `gms analytics` | Whether collection is on, the consent state (`ad_storage`, `analytics_storage`, `ad_user_data`, `ad_personalization`: `granted`, `denied` or `unset`), the app instance ID, the user ID, the user properties and how many events there are |
+| `gms analytics events [N]` | The newest N events (20) as one line of JSON, with their parameters, items included, under DebugView's names |
+| `gms analytics clear` | Forgets the events |
+
+Each event and change is also printed as it arrives (`[apksim] gms: analytics: …`). The events (the newest 1,000), the
+properties and the instance ID are kept in the data slot; an instrumented test keeps none. `resetAnalyticsData()`
+removes the user ID and properties and gives a new instance ID. Default event parameters are added to the events that
+follow. The library collects events on its own threads, so `gms analytics` may lag a call by a moment.
+
+**Not compared with a device:** all of it. In particular Play services there also decides what to upload and when,
+applies conditional user properties and server settings, and builds DebugView; apksim does none of that.
 
 ## SafetyNet
 
@@ -1069,9 +1120,10 @@ follows the library's contract and Google's documentation.
   `UiAutomation.executeShellCommand("apksim gms …")`. Every test starts with an empty stand-in. Sign-in and purchases
   give their results as in a running instance: the app's `onActivityResult`, `ActivityResultLauncher` or purchases
   listener gets them once the test lets the main thread run (Espresso, `ActivityScenario`, a sleep or a latch). A
-  result the test hands the app itself for the `GoogleSignIn` screen would come on top of the stand-in's; Espresso
-  Intents' stubbing replaces the screen. Stubs do not catch the purchase screen: to replace a purchase, stub the start
-  of the Billing Library's `ProxyBillingActivity`. The stand-in's dialogs are windows of the app: a test presses their
+  result the test hands the app itself for the `GoogleSignIn` screen would come on top of the stand-in's: say
+  `gms signin next wait` first, or stub the screen with Espresso Intents. Stubs do not catch the Play Store's purchase
+  screen, on a device either: it is started from an `IntentSender`, which never reaches `Instrumentation`. To replace a
+  purchase, stub the start of the Billing Library's `ProxyBillingActivity`. The stand-in's dialogs are windows of the app: a test presses their
   buttons as it presses the app's.
 - **`apksim serve` and `apksim beam`** accept `--play-services`, `--google-account`, `--fcm` and `--billing` as an app's
   launch options (a catalog line, a URL add or a beam start), not `--billing-key`, with three differences from the
@@ -1085,9 +1137,10 @@ follows the library's contract and Google's documentation.
 
   A session's own tab may send `gms` commands over its socket and is answered `r gms: …`: `gms`, `gms fcm`,
   `gms fcm mode off|local`, `gms fcm forget-device`, and the `gms signin …`, `gms billing …`, `gms integrity …`,
-  `gms activity …`, `gms sleep …`, `gms location …`, `gms adsid …`, `gms safetynet …`, `gms wear …` and
-  `gms availability …` commands above. `gms fcm mode real`, `connect` and `disconnect` are refused, as are `gms wear
-  asset` and a `gms wear put` that reads a file (`$assetFile`, or a backslash in its JSON), a view-only link sends nothing, and a session on a
+  `gms activity …`, `gms sleep …`, `gms location …`, `gms adsid …`, `gms analytics …`, `gms safetynet …`,
+  `gms wear …` and `gms availability …` commands above. `gms fcm mode real`, `connect` and `disconnect` are refused, as
+  are `gms wear asset` and a `gms wear put` that reads a file (`$assetFile`, or a backslash in its JSON), a view-only
+  link sends nothing, and a session on a
   real device has no stand-in. A tab cannot send `location`, so it cannot turn location off.
 
   A tab can also send `push …` (answered `r push: …`), with or without the stand-in, so `--fcm local` can be tried there
@@ -1114,7 +1167,7 @@ follows the library's contract and Google's documentation.
   account). So is what the [advertising ID](#advertising-id) is made from, a random seed and the number of resets: the
   replay's app gets the recorded ID, and whoever has the recording can work out the IDs the app had. Use `--fresh` or
   another data slot afterwards to part the two. So is what Play services held in memory at the point the replay starts,
-  as an app's restart keeps it: a `gms signin next`, `gms signin consent`, `gms billing next` or `gms location next` not
+  as an app's restart keeps it: `gms activity routes`, a `gms signin next`, `gms signin consent`, `gms billing next` or `gms location next` not
   used yet, the security key connected, the `gms integrity` verdict, opt-ins, next error and next dialog, what
   `gms safetynet` set, the `gms activity`, `gms availability`, a removal or replacement of one of `--billing`'s products,
   the connected virtual watch with its capabilities and what it received,

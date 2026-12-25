@@ -164,6 +164,7 @@ public final class LocationSim {
         none = true;
         for (String p : PROVIDERS) shadow.setProviderEnabled(p, false);
         shadow.setLastKnownLocation(LocationManager.PASSIVE_PROVIDER, null);
+        moving(null);
         return "ok";
       }
       case "run", "bike", "drive" -> {
@@ -178,7 +179,9 @@ public final class LocationSim {
           double lng = HOME_LNG + radius * Math.sin(ang) / (111_320.0 * Math.cos(Math.toRadians(HOME_LAT)));
           points.add(new double[] {lat, lng, circumference * i / 72 / speed});
         }
-        return start(points);
+        String started = start(points);
+        moving(op);
+        return started;
       }
       case "gpx" -> {
         if (a.length < 3) return "usage: location gpx FILE";
@@ -199,12 +202,18 @@ public final class LocationSim {
           lastFix = -PERIOD_MS;
           tick();
           sayIfOff();
+          moving(null);
           return "ok";
         } catch (RuntimeException e) {
           return "usage: location LAT LNG | run | bike | drive | gpx FILE | none | off | on | accuracy [on|off]";
         }
       }
     }
+  }
+
+  /** A built-in route started ("run", "bike", "drive") or gave way to a position (null): `gms activity routes on`. */
+  private static void moving(String route) {
+    if (GmsGate.on()) dev.apksim.gms.location.ActivityCommand.route(route);
   }
 
   private String start(List<double[]> points) {
