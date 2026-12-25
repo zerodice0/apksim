@@ -18,14 +18,16 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
 /**
  * GoogleAuthUtil's service (com.google.android.gms.auth.GetToken, IAuthManagerService, which the library binds by name):
  * getToken for "oauth2:SCOPES" gives AuthorizationClient's access token once granted, and before that the NeedPermission
  * error whose recovery Intent opens the consent screen; "audience:server:client_id:ID" gives an ID token, and
  * getAccountId the account's ID. clearToken throws a token away. With --google-account oauth they are Google's: what the
- * account allowed before is fetched silently while the caller waits, as a device's fetch does, and everything else is a
- * NeedPermission whose Intent opens the browser.
+ * account allowed this app before is fetched silently while the caller waits, as a device's fetch does, and everything
+ * else is a NeedPermission whose Intent opens the browser.
  */
 public final class TokenService implements GmsService {
   private static final String DESCRIPTOR = "com.google.android.auth.IAuthManagerService";
@@ -119,14 +121,17 @@ public final class TokenService implements GmsService {
     if (taken.kind() == Accounts.Kind.CANCEL) {
       return needPermission(gms, accounts, asked, Screens.answer(Screens.Result::canceled));
     }
-    boolean allowed = access ? accounts.ungranted(email, true, scopes).isEmpty() : accounts.isAuthorized(email, true);
-    GoogleOAuth.Held held = allowed ? oauth.held(clientId, email, scopes, access) : null;
+    BooleanSupplier granted = () -> access ? accounts.ungranted(email, true, scopes).isEmpty()
+        : accounts.isAuthorized(email, true);
+    GoogleOAuth.Held held = granted.getAsBoolean() ? oauth.held(clientId, email, scopes, access) : null;
     if (held == null) {
       if (Net.offline()) return error(accounts, asked, "NetworkError");
-      // The library refuses the main thread itself; the browser's answer comes on it.
-      if (allowed && Looper.myLooper() != Looper.getMainLooper()) {
+      // Silently only for what this app was allowed here, and not after revokeAccess. The library refuses the main
+      // thread itself, which the browser's answer comes on.
+      if (granted.getAsBoolean() && accounts.remembered(Accounts.REVOKED) == null
+          && Looper.myLooper() != Looper.getMainLooper()) {
         Accounts.Outcome silent = silently(accounts, taken,
-            new GoogleOAuth.Ask(clientId, null, null, email, scopes, access, false, "none", true));
+            new GoogleOAuth.Ask(clientId, null, null, email, scopes, access, false, "none"));
         if (silent != null && silent.kind() == Accounts.Kind.ERROR && silent.code() == GoogleOAuth.NETWORK_ERROR) {
           return error(accounts, asked, "NetworkError");
         }
@@ -139,9 +144,9 @@ public final class TokenService implements GmsService {
       String token = access ? held.accessToken() : audience ? account.google().idToken() : account.sub();
       return token(gms, accounts, asked, account, token, scopes);
     }
-    String prompt = accounts.remembered(Accounts.REVOKED) == null ? null : "consent";
-    GoogleOAuth.Ask ask = new GoogleOAuth.Ask(clientId, null, null, email, scopes, access, false, prompt, true);
-    return needPermission(gms, accounts, asked, Screens.browser(accounts, taken, ask, asked, answer -> {
+    Supplier<GoogleOAuth.Ask> onScreen = () -> new GoogleOAuth.Ask(clientId, null, null, email, scopes, access, false,
+        granted.getAsBoolean() && accounts.remembered(Accounts.REVOKED) == null ? null : "consent");
+    return needPermission(gms, accounts, asked, Screens.browser(accounts, taken, onScreen, asked, answer -> {
       Accounts.Account account = answer.account();
       if (!email.equalsIgnoreCase(account.email())) {
         accounts.answered(asked, "canceled (" + account.email() + " signed in, not " + email + ")");

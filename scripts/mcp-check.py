@@ -98,7 +98,9 @@ check(res.get("isError"), "action with no instance is an error")
 t, res = c.tool("launch", apk=apk, options=["--camera", "fake=/etc/hosts"])
 check(res.get("isError"), "--camera with a file path refused")
 # The Play services stand-in's options, narrowed as for serve: no real FCM, no host files.
-for opts, why in ((["--fcm", "real"], "--fcm: off or local"), (["--billing", "/etc/hosts"], "not a file"),
+for opts, why in ((["--google-account", "oauth"], "--google-account takes an email or none"),
+                  (["--google-account", "oauth:8642"], "--google-account takes an email or none"),
+                  (["--fcm", "real"], "--fcm: off or local"), (["--billing", "/etc/hosts"], "not a file"),
                   (["--billing-key", "/etc/hosts"], "not allowed")):
     t, res = c.tool("launch", apk=apk, options=["--play-services", "sim"] + opts)
     check(res.get("isError") and why in t, "%s %s refused" % tuple(opts))

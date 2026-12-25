@@ -55,6 +55,7 @@ final class AuthScreen extends Screen {
   private static final int PHONE = 6;
   private static final int SAVE_PASSWORD = 7;
   private static final int LINK = 8;
+  private static final int PLAIN = 9;
 
   /** What the screen's result is for; static, as a rotation while the screen is up makes a new AuthScreen. */
   private static String oneTap;
@@ -118,6 +119,12 @@ final class AuthScreen extends Screen {
     activity.button("Authorize offline",
         () -> authorize("auth.offline", request(DRIVE).requestOfflineAccess(clientId).build()));
     activity.button("Authorize basic", () -> authorize("auth.basic", request("email", "profile").build()));
+    activity.button("Authorize only basic", () -> authorize("auth.only",
+        request("email", "profile").setOptOutIncludingGrantedScopes(true).build()));
+    // A GoogleSignIn that names no client ID: the email alone.
+    activity.button("Plain sign-in", () -> activity.startActivityForResult(GoogleSignIn.getClient(activity,
+        new GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN).requestEmail().build()).getSignInIntent(),
+        PLAIN));
     activity.button("Clear access token", () -> Identity.getAuthorizationClient(activity)
         .clearToken(ClearTokenRequest.builder().setToken(String.valueOf(accessToken)).build())
         .addOnCompleteListener(task -> {
@@ -337,13 +344,17 @@ final class AuthScreen extends Screen {
         GoogleSignInAccount account = GoogleSignIn.getSignedInAccountFromIntent(data).getResult(ApiException.class);
         Report.line("legacy.code", "ok email=" + account.getEmail() + " code=" + account.getServerAuthCode()
             + " photo=" + account.getPhotoUrl());
+      } else if (requestCode == PLAIN) {
+        Report.line("legacy.plain", "ok email="
+            + GoogleSignIn.getSignedInAccountFromIntent(data).getResult(ApiException.class).getEmail());
       } else if (requestCode == RECOVER) {
         if (resultCode == Activity.RESULT_OK) utilToken("util.token", utilScope);
         else Report.line("util.token", "denied resultCode=" + resultCode);
       }
     } catch (ApiException | JSONException | RuntimeException e) {
       String item = requestCode == ONE_TAP ? oneTap : requestCode == AUTHORIZE ? authorization
-          : requestCode == SIGN_IN_INTENT ? "intent.signin" : requestCode == PHONE ? "intent.phone" : "legacy.code";
+          : requestCode == SIGN_IN_INTENT ? "intent.signin" : requestCode == PHONE ? "intent.phone"
+          : requestCode == PLAIN ? "legacy.plain" : "legacy.code";
       Report.line(item, "failure resultCode=" + resultCode + " " + Report.describe(e));
     }
   }

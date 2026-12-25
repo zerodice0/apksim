@@ -288,7 +288,7 @@ final class Screens {
    * --google-account oauth's consent: the browser, where Google's own screen asks, and signedIn gives the result from
    * what came back. `gms signin consent deny` answers without it; `allow` cannot answer for Google.
    */
-  static Content browser(Accounts accounts, Accounts.Outcome taken, GoogleOAuth.Ask ask, String asked,
+  static Content browser(Accounts accounts, Accounts.Outcome taken, Supplier<GoogleOAuth.Ask> ask, String asked,
       Function<Accounts.Outcome, Result> signedIn) {
     return act(page -> page.await(waiting -> {
       if (Boolean.FALSE.equals(accounts.takeConsent())) {
@@ -296,7 +296,7 @@ final class Screens {
         waiting.finish(Result.canceled());
         return;
       }
-      accounts.google(taken, ask, answer -> {
+      accounts.google(taken, ask.get(), answer -> {
         if (waiting.over()) return;  // backed out of meanwhile
         waiting.finish(switch (answer.kind()) {
           case CANCEL -> {

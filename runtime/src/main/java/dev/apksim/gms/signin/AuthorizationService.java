@@ -16,13 +16,15 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /**
  * Identity.getAuthorizationClient: IAuthorizationService. authorize answers with a fake access token and, for offline
  * access, a fake server auth code when the account has granted every scope, and else with a PendingIntent whose screen
  * asks for consent. With --google-account oauth both are Google's: a live token is given at once, what was allowed before
- * is asked of Google silently (a server auth code is new each time), and the consent screen is Google's in the browser.
- * revokeAccess forgets what was granted, and clearToken throws an access token away.
+ * is asked of Google silently (a server auth code is new each time), and what this app was not allowed here shows
+ * Google's consent screen in the browser. revokeAccess forgets what was granted, and clearToken throws an access token
+ * away.
  */
 public final class AuthorizationService implements GmsService {
   private static final String DESCRIPTOR = "com.google.android.gms.auth.api.identity.internal.IAuthorizationService";
@@ -136,9 +138,9 @@ public final class AuthorizationService implements GmsService {
       return;
     }
     String email = request.account != null ? request.account.name : accounts.remembered(Accounts.ACCOUNT);
-    boolean allowed = email != null && !request.forceCode && accounts.ungranted(email, true, request.scopes).isEmpty();
-    if (allowed && !request.offline) {
-      GoogleOAuth.Held held = oauth.held(clientId, email, request.scopes, true);
+    boolean granted = granted(accounts, request, email);
+    if (granted && !request.offline) {
+      GoogleOAuth.Held held = oauth.held(clientId, email, scopes(accounts, request, email), true);
       if (held != null && Accounts.domainRefusal(held.account(), request.hostedDomain) == null) {
         Authorized result = real(accounts, request, held.account(), held.accessToken(), held.scopes(), null);
         accounts.answered(asked, "ok " + email);
@@ -146,10 +148,15 @@ public final class AuthorizationService implements GmsService {
         return;
       }
     }
-    boolean consent = request.forceCode || accounts.remembered(Accounts.REVOKED) != null;
-    String prompt = consent ? email == null ? "consent select_account" : "consent"
-        : email == null ? "select_account" : null;
-    Screens.Content screen = Screens.browser(accounts, taken, ask(clientId, email, request, prompt), asked, answer -> {
+    // Nothing is asked of Google without the person for what this app was not allowed here, nor after revokeAccess.
+    boolean allowed = granted && accounts.remembered(Accounts.REVOKED) == null;
+    // Asked when the screen is up: what was allowed may have been taken away since.
+    Supplier<GoogleOAuth.Ask> onScreen = () -> {
+      boolean consent = !granted(accounts, request, email) || accounts.remembered(Accounts.REVOKED) != null;
+      return ask(accounts, clientId, email, request,
+          consent ? email == null ? "consent select_account" : "consent" : null);
+    };
+    Screens.Content screen = Screens.browser(accounts, taken, onScreen, asked, answer -> {
       String refusal = refusal(request, answer.account());
       if (refusal != null) {
         accounts.answered(asked, "canceled (" + refusal + ")");
@@ -168,7 +175,7 @@ public final class AuthorizationService implements GmsService {
       }
       return;
     }
-    accounts.google(taken, ask(clientId, email, request, "none"), answer -> {
+    accounts.google(taken, ask(accounts, clientId, email, request, "none"), answer -> {
       if (answer.kind() == Accounts.Kind.OK && answer.account().email().equalsIgnoreCase(email)
           && refusal(request, answer.account()) == null) {
         Authorized result = real(accounts, request, answer);
@@ -184,9 +191,21 @@ public final class AuthorizationService implements GmsService {
     });
   }
 
-  private static GoogleOAuth.Ask ask(String clientId, String email, Request request, String prompt) {
-    return new GoogleOAuth.Ask(clientId, null, request.hostedDomain, email, request.scopes, true, request.offline,
-        prompt, !request.onlyRequested);
+  /** Whether this app was allowed all the request asks for email, so that Google may answer without its screen. */
+  private static boolean granted(Accounts accounts, Request request, String email) {
+    return email != null && !request.forceCode && accounts.ungranted(email, true, request.scopes).isEmpty();
+  }
+
+  /** What the token is for: as on a device the scopes granted before too, unless the request opts out. */
+  private static List<String> scopes(Accounts accounts, Request request, String email) {
+    Set<String> scopes = new LinkedHashSet<>(request.scopes);
+    if (!request.onlyRequested && email != null) scopes.addAll(accounts.granted(email, true));
+    return List.copyOf(scopes);
+  }
+
+  private static GoogleOAuth.Ask ask(Accounts accounts, String clientId, String email, Request request, String prompt) {
+    return new GoogleOAuth.Ask(clientId, null, request.hostedDomain, email, scopes(accounts, request, email), true,
+        request.offline, prompt);
   }
 
   private static void offline(Gms gms, Accounts accounts, String asked, IBinder callback) {
