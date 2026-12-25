@@ -8,10 +8,14 @@ package dev.apksim.dex;
 @FunctionalInterface
 public interface Hierarchy {
   /**
-   * A class's superclass (null for none), its listed interfaces, and whether it declares the method
-   * {@code name + descriptor} itself.
+   * A class's superclass (null for none), its listed interfaces, and the access flags of the method
+   * {@code name + descriptor} it declares itself (-1: it declares none).
    */
-  record Shape(String superclass, String[] interfaces, boolean declares) {}
+  record Shape(String superclass, String[] interfaces, int method) {
+    public boolean declares() {
+      return method >= 0;
+    }
+  }
 
   Shape of(String internalName, String methodName, String descriptor);
 
@@ -31,7 +35,7 @@ public interface Hierarchy {
         int[] at = where.get(cls);
         if (at == null) return null;
         DexFile d = dexes.get(at[0]);
-        return new Shape(d.superclassOf(at[1]), d.interfacesOf(at[1]), d.declaresMethod(at[1], name, desc));
+        return new Shape(d.superclassOf(at[1]), d.interfacesOf(at[1]), d.methodAccess(at[1], name, desc));
       }
 
       @Override
@@ -49,7 +53,7 @@ public interface Hierarchy {
       public Shape of(String cls, String name, String desc) {
         int def = dex.classDefIndex(cls);
         if (def < 0) return null;
-        return new Shape(dex.superclassOf(def), dex.interfacesOf(def), dex.declaresMethod(def, name, desc));
+        return new Shape(dex.superclassOf(def), dex.interfacesOf(def), dex.methodAccess(def, name, desc));
       }
 
       @Override
