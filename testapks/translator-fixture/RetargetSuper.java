@@ -88,7 +88,23 @@ public class RetargetSuper {
     }
   }
 
+  /** fixture.hidden.Column's method made protected, after the code calling it on a sibling was compiled. */
+  private static void protect(Path dir) throws Exception {
+    Path p = dir.resolve("fixture/hidden/Column.class");
+    if (!Files.exists(p)) return;
+    ClassWriter cw = new ClassWriter(0);
+    new ClassReader(Files.readAllBytes(p)).accept(new ClassVisitor(Opcodes.ASM9, cw) {
+      @Override
+      public MethodVisitor visitMethod(int acc, String n, String d, String s, String[] e) {
+        if (n.equals("read")) acc = acc & ~Opcodes.ACC_PUBLIC | Opcodes.ACC_PROTECTED;
+        return super.visitMethod(acc, n, d, s, e);
+      }
+    }, 0);
+    Files.write(p, cw.toByteArray());
+  }
+
   public static void main(String[] a) throws Exception {
+    protect(Path.of(a[0]));
     renameEnumFields(Path.of(a[0]));
     for (String c : new String[] {"SuperCall$Impl.class", "SuperCall2$Impl.class", "SuperCall3$Impl.class", "SuperCall4$Impl.class", "MultiImpl$Impl.class"}) {
     Path p = Path.of(a[0], "fixture", c);

@@ -213,6 +213,15 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `SuperCall3` (overriding superclass), `SuperCall4` (redeclaring own interface). Only those classes' bytecode changed
   (`translate-all.java`: the test app identical; jitsi 56 classes and demodulate 48, these and SoLoader's `mapLibraryName` call); the corpus's link check went from
   55 and 43 `icce-indirect-super` to 0.
+- **Protected methods of a sibling** (`MethodTranslator.accessibleOwner`): ART lets a class call a protected method it
+  inherits on any instance (`CanAccessMember` looks at the caller and the declaring class); HotSpot also wants the class
+  the call names to be the caller, a subclass or a superclass of it, and threw `IllegalAccessError` in
+  play-services-wearable's `zzec.getAssets`, which calls `DataBufferRef.getString` on a `zzdy`. Such a call now names the
+  declaring class, so the same virtual method runs. Only looked for when the class named is in the caller's package and
+  is neither its superclass nor its subclass, and the method is protected and declared in another package, so
+  `Hierarchy.Shape` carries the declared method's access flags. Fixture: `fixture.Siblings` with
+  `fixture.hidden.Column` (made protected after javac by `RetargetSuper`); `translate-all.java`: the test app identical,
+  the GMS fixture one class (`zzec`). A library whose call names a sibling in another package is not rewritten.
 - **Reflective access** (`dev.apksim.dex.ArtAccess`): ART's `Method.invoke`, `Constructor.newInstance` and `Field`
   reads and writes check only the member's own access against the caller (reflection.cc `VerifyAccess`), so a public
   member of a class that is not public is reachable from any package; the JDK checks the class's access too and throws

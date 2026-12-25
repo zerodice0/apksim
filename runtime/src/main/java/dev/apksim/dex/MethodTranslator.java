@@ -2823,7 +2823,7 @@ final class MethodTranslator implements Opcodes {
         loadArgs(s, rs, 1, m.params());
       }
       switch (kind) {
-        case 0 -> call(INVOKEVIRTUAL, ownerName, m, false);
+        case 0 -> call(INVOKEVIRTUAL, accessibleOwner(ownerName, m), m, false);
         case 4 -> call(INVOKEINTERFACE, ownerName, m, true);
         default -> {
           boolean itf = !"<init>".equals(m.name()) && isInterface.test(ownerName);
@@ -2856,6 +2856,43 @@ final class MethodTranslator implements Opcodes {
       }
     }
     afterCall(i, m.ret());
+  }
+
+  /**
+   * ART lets a class call a protected method it inherits on any instance (CanAccessMember looks only at the caller and
+   * the declaring class); HotSpot also wants the class the call names to be the caller, a subclass or a superclass of
+   * it, else IllegalAccessError. For a call naming another subclass of the declaring class (play-services-wearable's
+   * zzec calls DataBufferRef.getString on a zzdy), the declaring class is named instead: the same virtual method runs.
+   * Looked for only when the class named is in the caller's package (the shape a library's classes have), so that other
+   * calls ask the hierarchy nothing more.
+   */
+  private String accessibleOwner(String target, DexFile.MethodRef m) {
+    int slash = owner.lastIndexOf('/') + 1;
+    if (target.equals(owner) || target.lastIndexOf('/') + 1 != slash || !target.regionMatches(0, owner, 0, slash)) {
+      return target;
+    }
+    int self = dex.classDefIndex(owner);
+    String sup = self < 0 ? null : dex.superclassOf(self);
+    if (sup == null || "java/lang/Object".equals(sup)) return target;
+    String declaring = target;
+    Hierarchy.Shape s = shape(declaring, m);
+    for (int depth = 0; s != null && !s.declares() && depth < 32; depth++) {
+      declaring = s.superclass();
+      if (declaring == null || declaring.equals(owner)) return target;  // a subclass of the caller's
+      s = shape(declaring, m);
+    }
+    // Not the app's (its flags cannot be told), not protected, or protected in the caller's package: as written.
+    if (s == null || (s.method() & ACC_PROTECTED) == 0 || declaring.equals(target)
+        || declaring.startsWith(owner.substring(0, slash)) && declaring.lastIndexOf('/') + 1 == slash) {
+      return target;
+    }
+    for (int depth = 0; sup != null && depth < 32; depth++) {
+      if (sup.equals(target)) return target;  // a superclass of the caller's
+      if (sup.equals(declaring)) return declaring;
+      Hierarchy.Shape up = shape(sup, m);
+      sup = up == null ? null : up.superclass();
+    }
+    return target;
   }
 
   /**

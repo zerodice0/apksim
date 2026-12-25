@@ -44,6 +44,12 @@ public final class Checks {
       out.append("SuperCall4 threw ").append(e).append('\n');
     }
     try {
+      expect(out, "protected method called on a sibling subclass", "read asset_key",
+          new Siblings.Item().asset(new Siblings.Asset()));
+    } catch (RuntimeException | LinkageError e) {
+      out.append("Siblings threw ").append(e).append('\n');
+    }
+    try {
       Animate.Ref last = new Animate.Ref();
       float half = Animate.animate(1f, 0f, 100, 1f, now -> now + 50, last);
       expect(out, "animate to its end", 0f, half);
