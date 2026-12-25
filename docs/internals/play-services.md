@@ -2068,6 +2068,10 @@ is what the client library gives when the service answers with no nodes.
 - **A translator fix it needed**: `zzec` (a DataItem row) calls `DataBufferRef.getString`, protected, on a `zzdy` (an
   asset row), which ART allows and HotSpot does not (translator-and-caches.md "Protected methods of a sibling").
 
+**Checks.** `gms-check.py`'s `wear` module drives the fixture's wear screen (with the switch off too), its `replay`
+module carries the watch through a checkpoint, and `WearTest` runs under `instrument`. The module passed on the R8
+release fixture too (2026-12-25: `--only wear --apk …-release.apk`).
+
 **Not done.** `sendRequest` to the watch (it answers none), `getCompanionPackageForNode` and `getNodeId` (no answer), the
 `TermsApi`/consent and other first-party calls, capability changes on a node becoming nearby, `setUrgent` (nothing is
 delayed), and asset files of deleted items stay in the slot.
