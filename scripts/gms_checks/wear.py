@@ -120,8 +120,9 @@ def messages(ctx, app):
     tapped(ctx, app, "Nodes", "wear.nodes [Pixel Watch nearby=true]", "wear.capability fixture_watch [Pixel Watch"
            " nearby=true]", "wear.capabilities 1 fixture_watch [Pixel Watch nearby=true]; ")
     tapped(ctx, app, "Send message", "wear.send ok id=true")
-    tapped(ctx, app, "Send request", "wear.rpc failure java.util.concurrent.ExecutionException:"
-           " com.google.android.gms.common.api.ApiException: 4009: UNSUPPORTED_BY_TARGET")
+    tapped(ctx, app, "Send request")
+    line = app.wait_line("wear.rpc failure ")  # (R8 renames the exception's class in a release build)
+    ctx.expect(line is not None and "4009: UNSUPPORTED_BY_TARGET" in line, f"the watch answers no request: {line}")
     got = query(ctx, app, "gms wear messages")
     ctx.expect([(m.get("kind"), m.get("path"), m.get("text", m.get("hex"))) for m in got]
                == [("message", "/from-phone", "hello watch"), ("request", "/ask-watch", "01")],
@@ -216,13 +217,13 @@ def channels(ctx, app):
     tapped(ctx, app, "Read channel", "wear.read stream open")
     run_command(ctx, app, "gms wear channel close ch5 3")
     line = app.wait_line("wear.read failure ")
-    ctx.expect(line is not None and "ChannelIOException" in line, f"a stream cut short throws: {line}")
+    ctx.expect(line is not None and "Channel closed unexpectedly" in line, f"a stream cut short throws: {line}")
     said(ctx, app, "wear.listener.channel closed /cut reason=2 error=3")
 
     tapped(ctx, app, "Write channel", "wear.write open")
     run_command(ctx, app, "gms wear channel close ch6 4")
     line = app.wait_line("wear.write failure ")
-    ctx.expect(line is not None and "ChannelIOException" in line,
+    ctx.expect(line is not None and "Channel closed unexpectedly" in line,
                f"a write after the watch closed the channel throws: {line}")
 
 
