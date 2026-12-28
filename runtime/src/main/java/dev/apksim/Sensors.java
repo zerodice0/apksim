@@ -28,7 +28,8 @@ import org.robolectric.util.ReflectionHelpers.ClassParameter;
  * app that awaits a first accelerometer or light value (a callbackFlow, a suspendCoroutine) then waits for ever, with no
  * error (issue 96's class of bug). Here a device has the sensors an emulator of its kind lists (names, types, ranges
  * and the android.hardware.sensor.* features from a Pixel emulator's sensor service; the AOSP software sensors on top
- * of them: gravity, linear acceleration, rotation vectors, orientation) and delivers events as a device does.
+ * of them: gravity, linear acceleration, rotation vectors, orientation) and delivers events as a device does. Native
+ * code reads the same sensors through the NDK's ASensor* ({@link NativeSensors}).
  *
  * <p>State is one physical pose: the gravity vector in the device's frame, which at rest follows the display rotation
  * (portrait upright: 0, 9.81, 0; `rotate right` turns it onto x, as turning a phone does), a rotation rate (gyroscope),
@@ -618,6 +619,17 @@ public final class Sensors {
     return best;
   }
 
+  /** The sensors the app may use now, as getSensorList(TYPE_ALL) lists them (SensorManager and the NDK's, NativeSensors). */
+  static List<Sensor> list() {
+    return list(Sensor.TYPE_ALL);
+  }
+
+  private static List<Sensor> list(int type) {
+    List<Sensor> out = new ArrayList<>();
+    for (Spec s : specs()) if ((type == Sensor.TYPE_ALL || s.type() == type) && permitted(s)) out.add(OBJECTS.get(s));
+    return out;
+  }
+
   static boolean register(SensorEventListener l, Sensor sensor, int rate, Handler handler) {
     if (l == null || sensor == null) return false;
     Spec spec = specOf(sensor);
@@ -653,6 +665,11 @@ public final class Sensors {
     return true;
   }
 
+  static boolean registered(SensorEventListener l, Sensor sensor) {
+    for (Reg r : REGS) if (r.listener == l && r.sensor == sensor) return true;
+    return false;
+  }
+
   static void unregister(SensorEventListener l, Sensor sensor) {
     for (Reg r : REGS) {
       if (r.listener == l && (sensor == null || r.sensor == sensor)) {
@@ -678,9 +695,7 @@ public final class Sensors {
     @Implementation
     @Override
     public List<Sensor> getSensorList(int type) {
-      List<Sensor> out = new ArrayList<>();
-      for (Spec s : specs()) if ((type == Sensor.TYPE_ALL || s.type() == type) && permitted(s)) out.add(OBJECTS.get(s));
-      return out;
+      return list(type);
     }
 
     @Implementation
@@ -729,8 +744,7 @@ public final class Sensors {
     @Implementation
     @Override
     public boolean hasListener(SensorEventListener l, Sensor sensor) {
-      for (Reg r : REGS) if (r.listener == l && r.sensor == sensor) return true;
-      return false;
+      return registered(l, sensor);
     }
 
     /** True for any registered listener; a SensorEventListener2 is told its flush completed, for each sensor. */
