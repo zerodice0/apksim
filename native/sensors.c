@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <jni.h>
+#include <math.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stdbool.h>
@@ -72,8 +73,8 @@ static JNIEnv *acquire_env(void) {
   jint r = (*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6);
   if (r == JNI_OK) return env;
   if (r != JNI_EDETACHED) return NULL;
-  JavaVMAttachArgs args = {JNI_VERSION_1_6, "apksim-native-sensors", NULL};
-  if ((*vm)->AttachCurrentThreadAsDaemon(vm, (void **)&env, &args) != JNI_OK) return NULL;
+  // No name of ours: it is the app's thread, and an exception nobody catches on it is the app's crash (Crashes).
+  if ((*vm)->AttachCurrentThreadAsDaemon(vm, (void **)&env, NULL) != JNI_OK) return NULL;
   pthread_setspecific(attach_key, (void *)1);
   return env;
 }
@@ -136,8 +137,9 @@ static void *m_instance_for_package(const char *package) {
 
 static int m_sensor_list(void *m, const Sensor *const **out) {
   const Sensor *now[SENSORS];
-  int n = m && out ? refresh(now) : -1;
+  int n = m ? refresh(now) : -1;
   if (n < 0) return -EINVAL;
+  if (!out) return n;  // only the count was asked for
   pthread_mutex_lock(&mu);
   if (n != list_size || memcmp(list, now, n * sizeof *now)) {
     // A new array: a caller may still hold the old one, so it is never freed (the set changes by `sensor` commands).
@@ -154,13 +156,15 @@ static int m_sensor_list(void *m, const Sensor *const **out) {
   return n;
 }
 
-static int m_dynamic_list(void *m, const Sensor *const **out) {
-  if (!m || !out) return -EINVAL;
-  *out = NULL;
+static ssize_t m_dynamic_list(void *m, const Sensor *const **out) {
+  if (!m) return -EINVAL;
+  if (out) *out = NULL;
   return 0;
 }
 
-static const Sensor *m_default_ex(void *m, int type, bool wake_up) {
+// wake_up is a bool: an int here, as AAPCS64 leaves the upper bits of one to the callee and Apple's does not.
+static const Sensor *m_default_ex(void *m, int type, int wake_up) {
+  wake_up &= 1;
   const Sensor *now[SENSORS];
   int n = m ? refresh(now) : -1;
   for (int i = 0; i < n; i++) {
@@ -202,7 +206,7 @@ static void *m_create_queue(void *m, void *looper, int ident, Callback cb, void 
   }
   q->rd = fds[0];
   q->wr = fds[1];
-  int room = 512 * sizeof(Event);  // the Mac's datagram sockets start with 4 KB
+  int room = 512 * sizeof(Event);  // a few hundred events (the OS counts its own overhead); the Mac starts with 4 KB
   for (int i = 0; i < 2; i++) {
     fcntl(fds[i], F_SETFD, FD_CLOEXEC);
     fcntl(fds[i], F_SETFL, O_NONBLOCK);
@@ -215,10 +219,9 @@ static void *m_create_queue(void *m, void *looper, int ident, Callback cb, void 
   }
   q->java = (*env)->NewGlobalRef(env, java);
   (*env)->DeleteLocalRef(env, java);
-  if (looper_add_fd(looper, q->rd, ident, cb, data) != 1) {
-    queue_free(env, q);
-    return NULL;
-  }
+  // libandroid ignores what addFd answers: a Java thread's looper refuses an fd without a callback, and the queue is
+  // still read with getEvents.
+  looper_add_fd(looper, q->rd, ident, cb, data);
   q->looper = looper;
   ((void (*)(void *))alooper_lookup("ALooper_acquire"))(looper);
   return q;
@@ -260,10 +263,11 @@ static int call_queue(Queue *q, const Sensor *s, jmethodID method, int us) {
   return threw(env) ? -EINVAL : r;
 }
 
-static int q_enable(Queue *q, const Sensor *s) { return call_queue(q, s, m_enable, -1); }
+// SENSOR_DELAY_NORMAL, whatever rate the sensor had before.
+static int q_enable(Queue *q, const Sensor *s) { return call_queue(q, s, m_enable, 200000); }
 static int q_register(Queue *q, const Sensor *s, int32_t period_us, int64_t latency_us) {
-  (void)latency_us;  // no batching
-  return call_queue(q, s, m_enable, period_us < 0 ? 0 : period_us);
+  // No batching: the latency is only checked.
+  return period_us < 0 || latency_us < 0 ? -EINVAL : call_queue(q, s, m_enable, period_us);
 }
 static int q_rate(Queue *q, const Sensor *s, int32_t period_us) {
   return period_us < 0 ? -EINVAL : call_queue(q, s, m_rate, period_us);
@@ -278,7 +282,7 @@ static int q_disable(Queue *q, const Sensor *s) {
 static int q_has_events(Queue *q) {
   if (!q) return -EINVAL;
   struct pollfd p = {q->rd, POLLIN, 0};
-  return poll(&p, 1, 0) > 0;
+  return poll(&p, 1, 0) > 0 ? 1 : -1;  // libandroid's: -1, not 0, with nothing to read
 }
 
 static ssize_t q_get_events(Queue *q, Event *out, size_t count) {
@@ -295,26 +299,24 @@ static int q_additional_info(Queue *q, bool enable) {
 
 // ---------------------------------------------------------------- ASensor
 
-static const char *s_name(const Sensor *s) { return s->name; }
-static const char *s_vendor(const Sensor *s) { return s->vendor; }
-static const char *s_string_type(const Sensor *s) { return s->string_type; }
-static int s_type(const Sensor *s) { return s->type; }
-static int s_handle(const Sensor *s) { return s->handle; }
-static float s_resolution(const Sensor *s) { return s->resolution; }
-static int s_min_delay(const Sensor *s) { return s->min_delay; }
-static int s_mode(const Sensor *s) { return s->mode; }
-static bool s_wake_up(const Sensor *s) { return s->wake_up; }
-static int s_no_fifo(const Sensor *s) {
-  (void)s;
-  return 0;
-}
+// A NULL sensor (no such default sensor) gets libandroid's invalid value of each.
+static const char *s_name(const Sensor *s) { return s ? s->name : NULL; }
+static const char *s_vendor(const Sensor *s) { return s ? s->vendor : NULL; }
+static const char *s_string_type(const Sensor *s) { return s ? s->string_type : NULL; }
+static int s_type(const Sensor *s) { return s ? s->type : -1; }                // ASENSOR_TYPE_INVALID
+static int s_handle(const Sensor *s) { return s ? s->handle : -1; }            // ASENSOR_INVALID
+static float s_resolution(const Sensor *s) { return s ? s->resolution : NAN; }
+static int s_min_delay(const Sensor *s) { return s ? s->min_delay : INT32_MIN; }  // ASENSOR_DELAY_INVALID
+static int s_mode(const Sensor *s) { return s ? s->mode : -1; }                // AREPORTING_MODE_INVALID
+static bool s_wake_up(const Sensor *s) { return s && s->wake_up; }
+static int s_fifo(const Sensor *s) { return s ? 0 : -1; }                      // no FIFO; ASENSOR_FIFO_COUNT_INVALID
 static bool s_direct_type(const Sensor *s, int channel_type) {
   (void)s, (void)channel_type;
   return false;
 }
 static int s_direct_rate(const Sensor *s) {
   (void)s;
-  return 0;  // ASENSOR_DIRECT_RATE_STOP
+  return 0;  // ASENSOR_DIRECT_RATE_STOP, also for NULL
 }
 
 // ---------------------------------------------------------------- events from Java
@@ -400,8 +402,8 @@ void *nsensor_lookup(const char *name) {
       {"ASensor_getMinDelay", (void *)s_min_delay},
       {"ASensor_getReportingMode", (void *)s_mode},
       {"ASensor_isWakeUpSensor", (void *)s_wake_up},
-      {"ASensor_getFifoMaxEventCount", (void *)s_no_fifo},
-      {"ASensor_getFifoReservedEventCount", (void *)s_no_fifo},
+      {"ASensor_getFifoMaxEventCount", (void *)s_fifo},
+      {"ASensor_getFifoReservedEventCount", (void *)s_fifo},
       {"ASensor_isDirectChannelTypeSupported", (void *)s_direct_type},
       {"ASensor_getHighestDirectReportRateLevel", (void *)s_direct_rate},
   };

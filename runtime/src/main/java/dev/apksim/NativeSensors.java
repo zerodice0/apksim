@@ -1,8 +1,5 @@
 package dev.apksim;
 
-import android.app.Application;
-import android.content.pm.ApplicationInfo;
-import android.content.pm.PackageManager;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
@@ -22,17 +19,18 @@ final class NativeSensors {
   private NativeSensors() {}
 
   private static final int EPERM = 1, EINVAL = 22;
-  /** ASensorEventQueue_enableSensor names no rate: SENSOR_DELAY_NORMAL's. */
-  private static final int DEFAULT_PERIOD_US = 200_000;
+  /** Sensor handles are below this (sensors.c SENSORS). */
+  private static final int HANDLES = 64;
 
   private static HandlerThread thread;
 
   private static final class Queue implements SensorEventListener {
     final int fd;
     final Handler handler;
-    /** Sensor handle to the period asked for, in us. Guarded by this, as is closed. */
-    final Map<Integer, Integer> periods = new HashMap<>();
+    /** The enabled sensors by handle. Guarded by this, as are closed and sent. */
     final Map<Integer, Sensor> enabled = new HashMap<>();
+    /** Each sensor's last timestamp: one disabled and enabled again in the same millisecond must not repeat it. */
+    final long[] sent = new long[HANDLES];
     boolean closed;
 
     Queue(int fd, Handler handler) {
@@ -43,15 +41,14 @@ final class NativeSensors {
     @Override
     public synchronized void onSensorChanged(SensorEvent e) {
       // Under the lock close() takes: the descriptor is this queue's until that returns.
-      if (!closed) send(fd, e.sensor.getHandle(), e.sensor.getType(), e.timestamp, e.values);
+      if (closed) return;
+      int handle = e.sensor.getHandle();
+      sent[handle] = Math.max(e.timestamp, sent[handle] + 1);
+      send(fd, handle, e.sensor.getType(), sent[handle], e.values);
     }
 
     @Override
     public void onAccuracyChanged(Sensor sensor, int accuracy) {}
-  }
-
-  private static Application app() {
-    return org.robolectric.RuntimeEnvironment.getApplication();
   }
 
   /** A row per sensor: handle, type, min delay, reporting mode, wake-up, resolution, name, vendor, string type. */
@@ -73,41 +70,37 @@ final class NativeSensors {
     return new Queue(fd, new Handler(thread.getLooper()));
   }
 
-  /** periodUs -1: the rate set before, or the default. */
+  private static Sensor sensor(int handle) {
+    for (Sensor s : Sensors.list()) if (s.getHandle() == handle) return s;
+    return null;
+  }
+
+  /** enableSensor and registerSensor: a sensor already enabled takes the new period and stays registered. */
   static int enable(Object queue, int handle, int periodUs) {
     Queue q = (Queue) queue;
-    Sensor sensor = null;
-    for (Sensor s : Sensors.list()) if (s.getHandle() == handle) sensor = s;
+    Sensor sensor = sensor(handle);
     if (sensor == null) return -EINVAL;
+    long us = Sensors.cappedUs(sensor.getType(), periodUs);
+    if (us < 0) return -EPERM;
     synchronized (q) {
-      int us = periodUs >= 0 ? periodUs : q.periods.getOrDefault(handle, DEFAULT_PERIOD_US);
-      // More than 200 Hz needs HIGH_SAMPLING_RATE_SENSORS on an app targeting 31+: the sensor service caps the rate, and
-      // tells a debuggable app.
-      Application app = app();
-      ApplicationInfo info = app.getApplicationInfo();
-      if (us < 5000 && info.targetSdkVersion >= 31
-          && app.checkSelfPermission("android.permission.HIGH_SAMPLING_RATE_SENSORS") != PackageManager.PERMISSION_GRANTED) {
-        if ((info.flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0) return -EPERM;
-        us = 5000;
-      }
-      Integer before = q.periods.put(handle, us);
-      // Asked of Sensors, not of this queue: a test run's reset drops every registration.
-      if (Sensors.registered(q, sensor)) {
-        if (before != null && before == us) return 0;
-        Sensors.unregister(q, sensor);
-      }
-      // Register's 0 to 3 are SensorManager's delay names, not microseconds.
-      if (!Sensors.register(q, sensor, us <= 3 ? 0 : us, q.handler)) return -EINVAL;
+      // Asked of Sensors first, not of this queue: a test run's reset drops every registration.
+      if (Sensors.setRate(q, sensor, us)) return 0;
+      if (!Sensors.registerUs(q, sensor, us, q.handler)) return -EINVAL;
       q.enabled.put(handle, sensor);
       return 0;
     }
   }
 
+  /** setEventRate: on a sensor not enabled there is nothing to change. */
   static int rate(Object queue, int handle, int periodUs) {
     Queue q = (Queue) queue;
+    Sensor sensor = sensor(handle);
+    if (sensor == null) return -EINVAL;
+    long us = Sensors.cappedUs(sensor.getType(), periodUs);
+    if (us < 0) return -EPERM;
     synchronized (q) {
-      if (q.enabled.containsKey(handle)) return enable(q, handle, periodUs);
-      q.periods.put(handle, periodUs);
+      Sensor on = q.enabled.get(handle);
+      if (on != null) Sensors.setRate(q, on, us);
       return 0;
     }
   }

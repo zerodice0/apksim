@@ -4,6 +4,10 @@ Agent reference notes, moved out of AGENTS.md so they are read only when needed.
 code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's index says which.
 
 ## Open work
+- **Sensor timestamps in native code (native.md `sensors.c`):** an event's timestamp is the simulated clock
+  (`SystemClock.elapsedRealtimeNanos`, from 0 at the start), and ELF code's `CLOCK_BOOTTIME` is the Mac's clock since
+  boot, so native code that takes "now minus the event's time" (a latency, or dropping stale events) gets a wrong
+  value. Java code is consistent. The same holds for every time the framework stamps from `SystemClock`.
 - **UI inspection (`ui`, docs/ui-inspection.md):** a snapshot is one piece of main-thread work after a frame (about
   1 µs a node), so on an app whose frames leave less slack than that a client's refresh delays the next frame. Not
   done: splitting a capture across frames (the tree would mix two frames) or deferring it to a frame with slack; a
