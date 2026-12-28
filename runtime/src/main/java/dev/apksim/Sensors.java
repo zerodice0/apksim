@@ -1,6 +1,8 @@
 package dev.apksim;
 
 import android.app.Application;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
@@ -506,7 +508,7 @@ public final class Sensors {
     final Looper looper;
     /** Not the app's Handler: an app that clears its handler's messages (a timer reset in onSensorChanged) must not end the stream. */
     final Handler handler;
-    final long periodNs;
+    volatile long periodNs;
     volatile boolean active;
     volatile boolean away;  // its sensor is not on the device now
     volatile long nextNs;
@@ -559,6 +561,19 @@ public final class Sensors {
         skip = lastReal != 0 && realTimeGate() && System.nanoTime() - lastReal < periodNs;
       }
       if (!skip) deliver(this, now);
+    }
+
+    /** On the registration's own looper, so no tick of the old period is under way. */
+    void retime(long period) {
+      if (period == periodNs) return;
+      handler.post(() -> {
+        periodNs = period;
+        if (!active || !spec.continuous() || Snapshot.ON) return;
+        handler.removeCallbacksAndMessages(this);
+        long now = SystemClock.elapsedRealtimeNanos();
+        nextNs = lastTs == 0 ? now : Math.max(now, lastTs + period);
+        handler.postDelayed(this, this, (nextNs - now) / 1_000_000L);
+      });
     }
 
     void post() {
@@ -631,10 +646,6 @@ public final class Sensors {
   }
 
   static boolean register(SensorEventListener l, Sensor sensor, int rate, Handler handler) {
-    if (l == null || sensor == null) return false;
-    Spec spec = specOf(sensor);
-    if (spec == null || !present(spec)) return false;  // not this device's (removed with `sensor NAME off`)
-    if (!permitted(spec)) return false;  // the sensor service refuses it
     // SENSOR_DELAY_FASTEST 0, GAME 1 (20 ms), UI 2 (66.7 ms), NORMAL 3 (200 ms), else microseconds.
     long us = switch (rate) {
       case 0 -> 0;
@@ -643,19 +654,42 @@ public final class Sensors {
       case 3 -> 200_000;
       default -> rate;
     };
-    if (rate < 0) return false;  // not a rate: refused, as on the emulator
-    // An app targeting 31+ needs HIGH_SAMPLING_RATE_SENSORS for more than 200 Hz (FASTEST is 0 us): the emulator throws.
-    if (spec.continuous() && us < 5000 && app().getApplicationInfo().targetSdkVersion >= 31
-        && app().checkSelfPermission("android.permission.HIGH_SAMPLING_RATE_SENSORS") != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+    if (rate < 0 || l == null || sensor == null) return false;  // not a rate: refused, as on the emulator
+    long allowed = cappedUs(sensor.getType(), us);
+    if (allowed < 0) {
       throw new SecurityException("To use the sampling rate of " + us + " microseconds, app needs to declare the normal permission HIGH_SAMPLING_RATE_SENSORS.");
     }
-    int min = spec.minDelayUs() > 0 ? spec.minDelayUs() : 10_000;
-    long period = Math.max(min, us);
-    if (spec.maxDelayUs() > 0) period = Math.min(period, spec.maxDelayUs());
+    return registerUs(l, sensor, allowed, handler);
+  }
+
+  /**
+   * The period the sensor service gives for one asked for, in us. An app targeting 31+ without HIGH_SAMPLING_RATE_SENSORS
+   * is held to 200 Hz on the accelerometer, gyroscope and magnetometer, uncalibrated ones too
+   * (SensorService::isSensorInCappedSet), and a debuggable one is refused instead: -1.
+   */
+  static long cappedUs(int type, long us) {
+    boolean capped = type == Sensor.TYPE_ACCELEROMETER || type == Sensor.TYPE_ACCELEROMETER_UNCALIBRATED
+        || type == Sensor.TYPE_GYROSCOPE || type == Sensor.TYPE_GYROSCOPE_UNCALIBRATED
+        || type == Sensor.TYPE_MAGNETIC_FIELD || type == Sensor.TYPE_MAGNETIC_FIELD_UNCALIBRATED;
+    if (!capped || us >= 5000) return us;
+    ApplicationInfo info = app().getApplicationInfo();
+    if (info.targetSdkVersion < 31
+        || app().checkSelfPermission("android.permission.HIGH_SAMPLING_RATE_SENSORS") == PackageManager.PERMISSION_GRANTED) {
+      return us;
+    }
+    return (info.flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0 ? -1 : 5000;
+  }
+
+  /** A registration at a period in us, already through {@link #cappedUs} (SensorManager's and the NDK's, NativeSensors). */
+  static boolean registerUs(SensorEventListener l, Sensor sensor, long us, Handler handler) {
+    if (l == null || sensor == null) return false;
+    Spec spec = specOf(sensor);
+    if (spec == null || !present(spec)) return false;  // not this device's (removed with `sensor NAME off`)
+    if (!permitted(spec)) return false;  // the sensor service refuses it
     Looper looper = handler != null ? handler.getLooper() : Looper.getMainLooper();
     // As SensorEventQueue.addSensor: a listener already registered for the sensor is refused, and keeps its first rate.
     for (Reg r : REGS) if (r.listener == l && r.spec == spec) return false;
-    Reg r = new Reg(l, sensor, spec, looper, period * 1000L);
+    Reg r = new Reg(l, sensor, spec, looper, periodNs(spec, us));
     REGS.add(r);
     if (spec.mode() == 3) {  // step detector: events only when a step happens
       r.active = true;
@@ -665,8 +699,24 @@ public final class Sensors {
     return true;
   }
 
-  static boolean registered(SensorEventListener l, Sensor sensor) {
-    for (Reg r : REGS) if (r.listener == l && r.sensor == sensor) return true;
+  private static long periodNs(Spec spec, long us) {
+    int min = spec.minDelayUs() > 0 ? spec.minDelayUs() : 10_000;
+    long period = Math.max(min, us);
+    if (spec.maxDelayUs() > 0) period = Math.min(period, spec.maxDelayUs());
+    return period * 1000L;
+  }
+
+  /**
+   * A new period for a registration that stays, so its timestamps keep rising (the NDK's ASensorEventQueue_setEventRate):
+   * the next event comes a period after the last. False when there is no such registration.
+   */
+  static boolean setRate(SensorEventListener l, Sensor sensor, long us) {
+    for (Reg r : REGS) {
+      if (r.listener == l && r.sensor == sensor) {
+        r.retime(periodNs(r.spec, us));
+        return true;
+      }
+    }
     return false;
   }
 
@@ -744,7 +794,8 @@ public final class Sensors {
     @Implementation
     @Override
     public boolean hasListener(SensorEventListener l, Sensor sensor) {
-      return registered(l, sensor);
+      for (Reg r : REGS) if (r.listener == l && r.sensor == sensor) return true;
+      return false;
     }
 
     /** True for any registered listener; a SensorEventListener2 is told its flush completed, for each sensor. */

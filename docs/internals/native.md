@@ -539,17 +539,20 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   Play services' `libinertial-anchor-jni.so`, which gets the manager by `dlsym`, said it had no sensors: its Java caller
   threw "Device is not supported" on a background thread and Play services ended its process. A queue is a datagram
   socket pair, one 104-byte `ASensorEvent` a datagram, its read end added to the queue's ALooper (so `pollOnce` idents
-  and callbacks work as for any fd, on a native thread's looper or a Java thread's), room for 512 events, later ones
-  dropped while unread. `dev.apksim.NativeSensors` is one `SensorEventListener` per queue on a thread of its own
-  (`apksim-sensors`), so values, rates, permissions, `sensor` commands and `--sensor` are those of Java code. More than
-  200 Hz without `HIGH_SAMPLING_RATE_SENSORS` on target 31+ is capped to 200 Hz (`-EPERM` on a debuggable app).
-  `enableSensor` without a rate set means 200 ms. Timestamps are those of Java's `SensorEvent`
+  and callbacks work as for any fd, on a native thread's looper or a Java thread's; an fd a Java looper refuses, with no
+  callback, still leaves a queue to poll with `getEvents`, as libandroid's), room for a few hundred events (how many is
+  the OS's accounting), later ones dropped while unread. `dev.apksim.NativeSensors` is one `SensorEventListener` per
+  queue on a thread of its own (`apksim-sensors`), so values, rates, permissions, `sensor` commands and `--sensor` are
+  those of Java code. The 200 Hz limit is Java's too (`Sensors.cappedUs`): on the accelerometer, gyroscope and
+  magnetometer, uncalibrated ones too, without `HIGH_SAMPLING_RATE_SENSORS` on target 31+, `-EPERM` for a debuggable
+  app and 200 Hz for another. `enableSensor` is always 200 ms; `setEventRate` changes the period of the registration
+  it has, so timestamps keep rising. As libandroid's: `hasEvents` answers -1, not 0, with nothing to read, and the
+  `ASensor_*` readers answer their invalid values for a NULL sensor. Timestamps are those of Java's `SensorEvent`
   (`SystemClock.elapsedRealtimeNanos`, the simulated clock), so native code reading `CLOCK_BOOTTIME` sees another origin.
   Not done: direct channels (`isDirectChannelTypeSupported` is false, creating one fails), dynamic sensors (none),
-  batching and FIFOs (the latency is ignored), additional-info events (none are sent), and no comparison with an
-  emulator. Checked by `loaderfixture.c` `sensorThread` and `sensorJava*` / `NativeLoaderTest.nativeSensorsAreSensorManagers`
-  and `aNativeSensorQueueCallsBackOnItsJavaLooper`, which fail without it, and by Play services' library itself in a
-  scratch app (not in the repo): it reports the device supported and computes poses.
+  batching and FIFOs (the latency is only checked), additional-info events (none are sent), and no comparison with an
+  emulator. Checked by `loaderfixture.c` `sensor*` / the `NativeLoaderTest` tests named for native sensors, and by Play
+  services' library itself in a scratch app (not in the repo): it reports the device supported and computes poses.
 
 ## Libraries that make their own system calls
 

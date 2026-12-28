@@ -17,6 +17,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <jni.h>
+#include <math.h>
 #include <GLES3/gl3.h>
 #include <poll.h>
 #include <sched.h>
@@ -1140,88 +1141,214 @@ static const char *looper_java_hits(void) {
 
 // ---------------------------------------------------------------- ASensor
 // The NDK's sensors, as native SDKs read them (Play services' orientation code among them): the manager, the list, an
-// event queue on a native thread's own looper read with getEvents, and one on a Java thread's looper with a callback.
-static char sensor_text[256];
-static void *sensor_thread(void *arg) {
-  char *e = arg;
-  ASensorManager *m = ASensorManager_getInstanceForPackage("dev.apksim.composeapp");
-  if (!m) { strcpy(e, "ASensorManager_getInstanceForPackage gave no manager"); return NULL; }
+// event queue on a native thread's own looper read with getEvents, one on a Java thread's looper with a callback or
+// polled without one, rates, and the values of a NULL sensor.
+#define SENSOR_FAIL(...) do { snprintf(e, 256, __VA_ARGS__); return; } while (0)
+static ASensorManager *sensor_manager(void) { return ASensorManager_getInstanceForPackage("dev.apksim.composeapp"); }
+
+static void check_null_sensor(char *e) {
+  ASensor const *volatile none = NULL;
+  if (ASensor_getName(none) || ASensor_getVendor(none) || ASensor_getStringType(none) || ASensor_getType(none) != ASENSOR_TYPE_INVALID
+      || ASensor_getHandle(none) != ASENSOR_INVALID || !isnan(ASensor_getResolution(none)) || ASensor_getMinDelay(none) != ASENSOR_DELAY_INVALID
+      || ASensor_getReportingMode(none) != AREPORTING_MODE_INVALID || ASensor_isWakeUpSensor(none)
+      || ASensor_getFifoMaxEventCount(none) != ASENSOR_FIFO_COUNT_INVALID || ASensor_getFifoReservedEventCount(none) != ASENSOR_FIFO_COUNT_INVALID
+      || ASensor_isDirectChannelTypeSupported(none, ASENSOR_DIRECT_CHANNEL_TYPE_SHARED_MEMORY))
+    SENSOR_FAIL("a NULL sensor: type %d, handle %d, min delay %d", ASensor_getType(none), ASensor_getHandle(none), ASensor_getMinDelay(none));
+}
+
+// One accelerometer event within 5 s, on the calling thread's looper (ident 3).
+static int next_event(ASensorEventQueue *q, ASensorEvent *ev, int timeout_ms) {
+  if (ASensorEventQueue_getEvents(q, ev, 1) == 1) return 1;
+  if (ALooper_pollOnce(timeout_ms, NULL, NULL, NULL) != 3) return 0;
+  return ASensorEventQueue_getEvents(q, ev, 1) == 1;
+}
+
+static void check_queue(ASensorEventQueue *q, ASensor const *accel, char *e) {
+  // With nothing waiting libandroid answers -1 and the NDK's header says 0.
+  if (ASensorEventQueue_hasEvents(q) > 0) SENSOR_FAIL("a new queue has events");
+  ASensorEvent ev;
+  if (ASensorEventQueue_getEvents(q, &ev, 1) != 0) SENSOR_FAIL("getEvents on an empty queue did not give 0");
+  if (ASensorEventQueue_registerSensor(q, accel, -1, 0) >= 0 || ASensorEventQueue_registerSensor(q, accel, 20000, -1) >= 0
+      || ASensorEventQueue_setEventRate(q, accel, -1) >= 0)
+    SENSOR_FAIL("a negative period or latency was taken");
+  int r = ASensorEventQueue_enableSensor(q, accel);
+  if (r < 0) SENSOR_FAIL("enableSensor gave %d", r);
+  if ((r = ASensorEventQueue_setEventRate(q, accel, 20000)) < 0) SENSOR_FAIL("setEventRate gave %d", r);
+  if ((r = ALooper_pollOnce(5000, NULL, NULL, NULL)) != 3) SENSOR_FAIL("no event came: pollOnce gave %d", r);
+  if (ASensorEventQueue_hasEvents(q) != 1) SENSOR_FAIL("hasEvents is not 1 with an event waiting");
+  ssize_t n = ASensorEventQueue_getEvents(q, &ev, 1);
+  if (n != 1 || ev.version != sizeof ev || ev.type != ASENSOR_TYPE_ACCELEROMETER || ev.sensor != ASensor_getHandle(accel)
+      || ev.timestamp <= 0 || ev.acceleration.status != ASENSOR_STATUS_ACCURACY_HIGH)
+    SENSOR_FAIL("getEvents gave %zd: type %d, sensor %d, status %d", n, ev.type, ev.sensor, ev.acceleration.status);
+  float x = ev.acceleration.x, y = ev.acceleration.y, z = ev.acceleration.z, g = x * x + y * y + z * z;
+  if (g < 50 || g > 160) SENSOR_FAIL("acceleration %f %f %f is not gravity's", x, y, z);
+  // Timestamps rise through a rate change, and through a disable and an enable, also while no time passes.
+  int64_t last = ev.timestamp;
+  while (ASensorEventQueue_getEvents(q, &ev, 1) == 1) last = ev.timestamp;
+  if ((r = ASensorEventQueue_setEventRate(q, accel, 40000)) < 0) SENSOR_FAIL("a second setEventRate gave %d", r);
+  if (next_event(q, &ev, 300)) {
+    if (ev.timestamp <= last) SENSOR_FAIL("after setEventRate the time is %lld, after %lld", (long long)ev.timestamp, (long long)last);
+    last = ev.timestamp;
+  }
+  if ((r = ASensorEventQueue_disableSensor(q, accel)) < 0) SENSOR_FAIL("disableSensor gave %d", r);
+  while (ASensorEventQueue_getEvents(q, &ev, 1) == 1) last = ev.timestamp;
+  if (ASensorEventQueue_enableSensor(q, accel) < 0) SENSOR_FAIL("enabling again failed");
+  if (!next_event(q, &ev, 5000)) SENSOR_FAIL("no event after enabling again");
+  if (ev.timestamp <= last) SENSOR_FAIL("enabled again, the time is %lld, after %lld", (long long)ev.timestamp, (long long)last);
+  if (ASensorEventQueue_disableSensor(q, accel) < 0) SENSOR_FAIL("disableSensor failed");
+}
+
+static void check_sensors(char *e) {
+  ASensorManager *m = sensor_manager();
+  if (!m) SENSOR_FAIL("ASensorManager_getInstanceForPackage gave no manager");
   ASensorList list = NULL;
   int count = ASensorManager_getSensorList(m, &list);
-  if (count < 1 || !list) { snprintf(e, 256, "getSensorList gave %d", count); return NULL; }
+  if (count < 1 || !list) SENSOR_FAIL("getSensorList gave %d", count);
+  if (ASensorManager_getSensorList(m, NULL) != count) SENSOR_FAIL("getSensorList(NULL) is not the count");
+  // API 33's: found by name, as libraries built for older levels do.
+  ssize_t (*dynamic_list)(ASensorManager *, ASensorList *) = dlsym(RTLD_DEFAULT, "ASensorManager_getDynamicSensorList");
+  if (!dynamic_list) SENSOR_FAIL("no ASensorManager_getDynamicSensorList");
+  ssize_t dynamic = dynamic_list(m, NULL);
+  ssize_t refused = dynamic_list(NULL, NULL);
+  if (dynamic != 0 || refused >= 0) SENSOR_FAIL("getDynamicSensorList gave %zd, and %zd without a manager", dynamic, refused);
   ASensor const *accel = ASensorManager_getDefaultSensor(m, ASENSOR_TYPE_ACCELEROMETER);
-  if (!accel) { strcpy(e, "no default accelerometer"); return NULL; }
+  if (!accel) SENSOR_FAIL("no default accelerometer");
+  if (ASensorManager_getDefaultSensorEx(m, ASENSOR_TYPE_ACCELEROMETER, false) != accel) SENSOR_FAIL("getDefaultSensorEx(false) is another");
   int listed = 0;
   for (int i = 0; i < count; i++) listed |= list[i] == accel;
   if (!listed || ASensor_getType(accel) != ASENSOR_TYPE_ACCELEROMETER || ASensor_getMinDelay(accel) <= 0
       || !(ASensor_getResolution(accel) > 0) || !ASensor_getName(accel)[0] || !ASensor_getVendor(accel)[0]
       || strcmp(ASensor_getStringType(accel), "android.sensor.accelerometer")
-      || ASensor_getReportingMode(accel) != AREPORTING_MODE_CONTINUOUS || ASensor_isWakeUpSensor(accel)) {
-    snprintf(e, 256, "the accelerometer: listed %d, type %d, min delay %d", listed, ASensor_getType(accel), ASensor_getMinDelay(accel));
-    return NULL;
-  }
-  ALooper *l = ALooper_prepare(ALOOPER_PREPARE_ALLOW_NON_CALLBACKS);
-  ASensorEventQueue *q = ASensorManager_createEventQueue(m, l, 3, NULL, NULL);
-  if (!q) { strcpy(e, "createEventQueue failed"); return NULL; }
-  if (ASensorEventQueue_hasEvents(q) != 0) { strcpy(e, "a new queue has events"); return NULL; }
-  ASensorEvent ev;
-  if (ASensorEventQueue_getEvents(q, &ev, 1) != 0) { strcpy(e, "getEvents on an empty queue did not give 0"); return NULL; }
-  int r = ASensorEventQueue_enableSensor(q, accel);
-  if (r < 0) { snprintf(e, 256, "enableSensor gave %d", r); return NULL; }
-  r = ASensorEventQueue_setEventRate(q, accel, 20000);
-  if (r < 0) { snprintf(e, 256, "setEventRate gave %d", r); return NULL; }
-  if ((r = ALooper_pollOnce(5000, NULL, NULL, NULL)) != 3) { snprintf(e, 256, "no event came: pollOnce gave %d", r); return NULL; }
-  if (ASensorEventQueue_hasEvents(q) != 1) { strcpy(e, "hasEvents is not 1 with an event waiting"); return NULL; }
-  ssize_t n = ASensorEventQueue_getEvents(q, &ev, 1);
-  if (n != 1 || ev.version != sizeof ev || ev.type != ASENSOR_TYPE_ACCELEROMETER || ev.sensor != ASensor_getHandle(accel)
-      || ev.timestamp <= 0 || ev.acceleration.status != ASENSOR_STATUS_ACCURACY_HIGH) {
-    snprintf(e, 256, "getEvents gave %zd: type %d, sensor %d, status %d", n, ev.type, ev.sensor, ev.acceleration.status);
-    return NULL;
-  }
-  float x = ev.acceleration.x, y = ev.acceleration.y, z = ev.acceleration.z, g = x * x + y * y + z * z;
-  if (g < 50 || g > 160) { snprintf(e, 256, "acceleration %f %f %f is not gravity's", x, y, z); return NULL; }
-  if ((r = ASensorEventQueue_disableSensor(q, accel)) < 0) { snprintf(e, 256, "disableSensor gave %d", r); return NULL; }
-  if (ASensorManager_destroyEventQueue(m, q) < 0) { strcpy(e, "destroyEventQueue failed"); return NULL; }
-  snprintf(e, 256, "ok %d %s", count, ASensor_getName(accel));
+      || ASensor_getReportingMode(accel) != AREPORTING_MODE_CONTINUOUS || ASensor_isWakeUpSensor(accel))
+    SENSOR_FAIL("the accelerometer: listed %d, type %d, min delay %d", listed, ASensor_getType(accel), ASensor_getMinDelay(accel));
+  check_null_sensor(e);
+  if (e[0]) return;
+  ASensorEventQueue *q = ASensorManager_createEventQueue(m, ALooper_prepare(ALOOPER_PREPARE_ALLOW_NON_CALLBACKS), 3, NULL, NULL);
+  if (!q) SENSOR_FAIL("createEventQueue failed");
+  check_queue(q, accel, e);
+  if (ASensorManager_destroyEventQueue(m, q) < 0 && !e[0]) SENSOR_FAIL("destroyEventQueue failed");
+  if (!e[0]) snprintf(e, 256, "ok %d %s", count, ASensor_getName(accel));
+}
+
+static char sensor_text[256];
+static void *sensor_thread(void *arg) {
+  check_sensors(arg);
   return NULL;
 }
 static const char *check_sensor_thread(void) {
   pthread_t t;
-  strcpy(sensor_text, "the sensor thread did not finish");
+  sensor_text[0] = 0;
   if (pthread_create(&t, NULL, sensor_thread, sensor_text)) FAIL("pthread_create");
   pthread_join(t, NULL);
   return sensor_text;
 }
 
+// The 200 Hz limit, for an app without HIGH_SAMPLING_RATE_SENSORS (the test takes the permission away): on the six
+// sensors of the sensor service's capped set, and not on the others.
+static const char *check_sensor_cap(void) {
+  ASensorManager *m = sensor_manager();
+  ALooper *l = ALooper_prepare(ALOOPER_PREPARE_ALLOW_NON_CALLBACKS);
+  ASensorEventQueue *q = m && l ? ASensorManager_createEventQueue(m, l, 3, NULL, NULL) : NULL;
+  if (!q) FAIL("createEventQueue failed");
+  ASensor const *accel = ASensorManager_getDefaultSensor(m, ASENSOR_TYPE_ACCELEROMETER);
+  ASensor const *light = ASensorManager_getDefaultSensor(m, ASENSOR_TYPE_LIGHT);
+  ASensor const *gravity = ASensorManager_getDefaultSensor(m, ASENSOR_TYPE_GRAVITY);
+  int on_change = ASensorEventQueue_registerSensor(q, light, ASensor_getMinDelay(light), 0);
+  int soft = ASensorEventQueue_registerSensor(q, gravity, 0, 0);
+  int fast = ASensorEventQueue_registerSensor(q, accel, 0, 0);
+  int slow = ASensorEventQueue_registerSensor(q, accel, 5000, 0);
+  int faster = ASensorEventQueue_setEventRate(q, accel, 1000);
+  ASensorManager_destroyEventQueue(m, q);
+  // -EPERM is -1.
+  if (on_change < 0 || soft < 0 || fast != -1 || slow < 0 || faster != -1)
+    FAIL("light %d, gravity %d, accelerometer at 0 %d, at 5000 %d, then 1000 %d", on_change, soft, fast, slow, faster);
+  return "ok";
+}
+
+// A queue on a Java thread's looper: with a callback, or without one, which that looper refuses to watch and the queue
+// is polled. Its events' times must rise.
 static ASensorEventQueue *java_queue;
+static ASensor const *java_sensor;
 static atomic_int sensor_hits;
-static int on_sensor(int fd, int events, void *data) {
+static int64_t sensor_last;
+static atomic_int sensor_repeated;
+static void take_events(void) {
   ASensorEvent ev;
-  while (ASensorEventQueue_getEvents(java_queue, &ev, 1) == 1) sensor_hits++;
+  while (ASensorEventQueue_getEvents(java_queue, &ev, 1) == 1) {
+    if (ev.timestamp <= sensor_last) sensor_repeated = 1;
+    sensor_last = ev.timestamp;
+    sensor_hits++;
+  }
+}
+static int on_sensor(int fd, int events, void *data) {
+  take_events();
   if (!pthread_equal(pthread_self(), java_owner)) java_wrong_thread = 1;
   return 1;
 }
-static const char *sensor_java_add(void) {
-  ASensorManager *m = ASensorManager_getInstanceForPackage("dev.apksim.composeapp");
+static const char *sensor_java_add(int callback) {
+  ASensorManager *m = sensor_manager();
   ALooper *l = ALooper_forThread();
   if (!m || !l) FAIL("no sensor manager, or no ALooper");
   sensor_hits = 0;
+  sensor_last = 0;
+  sensor_repeated = 0;
   java_wrong_thread = 0;
   java_owner = pthread_self();
-  java_queue = ASensorManager_createEventQueue(m, l, ALOOPER_POLL_CALLBACK, on_sensor, NULL);
+  java_queue = callback ? ASensorManager_createEventQueue(m, l, ALOOPER_POLL_CALLBACK, on_sensor, NULL)
+                        : ASensorManager_createEventQueue(m, l, 5, NULL, NULL);
   if (!java_queue) FAIL("createEventQueue failed");
-  ASensor const *accel = ASensorManager_getDefaultSensor(m, ASENSOR_TYPE_ACCELEROMETER);
-  if (!accel || ASensorEventQueue_registerSensor(java_queue, accel, 20000, 0) < 0) FAIL("registerSensor failed");
+  java_sensor = ASensorManager_getDefaultSensor(m, ASENSOR_TYPE_ACCELEROMETER);
+  if (!java_sensor || ASensorEventQueue_registerSensor(java_queue, java_sensor, 20000, 0) < 0) {
+    ASensorManager_destroyEventQueue(m, java_queue);
+    java_queue = NULL;
+    FAIL("registerSensor failed");
+  }
   return "ok";
 }
 static const char *sensor_java_hits(void) {
-  return sensor_hits && !java_wrong_thread ? "ok" : java_wrong_thread ? "a callback on another thread" : "none";
+  if (java_wrong_thread) return "a callback on another thread";
+  if (sensor_repeated) return "a timestamp did not rise";
+  static char text[32];
+  snprintf(text, sizeof text, "%d", (int)sensor_hits);
+  return text;
+}
+static const char *sensor_java_poll(void) {
+  take_events();
+  return sensor_java_hits();
+}
+// 0: enableSensor again after disableSensor. Else setEventRate(period).
+static const char *sensor_java_rate(int period_us) {
+  int r;
+  if (period_us) r = ASensorEventQueue_setEventRate(java_queue, java_sensor, period_us);
+  else r = ASensorEventQueue_disableSensor(java_queue, java_sensor) < 0 ? -1 : ASensorEventQueue_enableSensor(java_queue, java_sensor);
+  if (r < 0) FAIL("changing the rate gave %d", r);
+  return "ok";
 }
 static const char *sensor_java_remove(void) {
-  ASensorManager *m = ASensorManager_getInstanceForPackage("dev.apksim.composeapp");
-  if (!m || !java_queue || ASensorManager_destroyEventQueue(m, java_queue) < 0) FAIL("destroyEventQueue failed");
+  if (!java_queue || ASensorManager_destroyEventQueue(sensor_manager(), java_queue) < 0) FAIL("destroyEventQueue failed");
   java_queue = NULL;
   return "ok";
+}
+
+// The first event of a sensor after it is enabled, as text: what `apksim sensor` set.
+static const char *sensor_read(int type) {
+  ASensorManager *m = sensor_manager();
+  ALooper *l = ALooper_prepare(ALOOPER_PREPARE_ALLOW_NON_CALLBACKS);
+  ASensor const *s = m ? ASensorManager_getDefaultSensor(m, type) : NULL;
+  ASensorEventQueue *q = s && l ? ASensorManager_createEventQueue(m, l, 3, NULL, NULL) : NULL;
+  if (!q) FAIL("no queue for sensor %d", type);
+  ASensorEvent ev;
+  memset(&ev, 0, sizeof ev);
+  int got = ASensorEventQueue_enableSensor(q, s) >= 0;
+  // The event comes from another thread; the calling thread's Java looper is not looping, so wait for the queue's fd.
+  for (int i = 0; got && i < 500 && ASensorEventQueue_hasEvents(q) != 1; i++) usleep(10000);
+  got = got && ASensorEventQueue_getEvents(q, &ev, 1) == 1;
+  ASensorManager_destroyEventQueue(m, q);
+  if (!got) FAIL("no event of sensor %d", type);
+  static char text[96];
+  if (type == 19 /* step counter */) snprintf(text, sizeof text, "%llu", (unsigned long long)ev.u64.step_counter);
+  else snprintf(text, sizeof text, "%g %g %g", ev.acceleration.x, ev.acceleration.y, ev.acceleration.z);
+  return text;
 }
 
 // timerfd as Linux has it (emulated on macOS): a late read gets every expiration in one count, a non-blocking read
@@ -2545,9 +2672,16 @@ JNIEXPORT jstring JNICALL Java_dev_apksim_composeapp_LoaderFixture_check(JNIEnv 
                   : !strcmp(name, "looperJavaHits") ? looper_java_hits()
                   : !strcmp(name, "looperJavaRemove") ? looper_java_remove()
                   : !strcmp(name, "sensorThread") ? check_sensor_thread()
-                  : !strcmp(name, "sensorJavaAdd") ? sensor_java_add()
+                  : !strcmp(name, "sensorCap") ? check_sensor_cap()
+                  : !strcmp(name, "sensorJavaAdd") ? sensor_java_add(1)
+                  : !strcmp(name, "sensorJavaAddPolled") ? sensor_java_add(0)
                   : !strcmp(name, "sensorJavaHits") ? sensor_java_hits()
+                  : !strcmp(name, "sensorJavaPoll") ? sensor_java_poll()
+                  : !strcmp(name, "sensorJavaRate") ? sensor_java_rate(40000)
+                  : !strcmp(name, "sensorJavaRestart") ? sensor_java_rate(0)
                   : !strcmp(name, "sensorJavaRemove") ? sensor_java_remove()
+                  : !strcmp(name, "sensorReadAccelerometer") ? sensor_read(ASENSOR_TYPE_ACCELEROMETER)
+                  : !strcmp(name, "sensorReadSteps") ? sensor_read(19 /* step counter */)
                   : !strcmp(name, "hardwareBuffer") ? check_hardware_buffer()
                   : !strcmp(name, "glStackArgs") ? check_gl_stack_args()
                   : !strcmp(name, "externalOes") ? check_external_oes()

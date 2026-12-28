@@ -20,7 +20,7 @@ object LoaderFixture {
    */
   external fun eglWindow(surface: android.view.Surface, width: Int, height: Int): String
 
-  /** One of stackGuard, tls, mutex, cond, threadAttr, barrier, setjmp, zlib, ioctl, jitRwx, rtldNext, assignable, looperThread, looperJava*, sensorThread, sensorJava*. */
+  /** One of stackGuard, tls, mutex, cond, threadAttr, barrier, setjmp, zlib, ioctl, jitRwx, rtldNext, assignable, looperThread, looperJava*, sensorThread, sensorCap, sensorJava*, sensorRead*. */
   external fun check(name: String): String
 
   /**

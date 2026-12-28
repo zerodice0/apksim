@@ -429,24 +429,114 @@ class NativeLoaderTest {
     assertEquals("ok $count ${accel.name}", LoaderFixture.check("sensorThread"))
   }
 
-  // An event queue on the main thread's looper has its callback run there, as native SDKs read sensors.
-  @Test fun aNativeSensorQueueCallsBackOnItsJavaLooper() {
-    val instrumentation = InstrumentationRegistry.getInstrumentation()
-    var added = ""
-    instrumentation.runOnMainSync { added = LoaderFixture.check("sensorJavaAdd") }
-    assertEquals("ok", added)
-    try {
+  // An event queue on the main thread's looper has its callback run there, as native SDKs read sensors; a rate change
+  // and a restart keep its events coming with rising times, and none come once it is destroyed.
+  @Test fun aNativeSensorQueueCallsBackOnItsJavaLooper() = withSensorQueue("sensorJavaAdd", "sensorJavaHits") { hits ->
+    onMain("sensorJavaRate")
+    hits.awaitMore()
+    onMain("sensorJavaRestart")
+    hits.awaitMore()
+    assertEquals("ok", onMain("sensorJavaRemove"))
+    val after = LoaderFixture.check("sensorJavaHits")
+    pause(200)
+    assertEquals(after, LoaderFixture.check("sensorJavaHits"))
+    assertEquals("ok", onMain("sensorJavaAdd"))  // for withSensorQueue to remove
+  }
+
+  // A Java looper refuses an fd without a callback; libandroid's queue is there all the same, and is polled.
+  @Test fun aNativeSensorQueueWithoutACallbackIsPolled() = withSensorQueue("sensorJavaAddPolled", "sensorJavaPoll") {}
+
+  private fun onMain(name: String): String {
+    var r = ""
+    InstrumentationRegistry.getInstrumentation().runOnMainSync { r = LoaderFixture.check(name) }
+    return r
+  }
+
+  // A latch wait lets the sensors' clock run: on apksim a test run's clock moves then, where Thread.sleep leaves it.
+  private fun pause(ms: Long) {
+    java.util.concurrent.CountDownLatch(1).await(ms, java.util.concurrent.TimeUnit.MILLISECONDS)
+  }
+
+  /** The events the queue has had, as [read] counts them on the main thread. */
+  private inner class Hits(val read: String) {
+    fun awaitMore() {
+      val before = onMain(read).toInt()
       val end = System.nanoTime() + 5_000_000_000L
-      var hits = LoaderFixture.check("sensorJavaHits")
-      while (hits != "ok" && System.nanoTime() < end) {
-        Thread.sleep(10)
-        hits = LoaderFixture.check("sensorJavaHits")
+      var now = before
+      while (now <= before && System.nanoTime() < end) {
+        pause(20)
+        now = onMain(read).toInt()
       }
-      assertEquals("ok", hits)
+      assertTrue("no more events than $before", now > before)
+    }
+  }
+
+  private fun withSensorQueue(add: String, read: String, body: (Hits) -> Unit) {
+    assertEquals("ok", onMain(add))
+    try {
+      val hits = Hits(read)
+      hits.awaitMore()
+      body(hits)
     } finally {
-      var removed = ""
-      instrumentation.runOnMainSync { removed = LoaderFixture.check("sensorJavaRemove") }
-      assertEquals("ok", removed)
+      assertEquals("ok", onMain("sensorJavaRemove"))
+    }
+  }
+
+  // What follows needs apksim's shell commands.
+  private fun apksimOnly() = assumeTrue("apksim's shell commands", Build.FINGERPRINT == "robolectric")
+
+  // ASensorEventQueue_enableSensor means 200 ms whatever the rate was, and setEventRate changes the registration's.
+  @Test fun nativeSensorRatesAreTheQueues() {
+    apksimOnly()
+    shell("apksim sensor reset")
+    withSensorQueue("sensorJavaAdd", "sensorJavaHits") {
+      fun accelerometer() = shell("apksim sensor list").lines().first { it.startsWith("accelerometer:") }
+      assertTrue(accelerometer(), accelerometer().contains("1 listener at 20.0 ms"))
+      onMain("sensorJavaRate")
+      assertTrue(accelerometer(), accelerometer().contains("1 listener at 40.0 ms"))
+      onMain("sensorJavaRestart")
+      assertTrue(accelerometer(), accelerometer().contains("1 listener at 200.0 ms"))
+    }
+  }
+
+  @Test fun nativeSensorsReadWhatTheSensorCommandSets() {
+    apksimOnly()
+    val permission = android.Manifest.permission.ACTIVITY_RECOGNITION
+    val pkg = InstrumentationRegistry.getInstrumentation().targetContext.packageName
+    shell("pm grant $pkg $permission")
+    try {
+      shell("apksim sensor accel 1 2 3")
+      assertEquals("1 2 3", LoaderFixture.check("sensorReadAccelerometer"))
+      shell("apksim sensor steps 7")
+      assertEquals("7", LoaderFixture.check("sensorReadSteps"))
+    } finally {
+      shell("apksim sensor reset")
+    }
+  }
+
+  // Without HIGH_SAMPLING_RATE_SENSORS a debuggable app targeting 31+ is refused over 200 Hz on the accelerometer, and
+  // not on the light or gravity sensors, from native code and from Java alike.
+  @Test fun theSamplingRateLimitIsTheSensorServices() {
+    apksimOnly()
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    assumeTrue(context.applicationInfo.targetSdkVersion >= 31)
+    val permission = "android.permission.HIGH_SAMPLING_RATE_SENSORS"
+    shell("pm revoke ${context.packageName} $permission")
+    val sensors = context.getSystemService(android.hardware.SensorManager::class.java)!!
+    val listener = object : android.hardware.SensorEventListener {
+      override fun onSensorChanged(event: android.hardware.SensorEvent) {}
+      override fun onAccuracyChanged(sensor: android.hardware.Sensor, accuracy: Int) {}
+    }
+    fun register(type: Int) =
+      sensors.registerListener(listener, sensors.getDefaultSensor(type), android.hardware.SensorManager.SENSOR_DELAY_FASTEST)
+    try {
+      assertEquals("ok", onMain("sensorCap"))
+      assertTrue(register(android.hardware.Sensor.TYPE_LIGHT))
+      assertTrue(register(android.hardware.Sensor.TYPE_GRAVITY))
+      assertThrows(SecurityException::class.java) { register(android.hardware.Sensor.TYPE_ACCELEROMETER) }
+    } finally {
+      sensors.unregisterListener(listener)
+      shell("pm grant ${context.packageName} $permission")
     }
   }
 
