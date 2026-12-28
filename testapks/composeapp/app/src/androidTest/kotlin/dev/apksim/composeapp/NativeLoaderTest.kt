@@ -419,6 +419,37 @@ class NativeLoaderTest {
     }
   }
 
+  // The NDK's sensors: the manager lists what SensorManager does, and a native thread's event queue gets the
+  // accelerometer's events through its own looper.
+  @Test fun nativeSensorsAreSensorManagers() {
+    val sensors = InstrumentationRegistry.getInstrumentation().targetContext
+      .getSystemService(android.hardware.SensorManager::class.java)!!
+    val accel = sensors.getDefaultSensor(android.hardware.Sensor.TYPE_ACCELEROMETER)!!
+    val count = sensors.getSensorList(android.hardware.Sensor.TYPE_ALL).size
+    assertEquals("ok $count ${accel.name}", LoaderFixture.check("sensorThread"))
+  }
+
+  // An event queue on the main thread's looper has its callback run there, as native SDKs read sensors.
+  @Test fun aNativeSensorQueueCallsBackOnItsJavaLooper() {
+    val instrumentation = InstrumentationRegistry.getInstrumentation()
+    var added = ""
+    instrumentation.runOnMainSync { added = LoaderFixture.check("sensorJavaAdd") }
+    assertEquals("ok", added)
+    try {
+      val end = System.nanoTime() + 5_000_000_000L
+      var hits = LoaderFixture.check("sensorJavaHits")
+      while (hits != "ok" && System.nanoTime() < end) {
+        Thread.sleep(10)
+        hits = LoaderFixture.check("sensorJavaHits")
+      }
+      assertEquals("ok", hits)
+    } finally {
+      var removed = ""
+      instrumentation.runOnMainSync { removed = LoaderFixture.check("sensorJavaRemove") }
+      assertEquals("ok", removed)
+    }
+  }
+
   private fun awaitHits(want: String) {
     val end = System.nanoTime() + 5_000_000_000L
     var hits = LoaderFixture.check("looperJavaHits")

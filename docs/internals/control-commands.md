@@ -232,7 +232,7 @@ API 37 emulator's values, and `getThermalHeadroom` the threshold of the current 
 `sensor [list|accel X Y Z|gyro X Y Z|tilt PITCH ROLL|shake [MS]|light LUX|proximity near|far|CM|pressure HPA|humidity PCT|temperature C|steps N|+N|heart-rate BPM|off|reset|NAME off|on]`
 and `--sensor NAME=VALUE` (repeatable; `accel=0:9.8:0`, `tilt=-45:0`; `-Dapksim.sensors`, kept by warm launches) (`Sensors`): SensorManager's sensors, which
 Robolectric's ShadowSensorManager has none of (an app coroutine awaiting a first sensor value hung silently: issue 96's
-class). A device has what an API 36 emulator lists (`dumpsys sensorservice`: names, types, ranges and resolutions as it
+class). The NDK's `ASensor*` functions give native code the same sensors (native.md, `sensors.c`). A device has what an API 36 emulator lists (`dumpsys sensorservice`: names, types, ranges and resolutions as it
 gives them; accelerometer, gyroscope, magnetometer, hardware and software orientation, light, proximity, pressure,
 humidity, ambient temperature, the three uncalibrated ones, gravity, linear acceleration, the rotation vectors), plus a
 step counter and detector (a phone has them, the emulator does not) and heart rate on a watch; a TV has none, a

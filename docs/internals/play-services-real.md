@@ -38,6 +38,7 @@ General fixes:
 | A library's `JNI_OnLoad` looked up `FileDescriptor.descriptor` | `jnibridge.c` maps it to `fd` |
 | A bind while its service was being destroyed got the old, closed binder ("IBinder used after unbindService" ended Play services about a minute into sign-in) | `BoundServices.settle` drops the record before `onDestroy` |
 | A straight run of 35,000 code units did not fit a JVM method even split (`NoClassDefFoundError`) | `MethodTranslator.buildBlocks` cuts long blocks |
+| Just after a sign-in the orientation code of a location request threw "Device is not supported" (its native library found no NDK sensor manager), and Play services' crash handler ended the process before the account was saved (general: native.md `sensors.c`) | `native/sensors.c`, `NativeSensors` |
 
 Real mode only:
 

@@ -534,6 +534,22 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   (`scripts/gen-gles-procs.py`, from an NDK's headers: rerun it for a new NDK); its `gles_ext_proc` (the `gl2ext.h`
   functions) is for `eglGetProcAddress` only and outside the census. rendering.md "GLES", flutter.md track A.
 - `atrace.c` (Mac and Linux): libandroid's `<android/trace.h>` (`ATrace_isEnabled`, `ATrace_beginSection`, `ATrace_endSection`, `ATrace_beginAsyncSection`, `ATrace_endAsyncSection`, `ATrace_setCounter`), through `NativeTrace` into `PerfettoTracer`; `ATrace_isEnabled` is a single atomic load when tracing is off.
+- `sensors.c` (Mac and Linux): libandroid's `<android/sensor.h>` (`ASensorManager_*`, `ASensorEventQueue_*`,
+  `ASensor_*`), over the sensors `SensorManager` lists (control-commands.md `sensor`). Before, all were missing, and
+  Play services' `libinertial-anchor-jni.so`, which gets the manager by `dlsym`, said it had no sensors: its Java caller
+  threw "Device is not supported" on a background thread and Play services ended its process. A queue is a datagram
+  socket pair, one 104-byte `ASensorEvent` a datagram, its read end added to the queue's ALooper (so `pollOnce` idents
+  and callbacks work as for any fd, on a native thread's looper or a Java thread's), room for 512 events, later ones
+  dropped while unread. `dev.apksim.NativeSensors` is one `SensorEventListener` per queue on a thread of its own
+  (`apksim-sensors`), so values, rates, permissions, `sensor` commands and `--sensor` are those of Java code. More than
+  200 Hz without `HIGH_SAMPLING_RATE_SENSORS` on target 31+ is capped to 200 Hz (`-EPERM` on a debuggable app).
+  `enableSensor` without a rate set means 200 ms. Timestamps are those of Java's `SensorEvent`
+  (`SystemClock.elapsedRealtimeNanos`, the simulated clock), so native code reading `CLOCK_BOOTTIME` sees another origin.
+  Not done: direct channels (`isDirectChannelTypeSupported` is false, creating one fails), dynamic sensors (none),
+  batching and FIFOs (the latency is ignored), additional-info events (none are sent), and no comparison with an
+  emulator. Checked by `loaderfixture.c` `sensorThread` and `sensorJava*` / `NativeLoaderTest.nativeSensorsAreSensorManagers`
+  and `aNativeSensorQueueCallsBackOnItsJavaLooper`, which fail without it, and by Play services' library itself in a
+  scratch app (not in the repo): it reports the device supported and computes poses.
 
 ## Libraries that make their own system calls
 

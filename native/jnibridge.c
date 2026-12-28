@@ -480,6 +480,7 @@ JNIEXPORT jlong JNICALL Java_dev_apksim_ElfLoader_nativeLoad(JNIEnv *env, jclass
   assets_init(env);
   alooper_init(env);
   atrace_init(env);
+  nsensor_init(env);
   const char *dir = (*env)->GetStringUTFChars(env, jdir, NULL);
   strlcpy(search, dir, sizeof search);
   elf_set_search_dir(dir);

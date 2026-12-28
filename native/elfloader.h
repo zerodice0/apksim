@@ -176,3 +176,6 @@ void *alooper_lookup(const char *name);
 // atrace.c: libandroid's ATrace_*, through dev.apksim.NativeTrace -> PerfettoTracer.
 void atrace_init(void *env);
 void *atrace_lookup(const char *name);
+// sensors.c: the NDK's ASensor*, over dev.apksim.Sensors (dev.apksim.NativeSensors); a queue's events come through ALooper.
+void nsensor_init(void *env);
+void *nsensor_lookup(const char *name);
