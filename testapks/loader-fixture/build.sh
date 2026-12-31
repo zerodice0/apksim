@@ -1,7 +1,7 @@
 #!/bin/bash
 # Rebuilds libloaderfixture.so (loaderfixture.c, libcfixture.c, hostfixture.c), libmissingfixture.so (missingfixture.c), librawfixture.so (rawfixture.c), libnativewindowfixture.so (nativewindowfixture.c), libonload{grand,child,later1,later2,parent}.so (onloadfixture.c) for arm64-v8a and x86_64 with the Android NDK, into the test app's
 # jniLibs, where NativeLoaderTest loads it, and lib{pluginfixture,onloadgrand}.so (pluginfixture.c) into the :plugin module's (DexLoadingTest). The libraries are committed so the test app builds without an NDK.
-# NDK: $ANDROID_NDK_HOME, else the newest under the SDK's ndk/ (sdkmanager --install "ndk;29.0.14206865").
+# NDK: $ANDROID_NDK_HOME, else the newest under the SDK's ndk/ (sdkmanager --install "ndk;30.0.16248370").
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SDK="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
